@@ -217,7 +217,7 @@ export default function UsersChat({ user, initialUserId = null, onToast = () => 
         <div className="userDetails"><b>{person.name} {person.role === "admin" && <span className="adminTag">ADMIN</span>}</b>
           <span>@{person.username}</span><code>users/{person.numericId}</code>
           <small className={person.online ? "onlineText" : ""}>{person.online ? "● Online now" : lastOnline(person.lastOnline)}</small></div>
-        <button className="chatStart" onClick={() => openChat(person)}>Chat <span>↗</span></button>
+        {person.isSelf && <span className="youTag">YOU</span>}<button className="chatStart" disabled={person.isSelf} onClick={() => openChat(person)}>{person.isSelf ? "Your account" : <>Chat <span>↗</span></>}</button>
       </article>)}</div>}
   </section>;
 }

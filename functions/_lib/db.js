@@ -254,7 +254,7 @@ export async function listUsers(env) {
   const { rows } = await query(env, `SELECT numeric_id,name,username,role,created_at,last_seen_at,
     COALESCE(last_seen_at,last_login_at) AS last_online_at,
     COALESCE(last_seen_at > now()-interval '90 seconds',false) AS online
-    FROM users_cloudphone ORDER BY (last_seen_at > now()-interval '90 seconds') DESC, COALESCE(last_seen_at,last_login_at,created_at) DESC, numeric_id ASC`);
+    FROM users_cloudphone ORDER BY COALESCE(last_seen_at > now()-interval '90 seconds',false) DESC, COALESCE(last_seen_at,last_login_at,created_at) DESC, numeric_id ASC`);
   return rows;
 }
 export async function getChatMessages(meId, otherId, beforeAt, beforeId, limit, env) {
