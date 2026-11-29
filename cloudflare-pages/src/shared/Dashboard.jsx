@@ -104,7 +104,7 @@ function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
 }
 export default function Dashboard({ user, tokenReady, adSlot = null }) {
   const [phones, setPhones] = useState([]), [creating, setCreating] = useState(false);
-  const [phoneEdition, setPhoneEdition] = useState("android15-arm64");
+  const [phoneEdition, setPhoneEdition] = useState("android11");
   const [health, setHealth] = useState(null);
   const [toasts, setToasts] = useState([]);
   const toastId = useRef(0);
