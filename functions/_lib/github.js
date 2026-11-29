@@ -93,7 +93,7 @@ export async function dispatchPhone(phoneId, env, edition = "android11") {
   const selectedEdition = edition;
   const body = JSON.stringify({ ref: "main", inputs: {
     phone_id: phoneId, edition: selectedEdition, session_minutes: "340",
-    ram_mb: selectedEdition === "android11" ? "4096" : "12288", cpu_cores: "4", disk_gb: "32",
+    ram_mb: selectedEdition === "android15-arm64" ? "12288" : "4096", cpu_cores: "4", disk_gb: "32",
   } });
   const tokens = apiTokens(env);
   if (!tokens.length) {
