@@ -63,4 +63,5 @@ CREATE TABLE IF NOT EXISTS chat_messages_cloudphone (
     CHECK (sender_id <> recipient_id)
 );
 CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_pair_idx ON chat_messages_cloudphone(sender_id,recipient_id,created_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_reverse_idx ON chat_messages_cloudphone(recipient_id,sender_id,created_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_recipient_idx ON chat_messages_cloudphone(recipient_id,sender_id,seen_at);

@@ -131,6 +131,14 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
   }, [setNotice]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
+    const ping = () => fetch("/api/presence", { method: "POST" }).catch(() => {});
+    ping();
+    const timer = setInterval(ping, 30000);
+    document.addEventListener("visibilitychange", ping);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", ping); };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     const check = async () => {
       const response = await fetch("/api/keys", { cache: "no-store" }).catch(() => null);

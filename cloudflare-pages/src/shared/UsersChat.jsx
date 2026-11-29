@@ -45,10 +45,7 @@ export default function UsersChat({ user, initialUserId = null, onToast = () => 
   useEffect(() => {
     loadUsers();
     const usersTimer = setInterval(() => { if (!document.hidden) loadUsers(); }, 15000);
-    const heartbeat = () => api("/api/presence", { method: "POST" }).catch(() => {});
-    heartbeat();
-    const presenceTimer = setInterval(heartbeat, 30000);
-    return () => { clearInterval(usersTimer); clearInterval(presenceTimer); };
+    return () => { clearInterval(usersTimer); };
   }, [loadUsers]);
 
   const openChat = useCallback(person => {
