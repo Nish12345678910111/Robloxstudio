@@ -28,7 +28,7 @@ on:
       edition:
         description: "Android edition (ARM64 software emulation; KVM is optional)"
         required: true
-        default: "android15-arm64"
+        default: "android11"
         type: choice
         options: ["android11", "android15", "android15-arm64"]
       preflight_only:
@@ -45,7 +45,7 @@ on:
       ram_mb:
         description: "Phone RAM (MB) - runner has 16 GB total"
         required: true
-        default: "12288"
+        default: "4096"
         type: choice
         options: ["4096", "8192", "12288"]
       cpu_cores:
