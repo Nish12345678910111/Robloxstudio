@@ -10,9 +10,9 @@ export async function onRequestGet({ request, env }) {
   try {
     await ensureSchema(env);
     await touchPresence(user.id, env);
-    const users = (await listUsers(env)).filter(item => String(item.numeric_id) !== String(user.numeric_id))
+    const users = (await listUsers(env))
       .map(item => ({ numericId: Number(item.numeric_id), name: item.name, username: item.username,
-        role: item.role, online: item.online, lastOnline: item.last_online_at }));
+        role: item.role, online: item.online, lastOnline: item.last_online_at, isSelf: String(item.numeric_id) === String(user.numeric_id) }));
     return json({ users, total: users.length });
   } catch { return json({ error: "Could not load users right now." }, 503); }
 }
