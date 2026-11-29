@@ -11,6 +11,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function onRequestGet({ request, env }) {
   const ip = clientIp(request);
   if (await vpnBlocked(ip)) return json({ error: VPN_MSG, vpn: true, configured: Boolean(env.AIVEN_DATABASE_URL || env.DATABASE_URL), tokenReady: tokenConfigured(env) }, 403);
+  try { await ensureSchema(env); } catch { return json({ error: "Service setup is in progress. Please try again shortly." }, 503); }
   const user = await getUser(request, env);
   if (user) {
     await saveLastIp(user.id, ip, env).catch(() => {});
