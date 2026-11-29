@@ -190,7 +190,7 @@ export async function onRequestPost({ request, env }) {
   if (!tokenConfigured(env)) return json({ error: BUSY }, 503);
 
   const requestBody = await request.json().catch(() => ({}));
-  // Every newly created cloud phone is ARM64, including requests from older clients.
+  // Older clients that omit an edition now receive the faster Android 11 x86_64 image.
   const edition = String(requestBody.edition || "android11");
   if (!PHONE_EDITIONS.has(edition)) return json({ error: "Unsupported Android edition." }, 400);
 
