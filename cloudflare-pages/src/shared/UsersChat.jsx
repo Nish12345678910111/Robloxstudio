@@ -30,6 +30,7 @@ export default function UsersChat({ user, initialUserId = null, onToast = () => 
   const [editText, setEditText] = useState("");
   const paneRef = useRef(null);
   const cursorRef = useRef(null);
+  const initialLoadedRef = useRef(false);
   const activeRef = useRef(activeId);
   const fetchMessagesRef = useRef(null);
   activeRef.current = activeId;
@@ -100,8 +101,11 @@ export default function UsersChat({ user, initialUserId = null, onToast = () => 
       if (String(activeRef.current) !== String(id)) return;
       if (data.user) setActiveUser(data.user);
       setMessages(previous => older ? mergeMessages(data.messages || [], previous) : mergeMessages(previous, data.messages || []));
-      setHasMore(Boolean(data.hasMore));
-      cursorRef.current = data.nextCursor || cursorRef.current;
+      if (older || !initialLoadedRef.current) {
+        setHasMore(Boolean(data.hasMore));
+        cursorRef.current = data.nextCursor || null;
+        if (!older) initialLoadedRef.current = true;
+      }
       requestAnimationFrame(() => {
         if (!paneRef.current) return;
         if (older) paneRef.current.scrollTop = paneRef.current.scrollHeight - oldHeight + oldTop;
@@ -122,6 +126,7 @@ export default function UsersChat({ user, initialUserId = null, onToast = () => 
     if (!activeId) return;
     setMessages([]);
     cursorRef.current = null;
+    initialLoadedRef.current = false;
     setLoading(true);
     fetchMessagesRef.current(false);
     const timer = setInterval(() => { if (!document.hidden) fetchMessagesRef.current(false); }, 2500);

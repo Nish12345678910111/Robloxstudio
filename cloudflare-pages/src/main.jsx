@@ -70,7 +70,7 @@ function App() {
   if (path === "/terms") return <LegalRoute />;
   if (path === "/privacy") return <LegalRoute privacy />;
   if (path === "/cloudphone") return <DashboardRoute />;
-  const userChatMatch = path.match(/^\\/user\\/(\\d+)\\/chat$/);
+  const userChatMatch = path.match(/^\/user\/(\d+)\/chat$/);
   if (userChatMatch) return <DashboardRoute initialUserId={userChatMatch[1]} />;
   if (path === "/cloudphone/login") return <LoginRoute initialMode="login" />;
   if (path === "/cloudphone/signup") return <LoginRoute initialMode="register" />;
