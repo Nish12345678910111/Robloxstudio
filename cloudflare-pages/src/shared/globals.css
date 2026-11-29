@@ -760,3 +760,70 @@ code{background:#0a1122;border:1px solid var(--line);padding:2px 8px;border-radi
     transition: none !important;
   }
 }
+
+/* User directory and persistent private chat */
+.userChipId{font-size:10px!important;color:#9db9ff!important;margin-top:3px}
+.usersChat,.usersPanel{width:100%;max-width:1050px;margin:18px auto;background:linear-gradient(160deg,rgba(20,31,60,.86),rgba(9,15,31,.94));border:1px solid var(--line);border-radius:24px;overflow:hidden;box-shadow:0 18px 50px rgba(0,0,0,.28)}
+.usersHeading{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:25px 26px 17px}
+.usersKicker{font-size:10px;letter-spacing:.17em;font-weight:850;color:#8d9cff}
+.usersHeading h2{font-size:27px;letter-spacing:-.04em;margin:5px 0}
+.usersHeading p{font-size:13px;margin:0}
+.usersCount{padding:8px 12px;border:1px solid #344775;border-radius:999px;background:#111e3c;color:#cbd7ff;font-size:12px;white-space:nowrap}
+.userSearch{display:block;width:calc(100% - 52px);margin:0 26px 16px;background:#080f20}
+.usersList{display:flex;flex-direction:column;padding:0 16px 16px}
+.userRow{display:flex;align-items:center;gap:14px;padding:15px 10px;border-top:1px solid rgba(135,158,207,.12)}
+.userAvatar,.chatPersonAvatar{width:47px;height:47px;flex:0 0 auto;display:grid;place-items:center;position:relative;border-radius:16px;background:linear-gradient(140deg,#4269df,#8b5cf6);font-size:19px;font-weight:850;color:white}
+.userAvatar i{position:absolute;right:-2px;bottom:-2px;width:13px;height:13px;border:2px solid #101a34;border-radius:50%;background:#64748b}
+.userAvatar i.online{background:#34d399;box-shadow:0 0 10px #34d399}
+.userDetails{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.userDetails>b{font-size:14px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.userDetails>span{font-size:12px;color:var(--mut)}
+.userDetails code{width:max-content;max-width:100%;font-size:10px;color:#a9bdff;background:#0a1329;border-color:#243b6a}
+.userDetails small{font-size:11px;color:#91a0bf}
+.userDetails small.onlineText{color:#62e6b4}
+.adminTag{font-size:9px;font-weight:900;letter-spacing:.08em;padding:3px 6px;border-radius:6px;background:rgba(139,92,246,.2);border:1px solid rgba(167,139,250,.5);color:#d6c8ff}
+.chatStart{flex:0 0 auto;background:linear-gradient(130deg,#4169e1,#7653db);border:0;font-size:12px;font-weight:800;padding:10px 15px}
+.chatStart span{margin-left:7px}
+.usersEmpty,.chatEmpty{padding:42px 20px;text-align:center;color:var(--mut);display:flex;flex-direction:column;gap:8px}
+.chatHeader{min-height:78px;padding:13px 18px;display:flex;align-items:center;gap:12px;border-bottom:1px solid rgba(135,158,207,.16);background:rgba(13,22,44,.75)}
+.chatBack{font-size:12px;padding:9px 11px;background:#111e3b;white-space:nowrap}
+.chatPersonAvatar{width:42px;height:42px;border-radius:14px;font-size:17px}
+.chatPersonMeta{display:flex;flex-direction:column;gap:4px;min-width:0}
+.chatPersonMeta>b{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:14px}
+.chatPersonMeta>span{font-size:11px;color:var(--mut)}
+.chatLiveHint{margin-left:auto;color:#69dfb0;font-size:11px;white-space:nowrap}
+.chatLiveHint i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#34d399;margin-right:6px;box-shadow:0 0 9px #34d399}
+.chatMessages{height:min(62vh,650px);min-height:320px;overflow-y:auto;padding:17px clamp(12px,3vw,30px);display:flex;flex-direction:column;gap:12px;scroll-behavior:smooth}
+.loadMore{align-self:center;background:#101d3a;border-color:#304775;font-size:11px;padding:8px 13px;margin-bottom:5px}
+.chatMessage{max-width:min(78%,640px);padding:10px 13px;border:1px solid #2a3a62;border-radius:16px;background:#121e39;box-shadow:0 5px 14px rgba(0,0,0,.12);overflow-wrap:anywhere}
+.chatMessage.mine{align-self:flex-end;border-color:#4653a0;background:linear-gradient(145deg,rgba(51,74,154,.7),rgba(69,48,126,.72));border-bottom-right-radius:5px}
+.chatMessage.theirs{align-self:flex-start;border-bottom-left-radius:5px}
+.chatMessage p{margin:0;white-space:pre-wrap;line-height:1.5;font-size:13px}
+.chatMessage footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:6px;font-size:10px;color:#a5b3d2}
+.messageAction{border:0;background:transparent;padding:1px 2px;color:#c3d0ff;font-size:10px}
+.messageAction:hover{transform:none;text-decoration:underline}
+.readState{margin-left:auto;color:#b8d3ff}
+.editMessage{display:flex;flex-direction:column;gap:8px}
+.editMessage textarea,.chatComposer textarea{width:100%;resize:vertical;min-height:40px;max-height:150px;padding:10px 12px;border:1px solid #344b7c;border-radius:12px;background:#091329;color:var(--txt);font:inherit;font-size:13px;outline:none}
+.editMessage>div{display:flex;gap:7px}
+.editMessage button{font-size:11px;padding:7px 10px}
+.chatQuiet{background:transparent}
+.chatComposer{display:flex;align-items:flex-end;gap:10px;padding:13px 16px;border-top:1px solid rgba(135,158,207,.16);background:rgba(8,14,29,.8)}
+.chatComposer textarea{flex:1;min-height:44px;max-height:130px;resize:vertical}
+.chatComposer .primary{min-height:44px;white-space:nowrap}
+.chatPrivacyNote{margin:0;padding:0 18px 13px;color:#7789ae;font-size:10px}
+@media(max-width:620px){
+ .usersHeading{padding:19px 16px 14px}.usersHeading h2{font-size:23px}.usersHeading p{font-size:11px}
+ .userSearch{width:calc(100% - 32px);margin:0 16px 12px}
+ .usersList{padding:0 10px 10px}.userRow{gap:10px;padding:13px 5px}
+ .userAvatar{width:40px;height:40px;border-radius:13px;font-size:16px}
+ .userDetails>b{font-size:12px}.userDetails>span{font-size:11px}.userDetails small{font-size:10px}
+ .chatStart{padding:9px 10px;font-size:11px}
+ .chatHeader{gap:8px;padding:11px 9px}.chatBack{padding:8px 9px;font-size:10px}
+ .chatPersonAvatar{width:36px;height:36px}.chatPersonMeta>b{font-size:12px}.chatPersonMeta>span{font-size:9px}
+ .chatLiveHint{font-size:9px}
+ .chatMessages{height:60vh;min-height:280px;padding:13px 10px}
+ .chatMessage{max-width:88%}
+ .chatComposer{padding:10px;gap:7px}.chatComposer .primary{padding:9px 11px;font-size:11px}
+ .chatPrivacyNote{font-size:9px;padding:0 11px 11px}
+}

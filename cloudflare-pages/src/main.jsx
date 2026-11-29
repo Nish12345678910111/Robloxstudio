@@ -42,7 +42,7 @@ function LoginRoute({ initialMode = "login" }) {
   return <Login configured={result.configured} initialMode={initialMode} adSlot={<HilltopAd />} />;
 }
 
-function DashboardRoute() {
+function DashboardRoute({ initialUserId = null }) {
   const [state, setState] = useState({ loading: true });
   useEffect(() => {
     let live = true;
@@ -59,7 +59,7 @@ function DashboardRoute() {
   if (state.loading) return <Loading />;
   if (state.vpn) return <Problem text="This page is disabled while a VPN or proxy is on. Turn it off and reload." action="Reload" />;
   if (state.error) return <Problem />;
-  return <Dashboard user={state.user} tokenReady={state.tokenReady} adSlot={<HilltopAd />} />;
+  return <Dashboard user={state.user} tokenReady={state.tokenReady} adSlot={<HilltopAd />} initialUserId={initialUserId} />;
 }
 
 function App() {
@@ -70,6 +70,8 @@ function App() {
   if (path === "/terms") return <LegalRoute />;
   if (path === "/privacy") return <LegalRoute privacy />;
   if (path === "/cloudphone") return <DashboardRoute />;
+  const userChatMatch = path.match(/^\\/user\\/(\\d+)\\/chat$/);
+  if (userChatMatch) return <DashboardRoute initialUserId={userChatMatch[1]} />;
   if (path === "/cloudphone/login") return <LoginRoute initialMode="login" />;
   if (path === "/cloudphone/signup") return <LoginRoute initialMode="register" />;
   if (path.startsWith("/cloudphone/")) {

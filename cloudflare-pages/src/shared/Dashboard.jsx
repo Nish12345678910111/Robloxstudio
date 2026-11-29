@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import UsersChat from "./UsersChat.jsx";
 const fmt = t => t ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 async function embedUrl(p) {
   if (!p.viewerUrl || !p.password) return p.viewerUrl;
@@ -102,7 +103,7 @@ function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
     </footer>
   </section>);
 }
-export default function Dashboard({ user, tokenReady, adSlot = null }) {
+export default function Dashboard({ user, tokenReady, adSlot = null, initialUserId = null }) {
   const [phones, setPhones] = useState([]), [creating, setCreating] = useState(false);
   const [phoneEdition, setPhoneEdition] = useState("android11");
   const [health, setHealth] = useState(null);
@@ -205,7 +206,7 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
     }
   }
   async function logout() { await fetch("/api/logout", { method: "POST" }); location.reload(); }
-  const [view, setView] = useState("mine");
+  const [view, setView] = useState(initialUserId ? "users" : "mine");
   const [sideOpen, setSideOpen] = useState(true);
   useEffect(() => { if (window.innerWidth <= 860) setSideOpen(false); }, []);
   async function delAccount() {
@@ -225,10 +226,11 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
       <div className="brandRow"><div className="brand">☁️📱<div><b>NishCloudPhone</b><span>free cloud phones</span></div></div>
         <button className="sideX" onClick={() => setSideOpen(false)} title="Close sidebar">✕</button></div>
       <div className="userChip"><div className="avatar">{(user.name || user.username || "?").slice(0, 1).toUpperCase()}</div>
-        <div><b>{user.name || user.username}</b><span>@{user.username}{user.role === "admin" ? " · 👑 admin" : ""}</span></div></div>
+        <div><b>{user.name || user.username}</b><span>@{user.username}{user.role === "admin" ? " · 👑 admin" : ""}</span><span className="userChipId">users/{user.numeric_id}</span></div></div>
       <nav>
         <button className={view === "mine" ? "nav on" : "nav"} onClick={() => setView("mine")}>📱 My Cloud Phones</button>
         {user.role === "admin" && <button className={view === "all" ? "nav on" : "nav"} onClick={() => setView("all")}>🌍 Everyone's Cloud Phones</button>}
+        <button className={view === "users" ? "nav on" : "nav"} onClick={() => { setView("users"); if (location.pathname !== "/cloudphone") history.pushState({}, "", "/cloudphone"); }}>👥 Users</button>
       </nav>
       <label className="editionPicker"><span>Android image</span>
         <select value={phoneEdition} onChange={e => setPhoneEdition(e.target.value)}>
@@ -251,14 +253,16 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
       <p className="sideNote">🔒 Your phones are private — only you can see them{user.role === "admin" ? ", except you as admin see everyone's" : ""}. Max 5 active phones at once.</p>
     </aside>
     <main className="wrap">
-    <header className="top"><button className="burger" onClick={() => setSideOpen(o => !o)} title="Open / close sidebar">{sideOpen ? "✕" : "☰"}</button><div><h1>{user.role === "admin" && view === "all" ? "🌍 Everyone's Cloud Phones" : "📱 My Cloud Phones"}</h1><p className="muted">Choose Android 11 or Android 15 · x86_64 / ARM64</p></div>
+    <header className="top"><button className="burger" onClick={() => setSideOpen(o => !o)} title="Open / close sidebar">{sideOpen ? "✕" : "☰"}</button><div><h1>{view === "users" ? "👥 Users" : user.role === "admin" && view === "all" ? "🌍 Everyone's Cloud Phones" : "📱 My Cloud Phones"}</h1><p className="muted">{view === "users" ? "Browse accounts and chat privately in real time." : "Choose Android 11 or Android 15 · x86_64 / ARM64"}</p></div>
       </header>
     {adSlot}
     {!tokenReady && <p className="warn">⏳ Cloud phones are busy right now — Many users are using free cloud phones, try again later.</p>}
     <div className="toasts">{toasts.map(t => <div key={t.id} className={"toast " + t.kind} onClick={() => setToasts(ts => ts.filter(x => x.id !== t.id))}>{t.kind === "warn" ? "⚠️ " : ""}{t.text}</div>)}</div>
-    <div className="stats"><div><b>{visible.length}</b><span>total phones</span></div><div><b>{liveCount}</b><span>running now</span></div><div><b>4 CPU · 12 GB</b><span>per phone (max)</span></div><div><b>~6 h</b><span>max session</span></div></div>
-    {visible.length === 0 ? <p className="empty">No phones yet. Hit <b>＋ New Cloud Phone</b> — each click starts a separate cloud phone, so you can run many phones at once. When one initializes, its live screen appears right inside its phone box.</p>
-      : <div className="grid">{visible.map(p => <PhoneCard key={p.phoneId || p.runId} p={p} user={user} onStop={stop} onDelete={del} onToast={pushToast} deleting={deletingPhones.has(String(p.phoneId || p.runId))} />)}</div>}
-    <button className="fab" onClick={create} disabled={creating || !tokenReady} title="New Cloud Phone">{creating ? "…" : "＋"}</button>
+    {view === "users" ? <UsersChat user={user} initialUserId={initialUserId} onToast={pushToast} /> : <>
+      <div className="stats"><div><b>{visible.length}</b><span>total phones</span></div><div><b>{liveCount}</b><span>running now</span></div><div><b>4 CPU · 12 GB</b><span>per phone (max)</span></div><div><b>~6 h</b><span>max session</span></div></div>
+      {visible.length === 0 ? <p className="empty">No phones yet. Hit <b>＋ New Cloud Phone</b> — each click starts a separate cloud phone, so you can run many phones at once. When one initializes, its live screen appears right inside its phone box.</p>
+        : <div className="grid">{visible.map(p => <PhoneCard key={p.phoneId || p.runId} p={p} user={user} onStop={stop} onDelete={del} onToast={pushToast} deleting={deletingPhones.has(String(p.phoneId || p.runId))} />)}</div>}
+      <button className="fab" onClick={create} disabled={creating || !tokenReady} title="New Cloud Phone">{creating ? "…" : "＋"}</button>
+    </>}
     </main></div>);
 }
