@@ -472,7 +472,7 @@ else
     # Keep emulator controls out of the screen; scrcpy mirrors the guest only.
     nohup "$SDK/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim \
       -gpu swiftshader_indirect -accel "$1" -memory "$RAM_MB" -cores "$CPU_CORES" \
-      -partition-size "$((DISK_GB * 1024))" -port 5554 -no-snapshot -wipe-data \
+      -partition-size "$((DISK_GB * 1024))" -port 5554 -no-snapshot \
       -netdelay none -netspeed full -camera-back none -camera-front none -no-metrics \
       > emulator.log 2>&1 &
     echo $! > emulator.pid
