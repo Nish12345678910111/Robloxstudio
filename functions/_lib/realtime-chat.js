@@ -84,6 +84,14 @@ const DDL = [
     PRIMARY KEY(message_id,user_id,emoji)
   )`,
   `CREATE INDEX IF NOT EXISTS realtime_chat_reactions_message_idx ON realtime_chat_reactions(message_id)`
+  `CREATE TABLE IF NOT EXISTS realtime_chat_servers (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),name VARCHAR(60) NOT NULL,description VARCHAR(240) NOT NULL DEFAULT '',icon_color VARCHAR(24) NOT NULL DEFAULT '#5865f2',owner_id UUID REFERENCES users_cloudphone(id) ON DELETE SET NULL,is_public BOOLEAN NOT NULL DEFAULT true,created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS realtime_chat_server_members (server_id UUID NOT NULL REFERENCES realtime_chat_servers(id) ON DELETE CASCADE,user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('owner','admin','member')),joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),PRIMARY KEY(server_id,user_id))`,
+  `CREATE INDEX IF NOT EXISTS realtime_chat_server_members_user_idx ON realtime_chat_server_members(user_id,joined_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS realtime_chat_channels (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),server_id UUID NOT NULL REFERENCES realtime_chat_servers(id) ON DELETE CASCADE,name VARCHAR(40) NOT NULL,channel_type TEXT NOT NULL DEFAULT 'text' CHECK(channel_type IN ('text','announcement')),topic VARCHAR(120) NOT NULL DEFAULT '',position INTEGER NOT NULL DEFAULT 0,created_by UUID REFERENCES users_cloudphone(id) ON DELETE SET NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),UNIQUE(server_id,name))`,
+  `CREATE INDEX IF NOT EXISTS realtime_chat_channels_server_idx ON realtime_chat_channels(server_id,position,created_at)`,
+  `CREATE TABLE IF NOT EXISTS realtime_chat_server_messages (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),server_id UUID NOT NULL REFERENCES realtime_chat_servers(id) ON DELETE CASCADE,channel_id UUID NOT NULL REFERENCES realtime_chat_channels(id) ON DELETE CASCADE,sender_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,content VARCHAR(4000) NOT NULL,reply_to_id UUID REFERENCES realtime_chat_server_messages(id) ON DELETE SET NULL,edited_at TIMESTAMPTZ,deleted_at TIMESTAMPTZ,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),CHECK(length(content)>0))`,
+  `CREATE INDEX IF NOT EXISTS realtime_chat_server_messages_channel_idx ON realtime_chat_server_messages(channel_id,created_at DESC,id DESC)`,
+  `CREATE INDEX IF NOT EXISTS realtime_chat_server_messages_sender_idx ON realtime_chat_server_messages(sender_id,created_at DESC)`
 ];
 
 export async function ensureRealtimeChatSchema(env) {
