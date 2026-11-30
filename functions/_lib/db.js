@@ -333,7 +333,7 @@ export async function getChatMessages(meId, otherId, beforeAt, beforeId, limit, 
   const { rows }=await query(env, `SELECT id,sender_id,recipient_id,content,created_at,edited_at,deleted_at,seen_at
     FROM chat_messages_cloudphone
     WHERE ((sender_id=$1 AND recipient_id=$2) OR (sender_id=$2 AND recipient_id=$1))${cursor}
-    ORDER BY created_at DESC,id DESC LIMIT ${params.length}`,params);
+    ORDER BY created_at DESC,id DESC LIMIT $${params.length}`,params);
   return rows.reverse();
 }
 export async function sendChatMessage(senderId, recipientId, content, env) {

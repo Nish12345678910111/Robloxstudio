@@ -65,3 +65,17 @@ CREATE TABLE IF NOT EXISTS chat_messages_cloudphone (
 CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_pair_idx ON chat_messages_cloudphone(sender_id,recipient_id,created_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_reverse_idx ON chat_messages_cloudphone(recipient_id,sender_id,created_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_recipient_idx ON chat_messages_cloudphone(recipient_id,sender_id,seen_at);
+CREATE TABLE IF NOT EXISTS friendships_cloudphone (
+    user_low_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+    user_high_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+    requested_by UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_low_id,user_high_id),
+    CHECK (user_low_id < user_high_id),
+    CHECK (requested_by = user_low_id OR requested_by = user_high_id)
+);
+CREATE INDEX IF NOT EXISTS friendships_cloudphone_incoming_idx ON friendships_cloudphone(user_high_id,status,created_at DESC);
+CREATE INDEX IF NOT EXISTS friendships_cloudphone_outgoing_idx ON friendships_cloudphone(requested_by,status,created_at DESC);
+
