@@ -20,7 +20,7 @@ export async function onRequestPost({request,env,params}){
   try{const state=await guard(request,env,true);if(state.response)return state.response;
     const numericId=String(params?.numericId||"");
     const action=String((await request.json().catch(()=>({}))).action||"");
-    if(!/^\\d{1,18}$/.test(numericId)||!["accept","decline"].includes(action))return json({error:"Invalid message request action."},400);
+    if(!/^\d{1,18}$/.test(numericId)||!["accept","decline"].includes(action))return json({error:"Invalid message request action."},400);
     const sender=await findUserByNumericId(numericId,env);
     if(!sender)return json({error:"User not found."},404);
     const changed=await respondMessageRequest(state.user.id,sender.id,action,env);
