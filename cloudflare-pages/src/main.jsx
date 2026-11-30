@@ -6,6 +6,7 @@ import Login from "./shared/Login.jsx";
 import PhoneRoute from "./shared/PhoneRoute.jsx";
 import LegalRoute from "./shared/LegalRoute.jsx";
 import PublicHome from "./shared/PublicHome.jsx";
+import RealtimeChat from "./shared/RealtimeChat.jsx";
 import "./shared/globals.css";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
@@ -67,6 +68,9 @@ function App() {
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <RouteRedirect to="/cloudphone/login" text="Moving login into Cloud Phone…" />;
   if (path === "/home") return <PublicHome />;
+  if (path === "/chat") return <RealtimeChat />;
+  const realtimeProfile = path.match(/^\/chat\/users\/(\d+)$/);
+  if (realtimeProfile) return <RealtimeChat profileId={realtimeProfile[1]} />;
   if (path === "/terms") return <LegalRoute />;
   if (path === "/privacy") return <LegalRoute privacy />;
   if (path === "/cloudphone") return <DashboardRoute />;
