@@ -201,8 +201,10 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
   const friendIds=new Set(friendData.friends.map(item=>String(item.numericId)));
   const outgoingIds=new Set(friendData.outgoingRequests.map(item=>String(item.numericId)));
   const incomingIds=new Set(friendData.incomingRequests.map(item=>String(item.numericId)));
-  const filtered=users.filter(person=>(person.name+" "+person.username+" "+person.numericId).toLowerCase().includes(search.trim().toLowerCase()));
-  const filteredFriends=friendData.friends.filter(person=>(person.name+" "+person.username+" "+person.numericId).toLowerCase().includes(search.trim().toLowerCase()));
+  const searchable = person => [person.name,person.username,person.numericId].filter(Boolean).join(" ").toLowerCase();
+  const filtered=users.filter(person=>searchable(person).includes(search.trim().toLowerCase()));
+  const filteredFriends=friendData.friends.filter(person=>searchable(person).includes(search.trim().toLowerCase()));
+  const onlineCount=users.filter(person=>person.online).length;
 
   const renderUserRow=(person,mode="all")=>{
     const id=String(person.numericId),self=person.isSelf,friend=friendIds.has(id),outgoing=outgoingIds.has(id),incoming=incomingIds.has(id),busy=Boolean(friendBusy[id]);
@@ -211,12 +213,14 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
       <div className="userDetails"><b>{personName(person)} {person.role==="admin"&&<span className="adminTag">ADMIN</span>}</b>
         <span>@{person.username}</span><code>users/{id}</code>
         <small className={person.online?"onlineText":""}>{person.online?"● Online now":lastOnline(person.lastOnline)}</small></div>
-      {self?<span className="youTag">YOU</span>:<>
-        {friend?<span className="friendTag">FRIENDS</span>:outgoing?<span className="requestTag">REQUEST SENT</span>:incoming?<button disabled={busy} className="friendAction" onClick={()=>friendAction(id,"accept")}>Accept</button>:mode==="friends"?null:<button disabled={busy} className="friendAction" onClick={()=>friendAction(id,"send")}>{busy?"…":"＋ Add friend"}</button>}
-        <button className="chatStart" onClick={()=>openChat(person)}>Chat <span>↗</span></button>
-        {mode==="friends"&&<button className="unfriendBtn" disabled={busy} onClick={()=>friendAction(id,"unfriend")}>Unfriend</button>}
-        {mode==="all"&&outgoing&&<button className="unfriendBtn" disabled={busy} onClick={()=>friendAction(id,"cancel")}>Cancel</button>}
-      </>}
+      <div className="userActions">
+        {self?<span className="youTag">YOU</span>:<>
+          {friend?<span className="friendTag">FRIENDS</span>:outgoing?<span className="requestTag">REQUEST SENT</span>:incoming?<button disabled={busy} className="friendAction" onClick={()=>friendAction(id,"accept")}>Accept</button>:mode==="friends"?null:<button disabled={busy} className="friendAction" onClick={()=>friendAction(id,"send")}>{busy?"…":"＋ Add friend"}</button>}
+          <button className="chatStart" onClick={()=>openChat(person)}>Chat <span>↗</span></button>
+          {mode==="friends"&&<button className="unfriendBtn" disabled={busy} onClick={()=>friendAction(id,"unfriend")}>Unfriend</button>}
+          {mode==="all"&&outgoing&&<button className="unfriendBtn" disabled={busy} onClick={()=>friendAction(id,"cancel")}>Cancel</button>}
+        </>}
+      </div>
     </article>;
   };
 
@@ -255,28 +259,48 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
   }
 
   return <section className="usersPanel">
-    <div className="usersHeading"><div><span className="usersKicker">COMMUNITY</span><h2>Users</h2><p className="muted">Find people, manage friend requests and chat privately.</p></div>
-      <span className="usersCount">{users.length} users</span></div>
-    <div className="userTabs">
-      <button className={section==="all"?"userTab active":"userTab"} onClick={()=>setSection("all")}>All users</button>
-      <button className={section==="requests"?"userTab active":"userTab"} onClick={()=>setSection("requests")}>Requests <b>{friendData.incomingRequests.length}</b></button>
-      <button className={section==="friends"?"userTab active":"userTab"} onClick={()=>setSection("friends")}>Friends <b>{friendData.friends.length}</b></button>
+    <div className="usersHeading">
+      <div className="usersHeadingCopy">
+        <span className="usersKicker">NISH CLOUD PHONE · COMMUNITY</span>
+        <h2>Your people, all in one place.</h2>
+        <p className="muted">Discover members, connect with friends and keep private conversations together.</p>
+      </div>
+      <span className="usersCount"><i/> {users.length} members</span>
     </div>
-    <input className="userSearch" value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search name, username or user ID…"/>
+    <div className="usersStats">
+      <div className="usersStat"><span>Total members</span><b>{users.length.toLocaleString()}</b></div>
+      <div className="usersStat"><span>Online now</span><b className="statOnline">{onlineCount.toLocaleString()}</b></div>
+      <div className="usersStat"><span>Your friends</span><b>{friendData.friends.length.toLocaleString()}</b></div>
+      <div className="usersStat"><span>New requests</span><b>{friendData.incomingRequests.length.toLocaleString()}</b></div>
+    </div>
+    <div className="userTabs" role="tablist" aria-label="User sections">
+      <button role="tab" aria-selected={section==="all"} className={section==="all"?"userTab active":"userTab"} onClick={()=>setSection("all")}>All members <b>{users.length}</b></button>
+      <button role="tab" aria-selected={section==="requests"} className={section==="requests"?"userTab active":"userTab"} onClick={()=>setSection("requests")}>Requests <b>{friendData.incomingRequests.length}</b></button>
+      <button role="tab" aria-selected={section==="friends"} className={section==="friends"?"userTab active":"userTab"} onClick={()=>setSection("friends")}>Friends <b>{friendData.friends.length}</b></button>
+    </div>
+    <div className="usersSearchWrap">
+      <span className="usersSearchIcon" aria-hidden="true">⌕</span>
+      <input className="userSearch" value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search by name, username or member ID…"/>
+      {search&&<button className="usersClearSearch" type="button" onClick={()=>setSearch("")}>Clear</button>}
+    </div>
     {section==="all"&&(filtered.length===0?<div className="usersEmpty">{users.length?"No users match your search.":"No users have registered yet."}</div>:<div className="usersList">{filtered.map(person=>renderUserRow(person,"all"))}</div>)}
     {section==="requests"&&<div className="usersList">
       <h3 className="requestGroupTitle">Incoming requests</h3>
       {friendData.incomingRequests.length===0?<div className="usersEmpty">No new friend requests.</div>:friendData.incomingRequests.map(person=><article className="userRow" key={person.numericId}>
         <div className="userAvatar">{personName(person).slice(0,1).toUpperCase()}<i className={person.online?"online":""}/></div>
         <div className="userDetails"><b>{personName(person)} {person.role==="admin"&&<span className="adminTag">ADMIN</span>}</b><span>@{person.username}</span><code>users/{person.numericId}</code><small>{person.online?"● Online now":lastOnline(person.lastOnline)}</small></div>
-        <button className="friendAction" disabled={Boolean(friendBusy[String(person.numericId)])} onClick={()=>friendAction(person.numericId,"accept")}>Accept</button>
-        <button className="unfriendBtn" disabled={Boolean(friendBusy[String(person.numericId)])} onClick={()=>friendAction(person.numericId,"decline")}>Decline</button>
+        <div className="userActions">
+          <button className="friendAction" disabled={Boolean(friendBusy[String(person.numericId)])} onClick={()=>friendAction(person.numericId,"accept")}>Accept request</button>
+          <button className="unfriendBtn" disabled={Boolean(friendBusy[String(person.numericId)])} onClick={()=>friendAction(person.numericId,"decline")}>Decline</button>
+        </div>
       </article>)}
       <h3 className="requestGroupTitle">Sent requests</h3>
       {friendData.outgoingRequests.length===0?<div className="usersEmpty">No pending sent requests.</div>:friendData.outgoingRequests.map(person=><article className="userRow" key={person.numericId}>
         <div className="userAvatar">{personName(person).slice(0,1).toUpperCase()}<i className={person.online?"online":""}/></div>
         <div className="userDetails"><b>{personName(person)}</b><span>@{person.username}</span><code>users/{person.numericId}</code><small>Waiting for response</small></div>
-        <button className="unfriendBtn" disabled={Boolean(friendBusy[String(person.numericId)])} onClick={()=>friendAction(person.numericId,"cancel")}>Cancel</button>
+        <div className="userActions">
+          <button className="unfriendBtn" disabled={Boolean(friendBusy[String(person.numericId)])} onClick={()=>friendAction(person.numericId,"cancel")}>Cancel request</button>
+        </div>
       </article>)}
     </div>}
     {section==="friends"&&(filteredFriends.length===0?<div className="usersEmpty">{friendData.friends.length?"No friends match your search.":"You haven't added any friends yet."}</div>:<div className="usersList">{filteredFriends.map(person=>renderUserRow(person,"friends"))}</div>)}

@@ -330,18 +330,17 @@ WRAPPER
   export NISH_CVD_REAL_QEMU="$QEMU_REAL"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "runtime_cache_ready=true" >> "$GITHUB_OUTPUT"; fi
 else
-  # Fast path: CI runners ship Java + Android SDK preinstalled - use them and
-  # skip every big download. Only fall back to a private SDK when missing.
-  SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-  if [ -z "$SDK" ] || [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
-    SDK="$WORKDIR_PHONE/sdk"
-    if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
-      curl -fsSL --retry 5 -o /tmp/cmdtools.zip \
-        https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-      rm -rf "$SDK/cmdline-tools"; mkdir -p "$SDK/cmdline-tools"
-      unzip -q -o /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
-      mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
-    fi
+  # Keep the Android SDK inside the workspace. GitHub cache cannot safely
+  # restore runner-managed /usr/local SDK directories as an unprivileged user.
+  # A workspace-local SDK is cacheable and avoids repeating multi-GB downloads.
+  SDK="$WORKDIR_PHONE/sdk"
+  mkdir -p "$SDK"
+  if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/cmdtools.zip \
+      https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+    rm -rf "$SDK/cmdline-tools"; mkdir -p "$SDK/cmdline-tools"
+    unzip -q -o /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
+    mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
   fi
   AVD_HOME_DIR="$WORKDIR_PHONE/avd"; mkdir -p "$AVD_HOME_DIR"
   export ANDROID_SDK_ROOT="$SDK" ANDROID_HOME="$SDK" ANDROID_AVD_HOME="$AVD_HOME_DIR"
@@ -470,11 +469,21 @@ else
   fi
   launch_android_runtime() {
     # Keep emulator controls out of the screen; scrcpy mirrors the guest only.
-    nohup "$SDK/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim \
-      -gpu swiftshader_indirect -accel "$1" -memory "$RAM_MB" -cores "$CPU_CORES" \
-      -partition-size "$((DISK_GB * 1024))" -port 5554 -no-snapshot \
-      -netdelay none -netspeed full -camera-back none -camera-front none -no-metrics \
-      > emulator.log 2>&1 &
+    # GitHub-hosted x86 runners often have no KVM. The emulator requires this
+    # explicit opt-in before it will run with -accel off using QEMU TCG.
+    local emulator_args=(
+      -avd phone -no-window -no-audio -no-boot-anim
+      -gpu swiftshader_indirect -accel "$1" -memory "$RAM_MB" -cores "$CPU_CORES"
+      -partition-size "$((DISK_GB * 1024))" -port 5554 -no-snapshot
+      -netdelay none -netspeed full -camera-back none -camera-front none -no-metrics
+    )
+    if [ "$1" = "off" ]; then
+      echo "KVM unavailable; explicitly enabling Android Emulator TCG software mode."
+      nohup env ANDROID_I_WANT_MY_TCG=yes "$SDK/emulator/emulator" "${emulator_args[@]}" \
+        > emulator.log 2>&1 &
+    else
+      nohup "$SDK/emulator/emulator" "${emulator_args[@]}" > emulator.log 2>&1 &
+    fi
     echo $! > emulator.pid
   }
   emu_alive() { [ -f emulator.pid ] && kill -0 "$(cat emulator.pid)" 2>/dev/null; }
