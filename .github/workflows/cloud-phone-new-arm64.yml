@@ -179,7 +179,8 @@ jobs:
 
           root = Path(os.environ["PHONE_WORKDIR"])
           names = ("cuttlefish.log", "sdkmanager.log", "kvm-check.log", "emulator.log", "setup-skip.log", "scrcpy.log")
-          interesting = ("error", "failed", "not found", "unsupported", "warning", "unable", "could not", "did not", "timed out", "timeout", "fatal", "exception", "boot", "image", "accel", "kvm", "qemu", "emulator", "scrcpy", "cuttlefish", "cvd", "fetch")
+          error_terms = ("error", "fatal", "exception", "failed", "failure", "unsupported", "unable", "could not", "did not", "timed out", "timeout")
+          warning_terms = ("warning",)
           sensitive = ("password", "token", "secret", "aiven_database_url", "trycloudflare.com", "http://", "https://")
           found = False
           for name in names:
@@ -187,15 +188,17 @@ jobs:
               if not path.is_file():
                   continue
               lines = path.read_text(errors="replace").splitlines()
-              selected = [line for line in lines[-150:] if any(word in line.lower() for word in interesting)]
-              for line in selected[-20:]:
+              selected = [line for line in lines[-200:] if any(word in line.lower() for word in error_terms + warning_terms)]
+              for line in selected[-25:]:
                   if any(word in line.lower() for word in sensitive):
                       continue
+                  lower = line.lower()
+                  level = "error" if any(word in lower for word in error_terms) else "warning"
                   safe = line[:500].replace("%", "%25").replace(":", "%3A").replace(",", "%2C")
-                  print(f"::error title=Cloud Phone startup ({name})::{safe}")
+                  print(f"::{level} title=Cloud Phone startup ({name})::{safe}")
                   found = True
           if not found:
-              print("::error title=Cloud Phone startup::No safe Android runtime diagnostics were written.")
+              print("::notice title=Cloud Phone startup::No error or warning lines were found in the safe Android runtime logs.")
           PY
 
       - name: Save Android runtime to cache (including after a startup failure)
