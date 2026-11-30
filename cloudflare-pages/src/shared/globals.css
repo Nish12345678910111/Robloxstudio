@@ -1567,3 +1567,17 @@ code{background:#0a1122;border:1px solid var(--line);padding:2px 8px;border-radi
 @media (prefers-reduced-motion: reduce) {
   .usersPanel *, .usersChat * { transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Discord-inspired message-request and notification controls */
+.usersHeaderActions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:9px;min-width:0}
+.pushEnableBtn{min-height:38px;padding:8px 12px;border:1px solid rgba(115,145,235,.35);border-radius:11px;background:rgba(35,52,94,.75);color:#dce6ff;font-size:11px;font-weight:800;white-space:nowrap}
+.pushEnableBtn.enabled{border-color:rgba(71,202,157,.4);background:rgba(24,105,83,.3);color:#8df0c6}
+.requestGroupTitle span{display:inline-grid;place-items:center;min-width:20px;height:20px;margin-left:5px;border-radius:20px;background:rgba(99,129,224,.2);color:#d9e4ff}
+.messageRequestTag{display:inline-flex;align-items:center;padding:3px 6px;border:1px solid rgba(170,135,255,.3);border-radius:6px;background:rgba(115,82,185,.18);color:#d4c4ff;font-size:8px;letter-spacing:.05em}
+.requestPreview{display:-webkit-box;max-width:100%;margin:3px 0 0;color:#d3def8;font-size:12px;line-height:1.45;overflow:hidden;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.messageRequestBanner{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:13px 18px;border-bottom:1px solid rgba(170,135,255,.2);background:linear-gradient(100deg,rgba(81,55,133,.23),rgba(25,32,65,.6))}
+.messageRequestBanner>div{display:flex;flex:1 1 220px;flex-direction:column;gap:4px;min-width:0}
+.messageRequestBanner b{color:#e9e0ff;font-size:13px}
+.messageRequestBanner span{color:#b5b8d4;font-size:11px;line-height:1.45}
+.messageRequestBanner button{min-height:36px;padding:8px 12px;border-radius:10px;font-size:10px;font-weight:800}
+@media(max-width:760px){.usersHeaderActions{width:100%;justify-content:flex-start}.pushEnableBtn{min-height:35px;font-size:10px}.messageRequestBanner{padding:11px;gap:7px}.messageRequestBanner>div{flex-basis:100%}.messageRequestBanner button{flex:1 1 auto}}

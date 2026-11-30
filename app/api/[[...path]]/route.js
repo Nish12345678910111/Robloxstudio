@@ -10,6 +10,8 @@ import { onRequestDelete as phoneDelete } from "../../../functions/api/phones/[r
 import { onRequestGet as usersGet, onRequestPost as presencePost } from "../../../functions/api/users.js";
 import { onRequestGet as chatGet, onRequestPost as chatPost, onRequestPatch as chatPatch, onRequestDelete as chatDelete } from "../../../functions/api/chat.js";
 import { onRequestGet as friendsGet, onRequestPost as friendsPost, onRequestPatch as friendsPatch, onRequestDelete as friendsDelete } from "../../../functions/api/friends.js";
+import { onRequestGet as messageRequestsGet, onRequestPost as messageRequestsPost } from "../../../functions/api/message-requests.js";
+import { onRequestGet as pushGet, onRequestPost as pushPost, onRequestDelete as pushDelete } from "../../../functions/api/push.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 
@@ -42,6 +44,13 @@ async function dispatch(request, context, method) {
     if (method === "GET") return usersGet({ request, env });
   }
   if (parts.length === 1 && parts[0] === "presence" && method === "POST") return presencePost({ request, env });
+  if (parts.length === 1 && parts[0] === "message-requests" && method === "GET") return messageRequestsGet({ request, env });
+  if (parts.length === 2 && parts[0] === "message-requests" && method === "POST") return messageRequestsPost({ request, env, params: { numericId: parts[1] } });
+  if (parts.length === 1 && parts[0] === "push") {
+    if (method === "GET") return pushGet({ request, env });
+    if (method === "POST") return pushPost({ request, env });
+    if (method === "DELETE") return pushDelete({ request, env });
+  }
   if (parts.length === 1 && parts[0] === "friends") {
     if (method === "GET") return friendsGet({ request, env });
     if (method === "POST") return friendsPost({ request, env });

@@ -20,10 +20,19 @@ const lastOnline = value => {
 };
 const clock = value => value ? new Date(value).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "";
 const personName = person => person?.name || person?.username || "User";
+const pushKeyBytes = value => {
+  const padding = "=".repeat((4 - value.length % 4) % 4);
+  const raw = atob((value + padding).replaceAll("-", "+").replaceAll("_", "/"));
+  return Uint8Array.from(raw, char => char.charCodeAt(0));
+};
 
 export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
   const [users,setUsers]=useState([]);
   const [friendData,setFriendData]=useState({friends:[],incomingRequests:[],outgoingRequests:[]});
+  const [messageRequests,setMessageRequests]=useState([]);
+  const [chatAccess,setChatAccess]=useState({canReply:true,incomingMessageRequest:false,messageRequestStatus:null});
+  const [pushEnabled,setPushEnabled]=useState(false);
+  const [pushBusy,setPushBusy]=useState(false);
   const [section,setSection]=useState("all");
   const [search,setSearch]=useState("");
   const [activeId,setActiveId]=useState(initialUserId?String(initialUserId):null);
@@ -47,16 +56,17 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
   activeRef.current=activeId;
 
   const loadDirectory=useCallback(async()=>{
-    const [userResponse,friendResponse]=await Promise.all([api("/api/users"),api("/api/friends")]);
-    if(userResponse.status===401 || friendResponse.status===401){location.replace("/cloudphone/login");return;}
-    const [userData,friendJson]=await Promise.all([
-      userResponse.json().catch(()=>({})),friendResponse.json().catch(()=>({}))
+    const [userResponse,friendResponse,requestResponse]=await Promise.all([api("/api/users"),api("/api/friends"),api("/api/message-requests")]);
+    if(userResponse.status===401 || friendResponse.status===401 || requestResponse.status===401){location.replace("/cloudphone/login");return;}
+    const [userData,friendJson,requestJson]=await Promise.all([
+      userResponse.json().catch(()=>({})),friendResponse.json().catch(()=>({})),requestResponse.json().catch(()=>({}))
     ]);
     if(userResponse.ok) setUsers(userData.users||[]);
     if(friendResponse.ok) setFriendData({
       friends:friendJson.friends||[],incomingRequests:friendJson.incomingRequests||[],outgoingRequests:friendJson.outgoingRequests||[]
     });
     else onToast("warn",friendJson.error||"Could not load friend requests.");
+    if(requestResponse.ok) setMessageRequests(requestJson.requests||[]);
   },[onToast]);
 
   useEffect(()=>{
@@ -65,9 +75,17 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
     return()=>clearInterval(timer);
   },[loadDirectory]);
 
+  useEffect(()=>{
+    if(!("serviceWorker" in navigator))return;
+    navigator.serviceWorker.register("/sw.js").then(registration=>registration.pushManager.getSubscription())
+      .then(subscription=>{if(subscription)setPushEnabled(true);}).catch(()=>{});
+  },[]);
+
   const openChat=useCallback(person=>{
     const id=String(person.numericId);
     setActiveId(id);setActiveUser(person);setMessages([]);setHasMore(false);setLoadError("");
+    const pendingRequest=messageRequests.some(item=>String(item.numericId)===id);
+    setChatAccess({canReply:!pendingRequest,incomingMessageRequest:pendingRequest,messageRequestStatus:pendingRequest?"pending":null});
     cursorRef.current=null;initialLoadedRef.current=false;inFlightRef.current=false;setEditingId(null);
     history.pushState({chat:true},"","/user/"+encodeURIComponent(id)+"/chat");
   },[]);
@@ -108,6 +126,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
       }
       if(String(activeRef.current)!==String(id))return;
       if(data.user)setActiveUser(data.user);
+      if(!older)setChatAccess({canReply:data.canReply!==false,incomingMessageRequest:Boolean(data.incomingMessageRequest),messageRequestStatus:data.messageRequestStatus||null});
       setMessages(previous=>older?mergeMessages(data.messages||[],previous):mergeMessages(previous,data.messages||[]));
       if(older||firstLoad){
         setHasMore(Boolean(data.hasMore));
@@ -151,6 +170,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
       });
       const data=await response.json().catch(()=>({}));
       if(!response.ok){onToast("warn",data.error||"Message could not be sent.");return;}
+      if(data.messageRequestStatus)setChatAccess(current=>({...current,canReply:true,messageRequestStatus:data.messageRequestStatus}));
       setMessages(previous=>mergeMessages(previous,[data.message]));
       setDraft("");
       requestAnimationFrame(()=>{if(paneRef.current)paneRef.current.scrollTop=paneRef.current.scrollHeight;});
@@ -175,6 +195,45 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
     const data=await response.json().catch(()=>({}));
     if(!response.ok){onToast("warn",data.error||"Could not delete message.");return;}
     setMessages(previous=>previous.map(item=>item.id===message.id?{...item,content:"",deleted:true,seenAt:null}:item));
+  }
+
+
+  async function enablePush(){
+    if(pushBusy)return;
+    setPushBusy(true);
+    try{
+      if(!("serviceWorker" in navigator)||!("PushManager" in window)||!("Notification" in window)){
+        onToast("warn","This browser does not support web push notifications.");return;
+      }
+      const permission=await Notification.requestPermission();
+      if(permission!=="granted"){onToast("warn","Allow notifications in your browser settings to enable friend alerts.");return;}
+      const keyResponse=await api("/api/push");
+      const keyData=await keyResponse.json().catch(()=>({}));
+      if(!keyResponse.ok||!keyData.publicKey){onToast("warn",keyData.error||"Push notifications are not configured on the server yet.");return;}
+      const registration=await navigator.serviceWorker.register("/sw.js");
+      let subscription=await registration.pushManager.getSubscription();
+      if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushKeyBytes(keyData.publicKey)});
+      const response=await api("/api/push",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(subscription)});
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok){onToast("warn",data.error||"Could not enable notifications.");return;}
+      setPushEnabled(true);onToast("ok","Friend message notifications enabled.");
+    }catch{onToast("warn","Could not enable notifications on this browser.");}
+    finally{setPushBusy(false);}
+  }
+
+  async function respondMessageRequest(numericId,action){
+    const response=await api("/api/message-requests/"+encodeURIComponent(numericId),{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})
+    });
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok){onToast("warn",data.error||"Could not update message request.");return;}
+    if(String(activeId)===String(numericId)){
+      setChatAccess({canReply:action==="accept",incomingMessageRequest:false,messageRequestStatus:action==="accept"?"accepted":"declined"});
+      if(action==="decline"){backToUsers();}
+      else fetchMessagesRef.current(false);
+    }
+    onToast("ok",action==="accept"?"Message request accepted. You can now chat.":"Message request declined.");
+    await loadDirectory();
   }
 
   async function friendAction(numericId,action){
@@ -234,6 +293,11 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
           <span>@{activeUser?.username||"…"} · users/{activeId}</span></div>
         <span className="chatLiveHint"><i/> Live chat</span>
       </header>
+      {chatAccess.incomingMessageRequest&&<div className="messageRequestBanner">
+        <div><b>Message request</b><span>This person isn't your friend. Accept to start chatting, or decline the request.</span></div>
+        <button className="friendAction" onClick={()=>respondMessageRequest(activeId,"accept")}>Accept</button>
+        <button className="unfriendBtn" onClick={()=>respondMessageRequest(activeId,"decline")}>Decline</button>
+      </div>}
       <div className="chatMessages" ref={paneRef}>
         {hasMore&&<button className="loadMore" disabled={loadingMore} onClick={()=>fetchMessagesRef.current(true)}>{loadingMore?"Loading older messages…":"↑ Load more messages"}</button>}
         {loading&&messages.length===0?<div className="chatEmpty">Loading conversation…</div>:
@@ -252,9 +316,9 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
       <form className="chatComposer" onSubmit={sendMessage}>
         <textarea value={draft} onChange={event=>setDraft(event.target.value)} placeholder="Write a message…" maxLength={4000} rows={1}
           onKeyDown={event=>{if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();sendMessage(event);}}}/>
-        <button className="primary" type="submit" disabled={!draft.trim()||sending}>{sending?"Sending…":"Send ➤"}</button>
+        <button className="primary" type="submit" disabled={!draft.trim()||sending||!chatAccess.canReply}>{sending?"Sending…":chatAccess.canReply?"Send ➤":"Accept request to reply"}</button>
       </form>
-      <p className="chatPrivacyNote">Private messages are saved in the database. New messages refresh every 4 seconds without replacing your chat.</p>
+      <p className="chatPrivacyNote">{chatAccess.incomingMessageRequest?"Read this message request before deciding whether to accept it.": "Private messages are saved in the database. Push alerts are sent only when an accepted friend messages you."}</p>
     </section>;
   }
 
@@ -265,17 +329,20 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
         <h2>Your people, all in one place.</h2>
         <p className="muted">Discover members, connect with friends and keep private conversations together.</p>
       </div>
-      <span className="usersCount"><i/> {users.length} members</span>
+      <div className="usersHeaderActions">
+        <span className="usersCount"><i/> {users.length} members</span>
+        <button className={pushEnabled?"pushEnableBtn enabled":"pushEnableBtn"} onClick={enablePush} disabled={pushBusy}>{pushBusy?"Enabling…":pushEnabled?"✓ Notifications on":"♢ Enable notifications"}</button>
+      </div>
     </div>
     <div className="usersStats">
       <div className="usersStat"><span>Total members</span><b>{users.length.toLocaleString()}</b></div>
       <div className="usersStat"><span>Online now</span><b className="statOnline">{onlineCount.toLocaleString()}</b></div>
       <div className="usersStat"><span>Your friends</span><b>{friendData.friends.length.toLocaleString()}</b></div>
-      <div className="usersStat"><span>New requests</span><b>{friendData.incomingRequests.length.toLocaleString()}</b></div>
+      <div className="usersStat"><span>New requests</span><b>{(friendData.incomingRequests.length+messageRequests.length).toLocaleString()}</b></div>
     </div>
     <div className="userTabs" role="tablist" aria-label="User sections">
       <button role="tab" aria-selected={section==="all"} className={section==="all"?"userTab active":"userTab"} onClick={()=>setSection("all")}>All members <b>{users.length}</b></button>
-      <button role="tab" aria-selected={section==="requests"} className={section==="requests"?"userTab active":"userTab"} onClick={()=>setSection("requests")}>Requests <b>{friendData.incomingRequests.length}</b></button>
+      <button role="tab" aria-selected={section==="requests"} className={section==="requests"?"userTab active":"userTab"} onClick={()=>setSection("requests")}>Requests <b>{friendData.incomingRequests.length+messageRequests.length}</b></button>
       <button role="tab" aria-selected={section==="friends"} className={section==="friends"?"userTab active":"userTab"} onClick={()=>setSection("friends")}>Friends <b>{friendData.friends.length}</b></button>
     </div>
     <div className="usersSearchWrap">
@@ -285,7 +352,17 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
     </div>
     {section==="all"&&(filtered.length===0?<div className="usersEmpty">{users.length?"No users match your search.":"No users have registered yet."}</div>:<div className="usersList">{filtered.map(person=>renderUserRow(person,"all"))}</div>)}
     {section==="requests"&&<div className="usersList">
-      <h3 className="requestGroupTitle">Incoming requests</h3>
+      <h3 className="requestGroupTitle">Message requests <span>{messageRequests.length}</span></h3>
+      {messageRequests.length===0?<div className="usersEmpty">No new message requests. Messages from people who aren't your friends will appear here.</div>:messageRequests.filter(person=>[person.name,person.username,person.numericId,person.preview].filter(Boolean).join(" ").toLowerCase().includes(search.trim().toLowerCase())).map(person=><article className="userRow messageRequestRow" key={"message-"+person.numericId}>
+        <div className="userAvatar">{personName(person).slice(0,1).toUpperCase()}<i className={person.online?"online":""}/></div>
+        <div className="userDetails"><b>{personName(person)} <span className="messageRequestTag">MESSAGE REQUEST</span></b><span>@{person.username}</span><code>users/{person.numericId}</code><p className="requestPreview">{person.preview||"Sent you a message"}</p><small>{person.online?"● Online now":lastOnline(person.lastOnline)}</small></div>
+        <div className="userActions">
+          <button className="chatStart" onClick={()=>openChat(person)}>View message</button>
+          <button className="friendAction" onClick={()=>respondMessageRequest(person.numericId,"accept")}>Accept</button>
+          <button className="unfriendBtn" onClick={()=>respondMessageRequest(person.numericId,"decline")}>Decline</button>
+        </div>
+      </article>)}
+      <h3 className="requestGroupTitle">Incoming friend requests</h3>
       {friendData.incomingRequests.length===0?<div className="usersEmpty">No new friend requests.</div>:friendData.incomingRequests.map(person=><article className="userRow" key={person.numericId}>
         <div className="userAvatar">{personName(person).slice(0,1).toUpperCase()}<i className={person.online?"online":""}/></div>
         <div className="userDetails"><b>{personName(person)} {person.role==="admin"&&<span className="adminTag">ADMIN</span>}</b><span>@{person.username}</span><code>users/{person.numericId}</code><small>{person.online?"● Online now":lastOnline(person.lastOnline)}</small></div>

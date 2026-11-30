@@ -148,6 +148,26 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS friendships_cloudphone_incoming_idx ON friendships_cloudphone(user_high_id,status,created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS friendships_cloudphone_outgoing_idx ON friendships_cloudphone(requested_by,status,created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_recipient_idx ON chat_messages_cloudphone(recipient_id,sender_id,seen_at)`,
+  `CREATE TABLE IF NOT EXISTS message_requests_cloudphone (
+      sender_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+      recipient_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(sender_id,recipient_id),
+      CHECK(sender_id <> recipient_id)
+    )`,
+  `CREATE INDEX IF NOT EXISTS message_requests_recipient_idx ON message_requests_cloudphone(recipient_id,status,updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS push_subscriptions_cloudphone (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`,
+  `CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx ON push_subscriptions_cloudphone(user_id)`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS signup_ip TEXT`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS last_ip TEXT`,
 ];
@@ -356,6 +376,55 @@ export async function markChatSeen(viewerId, otherId, env) {
   return query(env, `UPDATE chat_messages_cloudphone SET seen_at=now()
     WHERE sender_id=$2 AND recipient_id=$1 AND seen_at IS NULL AND deleted_at IS NULL`,[viewerId,otherId]);
 }
+
+export async function getMessageRequest(senderId, recipientId, env) {
+  const { rows } = await query(env, `SELECT status FROM message_requests_cloudphone WHERE sender_id=$1 AND recipient_id=$2 LIMIT 1`, [senderId,recipientId]);
+  return rows[0]?.status || null;
+}
+export async function createMessageRequest(senderId, recipientId, env) {
+  const { rows } = await query(env, `INSERT INTO message_requests_cloudphone(sender_id,recipient_id,status)
+    VALUES($1,$2,'pending') ON CONFLICT(sender_id,recipient_id) DO UPDATE SET updated_at=now()
+    RETURNING status`, [senderId,recipientId]);
+  return rows[0]?.status || null;
+}
+export async function listMessageRequests(recipientId, env) {
+  const { rows } = await query(env, `SELECT u.numeric_id,u.name,u.username,u.role,
+      COALESCE(u.last_seen_at > now()-interval '90 seconds',false) AS online,
+      COALESCE(u.last_seen_at,u.last_login_at,u.created_at) AS last_online_at,
+      m.content AS preview,m.created_at AS message_at
+    FROM message_requests_cloudphone r
+    JOIN users_cloudphone u ON u.id=r.sender_id
+    LEFT JOIN LATERAL (
+      SELECT content,created_at FROM chat_messages_cloudphone
+      WHERE sender_id=r.sender_id AND recipient_id=r.recipient_id AND deleted_at IS NULL
+      ORDER BY created_at DESC,id DESC LIMIT 1
+    ) m ON true
+    WHERE r.recipient_id=$1 AND r.status='pending'
+    ORDER BY COALESCE(m.created_at,r.updated_at) DESC`, [recipientId]);
+  return rows.map(row=>({numericId:Number(row.numeric_id),name:row.name,username:row.username,role:row.role,
+    online:row.online,lastOnline:row.last_online_at,preview:row.preview||"",messageAt:row.message_at}));
+}
+export async function respondMessageRequest(recipientId, senderId, action, env) {
+  const status=action==="accept"?"accepted":"declined";
+  const { rows } = await query(env, `UPDATE message_requests_cloudphone SET status=$3,updated_at=now()
+    WHERE recipient_id=$1 AND sender_id=$2 AND status='pending' RETURNING status`, [recipientId,senderId,status]);
+  return Boolean(rows[0]);
+}
+export async function savePushSubscription(userId, subscription, env) {
+  const { rows } = await query(env, `INSERT INTO push_subscriptions_cloudphone(user_id,endpoint,p256dh,auth)
+    VALUES($1,$2,$3,$4) ON CONFLICT(endpoint) DO UPDATE SET user_id=EXCLUDED.user_id,
+      p256dh=EXCLUDED.p256dh,auth=EXCLUDED.auth,updated_at=now()
+    RETURNING id`, [userId,subscription.endpoint,subscription.keys.p256dh,subscription.keys.auth]);
+  return rows[0] || null;
+}
+export async function listPushSubscriptions(userId, env) {
+  const { rows } = await query(env, `SELECT endpoint,p256dh,auth FROM push_subscriptions_cloudphone WHERE user_id=$1`, [userId]);
+  return rows;
+}
+export async function deletePushSubscription(endpoint, env) {
+  return query(env, `DELETE FROM push_subscriptions_cloudphone WHERE endpoint=$1`, [endpoint]);
+}
+
 export async function saveLastIp(id, ip, env) { return query(env, `UPDATE users_cloudphone SET last_ip=$2 WHERE id=$1`, [id, ip]); }
 export async function deleteUserAccount(id, env) { return query(env, `DELETE FROM users_cloudphone WHERE id=$1`, [id]); }
 

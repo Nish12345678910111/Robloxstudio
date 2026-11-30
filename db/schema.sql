@@ -79,3 +79,28 @@ CREATE TABLE IF NOT EXISTS friendships_cloudphone (
 CREATE INDEX IF NOT EXISTS friendships_cloudphone_incoming_idx ON friendships_cloudphone(user_high_id,status,created_at DESC);
 CREATE INDEX IF NOT EXISTS friendships_cloudphone_outgoing_idx ON friendships_cloudphone(requested_by,status,created_at DESC);
 
+
+-- Discord-style incoming message requests and friend-only web push alerts.
+CREATE TABLE IF NOT EXISTS message_requests_cloudphone (
+    sender_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+    recipient_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (sender_id,recipient_id),
+    CHECK (sender_id <> recipient_id)
+);
+CREATE INDEX IF NOT EXISTS message_requests_recipient_idx
+    ON message_requests_cloudphone(recipient_id,status,updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions_cloudphone (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx
+    ON push_subscriptions_cloudphone(user_id);
