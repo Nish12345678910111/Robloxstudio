@@ -330,7 +330,12 @@ export async function respondFriendRequest(userId, otherId, action, env) {
         AND user_high_id=CASE WHEN $1::uuid < $2::uuid THEN $2::uuid ELSE $1::uuid END
         AND status='pending' AND requested_by<>$1
       RETURNING status`,[userId,otherId]);
-    return Boolean(rows[0]);
+    if (rows[0]) {
+      await query(env, `UPDATE message_requests_cloudphone SET status='accepted',updated_at=now()
+        WHERE sender_id=$2 AND recipient_id=$1 AND status='pending'`, [userId,otherId]);
+      return true;
+    }
+    return false;
   }
   const { rows } = await query(env, `DELETE FROM friendships_cloudphone
     WHERE user_low_id=CASE WHEN $1::uuid < $2::uuid THEN $1::uuid ELSE $2::uuid END
