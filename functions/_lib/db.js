@@ -133,6 +133,20 @@ const DDL = [
     )`,
   `CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_pair_idx ON chat_messages_cloudphone(sender_id,recipient_id,created_at DESC,id DESC)`,
   `CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_reverse_idx ON chat_messages_cloudphone(recipient_id,sender_id,created_at DESC,id DESC)`,
+
+  `CREATE TABLE IF NOT EXISTS friendships_cloudphone (
+      user_low_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+      user_high_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+      requested_by UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_low_id,user_high_id),
+      CHECK (user_low_id < user_high_id),
+      CHECK (requested_by = user_low_id OR requested_by = user_high_id)
+    )`,
+  `CREATE INDEX IF NOT EXISTS friendships_cloudphone_incoming_idx ON friendships_cloudphone(user_high_id,status,created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS friendships_cloudphone_outgoing_idx ON friendships_cloudphone(requested_by,status,created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS chat_messages_cloudphone_recipient_idx ON chat_messages_cloudphone(recipient_id,sender_id,seen_at)`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS signup_ip TEXT`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS last_ip TEXT`,
@@ -257,6 +271,59 @@ export async function listUsers(env) {
     COALESCE(last_seen_at > now()-interval '90 seconds',false) AS online
     FROM users_cloudphone ORDER BY COALESCE(last_seen_at > now()-interval '90 seconds',false) DESC, COALESCE(last_seen_at,last_login_at,created_at) DESC, numeric_id ASC`);
   return rows;
+}
+
+const friendProjection = `SELECT u.numeric_id,u.name,u.username,u.role,
+  COALESCE(u.last_seen_at > now()-interval '90 seconds',false) AS online,
+  COALESCE(u.last_seen_at,u.last_login_at,u.created_at) AS last_online_at`;
+export async function listFriendData(userId, env) {
+  const base = `FROM friendships_cloudphone f JOIN users_cloudphone u
+    ON u.id = CASE WHEN f.user_low_id=$1 THEN f.user_high_id ELSE f.user_low_id END`;
+  const [friends,incoming,outgoing] = await Promise.all([
+    query(env, `${friendProjection} ${base} WHERE (f.user_low_id=$1 OR f.user_high_id=$1) AND f.status='accepted' ORDER BY u.username`,[userId]),
+    query(env, `${friendProjection} ${base} WHERE f.user_high_id=$1 AND f.status='pending' AND f.requested_by<>$1 ORDER BY f.created_at DESC`,[userId]),
+    query(env, `${friendProjection} ${base} WHERE (f.user_low_id=$1 OR f.user_high_id=$1) AND f.status='pending' AND f.requested_by=$1 ORDER BY f.created_at DESC`,[userId])
+  ]);
+  const map = rows => rows.map(row => ({ numericId:Number(row.numeric_id),name:row.name,username:row.username,role:row.role,online:row.online,lastOnline:row.last_online_at }));
+  return { friends:map(friends.rows), incomingRequests:map(incoming.rows), outgoingRequests:map(outgoing.rows) };
+}
+export async function createFriendRequest(userId, otherId, env) {
+  const { rows } = await query(env, `INSERT INTO friendships_cloudphone(user_low_id,user_high_id,requested_by)
+    VALUES(CASE WHEN $1::uuid < $2::uuid THEN $1::uuid ELSE $2::uuid END,
+           CASE WHEN $1::uuid < $2::uuid THEN $2::uuid ELSE $1::uuid END,$1)
+    ON CONFLICT(user_low_id,user_high_id) DO NOTHING
+    RETURNING user_low_id,user_high_id,requested_by,status`,[userId,otherId]);
+  if (rows[0]) return { created:true, status:rows[0].status, requestedByMe:true };
+  const existing = await getFriendship(userId,otherId,env);
+  return { created:false, status:existing?.status || null, requestedByMe:existing?.requested_by===userId };
+}
+export async function getFriendship(userId, otherId, env) {
+  const { rows } = await query(env, `SELECT user_low_id,user_high_id,requested_by,status FROM friendships_cloudphone
+    WHERE user_low_id=CASE WHEN $1::uuid < $2::uuid THEN $1::uuid ELSE $2::uuid END
+      AND user_high_id=CASE WHEN $1::uuid < $2::uuid THEN $2::uuid ELSE $1::uuid END LIMIT 1`,[userId,otherId]);
+  return rows[0] || null;
+}
+export async function respondFriendRequest(userId, otherId, action, env) {
+  if (action === "accept") {
+    const { rows } = await query(env, `UPDATE friendships_cloudphone SET status='accepted',updated_at=now()
+      WHERE user_low_id=CASE WHEN $1::uuid < $2::uuid THEN $1::uuid ELSE $2::uuid END
+        AND user_high_id=CASE WHEN $1::uuid < $2::uuid THEN $2::uuid ELSE $1::uuid END
+        AND status='pending' AND requested_by<>$1
+      RETURNING status`,[userId,otherId]);
+    return Boolean(rows[0]);
+  }
+  const { rows } = await query(env, `DELETE FROM friendships_cloudphone
+    WHERE user_low_id=CASE WHEN $1::uuid < $2::uuid THEN $1::uuid ELSE $2::uuid END
+      AND user_high_id=CASE WHEN $1::uuid < $2::uuid THEN $2::uuid ELSE $1::uuid END
+      AND status='pending' AND requested_by<>$1 RETURNING status`,[userId,otherId]);
+  return Boolean(rows[0]);
+}
+export async function removeFriendship(userId, otherId, env) {
+  const { rows } = await query(env, `DELETE FROM friendships_cloudphone
+    WHERE user_low_id=CASE WHEN $1::uuid < $2::uuid THEN $1::uuid ELSE $2::uuid END
+      AND user_high_id=CASE WHEN $1::uuid < $2::uuid THEN $2::uuid ELSE $1::uuid END
+    RETURNING status,requested_by`,[userId,otherId]);
+  return rows[0] || null;
 }
 export async function getChatMessages(meId, otherId, beforeAt, beforeId, limit, env) {
   const params=[meId,otherId];
