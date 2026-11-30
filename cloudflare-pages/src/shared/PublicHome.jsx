@@ -16,15 +16,15 @@ const FEATURED_PROJECTS = [
   },
   {
     name: "Realtime Chat",
-    category: "Messaging · Community",
-    description: "Private direct messages, group conversations, profiles, and realtime chat.",
+    category: "Servers · Channels",
+    description: "Create servers, discover communities, build channels, and chat in realtime.",
     href: "/chat/",
     action: "Open Realtime Chat",
     mark: "✦",
     tone: "blue",
     status: "PUBLISHED",
     featured: false,
-    footLabel: "MESSAGING · GROUPS",
+    footLabel: "SERVERS · CHANNELS",
   },
 ];
 
@@ -182,7 +182,7 @@ export default function PublicHome() {
 
         <section className="np-proof-strip" aria-label="Deployment summary">
           <div><span className="np-proof-number">02</span><span><b>Published projects</b><small>Cloud Phone and Realtime Chat</small></span></div>
-          <div><span className="np-proof-number">CHAT</span><span><b>Community messaging</b><small>Direct and group conversations</small></span></div>
+          <div><span className="np-proof-number">CHAT</span><span><b>Community messaging</b><small>Servers, channels, and realtime messages</small></span></div>
           <div><span className="np-proof-number">LIVE</span><span><b>Realtime conversations</b><small>Private messages and groups</small></span></div>
         </section>
 
