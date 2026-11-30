@@ -61,12 +61,16 @@ export async function onRequestPost({ request, env, params }) {
     let requestStatus = null;
     if (friendship?.status !== "accepted") {
       const incomingRequest = await getMessageRequest(other.id, user.id, env);
+      const outgoingRequest = await getMessageRequest(user.id, other.id, env);
       if (incomingRequest === "pending") return json({ error: "Accept this message request before replying." }, 403);
-      if (incomingRequest === "declined") return json({ error: "This message request is no longer available." }, 403);
-      requestStatus = await getMessageRequest(user.id, other.id, env);
-      if (requestStatus === "declined") return json({ error: "This user declined your message request." }, 403);
-      if (!requestStatus) requestStatus = await createMessageRequest(user.id, other.id, env);
-      if (requestStatus !== "pending" && requestStatus !== "accepted") return json({ error: "This conversation is not available." }, 403);
+      if (incomingRequest === "declined" || outgoingRequest === "declined") return json({ error: "This message request is no longer available." }, 403);
+      if (incomingRequest === "accepted" || outgoingRequest === "accepted") {
+        requestStatus = "accepted";
+      } else {
+        requestStatus = outgoingRequest;
+        if (!requestStatus) requestStatus = await createMessageRequest(user.id, other.id, env);
+        if (requestStatus !== "pending") return json({ error: "This conversation is not available." }, 403);
+      }
     }
     const row = await sendChatMessage(user.id, other.id, content, env);
     if (friendship?.status === "accepted") {
