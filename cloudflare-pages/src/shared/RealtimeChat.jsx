@@ -1,116 +1,51 @@
 "use client";
-import React,{useCallback,useEffect,useMemo,useRef,useState} from "react";
+import React,{useCallback,useEffect,useRef,useState} from "react";
 import "./realtime-chat.css";
-
-const api=(path,options={})=>fetch("/api/realtime-chat"+path,{cache:"no-store",...options,headers:{"content-type":"application/json",...(options.headers||{})}});
-const avatarText=p=>(p?.name||p?.username||"U").trim().slice(0,1).toUpperCase();
-const time=t=>t?new Date(t).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"";
-const dateLabel=t=>{const d=new Date(t),n=new Date();return d.toDateString()===n.toDateString()?"Today":d.toLocaleDateString([],{month:"short",day:"numeric",year:d.getFullYear()===n.getFullYear()?undefined:"numeric"});};
-const safeError=async r=>(await r.json().catch(()=>({}))).error||"Something went wrong. Please try again.";
-function Avatar({person,size="normal",online=false}){return <span className={"rc-avatar rc-avatar-"+size} style={{"--avatar":person?.avatarColor||"#5865f2"}}>{avatarText(person)}{online&&<i/>}</span>;}
-function Icon({children}){return <span className="rc-icon" aria-hidden="true">{children}</span>;}
-
-export default function RealtimeChat({profileId=null}){
- const [me,setMe]=useState(null),[conversations,setConversations]=useState([]),[users,setUsers]=useState([]);
- const [active,setActive]=useState(null),[messages,setMessages]=useState([]),[profile,setProfile]=useState(null);
- const [query,setQuery]=useState(""),[draft,setDraft]=useState(""),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState("");
- const [showSidebar,setShowSidebar]=useState(true),[showDetails,setShowDetails]=useState(false),[showCreate,setShowCreate]=useState(false),[showInvite,setShowInvite]=useState(false);
- const [groupName,setGroupName]=useState(""),[groupDescription,setGroupDescription]=useState(""),[inviteId,setInviteId]=useState("");
- const [replyTo,setReplyTo]=useState(null),[editing,setEditing]=useState(null),[mobileMenu,setMobileMenu]=useState(false);
- const listRef=useRef(null),pollRef=useRef(false),bottomRef=useRef(null),activeRef=useRef(null);
- activeRef.current=active;
-
- const loadHome=useCallback(async(search="")=>{
-   const r=await api("/?q="+encodeURIComponent(search));
-   if(r.status===401){location.replace("/cloudphone/login");return;}
-   const data=await r.json().catch(()=>({}));
-   if(!r.ok)throw new Error(data.error||"Unable to load chat.");
-   setMe(data.me);setConversations(data.conversations||[]);setUsers(data.users||[]);
- },[]);
- const loadConversation=useCallback(async item=>{
-   if(!item)return;
-   const url=item.kind==="direct"&&item.other?"/dm/"+item.other.numericId:"/conversations/"+item.id;
-   const r=await api(url);const data=await r.json().catch(()=>({}));
-   if(!r.ok)throw new Error(data.error||"Unable to open conversation.");
-   setActive(data.conversation);setMessages(data.messages||[]);setProfile(data.conversation?.other||null);
-   setReplyTo(null);setEditing(null);
- },[]);
- const openUser=useCallback(async person=>{
-   if(!person?.numericId)return;
-   setError("");setBusy(true);
-   try{
-     const r=await api("/dm/"+person.numericId);const data=await r.json().catch(()=>({}));
-     if(!r.ok)throw new Error(data.error||"Unable to open direct message.");
-     setActive(data.conversation);setMessages(data.messages||[]);setProfile(person);setShowSidebar(false);setShowDetails(false);
-     history.pushState({},"","/chat/users/"+person.numericId);
-     await loadHome(query);
-   }catch(e){setError(e.message);}finally{setBusy(false);}
- },[loadHome,query]);
- const openConversation=useCallback(async item=>{
-   setError("");setBusy(true);
-   try{await loadConversation(item);setShowSidebar(false);setShowDetails(false);history.pushState({},"",item.kind==="direct"&&item.other?"/chat/users/"+item.other.numericId:"/chat/?group="+item.id);await api("/conversations/"+item.id+"/read",{method:"POST"}).catch(()=>{});await loadHome(query);}
-   catch(e){setError(e.message);}finally{setBusy(false);}
- },[loadConversation,loadHome,query]);
-
- useEffect(()=>{let live=true;(async()=>{try{await loadHome("");if(profileId){const r=await api("/users/"+profileId);const d=await r.json().catch(()=>({}));if(r.ok&&live){setProfile(d.user);await openUser(d.user);}}}catch(e){if(live)setError(e.message);}finally{if(live)setLoading(false);}})();return()=>{live=false;};},[]);
- useEffect(()=>{const timer=setTimeout(()=>{loadHome(query).catch(e=>setError(e.message));},220);return()=>clearTimeout(timer);},[query,loadHome]);
- useEffect(()=>{
-   const tick=async()=>{if(pollRef.current||document.hidden)return;pollRef.current=true;try{
-     await loadHome(query);
-     const current=activeRef.current;if(current){const url=current.kind==="direct"&&current.other?"/dm/"+current.other.numericId:"/conversations/"+current.id;const r=await api(url);if(r.ok){const d=await r.json();setMessages(old=>{const incoming=d.messages||[];if(old.length===incoming.length&&old.every((m,i)=>m.id===incoming[i].id&&m.content===incoming[i].content&&JSON.stringify(m.reactions)===JSON.stringify(incoming[i].reactions)))return old;return incoming;});setActive(d.conversation);}}
-   }catch{}finally{pollRef.current=false;}};
-   const timer=setInterval(tick,4000);return()=>clearInterval(timer);
- },[loadHome,query]);
- useEffect(()=>{bottomRef.current?.scrollIntoView({behavior:"smooth",block:"end"});},[messages.length]);
- useEffect(()=>{const pop=()=>{const m=location.pathname.match(/^\/chat\/users\/(\d+)\/?$/);if(m){api("/dm/"+m[1]).then(r=>r.json()).then(d=>{if(d.conversation){setActive(d.conversation);setMessages(d.messages||[]);setProfile(d.conversation.other);setShowSidebar(false);}}).catch(()=>{});}else{setActive(null);setMessages([]);setProfile(null);setShowSidebar(true);}};window.addEventListener("popstate",pop);return()=>window.removeEventListener("popstate",pop);},[]);
-
- const groupedMessages=useMemo(()=>{let last="";return messages.map(m=>{const label=dateLabel(m.createdAt),show=label!==last;last=label;return {...m,showDate:show,dateText:label};});},[messages]);
- const send=async e=>{e?.preventDefault();const content=draft.trim();if(!content||!active||busy)return;setBusy(true);setError("");try{const r=await api("/conversations/"+active.id+"/messages",{method:"POST",body:JSON.stringify({content,replyToId:replyTo?.id})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Message could not be sent.");setMessages(old=>[...old,d.message]);setDraft("");setReplyTo(null);await loadHome(query);}catch(e){setError(e.message);}finally{setBusy(false);}};
- const createGroup=async e=>{e.preventDefault();if(groupName.trim().length<2)return;setBusy(true);try{const r=await api("/groups",{method:"POST",body:JSON.stringify({name:groupName,description:groupDescription})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Could not create group.");setShowCreate(false);setGroupName("");setGroupDescription("");await loadHome(query);await openConversation(d.conversation);}catch(e){setError(e.message);}finally{setBusy(false);}};
- const invite=async e=>{e.preventDefault();if(!active||!inviteId.trim())return;setBusy(true);try{const r=await api("/groups/"+active.id+"/members",{method:"POST",body:JSON.stringify({numericId:inviteId.trim()})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Could not add member.");setShowInvite(false);setInviteId("");await loadConversation(active);setError("Member added to group.");}catch(e){setError(e.message);}finally{setBusy(false);}};
- const react=async(message,emoji)=>{try{const r=await api("/messages/"+message.id+"/reactions",{method:"POST",body:JSON.stringify({emoji})});if(!r.ok)throw new Error(await safeError(r));const url=active.kind==="direct"&&active.other?"/dm/"+active.other.numericId:"/conversations/"+active.id;const d=await (await api(url)).json();setMessages(d.messages||[]);}catch(e){setError(e.message);}};
- const editMessage=async message=>{const content=window.prompt("Edit message",message.content);if(content===null||!content.trim())return;try{const r=await api("/messages/"+message.id,{method:"PATCH",body:JSON.stringify({content})});if(!r.ok)throw new Error(await safeError(r));setMessages(old=>old.map(m=>m.id===message.id?{...m,content,editedAt:new Date().toISOString()}:m));}catch(e){setError(e.message);}};
- const deleteMessage=async message=>{if(!window.confirm("Delete this message?"))return;try{const r=await api("/messages/"+message.id,{method:"DELETE"});if(!r.ok)throw new Error(await safeError(r));setMessages(old=>old.map(m=>m.id===message.id?{...m,content:"This message was deleted",deleted:true}:m));}catch(e){setError(e.message);}};
- const startHome=()=>{setActive(null);setMessages([]);setProfile(null);setShowSidebar(true);history.pushState({},"","/chat/");};
- const title=active?.kind==="group"?active.name:active?.other?.name||profile?.name||"Direct messages";
- const isGroup=active?.kind==="group";
- const canInvite=isGroup&&["owner","admin"].includes(active.role);
-
- if(loading)return <main className="rc-loading"><div className="rc-loader"/><span>Loading conversations…</span></main>;
- return <main className="realtime-chat-app">
-  <aside className={"rc-sidebar "+(showSidebar?"rc-sidebar-open":"")}>
-   <div className="rc-brand"><button className="rc-brand-mark" onClick={startHome}>N</button><div><b>Messages</b><small>Community chat</small></div><button className="rc-mobile-close" onClick={()=>setShowSidebar(false)}>×</button></div>
-   <div className="rc-side-search"><Icon>⌕</Icon><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Find people or chats"/></div>
-   <div className="rc-side-scroll">
-    <div className="rc-section-label">MESSAGES <button onClick={()=>setShowCreate(true)} title="Create group">＋</button></div>
-    {conversations.length===0&&<div className="rc-side-empty">No conversations yet. Find someone below to start chatting.</div>}
-    {conversations.map(c=><button key={c.id} className={"rc-conversation "+(active?.id===c.id?"selected":"")} onClick={()=>openConversation(c)}>
-      {c.kind==="group"?<span className="rc-group-avatar">#</span>:<Avatar person={c.other||{name:c.name}}/>}
-      <span className="rc-conv-copy"><b>{c.name}</b><small>{c.lastMessage|| (c.kind==="group"?"Group conversation":"Start a conversation")}</small></span>
-      <span className="rc-conv-meta">{c.lastMessageAt&&<small>{time(c.lastMessageAt)}</small>}{c.unreadCount>0&&<i>{c.unreadCount>99?"99+":c.unreadCount}</i>}</span>
-    </button>)}
-    <div className="rc-section-label rc-people-label">DISCOVER PEOPLE <span>{users.length}</span></div>
-    {users.map(p=><button className="rc-person" key={p.numericId} onClick={()=>openUser(p)}><Avatar person={p} online={p.online}/><span><b>{p.name}</b><small>@{p.username} · #{p.numericId}</small></span><Icon>›</Icon></button>)}
-    {users.length===0&&<div className="rc-side-empty">No matching users found.</div>}
-   </div>
-   <div className="rc-account"><Avatar person={me||{name:"You"}}/><span><b>{me?.name||"Your account"}</b><small>#{me?.numericId||""}</small></span><button onClick={()=>location.href="/cloudphone"} title="Open Cloud Phone">↗</button></div>
+const api=(p,o={})=>fetch("/api/realtime-chat"+p,{cache:"no-store",...o,headers:{"content-type":"application/json",...(o.headers||{})}});
+const err=async r=>(await r.json().catch(()=>({}))).error||"Something went wrong.";
+const stamp=t=>t?new Date(t).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"";
+const first=s=>(s||"S").trim().slice(0,1).toUpperCase();
+function Avatar({name,color="#5865f2",small=false}){return <span className={"rc-avatar "+(small?"small":"")} style={{"--avatar":color}}>{first(name)}</span>}
+export default function RealtimeChat(){
+ const [me,setMe]=useState(null),[servers,setServers]=useState([]),[server,setServer]=useState(null),[channels,setChannels]=useState([]),[channel,setChannel]=useState(null),[messages,setMessages]=useState([]);
+ const [q,setQ]=useState(""),[discover,setDiscover]=useState(false),[createServer,setCreateServer]=useState(false),[createChannel,setCreateChannel]=useState(false),[members,setMembers]=useState(false);
+ const [serverName,setServerName]=useState(""),[description,setDescription]=useState(""),[channelName,setChannelName]=useState(""),[channelType,setChannelType]=useState("text"),[topic,setTopic]=useState(""),[draft,setDraft]=useState("");
+ const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(""),[mobile,setMobile]=useState("servers"),[notify,setNotify]=useState(false);
+ const bottom=useRef(null),poll=useRef(false),active=useRef(null),last=useRef("");
+ active.current=channel;
+ const loadServers=useCallback(async(search="")=>{const r=await api("/servers?q="+encodeURIComponent(search));if(r.status===401){location.replace("/cloudphone/login");return;}const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"Cannot load servers.");setServers(d.servers||[]);},[]);
+ const loadHome=useCallback(async()=>{const r=await api("/");const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"Cannot load account.");setMe(d.me);},[]);
+ const loadServer=useCallback(async id=>{const r=await api("/servers/"+id);const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"Cannot open server.");setServer(d.server);setChannels(d.channels||[]);const next=(d.channels||[]).find(c=>c.id===active.current?.id)||(d.channels||[])[0]||null;setChannel(next);setMobile("channels");history.pushState({},"","/chat/?server="+id+(next?"&channel="+next.id:""));},[]);
+ const loadMessages=useCallback(async c=>{if(!c)return;const r=await api("/servers/"+c.serverId+"/channels/"+c.id+"/messages");const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"Cannot load messages.");setMessages(d.messages||[]);},[]);
+ useEffect(()=>{let live=true;(async()=>{try{await loadHome();await loadServers("");}catch(e){if(live)setError(e.message);}finally{if(live)setLoading(false);}})();return()=>{live=false}},[loadHome,loadServers]);
+ useEffect(()=>{const t=setTimeout(()=>loadServers(q).catch(e=>setError(e.message)),220);return()=>clearTimeout(t)},[q,loadServers]);
+ useEffect(()=>{if(channel){setMessages([]);loadMessages(channel).catch(e=>setError(e.message));}},[channel?.id]);
+ useEffect(()=>{bottom.current?.scrollIntoView({behavior:"smooth",block:"end"});},[messages.length]);
+ useEffect(()=>{try{setNotify(localStorage.getItem("rc-notifications")==="on")}catch{}},[]);
+ const notifications=async()=>{if(!("Notification" in window)){setError("This browser does not support notifications.");return;}let p=Notification.permission;if(p==="default")p=await Notification.requestPermission();const ok=p==="granted";setNotify(ok);try{localStorage.setItem("rc-notifications",ok?"on":"off")}catch{}if(!ok)setError("Notifications are blocked. Allow them in your browser settings.");};
+ const refresh=useCallback(async()=>{if(poll.current||document.hidden)return;poll.current=true;try{await loadServers(q);const c=active.current;if(c){const r=await api("/servers/"+c.serverId+"/channels/"+c.id+"/messages");if(r.ok){const d=await r.json(),list=d.messages||[],latest=list[list.length-1];if(latest&&last.current&&latest.id!==last.current&&latest.sender?.numericId!==me?.numericId&&notify&&Notification.permission==="granted")new Notification("#"+c.name,{body:(latest.sender?.name||"Member")+": "+latest.content.slice(0,120),tag:latest.id});if(latest)last.current=latest.id;setMessages(list);}}}catch{}finally{poll.current=false}},[loadServers,q,me?.numericId,notify]);
+ useEffect(()=>{const t=setInterval(refresh,5000);return()=>clearInterval(t)},[refresh]);
+ const selectServer=async s=>{setError("");setBusy(true);try{if(!s.joined){const r=await api("/servers/"+s.id+"/join",{method:"POST"});if(!r.ok)throw Error(await err(r));}await loadServer(s.id);await loadServers(q);setDiscover(false);}catch(e){setError(e.message)}finally{setBusy(false)}};
+ const selectChannel=c=>{setChannel({...c,serverId:server.id});setMessages([]);setMobile("chat");history.pushState({},"","/chat/?server="+server.id+"&channel="+c.id)};
+ const send=async e=>{e?.preventDefault();if(!draft.trim()||!channel||busy)return;setBusy(true);try{const r=await api("/servers/"+server.id+"/channels/"+channel.id+"/messages",{method:"POST",body:JSON.stringify({content:draft.trim()})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"Message could not be sent.");setMessages(v=>[...v,d.message]);last.current=d.message.id;setDraft("")}catch(e){setError(e.message)}finally{setBusy(false)}};
+ const makeServer=async e=>{e.preventDefault();setBusy(true);try{const r=await api("/servers",{method:"POST",body:JSON.stringify({name:serverName,description})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"Could not create server.");setCreateServer(false);setServerName("");setDescription("");await loadServers("");await loadServer(d.server.id)}catch(e){setError(e.message)}finally{setBusy(false)}};
+ const makeChannel=async e=>{e.preventDefault();setBusy(true);try{const r=await api("/servers/"+server.id+"/channels",{method:"POST",body:JSON.stringify({name:channelName,type:channelType,topic})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"Could not create channel.");setCreateChannel(false);setChannelName("");setTopic("");await loadServer(server.id);setChannel({...d.channel,serverId:server.id});}catch(e){setError(e.message)}finally{setBusy(false)}};
+ const home=()=>{setServer(null);setChannels([]);setChannel(null);setMessages([]);setMobile("servers");history.pushState({},"","/chat/")};
+ const canManage=server&&["owner","admin"].includes(server.role);
+ if(loading)return <main className="rc-loading"><div className="rc-loader"/>Loading Realtime Chat…</main>;
+ return <main className="realtime-chat-app rc-discord">
+  <aside className={"rc-rail "+(mobile==="servers"?"mobile-active":"")}><button className="rc-home-mark" title="Chat home" onClick={home}>✦</button><i className="rc-rail-line"/>{servers.filter(s=>s.joined).map(s=><button key={s.id} className={"rc-server-icon "+(server?.id===s.id?"active":"")} title={s.name} onClick={()=>selectServer(s)}><Avatar name={s.name} color={s.icon_color}/></button>)}<button className="rc-rail-add" title="Create server" onClick={()=>setCreateServer(true)}>＋</button><button className="rc-rail-discover" title="Discover servers" onClick={()=>setDiscover(true)}>⌕</button></aside>
+  <aside className={"rc-channels "+(mobile==="channels"?"mobile-active":"")}><header className="rc-side-head"><button onClick={home}>← <span>Chat home</span></button><div><b>{server?.name||"Realtime Chat"}</b><small>{server?"Server channels":"Community hub"}</small></div>{canManage&&<button className="rc-add-channel" onClick={()=>setCreateChannel(true)}>＋</button>}</header>
+   {server?<><div className="rc-server-info"><Avatar name={server.name} color={server.icon_color}/><div><b>{server.name}</b><small>{server.member_count} members</small></div><button onClick={()=>setMembers(v=>!v)} title="Server info">ⓘ</button></div><div className="rc-channel-list"><div className="rc-channel-label">TEXT CHANNELS {canManage&&<button onClick={()=>setCreateChannel(true)}>＋</button>}</div>{channels.map(c=><button key={c.id} className={"rc-channel "+(channel?.id===c.id?"selected":"")} onClick={()=>selectChannel(c)}><span>{c.channel_type==="announcement"?"▤":"#"}</span>{c.name}</button>)}</div></>:<div className="rc-side-empty"><div>✦</div><h3>Your community hub</h3><p>Create a server or discover public communities to start chatting.</p><button className="rc-primary" onClick={()=>setCreateServer(true)}>＋ Create a server</button><button className="rc-secondary" onClick={()=>setDiscover(true)}>Discover servers</button></div>}
+   <footer className="rc-user-bar"><Avatar name={me?.name||"You"}/><div><b>{me?.name||"Account"}</b><small>Online</small></div><button className={notify?"notify-on":""} onClick={notifications} title="Enable notifications">{notify?"🔔":"♧"}</button></footer>
   </aside>
-  <section className="rc-main">
-   <header className="rc-topbar"><button className="rc-mobile-menu" onClick={()=>setShowSidebar(true)}>☰</button>{active?<><Avatar person={isGroup?{name:active.name}:active.other||profile}/><div className="rc-top-title"><b>{title}</b><small>{isGroup?"Group conversation":"Direct message"}{active.other?.online?" · Online":""}</small></div><div className="rc-top-actions">{canInvite&&<button onClick={()=>setShowInvite(true)}>＋ Add people</button>}<button onClick={()=>setShowDetails(v=>!v)} title="Conversation details">ⓘ</button></div></>:<div className="rc-top-title"><b>Your messages</b><small>Pick a conversation or find someone to chat with</small></div>}</header>
-   {error&&<div className="rc-alert" role="status">{error}<button onClick={()=>setError("")}>×</button></div>}
-   {!active?<div className="rc-welcome"><div className="rc-welcome-art"><span>✦</span><i/><i/><i/></div><h1>Your space to talk.</h1><p>Start a direct conversation, create a group, and keep in touch with your community.</p><div className="rc-welcome-actions"><button className="rc-primary" onClick={()=>document.querySelector(".rc-side-search input")?.focus()}>Find people</button><button className="rc-secondary" onClick={()=>setShowCreate(true)}>＋ Create a group</button></div><div className="rc-feature-row"><span>⚡ Realtime chat</span><span>♡ Reactions</span><span>↗ Group conversations</span></div></div>:
-   <><div className="rc-message-scroll" ref={listRef}>{groupedMessages.map((m,i)=><React.Fragment key={m.id}>{m.showDate&&<div className="rc-date-divider"><span>{m.dateText}</span></div>}<article className={"rc-message "+(m.mine?"mine":"")}>
-     {!m.mine&&<Avatar person={m.sender} size="small"/>}<div className="rc-message-body"><div className="rc-message-meta"><b>{m.mine?"You":m.sender?.name||m.sender?.username}</b><time>{time(m.createdAt)} {m.editedAt?"· edited":""}</time></div>
-      <div className={"rc-bubble "+(m.deleted?"deleted":"")}>{m.content}</div>
-      {m.replyToId&&<small className="rc-reply-label">↪ Reply</small>}
-      <div className="rc-message-tools">{!m.deleted&&<><button onClick={()=>setReplyTo(m)} title="Reply">↩</button><button onClick={()=>react(m,"❤️")} title="React">♡</button>{m.mine&&<><button onClick={()=>editMessage(m)} title="Edit">✎</button><button onClick={()=>deleteMessage(m)} title="Delete">⌫</button></>}</>}</div>
-      {m.reactions?.length>0&&<div className="rc-reactions">{m.reactions.map(r=><button key={r.emoji} className={r.mine?"on":""} onClick={()=>react(m,r.emoji)}>{r.emoji} {r.count}</button>)}</div>}
-     </div></article></React.Fragment>)}<div ref={bottomRef}/></div>
-    <form className="rc-composer" onSubmit={send}>{replyTo&&<div className="rc-replying">Replying to {replyTo.sender?.name||"message"}: {replyTo.content.slice(0,90)}<button type="button" onClick={()=>setReplyTo(null)}>×</button></div>}<div className="rc-compose-row"><button type="button" className="rc-attach" title="Insert a smile" onClick={()=>setDraft(v=>v+" 😊")}>☺</button><textarea value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}}} maxLength={4000} rows={1} placeholder={"Message "+title+"…"} aria-label="Message text"/><span className="rc-char-count">{draft.length>3500?draft.length+"/4000":""}</span><button className="rc-send" disabled={!draft.trim()||busy} type="submit">➤</button></div><small>Enter to send · Shift + Enter for a new line</small></form>
-   </>}
-  {showDetails&&active&&<aside className="rc-details"><button className="rc-details-close" onClick={()=>setShowDetails(false)}>×</button><div className="rc-details-hero">{isGroup?<span className="rc-group-avatar large">#</span>:<Avatar person={active.other||profile} size="large"/>}<h3>{title}</h3><small>{isGroup?"Group conversation":"Direct message"}</small></div>{!isGroup&&<><p>{profile?.bio||"This member hasn't added a bio yet."}</p><div className="rc-detail-note">Public ID · #{profile?.numericId||active.other?.numericId}</div></>}{isGroup&&<><p>{active.description||"A place for this group to talk."}</p><div className="rc-member-list"><b>Members · {active.members?.length||0}</b>{(active.members||[]).map(member=><div key={member.numericId}><Avatar person={member} size="small"/><span>{member.name}<small>#{member.numericId}</small></span></div>)}</div>{canInvite&&<button className="rc-primary full" onClick={()=>setShowInvite(true)}>＋ Add people</button>}</>}<div className="rc-detail-note">Messages in this chat are private to its participants.</div></aside>}
+  <section className="rc-main"><header className="rc-top"><button className="rc-mobile-menu" onClick={()=>setMobile("channels")}>☰</button>{channel?<><div className="rc-current-channel"><b><span>#</span> {channel.name}</b><small>{channel.topic||server?.name}</small></div><div className="rc-top-actions"><button onClick={()=>setDiscover(true)}>⌕ Discover</button><button className={notify?"notify-on":""} onClick={notifications}>{notify?"🔔 Notifications on":"♧ Enable notifications"}</button></div></>:<div><b>Explore communities</b><small>Find a server or create your own</small></div>}</header>
+   {error&&<div className="rc-error">{error}<button onClick={()=>setError("")}>×</button></div>}
+   {channel?<><div className="rc-channel-intro"><span>#</span><h2>Welcome to #{channel.name}</h2><p>This is the beginning of the #{channel.name} channel.</p></div><div className="rc-messages">{messages.map(m=><article className="rc-message" key={m.id}><Avatar small name={m.sender?.name} color={m.sender?.avatarColor}/><div><div className="rc-message-meta"><b>{m.mine?"You":m.sender?.name||"Member"}</b><time>{stamp(m.createdAt)}</time></div><p>{m.content}</p></div></article>)}<div ref={bottom}/></div><form className="rc-composer" onSubmit={send}><div><button type="button" onClick={()=>setDraft(v=>v+" 😊")}>☺</button><textarea value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}}} rows={1} maxLength={4000} placeholder={"Message #"+channel.name}/><button className="rc-send" disabled={!draft.trim()||busy}>➤</button></div><small>Enter to send · Shift + Enter for a new line</small></form></>:<div className="rc-home-view"><section className="rc-hero"><small>YOUR COMMUNITY STARTS HERE</small><h1>Find your <em>people.</em></h1><p>Join a community, explore its channels, and jump into the conversation.</p><button className="rc-primary" onClick={()=>setCreateServer(true)}>＋ Create a server</button><button className="rc-secondary" onClick={()=>setDiscover(true)}>Explore servers</button></section><div className="rc-discover-head"><div><b>Discover servers</b><small>Public communities to explore</small></div><button onClick={()=>setDiscover(true)}>View all →</button></div><div className="rc-server-grid">{servers.slice(0,6).map(s=><article key={s.id}><Avatar name={s.name} color={s.icon_color}/><div><b>{s.name}</b><p>{s.description||"A community to connect and chat."}</p><small>{s.member_count} members</small></div><button onClick={()=>selectServer(s)}>{s.joined?"Open":"Join"}</button></article>)}</div></div>}
+   {members&&server&&<aside className="rc-members"><button onClick={()=>setMembers(false)}>×</button><h3>{server.name}</h3><p>{server.description}</p><small>{server.member_count} members · {server.role||"Public server"}</small></aside>}
   </section>
-  {showCreate&&<div className="rc-modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowCreate(false);}}><form className="rc-modal" onSubmit={createGroup}><button type="button" className="rc-modal-x" onClick={()=>setShowCreate(false)}>×</button><span className="rc-modal-icon">#</span><h2>Create a group</h2><p>Start a group conversation and invite people to join.</p><label>Group name<input autoFocus value={groupName} onChange={e=>setGroupName(e.target.value)} maxLength={80} minLength={2} required placeholder="e.g. Game night"/></label><label>Description <small>Optional</small><textarea value={groupDescription} onChange={e=>setGroupDescription(e.target.value)} maxLength={240} placeholder="What's this group about?"/></label><button className="rc-primary full" disabled={busy||groupName.trim().length<2}>Create group</button></form></div>}
-  {showInvite&&<div className="rc-modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowInvite(false);}}><form className="rc-modal" onSubmit={invite}><button type="button" className="rc-modal-x" onClick={()=>setShowInvite(false)}>×</button><span className="rc-modal-icon">＋</span><h2>Invite to group</h2><p>Enter the public user ID of the person to add.</p><label>User ID<input autoFocus value={inviteId} onChange={e=>setInviteId(e.target.value.replace(/\D/g,"").slice(0,18))} inputMode="numeric" required placeholder="e.g. 28484848"/></label><button className="rc-primary full" disabled={busy||!inviteId}>Add member</button></form></div>}
- </main>;
+  {discover&&<div className="rc-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setDiscover(false)}}><section className="rc-modal"><button className="rc-x" onClick={()=>setDiscover(false)}>×</button><div className="rc-modal-symbol">⌕</div><h2>Discover servers</h2><p>Search public servers and join a community.</p><input autoFocus value={q} onChange={e=>setQ(e.target.value)} placeholder="Search server names…"/><div className="rc-results">{servers.map(s=><article key={s.id}><Avatar name={s.name} color={s.icon_color}/><div><b>{s.name}</b><small>{s.member_count} members · {s.description}</small></div><button onClick={()=>selectServer(s)}>{s.joined?"Open":"Join"}</button></article>)}{!servers.length&&<p>No servers found. Try another search.</p>}</div></section></div>}
+  {createServer&&<div className="rc-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setCreateServer(false)}}><form className="rc-modal" onSubmit={makeServer}><button type="button" className="rc-x" onClick={()=>setCreateServer(false)}>×</button><div className="rc-modal-symbol">✦</div><h2>Create a server</h2><p>A #general text channel will be created automatically.</p><label>Server name<input autoFocus required minLength={2} maxLength={60} value={serverName} onChange={e=>setServerName(e.target.value)} placeholder="Roblox Community"/></label><label>Description <small>Optional</small><textarea maxLength={240} value={description} onChange={e=>setDescription(e.target.value)} placeholder="What is this server about?"/></label><button className="rc-primary full" disabled={busy||serverName.trim().length<2}>Create server</button></form></div>}
+  {createChannel&&<div className="rc-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setCreateChannel(false)}}><form className="rc-modal" onSubmit={makeChannel}><button type="button" className="rc-x" onClick={()=>setCreateChannel(false)}>×</button><div className="rc-modal-symbol">#</div><h2>Create a channel</h2><p>Add a new place to chat in {server?.name}.</p><label>Channel name<input autoFocus required minLength={2} maxLength={40} value={channelName} onChange={e=>setChannelName(e.target.value)} placeholder="general-chat"/></label><label>Channel type<select value={channelType} onChange={e=>setChannelType(e.target.value)}><option value="text">Text channel</option><option value="announcement">Announcement channel</option></select></label><label>Topic <small>Optional</small><input maxLength={120} value={topic} onChange={e=>setTopic(e.target.value)} placeholder="Channel topic"/></label><button className="rc-primary full" disabled={busy||channelName.trim().length<2}>Create channel</button></form></div>}
+ </main>
 }
