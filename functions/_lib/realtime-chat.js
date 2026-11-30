@@ -83,7 +83,7 @@ const DDL = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY(message_id,user_id,emoji)
   )`,
-  `CREATE INDEX IF NOT EXISTS realtime_chat_reactions_message_idx ON realtime_chat_reactions(message_id)`
+  `CREATE INDEX IF NOT EXISTS realtime_chat_reactions_message_idx ON realtime_chat_reactions(message_id)`,
   `CREATE TABLE IF NOT EXISTS realtime_chat_servers (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),name VARCHAR(60) NOT NULL,description VARCHAR(240) NOT NULL DEFAULT '',icon_color VARCHAR(24) NOT NULL DEFAULT '#5865f2',owner_id UUID REFERENCES users_cloudphone(id) ON DELETE SET NULL,is_public BOOLEAN NOT NULL DEFAULT true,created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   `CREATE TABLE IF NOT EXISTS realtime_chat_server_members (server_id UUID NOT NULL REFERENCES realtime_chat_servers(id) ON DELETE CASCADE,user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('owner','admin','member')),joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),PRIMARY KEY(server_id,user_id))`,
   `CREATE INDEX IF NOT EXISTS realtime_chat_server_members_user_idx ON realtime_chat_server_members(user_id,joined_at DESC)`,
