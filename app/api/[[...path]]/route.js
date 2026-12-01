@@ -7,6 +7,8 @@ import { onRequestGet as phonesGet, onRequestPost as phonesPost } from "../../..
 import { onRequestGet as phoneGet } from "../../../functions/api/phones/[id].js";
 import { onRequestPost as phoneStop } from "../../../functions/api/phones/[runId]/stop.js";
 import { onRequestDelete as phoneDelete } from "../../../functions/api/phones/[runId]/delete.js";
+import { onRequestGet as chatGet, onRequestPost as chatPost } from "../../../functions/api/chat.js";
+import { onRequestGet as communitiesGet, onRequestPost as communitiesPost } from "../../../functions/api/communities.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 
@@ -40,6 +42,14 @@ async function dispatch(request, context, method) {
   }
   if (parts.length === 1 && parts[0] === "keys" && method === "GET") {
     return keysGet({ request, env });
+  }
+  if (parts.length === 1 && parts[0] === "chat") {
+    if (method === "GET") return chatGet({ request, env });
+    if (method === "POST") return chatPost({ request, env });
+  }
+  if (parts.length === 1 && parts[0] === "communities") {
+    if (method === "GET") return communitiesGet({ request, env });
+    if (method === "POST") return communitiesPost({ request, env });
   }
   if (parts.length === 1 && parts[0] === "phones") {
     if (method === "GET") return phonesGet({ request, env });

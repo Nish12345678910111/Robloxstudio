@@ -114,8 +114,8 @@ test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone a
   assert.match(cloudflareRoutes, /path === "\/cloudphone\/login"\) return <LoginRoute/);
   assert.match(cloudflareRoutes, /path === "\/cloudphone\/signup"\) return <LoginRoute initialMode="register"/);
   assert.match(cloudflareRoutes, /path\.startsWith\("\/cloudphone\/"\)/);
-  assert.match(login, /href="\/cloudphone\/signup"/);
-  assert.match(login, /href="\/cloudphone\/login"/);
+  assert.match(login, /cloudphone\/signup\$\{nextQuery\}/);
+  assert.match(login, /cloudphone\/login\$\{nextQuery\}/);
   assert.match(dashboard, /location\.replace\("\/cloudphone\/login"\)/);
   assert.match(dashboard, /location\.href = "\/cloudphone\/login"/);
   assert.match(phoneRoute, /location\.replace\("\/cloudphone\/login"\)/);
