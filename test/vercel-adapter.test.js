@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { GET } from "../app/api/[[...path]]/route.js";
 
-test("Vercel catch-all adapter forwards API paths to the shared Pages handler", async () => {
-  const request = new Request("https://nishcloudphone.test/api/me", { method: "GET" });
-  const response = await GET(request, { params: Promise.resolve({ path: ["me"] }) });
+test("Vercel catch-all adapter forwards Realtime Chat to its authenticated Pages handler", async () => {
+  const request = new Request("https://nishcloudphone.test/api/realtime-chat", { method: "GET" });
+  const response = await GET(request, { params: Promise.resolve({ path: ["realtime-chat"] }) });
   assert.equal(response.status, 401);
-  assert.equal((await response.json()).error, "unauthorized");
+  assert.match((await response.json()).error, /sign in/i);
 });

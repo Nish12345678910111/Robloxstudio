@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import UsersChat from "./UsersChat.jsx";
 const fmt = t => t ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 async function embedUrl(p) {
   if (!p.viewerUrl || !p.password) return p.viewerUrl;
@@ -7,7 +8,7 @@ async function embedUrl(p) {
     return p.viewerUrl + "?t=" + [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join(""); }
   catch { return p.viewerUrl; }
 }
-function PhoneCard({ p, user, onStop, onDelete, onToast }) {
+function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
   const [frameUrl, setFrameUrl] = useState(null);
   const tok = frameUrl && frameUrl.includes("?t=") ? frameUrl.split("?t=")[1] : null;
   useEffect(() => { let on = true; embedUrl(p).then(u => { if (on) setFrameUrl(u); }); return () => { on = false; }; }, [p.viewerUrl, p.password]);
@@ -74,7 +75,7 @@ function PhoneCard({ p, user, onStop, onDelete, onToast }) {
     }
   }
   return (<section className="card">
-    <header className="cardHead"><div><h3>📱 Cloud Phone · {p.edition === "android15-arm64" ? "Android 15 ARM64 · KVM" : p.edition === "android15" ? "Android 15 x86_64" : "Android 11"}</h3><span className="muted">{p.phoneId} · started {fmt(p.createdAt)}{p.owner && p.owner !== user.username ? ` · by ${p.owner}` : !p.owner && user.role === "admin" && p.ownerStatus === "unavailable" ? " · owner unavailable (unlinked run)" : ""}</span></div>
+    <header className="cardHead"><div><h3>📱 Cloud Phone · {p.edition === "android15-arm64" ? "Android 15 ARM64 · QEMU TCG" : p.edition === "android15" ? "Android 15 x86_64" : "Android 11"}</h3><span className="muted">{p.phoneId} · started {fmt(p.createdAt)}{p.owner && p.owner !== user.username ? ` · by ${p.owner}` : !p.owner && user.role === "admin" && p.ownerStatus === "unavailable" ? " · owner unavailable (unlinked run)" : ""}</span></div>
       <span className={live ? "badge live" : "badge"}>{state}</span></header>
     <div className="credBox">
       <p><b>Url -</b> {p.viewerUrl ? <a href={frameUrl || p.viewerUrl} target="_blank" rel="noreferrer">{p.viewerUrl}</a> : "waiting for connection…"}</p>
@@ -97,12 +98,12 @@ function PhoneCard({ p, user, onStop, onDelete, onToast }) {
         {live ? <button type="button" title="Download the latest Android crash trace after reproducing the problem" onClick={downloadCrashLog}>📄 Crash log</button> : null}
         {live ? <label className="apkBtn">⬆ Install APK<input type="file" accept=".apk,application/vnd.android.package-archive" hidden onChange={async e => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; onToast?.("ok", "Installing " + f.name + " ..."); try { const r = await fetch(p.viewerUrl + "/install-apk?t=" + (tok || ""), { method: "POST", body: f }); const j = await r.json().catch(() => ({})); onToast?.(j.ok ? "ok" : "warn", j.message || "Install finished."); } catch { onToast?.("warn", "Could not reach the phone to install."); } }} /></label> : null}
         {(p.status === "in_progress" || p.status === "queued") && <button className="stop" onClick={() => onStop(p.runId)}>⏹ Stop Cloud Phone</button>}
-        <button className="del" onClick={() => onDelete(p)}>🗑 Delete Cloud Phone</button>
+        <button className="del" disabled={deleting} onClick={() => onDelete(p)}>{deleting ? "⌛ Deleting…" : "🗑 Delete Cloud Phone"}</button>
       </span>
     </footer>
   </section>);
 }
-export default function Dashboard({ user, tokenReady, adSlot = null }) {
+export default function Dashboard({ user, tokenReady, adSlot = null, initialUserId = null }) {
   const [phones, setPhones] = useState([]), [creating, setCreating] = useState(false);
   const [phoneEdition, setPhoneEdition] = useState("android11");
   const [health, setHealth] = useState(null);
@@ -120,16 +121,7 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
     if (t && t !== noticeRef.current) pushToast("warn", t);
     noticeRef.current = t || null;
   }, [pushToast]);
-  const [hidden, setHidden] = useState(() => { try { return new Set(JSON.parse(localStorage.getItem("ncp_hidden") || "[]")); } catch { return new Set(); } });
-  const setPhoneHidden = (p, isHidden) => setHidden(h => {
-    const n = new Set(h);
-    for (const id of [p.phoneId, p.runId]) {
-      if (id == null) continue;
-      if (isHidden) n.add(String(id)); else n.delete(String(id));
-    }
-    localStorage.setItem("ncp_hidden", JSON.stringify([...n]));
-    return n;
-  });
+  const [deletingPhones, setDeletingPhones] = useState(() => new Set());
   const load = useCallback(async () => {
     const r = await fetch("/api/phones", { cache: "no-store" }).catch(() => null);
     if (!r) { setNotice("Many users are using free cloud phones, try again later."); return; }
@@ -138,6 +130,14 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
     else { const d = await r.json().catch(() => ({})); setNotice(d.error || "Many users are using free cloud phones, try again later."); }
   }, [setNotice]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const ping = () => fetch("/api/presence", { method: "POST" }).catch(() => {});
+    ping();
+    const timer = setInterval(ping, 30000);
+    document.addEventListener("visibilitychange", ping);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", ping); };
+  }, []);
+
   useEffect(() => {
     let active = true;
     const check = async () => {
@@ -168,7 +168,7 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
         status: d.state === "busy" ? "busy" : "starting", createdAt: new Date().toISOString(),
         viewerUrl: null, password: null }, ...ps]);
       if (d.state === "busy") setNotice("Many users are using free cloud phones, try again later.");
-      else setMsg(`✅ Android ${edition === "android15-arm64" ? "15 ARM64 (KVM)" : edition === "android15" ? "15 x86_64 compatibility test" : "11"} phone created — it is starting.`);
+      else setMsg(`✅ Android ${edition === "android15-arm64" ? "15 ARM64 (software emulation)" : edition === "android15" ? "15 x86_64 compatibility test" : "11"} phone created — it is starting.`);
       load();
     } else setNotice(d.error || "Many users are using free cloud phones, try again later.");
     setCreating(false);
@@ -181,28 +181,40 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
   }
   async function del(p) {
     if (!confirm(`Delete Cloud Phone ${p.phoneId}? A running phone will be stopped first.`)) return;
-    // ALWAYS go through the server - even with no run id yet - so the
-    // workflow run is deleted too, not just hidden from this screen.
     const key = p.runId || p.phoneId;
-    setPhones(ps => ps.filter(x => String(x.runId) !== String(p.runId) && x.phoneId !== p.phoneId));
-    setPhoneHidden(p, true);
-    const restorePhone = () => setPhoneHidden(p, false);
-    // Keep asking the server until the phone is really gone (a running
-    // phone must finish stopping first).
+    const deletingId = String(p.phoneId || key);
+    if (deletingPhones.has(deletingId)) return;
+    setDeletingPhones(current => new Set(current).add(deletingId));
+    // Keep the card visible until the server confirms deletion. Hiding it
+    // optimistically made the dashboard show 1 phone while hidden workflows
+    // were still running and consuming the five-phone quota.
     setMsg(`Deleting ${p.phoneId}… stopping it first, this can take ~30s.`);
-    for (let i = 0; i < 40; i++) {
-      try {
-        const r = await fetch(`/api/phones/${encodeURIComponent(key)}/delete`, { method: "DELETE" });
-        const d = await r.json();
-        if (d.deleted) { setMsg("Cloud phone deleted."); load(); return; }
-        if (!r.ok && r.status !== 202) { restorePhone(); setNotice(d.error || "Many users are using free cloud phones, try again later."); load(); return; }
-      } catch {}
-      await new Promise(res => setTimeout(res, 4000));
+    try {
+      for (let i = 0; i < 40; i++) {
+        try {
+          const r = await fetch(`/api/phones/${encodeURIComponent(key)}/delete`, { method: "DELETE" });
+          const d = await r.json();
+          if (d.deleted) { setMsg("Cloud phone deleted."); await load(); return; }
+          if (!r.ok && r.status !== 202) {
+            setNotice(d.error || "Many users are using free cloud phones, try again later.");
+            await load();
+            return;
+          }
+        } catch {}
+        await new Promise(res => setTimeout(res, 4000));
+      }
+      setMsg("Delete is taking long - the phone remains listed until the server confirms it has stopped.");
+      await load();
+    } finally {
+      setDeletingPhones(current => {
+        const next = new Set(current);
+        next.delete(deletingId);
+        return next;
+      });
     }
-    restorePhone(); setMsg("Delete is taking long - try again in a moment if the phone is still listed."); load();
   }
   async function logout() { await fetch("/api/logout", { method: "POST" }); location.reload(); }
-  const [view, setView] = useState("mine");
+  const [view, setView] = useState(initialUserId ? "users" : "mine");
   const [sideOpen, setSideOpen] = useState(true);
   useEffect(() => { if (window.innerWidth <= 860) setSideOpen(false); }, []);
   async function delAccount() {
@@ -213,7 +225,7 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
     if (r?.ok && d.ok) location.href = "/cloudphone/login";
     else alert(d.error || "Could not delete account. Please try again.");
   }
-  const visibleAll = phones.filter(p => !hidden.has(String(p.runId)) && !hidden.has(String(p.phoneId)));
+  const visibleAll = phones;
   const visible = user.role === "admin" && view === "all" ? visibleAll : visibleAll.filter(p => p.owner === user.username);
   const liveCount = visible.filter(p => p.status === "in_progress" || p.status === "running").length;
   return (<div className="shell">
@@ -222,16 +234,17 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
       <div className="brandRow"><div className="brand">☁️📱<div><b>NishCloudPhone</b><span>free cloud phones</span></div></div>
         <button className="sideX" onClick={() => setSideOpen(false)} title="Close sidebar">✕</button></div>
       <div className="userChip"><div className="avatar">{(user.name || user.username || "?").slice(0, 1).toUpperCase()}</div>
-        <div><b>{user.name || user.username}</b><span>@{user.username}{user.role === "admin" ? " · 👑 admin" : ""}</span></div></div>
+        <div><b>{user.name || user.username}</b><span>@{user.username}{user.role === "admin" ? " · 👑 admin" : ""}</span><span className="userChipId">users/{user.numeric_id}</span></div></div>
       <nav>
         <button className={view === "mine" ? "nav on" : "nav"} onClick={() => setView("mine")}>📱 My Cloud Phones</button>
         {user.role === "admin" && <button className={view === "all" ? "nav on" : "nav"} onClick={() => setView("all")}>🌍 Everyone's Cloud Phones</button>}
+        <button className={view === "users" ? "nav on" : "nav"} onClick={() => { setView("users"); if (location.pathname !== "/cloudphone") history.pushState({}, "", "/cloudphone"); }}>👥 Users</button>
       </nav>
       <label className="editionPicker"><span>Android image</span>
         <select value={phoneEdition} onChange={e => setPhoneEdition(e.target.value)}>
           <option value="android11">Android 11 (recommended)</option>
           <option value="android15">Android 15 x86_64 (compatibility test)</option>
-          <option value="android15-arm64">Android 15 ARM64 (KVM)</option>
+          <option value="android15-arm64">Android 15 ARM64 (QEMU software)</option>
         </select>
       </label>
       <aside className="safetyNotice" role="note" aria-label="Account safety">
@@ -245,17 +258,19 @@ export default function Dashboard({ user, tokenReady, adSlot = null }) {
         <span>Database: {health.db ? "🟢 connected" : `🔴 not connected${health.dbCode ? ` (${health.dbCode})` : ""}`}</span>
         {(health.keys || []).filter(key => key.configured).map(key => <span key={key.name}>{key.name}: {key.ok ? (key.active ? "🟢 active" : "🟢 working") : `🔴 unavailable${key.status ? ` (HTTP ${key.status})` : ""}`}</span>)}
       </div>}
-      <p className="sideNote">🔒 Your phones are private — only you can see them{user.role === "admin" ? ", except you as admin see everyone's" : ""}. Max 5 per account.</p>
+      <p className="sideNote">🔒 Your phones are private — only you can see them{user.role === "admin" ? ", except you as admin see everyone's" : ""}. Max 5 active phones at once.</p>
     </aside>
     <main className="wrap">
-    <header className="top"><button className="burger" onClick={() => setSideOpen(o => !o)} title="Open / close sidebar">{sideOpen ? "✕" : "☰"}</button><div><h1>{user.role === "admin" && view === "all" ? "🌍 Everyone's Cloud Phones" : "📱 My Cloud Phones"}</h1><p className="muted">Android 11 default · Android 15 x86_64 or ARM64 KVM profile</p></div>
+    <header className="top"><button className="burger" onClick={() => setSideOpen(o => !o)} title="Open / close sidebar">{sideOpen ? "✕" : "☰"}</button><div><h1>{view === "users" ? "👥 Users" : user.role === "admin" && view === "all" ? "🌍 Everyone's Cloud Phones" : "📱 My Cloud Phones"}</h1><p className="muted">{view === "users" ? "Browse accounts and chat privately in real time." : "Choose Android 11 or Android 15 · x86_64 / ARM64"}</p></div>
       </header>
     {adSlot}
     {!tokenReady && <p className="warn">⏳ Cloud phones are busy right now — Many users are using free cloud phones, try again later.</p>}
     <div className="toasts">{toasts.map(t => <div key={t.id} className={"toast " + t.kind} onClick={() => setToasts(ts => ts.filter(x => x.id !== t.id))}>{t.kind === "warn" ? "⚠️ " : ""}{t.text}</div>)}</div>
-    <div className="stats"><div><b>{visible.length}</b><span>total phones</span></div><div><b>{liveCount}</b><span>running now</span></div><div><b>4 CPU · 12 GB</b><span>per phone (max)</span></div><div><b>~6 h</b><span>max session</span></div></div>
-    {visible.length === 0 ? <p className="empty">No phones yet. Hit <b>＋ New Cloud Phone</b> — each click starts a separate cloud phone, so you can run many phones at once. When one initializes, its live screen appears right inside its phone box.</p>
-      : <div className="grid">{visible.map(p => <PhoneCard key={p.phoneId || p.runId} p={p} user={user} onStop={stop} onDelete={del} onToast={pushToast} />)}</div>}
-    <button className="fab" onClick={create} disabled={creating || !tokenReady} title="New Cloud Phone">{creating ? "…" : "＋"}</button>
+    {view === "users" ? <UsersChat user={user} initialUserId={initialUserId} onToast={pushToast} /> : <>
+      <div className="stats"><div><b>{visible.length}</b><span>total phones</span></div><div><b>{liveCount}</b><span>running now</span></div><div><b>4 CPU · 12 GB</b><span>per phone (max)</span></div><div><b>~6 h</b><span>max session</span></div></div>
+      {visible.length === 0 ? <p className="empty">No phones yet. Hit <b>＋ New Cloud Phone</b> — each click starts a separate cloud phone, so you can run many phones at once. When one initializes, its live screen appears right inside its phone box.</p>
+        : <div className="grid">{visible.map(p => <PhoneCard key={p.phoneId || p.runId} p={p} user={user} onStop={stop} onDelete={del} onToast={pushToast} deleting={deletingPhones.has(String(p.phoneId || p.runId))} />)}</div>}
+      <button className="fab" onClick={create} disabled={creating || !tokenReady} title="New Cloud Phone">{creating ? "…" : "＋"}</button>
+    </>}
     </main></div>);
 }

@@ -1,6 +1,7 @@
 const OWNER = env => env.GITHUB_OWNER || "Nish12345678910111";
 const REPO = env => env.GITHUB_REPO || "Robloxstudio";
-const WORKFLOW = env => env.GITHUB_WORKFLOW || "cloud-phone.yml";
+const WORKFLOW = env => env.GITHUB_WORKFLOW || "cloud-phone-new-arm64.yml";
+export const cloudPhoneWorkflowEnv = env => ({ ...env, GITHUB_WORKFLOW: "cloud-phone-new-arm64.yml" });
 const BASE = env => `${env.GITHUB_API_BASE || "https://api.github.com"}/repos/${OWNER(env)}/${REPO(env)}`;
 
 export function apiSlots(env) {
@@ -92,7 +93,7 @@ export async function dispatchPhone(phoneId, env, edition = "android11") {
   const selectedEdition = edition;
   const body = JSON.stringify({ ref: "main", inputs: {
     phone_id: phoneId, edition: selectedEdition, session_minutes: "340",
-    ram_mb: "12288", cpu_cores: "4", disk_gb: "32",
+    ram_mb: selectedEdition === "android15-arm64" ? "12288" : "4096", cpu_cores: "4", disk_gb: "32",
   } });
   const tokens = apiTokens(env);
   if (!tokens.length) {

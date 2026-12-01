@@ -22,7 +22,7 @@ case "$EDITION" in
   *) echo "Unsupported Android edition: $EDITION" >&2; exit 2 ;;
 esac
 echo ">>> Android $ANDROID_VERSION compatibility profile: $EDITION ($ANDROID_ABI)"
-CVD_BUILD="android15-qpr2-release/aosp_cf_arm64_only_phone-userdebug"
+CVD_BUILD="aosp-android-latest-release/aosp_cf_arm64_only_phone-userdebug"
 if [ "$EDITION" = "android15-arm64" ]; then
   PHONE_SYSTEM_IMAGE="Cuttlefish $CVD_BUILD"
 else
@@ -37,10 +37,7 @@ if [ "$EDITION" = "android15-arm64" ]; then
     aarch64|arm64) ;;
     *) echo "Android 15 ARM64 Cuttlefish requires an ARM64 host; found $HOST_ARCH." >&2; exit 2 ;;
   esac
-  if [ ! -c /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
-    echo "Android 15 ARM64 Cuttlefish requires a readable and writable /dev/kvm device." >&2
-    exit 2
-  fi
+  echo "ARM64 host detected; KVM is optional. QEMU TCG will be used when unavailable."
 fi
 WORKDIR_PHONE="${WORKDIR_PHONE:-$PWD/.phone-vm}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -51,16 +48,12 @@ if [ "${PHASE:-}" = "1" ] || [ "${PHASE:-}" = "2" ]; then
   rm -f "$SCREEN_READY_FILE"
 fi
 cd "$WORKDIR_PHONE"
-# Resolve the SDK location NOW so the viewer launched below can use adb for
-# the dashboard's APK-install action. Cuttlefish mode skips SDK creation and
-# puts its host-tools directory on PATH before the viewer starts; phase 2 fills it.
+# Resolve the SDK location NOW so both the viewer and Cuttlefish can use
+# Android's platform-tools adb. ARM64 runners already have the SDK installed;
+# do not mkdir/chown the runner-managed SDK path.
 SDK_EARLY="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-# Self-hosted ARM64 Cuttlefish runners do not need an Android SDK install.
-# Avoid creating the workflow's /usr/local SDK path there; it may be root-owned.
-if [ "$EDITION" != "android15-arm64" ]; then
-  mkdir -p "$SDK_EARLY"
-  export PATH="$SDK_EARLY/platform-tools:$SDK_EARLY/emulator:$SDK_EARLY/cmdline-tools/latest/bin:$PATH"
-fi
+if [ "$EDITION" != "android15-arm64" ]; then mkdir -p "$SDK_EARLY"; fi
+export PATH="$SDK_EARLY/platform-tools:$SDK_EARLY/emulator:$SDK_EARLY/cmdline-tools/latest/bin:$PATH"
 CVD_MODE=0
 CVD_DIR="$WORKDIR_PHONE/cuttlefish"
 CVD_LOG="$WORKDIR_PHONE/cuttlefish.log"
@@ -69,7 +62,7 @@ if [ "$EDITION" = "android15-arm64" ]; then
   CVD_MODE=1
   mkdir -p "$CVD_DIR"
   RUN_IDENTITY="${GITHUB_RUN_ID:-${PHONE_ID:-$(date +%s)-$$}}"
-  CVD_GROUP="nishcloudphone-$(printf %s "$RUN_IDENTITY" | sha256sum | cut -c1-12)"
+  CVD_GROUP="nishcloudphone$(printf %s "$RUN_IDENTITY" | sha256sum | cut -c1-12)"
   export PATH="$CVD_DIR/host/usr/bin:$PATH"
 fi
 # Viewer password (name kept for compatibility with the workflow env).
@@ -234,39 +227,120 @@ if [ "$CVD_MODE" = "1" ]; then
     apt_get install -y -qq cuttlefish-base cuttlefish-user >>"$CVD_LOG" 2>&1 \
       || { tail -n 100 "$CVD_LOG" >&2; exit 1; }
   fi
-  sudo usermod -aG kvm,cvdnetwork,render "$USER"
-  if [ ! -x "$CVD_DIR/host/usr/bin/adb" ] || [ ! -d "$CVD_DIR/product" ]; then
+  # The cvd CLI now validates host setup before create. This command applies
+  # missing group membership fixes (with sudo) on ephemeral GitHub runners.
+  echo ">>> Configuring Cuttlefish host requirements..."
+  cvd setup >>"$CVD_LOG" 2>&1 \
+    || { tail -n 100 "$CVD_LOG" >&2; exit 1; }
+  for group in kvm cvdnetwork render; do
+    if getent group "$group" >/dev/null 2>&1; then
+      sudo usermod -aG "$group" "$USER" || true
+    fi
+  done
+  # cvd fetch writes its images and fetcher_config.json into CVD_DIR.
+  # adb is an Android SDK platform-tool, not guaranteed to be bundled inside
+  # the fetched Cuttlefish host package. Resolve it independently so a missing
+  # adb binary never causes a valid multi-GB image download to be repeated.
+  if [ ! -s "$CVD_DIR/fetcher_config.json" ]; then
+    echo "Cuttlefish fetch manifest is missing; fetching the Android build..."
     rm -rf "$CVD_DIR"
     mkdir -p "$CVD_DIR"
     cvd fetch --default_build="$CVD_BUILD" --target_directory="$CVD_DIR" \
       >>"$CVD_LOG" 2>&1 \
       || { tail -n 100 "$CVD_LOG" >&2; exit 1; }
   fi
-  if [ ! -x "$CVD_DIR/host/usr/bin/adb" ] || [ ! -d "$CVD_DIR/product" ]; then
-    echo "Cuttlefish image fetch completed without its host tools and product images." >&2
+  if [ ! -s "$CVD_DIR/fetcher_config.json" ]; then
+    echo "Cuttlefish fetch reported success but did not create fetcher_config.json." >&2
+    find "$CVD_DIR" -maxdepth 2 -type f -printf '%P\\n' 2>/dev/null | head -n 80 >&2 || true
     tail -n 80 "$CVD_LOG" >&2 || true
     exit 1
   fi
-  export PATH="$CVD_DIR/host/usr/bin:$PATH"
-  command -v adb >/dev/null 2>&1 || {
-    echo "Cuttlefish host tools did not provide adb." >&2
+  CVD_ADB="$(command -v adb || true)"
+  if [ -z "$CVD_ADB" ]; then
+    CVD_ADB="$(find "$CVD_DIR" -type f -name adb -perm /111 -print -quit 2>/dev/null || true)"
+  fi
+  if [ -z "$CVD_ADB" ] && [ -x "$SDK_EARLY/platform-tools/adb" ]; then
+    CVD_ADB="$SDK_EARLY/platform-tools/adb"
+  fi
+  # Last-resort platform-tools install: keep it under .phone-vm/sdk so the
+  # existing Android runtime cache preserves it across cloud-phone sessions.
+  if [ -z "$CVD_ADB" ]; then
+    mkdir -p "$WORKDIR_PHONE/sdk"
+    ADB_ZIP="$WORKDIR_PHONE/sdk/platform-tools-latest-linux.zip"
+    echo "adb is not preinstalled; downloading Google's official platform-tools..."
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
+      -o "$ADB_ZIP" https://dl.google.com/android/repository/platform-tools-latest-linux.zip \
+      || { echo "Could not download Android platform-tools." >&2; exit 1; }
+    unzip -q -o "$ADB_ZIP" -d "$WORKDIR_PHONE/sdk"
+    CVD_ADB="$WORKDIR_PHONE/sdk/platform-tools/adb"
+  fi
+  if [ -z "$CVD_ADB" ] || [ ! -x "$CVD_ADB" ]; then
+    echo "Android adb was not found in PATH, the SDK platform-tools directory, the fetched Cuttlefish files, or the fallback platform-tools install." >&2
+    echo "SDK platform-tools: $SDK_EARLY/platform-tools" >&2
+    echo "Cuttlefish manifest present: $([ -s "$CVD_DIR/fetcher_config.json" ] && echo yes || echo no)" >&2
+    find "$CVD_DIR" -maxdepth 3 -type f -name adb -print >&2 2>/dev/null || true
     tail -n 80 "$CVD_LOG" >&2 || true
     exit 1
+  fi
+  export PATH="$(dirname "$CVD_ADB"):$CVD_DIR/host/usr/bin:$PATH"
+  command -v adb >/dev/null 2>&1 || {
+    echo "Resolved adb binary is not executable from PATH: $CVD_ADB" >&2
+    exit 1
   }
+  # Use Cuttlefish QEMU rather than the KVM-only crosvm path. QEMU falls back
+  # to TCG when /dev/kvm is unavailable, keeping the guest architecture ARM64.
+  QEMU_REAL="$(find "$CVD_DIR" -type f -name qemu-system-aarch64 -perm /111 -print -quit 2>/dev/null || true)"
+  if [ -z "$QEMU_REAL" ] && [ -x /usr/bin/qemu-system-aarch64 ]; then QEMU_REAL=/usr/bin/qemu-system-aarch64; fi
+  if [ -z "$QEMU_REAL" ]; then
+    echo "Cuttlefish ARM64 QEMU binary was not found; cannot start without KVM." >&2
+    find "$CVD_DIR/host" -maxdepth 7 -iname "*qemu*" -print 2>/dev/null | head -n 40 >&2 || true
+    exit 1
+  fi
+  QEMU_WRAPPER_DIR="$WORKDIR_PHONE/qemu-tcg-wrapper"
+  mkdir -p "$QEMU_WRAPPER_DIR"
+  cat > "$QEMU_WRAPPER_DIR/qemu-system-aarch64" <<'WRAPPER'
+#!/usr/bin/env bash
+set -euo pipefail
+REAL_QEMU="${NISH_CVD_REAL_QEMU:?}"
+args=()
+skip_next=0
+for arg in "$@"; do
+  if [ "$skip_next" = "1" ]; then
+    if [ "$arg" = "kvm" ]; then args+=("tcg,thread=multi"); else args+=("$arg"); fi
+    skip_next=0
+    continue
+  elif [ "$skip_next" = "2" ]; then
+    if [ "$arg" = "host" ]; then args+=("max"); else args+=("$arg"); fi
+    skip_next=0
+    continue
+  fi
+  case "$arg" in
+    -enable-kvm) continue ;;
+    -accel) args+=("$arg"); skip_next=1; continue ;;
+    -cpu) args+=("$arg"); skip_next=2; continue ;;
+    -cpu=host) args+=("-cpu=max"); continue ;;
+  esac
+  arg="${arg//accel=kvm/accel=tcg,thread=multi}"
+  arg="${arg//-cpu host/-cpu max}"
+  args+=("$arg")
+done
+exec "$REAL_QEMU" "${args[@]}"
+WRAPPER
+  chmod +x "$QEMU_WRAPPER_DIR/qemu-system-aarch64"
+  export NISH_CVD_REAL_QEMU="$QEMU_REAL"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "runtime_cache_ready=true" >> "$GITHUB_OUTPUT"; fi
 else
-  # Fast path: CI runners ship Java + Android SDK preinstalled - use them and
-  # skip every big download. Only fall back to a private SDK when missing.
-  SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-  if [ -z "$SDK" ] || [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
-    SDK="$WORKDIR_PHONE/sdk"
-    if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
-      curl -fsSL --retry 5 -o /tmp/cmdtools.zip \
-        https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-      rm -rf "$SDK/cmdline-tools"; mkdir -p "$SDK/cmdline-tools"
-      unzip -q -o /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
-      mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
-    fi
+  # Keep the Android SDK inside the workspace. GitHub cache cannot safely
+  # restore runner-managed /usr/local SDK directories as an unprivileged user.
+  # A workspace-local SDK is cacheable and avoids repeating multi-GB downloads.
+  SDK="$WORKDIR_PHONE/sdk"
+  mkdir -p "$SDK"
+  if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/cmdtools.zip \
+      https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+    rm -rf "$SDK/cmdline-tools"; mkdir -p "$SDK/cmdline-tools"
+    unzip -q -o /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
+    mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
   fi
   AVD_HOME_DIR="$WORKDIR_PHONE/avd"; mkdir -p "$AVD_HOME_DIR"
   export ANDROID_SDK_ROOT="$SDK" ANDROID_HOME="$SDK" ANDROID_AVD_HOME="$AVD_HOME_DIR"
@@ -365,7 +439,13 @@ if [ "$CVD_MODE" = "1" ]; then
   BOOT_WAIT_ATTEMPTS=180
   SCREEN_START_TIMEOUT=960
   launch_android_runtime() {
-    nohup cvd --group_name="$CVD_GROUP" create \
+    # cvd setup may add the runner to supplementary groups. Re-enter
+    # the same account through sudo so this process receives the refreshed
+    # group list without requiring a runner reboot.
+    nohup sudo -u "$USER" -H env HOME="$HOME" PATH="$PATH" \
+      NISH_CVD_REAL_QEMU="$QEMU_REAL" \
+      cvd --group_name="$CVD_GROUP" create \
+      --vm_manager=qemu_cli --qemu_binary_dir="$QEMU_WRAPPER_DIR" \
       --host_path="$CVD_DIR" --product_path="$CVD_DIR" \
       --cpus="$CPU_CORES" --memory_mb="$RAM_MB" \
       --blank_data_image_mb="$((DISK_GB * 1024))" --data_policy=always_create \
@@ -376,7 +456,7 @@ if [ "$CVD_MODE" = "1" ]; then
   launch_android_runtime
   sleep 10
   if ! emu_alive; then
-    echo "Android 15 ARM64 Cuttlefish did not start with KVM; refusing a software-emulated phone." >&2
+    echo "Android 15 ARM64 Cuttlefish did not start with QEMU TCG software emulation." >&2
     tail -n 100 "$CVD_LOG" 2>/dev/null || true
     exit 1
   fi
@@ -389,11 +469,21 @@ else
   fi
   launch_android_runtime() {
     # Keep emulator controls out of the screen; scrcpy mirrors the guest only.
-    nohup "$SDK/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim \
-      -gpu swiftshader_indirect -accel "$1" -memory "$RAM_MB" -cores "$CPU_CORES" \
-      -partition-size "$((DISK_GB * 1024))" -port 5554 -no-snapshot -wipe-data \
-      -netdelay none -netspeed full -camera-back none -camera-front none -no-metrics \
-      > emulator.log 2>&1 &
+    # GitHub-hosted x86 runners often have no KVM. The emulator requires this
+    # explicit opt-in before it will run with -accel off using QEMU TCG.
+    local emulator_args=(
+      -avd phone -no-window -no-audio -no-boot-anim
+      -gpu swiftshader_indirect -accel "$1" -memory "$RAM_MB" -cores "$CPU_CORES"
+      -partition-size "$((DISK_GB * 1024))" -port 5554 -no-snapshot
+      -netdelay none -netspeed full -camera-back none -camera-front none -no-metrics
+    )
+    if [ "$1" = "off" ]; then
+      echo "KVM unavailable; explicitly enabling Android Emulator TCG software mode."
+      nohup env ANDROID_I_WANT_MY_TCG=yes "$SDK/emulator/emulator" "${emulator_args[@]}" \
+        > emulator.log 2>&1 &
+    else
+      nohup "$SDK/emulator/emulator" "${emulator_args[@]}" > emulator.log 2>&1 &
+    fi
     echo $! > emulator.pid
   }
   emu_alive() { [ -f emulator.pid ] && kill -0 "$(cat emulator.pid)" 2>/dev/null; }

@@ -14,6 +14,18 @@ const FEATURED_PROJECTS = [
     status: "PUBLISHED",
     featured: true,
   },
+  {
+    name: "Realtime Chat",
+    category: "Servers · Channels",
+    description: "Create servers, discover communities, build channels, and chat in realtime.",
+    href: "/chat/",
+    action: "Open Realtime Chat",
+    mark: "✦",
+    tone: "blue",
+    status: "PUBLISHED",
+    featured: false,
+    footLabel: "SERVERS · CHANNELS",
+  },
 ];
 
 function ArrowIcon({ diagonal = false }) {
@@ -37,7 +49,7 @@ function CloudPhonePreview() {
         <div className="np-deploy-content">
           <div className="np-deploy-overview">
             <div><p>YOUR DEPLOYMENT CONTROL ROOM</p><h2>Live projects.<br /><em>One click away.</em></h2></div>
-            <span className="np-deploy-total"><b>01</b><small>active<br />deployment</small></span>
+            <span className="np-deploy-total"><b>02</b><small>published<br />projects</small></span>
           </div>
           <div className="np-deploy-list">
             <div className="np-deploy-row">
@@ -51,7 +63,7 @@ function CloudPhonePreview() {
         </div>
       </div>
       <div className="np-deploy-float np-deploy-float-one"><span>LIVE</span> Cloud Phone</div>
-      <div className="np-deploy-caption"><span>MY DEPLOYMENTS</span><i /> Open Cloud Phone directly</div>
+      <div className="np-deploy-caption"><span>PROJECT DIRECTORY</span><i /> Open Cloud Phone directly</div>
       <span className="np-deploy-spark np-deploy-spark-one">✦</span>
       <span className="np-deploy-spark np-deploy-spark-two">✳</span>
     </div>
@@ -69,7 +81,7 @@ function ProjectCard({ project, index }) {
       <h3>{project.name}</h3>
       <p className="np-project-description">{project.description}</p>
       <div className="np-project-bottom">
-        <span className="np-project-featured-label">BROWSER APP · ANDROID</span>
+        <span className="np-project-featured-label">{project.footLabel || "BROWSER APP · ANDROID"}</span>
         <a className="np-project-link" href={project.href}>{project.action}<ArrowIcon /></a>
       </div>
     </article>
@@ -117,9 +129,9 @@ export default function PublicHome() {
         <h2 id="np-drawer-title">Cloud Phone.<br />One place to start.</h2>
         <nav className="np-drawer-nav" aria-label="Site navigation">
           <a href="/home" onClick={closeMenu}><span>01</span> Home <b>↗</b></a>
-          <a href="#deployments" onClick={closeMenu}><span>02</span> My deployments <b>↗</b></a>
-          <a href="/cloudphone" onClick={closeMenu}><span>03</span> Open Cloud Phone <b>↗</b></a>
-          <a className="np-drawer-start" href="/cloudphone" onClick={closeMenu}>Open Cloud Phone <ArrowIcon /></a>
+          <a href="#deployments" onClick={closeMenu}><span>02</span> Projects <b>↗</b></a>
+          <a href="/chat/" onClick={closeMenu}><span>03</span> Realtime Chat <b>↗</b></a>
+          <a className="np-drawer-start" href="/chat/" onClick={closeMenu}>Open Realtime Chat <ArrowIcon /></a>
         </nav>
         <div className="np-drawer-divider" />
         <p className="np-drawer-kicker">GOOD TO KNOW</p>
@@ -127,7 +139,7 @@ export default function PublicHome() {
           <a href="/terms" onClick={closeMenu}>Terms of Service <ArrowIcon diagonal /></a>
           <a href="/privacy" onClick={closeMenu}>Privacy Policy <ArrowIcon diagonal /></a>
         </nav>
-        <p className="np-drawer-note">Cloud Android, right in your browser.<br /><b>Created by nishgamerr</b></p>
+        <p className="np-drawer-note">Cloud Android and community chat, right in your browser.</p>
       </aside>
 
       <header className="np-site-header">
@@ -136,7 +148,8 @@ export default function PublicHome() {
           <span className="np-brand-copy">Nish <b>Productions</b><small>CLOUD PHONE · BROWSER ANDROID</small></span>
         </a>
         <nav className="np-header-nav" aria-label="Page sections">
-          <a href="#deployments">My deployments</a>
+          <a href="#deployments">Projects</a>
+          <a href="/chat/">Realtime Chat</a>
           <a href="/cloudphone">Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href="/cloudphone" aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
@@ -149,34 +162,34 @@ export default function PublicHome() {
       <main>
         <section className="np-hero" aria-labelledby="np-hero-title">
           <div className="np-hero-copy">
-            <p className="np-eyebrow"><span className="np-eyebrow-dot" /> NISH PRODUCTIONS <i /> MY DEPLOYMENTS</p>
-            <h1 id="np-hero-title">Your deployments.<br /><em>One click away.</em></h1>
-            <p className="np-hero-lede">See your live projects at a glance, then open Cloud Phone directly from its deployment card.</p>
+            <p className="np-eyebrow"><span className="np-eyebrow-dot" /> NISH PRODUCTIONS <i /> PROJECTS</p>
+            <h1 id="np-hero-title">Your projects.<br /><em>One click away.</em></h1>
+            <p className="np-hero-lede">Explore published projects, open a cloud Android session, or start a community conversation.</p>
             <div className="np-hero-actions">
-              <a className="np-button-primary" href="#deployments">View my deployments <ArrowIcon /></a>
-              <a className="np-button-secondary" href="/cloudphone">Open Cloud Phone <b>↗</b></a>
+              <a className="np-button-primary" href="#deployments">Explore projects <ArrowIcon /></a>
+              <a className="np-button-secondary" href="/chat/">Open Realtime Chat <b>↗</b></a>
             </div>
             <div className="np-hero-points" aria-label="Deployment overview">
-              <span><i>✓</i> 1 active project</span>
+              <span><i>✓</i> 2 published projects</span>
               <span><i>✓</i> Direct app access</span>
-              <span><i>✓</i> Browser-based Android</span>
+              <span><i>✓</i> Community messaging</span>
             </div>
-            <a className="np-scroll-cue" href="#deployments"><span>↓</span> View my deployments</a>
+            <a className="np-scroll-cue" href="#deployments"><span>↓</span> Explore projects</a>
           </div>
           <CloudPhonePreview />
           <span className="np-hero-index" aria-hidden="true">01 <i /> 01</span>
         </section>
 
         <section className="np-proof-strip" aria-label="Deployment summary">
-          <div><span className="np-proof-number">01</span><span><b>Active project</b><small>Nish Cloud Phone</small></span></div>
-          <div><span className="np-proof-number">APP</span><span><b>Browser access</b><small>Open it directly</small></span></div>
-          <div><span className="np-proof-number">LIVE</span><span><b>Private sessions</b><small>Managed from your dashboard</small></span></div>
+          <div><span className="np-proof-number">02</span><span><b>Published projects</b><small>Cloud Phone and Realtime Chat</small></span></div>
+          <div><span className="np-proof-number">CHAT</span><span><b>Community messaging</b><small>Servers, channels, and realtime messages</small></span></div>
+          <div><span className="np-proof-number">LIVE</span><span><b>Realtime conversations</b><small>Private messages and groups</small></span></div>
         </section>
 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
           <div className="np-projects-heading">
-            <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">My deployments.<br /><em>Ready to open.</em></h2><p>Your current app, with a direct path into its Cloud Phone workspace.</p></div>
-            <a className="np-projects-jump" href="/cloudphone">Open Cloud Phone <span aria-hidden="true">↗</span></a>
+            <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">Projects.<br /><em>Ready to open.</em></h2><p>Choose a project to open its workspace.</p></div>
+            <a className="np-projects-jump" href="/chat/">Open Realtime Chat <span aria-hidden="true">↗</span></a>
           </div>
           <div className="np-project-grid" id="featured-project-cards">{FEATURED_PROJECTS.map((project, index) => <ProjectCard key={project.name} project={project} index={index} />)}</div>
         </section>
@@ -185,7 +198,7 @@ export default function PublicHome() {
 
       <footer className="np-site-footer">
         <a className="np-brand np-footer-brand" href="/home"><span className="np-brand-mark" aria-hidden="true">n</span><span className="np-brand-copy">Nish <b>Productions</b><small>CLOUD PHONE · BROWSER ANDROID</small></span></a>
-        <p>Made with curiosity.<br /><b>Created by nishgamerr</b></p>
+        <p>Projects and tools for the community.</p>
         <nav aria-label="Footer policies"><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a></nav>
         <span className="np-copyright">© {new Date().getFullYear()} Nish Productions</span>
       </footer>
