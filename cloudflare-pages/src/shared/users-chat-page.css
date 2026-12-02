@@ -1,0 +1,31 @@
+.users-chat-route{min-height:100dvh;padding:0 16px 28px;background:transparent;color:var(--txt)}
+.users-chat-route-header{width:min(100%,1050px);min-height:68px;display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 auto;padding:10px 0;border-bottom:1px solid rgba(135,158,207,.18)}
+.users-chat-brand{display:flex;align-items:center;gap:9px;color:#eef3ff;text-decoration:none;font-size:15px;white-space:nowrap}
+.users-chat-brand>span{width:34px;height:34px;display:grid;place-items:center;border:1px solid #4e65b2;border-radius:11px;background:linear-gradient(140deg,#4169df,#8b5cf6);font-size:20px;font-weight:900}
+.users-chat-account{display:flex;align-items:center;gap:9px;min-width:0}
+.users-chat-account-avatar{width:32px;height:32px;flex:0 0 auto;display:grid;place-items:center;border-radius:50%;background:linear-gradient(135deg,var(--acc),var(--acc2));font-weight:850}
+.users-chat-account-copy{display:flex;flex-direction:column;min-width:0}
+.users-chat-account-copy b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+.users-chat-account-copy small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mut);font-size:9px}
+.users-chat-cloudphone,.users-chat-logout{padding:8px 10px;border:1px solid #293b65;border-radius:10px;background:#0c1730;color:#dce5ff;text-decoration:none;font-size:10px;white-space:nowrap}
+.users-chat-logout{cursor:pointer}
+.users-chat-route-loading{min-height:100dvh;display:flex;align-items:center;justify-content:center;gap:12px;padding:22px;color:var(--mut);font-size:13px}
+.users-chat-spinner{width:24px;height:24px;border:3px solid #22335e;border-top-color:var(--acc);border-radius:50%;animation:users-chat-spin .8s linear infinite}
+@keyframes users-chat-spin{to{transform:rotate(360deg)}}
+.users-chat-route-error section{width:min(100%,420px);padding:26px;border:1px solid var(--line);border-radius:18px;background:var(--panel);text-align:center}
+.users-chat-route-error p{color:var(--mut);line-height:1.6}
+.users-chat-route-error .primary{margin:8px}
+.users-chat-route-error a{display:block;margin:14px;color:#b9c8ff;font-size:12px}
+@media(max-width:560px){
+ .users-chat-route{padding:0 10px 20px}
+ .users-chat-route-header{min-height:58px}
+ .users-chat-brand{font-size:13px}
+ .users-chat-brand>span{width:30px;height:30px}
+ .users-chat-account{gap:6px}
+ .users-chat-account-avatar{display:none}
+ .users-chat-account-copy{max-width:105px}
+ .users-chat-account-copy b{font-size:9px}
+ .users-chat-account-copy small{font-size:8px}
+ .users-chat-cloudphone,.users-chat-logout{padding:7px 8px;font-size:9px}
+}
+@media(prefers-reduced-motion:reduce){.users-chat-spinner{animation:none}}

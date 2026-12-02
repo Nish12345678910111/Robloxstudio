@@ -26,7 +26,15 @@ const pushKeyBytes = value => {
   return Uint8Array.from(raw, char => char.charCodeAt(0));
 };
 
-export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
+export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeBase="/user"}) {
+  const routeBasePath = routeBase === "/chat" ? "/chat" : "/cloudphone";
+  const profilePath = useCallback(numericId => routeBase === "/chat"
+    ? `/chat/users/${encodeURIComponent(numericId)}`
+    : `/user/${encodeURIComponent(numericId)}/chat`, [routeBase]);
+  const cloudPhoneLoginUrl = useCallback(() => {
+    const next = routeBase === "/chat" ? `${location.pathname}${location.search}` : "/cloudphone";
+    return "/cloudphone/login?next=" + encodeURIComponent(next);
+  }, [routeBase]);
   const [users,setUsers]=useState([]);
   const [friendData,setFriendData]=useState({friends:[],incomingRequests:[],outgoingRequests:[]});
   const [messageRequests,setMessageRequests]=useState([]);
@@ -57,7 +65,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
 
   const loadDirectory=useCallback(async()=>{
     const [userResponse,friendResponse,requestResponse]=await Promise.all([api("/api/users"),api("/api/friends"),api("/api/message-requests")]);
-    if(userResponse.status===401 || friendResponse.status===401 || requestResponse.status===401){location.replace("/cloudphone/login");return;}
+    if(userResponse.status===401 || friendResponse.status===401 || requestResponse.status===401){location.replace(cloudPhoneLoginUrl());return;}
     const [userData,friendJson,requestJson]=await Promise.all([
       userResponse.json().catch(()=>({})),friendResponse.json().catch(()=>({})),requestResponse.json().catch(()=>({}))
     ]);
@@ -67,7 +75,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
     });
     else onToast("warn",friendJson.error||"Could not load friend requests.");
     if(requestResponse.ok) setMessageRequests(requestJson.requests||[]);
-  },[onToast]);
+  },[cloudPhoneLoginUrl,onToast]);
 
   useEffect(()=>{
     loadDirectory();
@@ -87,23 +95,25 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
     const pendingRequest=messageRequests.some(item=>String(item.numericId)===id);
     setChatAccess({canReply:!pendingRequest,incomingMessageRequest:pendingRequest,messageRequestStatus:pendingRequest?"pending":null});
     cursorRef.current=null;initialLoadedRef.current=false;inFlightRef.current=false;setEditingId(null);
-    history.pushState({chat:true},"","/user/"+encodeURIComponent(id)+"/chat");
-  },[]);
+    history.pushState({chat:true},"",profilePath(id));
+  },[messageRequests,profilePath]);
 
   const backToUsers=useCallback(()=>{
     setActiveId(null);setActiveUser(null);setMessages([]);setDraft("");setLoadError("");
-    cursorRef.current=null;initialLoadedRef.current=false;history.pushState({},"","/cloudphone");
-  },[]);
+    cursorRef.current=null;initialLoadedRef.current=false;history.pushState({},"",routeBasePath);
+  },[routeBasePath]);
 
   useEffect(()=>{
     const onPop=()=>{
-      const match=location.pathname.match(/^\/user\/(\d+)\/chat\/?$/);
+      const match=routeBase === "/chat"
+        ? location.pathname.match(/^\/chat\/users\/(\d+)\/?$/)
+        : location.pathname.match(/^\/user\/(\d+)\/chat\/?$/);
       setActiveId(match?match[1]:null);
       if(!match)setActiveUser(null);
     };
     window.addEventListener("popstate",onPop);
     return()=>window.removeEventListener("popstate",onPop);
-  },[]);
+  },[routeBase]);
 
   const fetchMessages=useCallback(async older=>{
     const id=activeRef.current;
@@ -119,7 +129,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
       const response=await api("/api/users/"+encodeURIComponent(id)+"/chat"+query);
       const data=await response.json().catch(()=>({}));
       if(!response.ok){
-        if(response.status===401)location.replace("/cloudphone/login");
+        if(response.status===401)location.replace(cloudPhoneLoginUrl());
         else if(response.status===404)onToast("warn",data.error||"This user account could not be found.");
         else if(firstLoad)setLoadError(data.error||"Could not load this conversation. Tap Retry.");
         return;
@@ -147,7 +157,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{}}) {
       if(firstLoad)setLoading(false);
       setLoadingMore(false);
     }
-  },[onToast]);
+  },[cloudPhoneLoginUrl,onToast]);
 
   fetchMessagesRef.current=fetchMessages;
   useEffect(()=>{

@@ -15,16 +15,16 @@ const FEATURED_PROJECTS = [
     featured: true,
   },
   {
-    name: "Realtime Chat",
-    category: "Servers · Channels",
-    description: "Create servers, discover communities, build channels, and chat in realtime.",
+    name: "Nish Chat",
+    category: "Members · Friends · DMs",
+    description: "Find members, manage friend requests, and send private messages with your Cloud Phone account.",
     href: "/chat/",
-    action: "Open Realtime Chat",
+    action: "Open Nish Chat",
     mark: "✦",
     tone: "blue",
     status: "PUBLISHED",
     featured: false,
-    footLabel: "SERVERS · CHANNELS",
+    footLabel: "PRIVATE MESSAGES · FRIENDS",
   },
 ];
 
@@ -130,8 +130,8 @@ export default function PublicHome() {
         <nav className="np-drawer-nav" aria-label="Site navigation">
           <a href="/home" onClick={closeMenu}><span>01</span> Home <b>↗</b></a>
           <a href="#deployments" onClick={closeMenu}><span>02</span> Projects <b>↗</b></a>
-          <a href="/chat/" onClick={closeMenu}><span>03</span> Realtime Chat <b>↗</b></a>
-          <a className="np-drawer-start" href="/chat/" onClick={closeMenu}>Open Realtime Chat <ArrowIcon /></a>
+          <a href="/chat/" onClick={closeMenu}><span>03</span> Nish Chat <b>↗</b></a>
+          <a className="np-drawer-start" href="/chat/" onClick={closeMenu}>Open Nish Chat <ArrowIcon /></a>
         </nav>
         <div className="np-drawer-divider" />
         <p className="np-drawer-kicker">GOOD TO KNOW</p>
@@ -149,7 +149,7 @@ export default function PublicHome() {
         </a>
         <nav className="np-header-nav" aria-label="Page sections">
           <a href="#deployments">Projects</a>
-          <a href="/chat/">Realtime Chat</a>
+          <a href="/chat/">Nish Chat</a>
           <a href="/cloudphone">Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href="/cloudphone" aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
@@ -167,7 +167,7 @@ export default function PublicHome() {
             <p className="np-hero-lede">Explore published projects, open a cloud Android session, or start a community conversation.</p>
             <div className="np-hero-actions">
               <a className="np-button-primary" href="#deployments">Explore projects <ArrowIcon /></a>
-              <a className="np-button-secondary" href="/chat/">Open Realtime Chat <b>↗</b></a>
+              <a className="np-button-secondary" href="/chat/">Open Nish Chat <b>↗</b></a>
             </div>
             <div className="np-hero-points" aria-label="Deployment overview">
               <span><i>✓</i> 2 published projects</span>
@@ -181,15 +181,15 @@ export default function PublicHome() {
         </section>
 
         <section className="np-proof-strip" aria-label="Deployment summary">
-          <div><span className="np-proof-number">02</span><span><b>Published projects</b><small>Cloud Phone and Realtime Chat</small></span></div>
-          <div><span className="np-proof-number">CHAT</span><span><b>Community messaging</b><small>Servers, channels, and realtime messages</small></span></div>
-          <div><span className="np-proof-number">LIVE</span><span><b>Realtime conversations</b><small>Private messages and groups</small></span></div>
+          <div><span className="np-proof-number">02</span><span><b>Published projects</b><small>Cloud Phone and Nish Chat</small></span></div>
+          <div><span className="np-proof-number">CHAT</span><span><b>Community messaging</b><small>Members, friend requests, and private messages</small></span></div>
+          <div><span className="np-proof-number">LIVE</span><span><b>Private conversations</b><small>One account across Cloud Phone and Nish Chat</small></span></div>
         </section>
 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
           <div className="np-projects-heading">
             <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">Projects.<br /><em>Ready to open.</em></h2><p>Choose a project to open its workspace.</p></div>
-            <a className="np-projects-jump" href="/chat/">Open Realtime Chat <span aria-hidden="true">↗</span></a>
+            <a className="np-projects-jump" href="/chat/">Open Nish Chat <span aria-hidden="true">↗</span></a>
           </div>
           <div className="np-project-grid" id="featured-project-cards">{FEATURED_PROJECTS.map((project, index) => <ProjectCard key={project.name} project={project} index={index} />)}</div>
         </section>

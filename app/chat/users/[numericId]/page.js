@@ -1,12 +1,12 @@
-import RealtimeChat from "../../../../cloudflare-pages/src/shared/RealtimeChat.jsx";
+import UsersChatPage from "../../../../cloudflare-pages/src/shared/UsersChatPage.jsx";
 
 export const metadata = {
-  title: "User chat",
-  description: "View a community profile and start a private conversation.",
+  title: "Private chat",
+  description: "Continue a private Nish Chat conversation.",
   robots: { index: false, follow: false },
 };
 
-export default async function RealtimeUserChatPage({ params }) {
+export default async function UserChatPage({ params }) {
   const { numericId } = await params;
-  return <RealtimeChat profileId={numericId} />;
+  return <UsersChatPage initialUserId={numericId} />;
 }

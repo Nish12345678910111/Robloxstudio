@@ -6,8 +6,7 @@ import Login from "./shared/Login.jsx";
 import PhoneRoute from "./shared/PhoneRoute.jsx";
 import LegalRoute from "./shared/LegalRoute.jsx";
 import PublicHome from "./shared/PublicHome.jsx";
-import RealtimeChat from "./shared/RealtimeChat.jsx";
-import RealtimeChatAuth from "./shared/RealtimeChatAuth.jsx";
+import UsersChatPage from "./shared/UsersChatPage.jsx";
 import "./shared/globals.css";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
@@ -27,21 +26,32 @@ function Problem({ text = BUSY, action = "Try again", onAction = () => location.
     <p><a href="/cloudphone/login">Back to login</a> · <a href="/home">Nish Productions</a></p></div></main>;
 }
 
+function safeNextPath(value) {
+  const candidate = String(value || "");
+  if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\")) return "/cloudphone";
+  try {
+    const url = new URL(candidate, location.origin);
+    return url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : "/cloudphone";
+  } catch { return "/cloudphone"; }
+}
+
 function LoginRoute({ initialMode = "login" }) {
   const [result, setResult] = useState(null);
   useEffect(() => {
     let live = true;
+    const params = new URLSearchParams(location.search);
+    const next = safeNextPath(params.get("next"));
     fetch("/api/me", { cache: "no-store" }).then(async r => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
       .then(({ ok, data }) => {
         if (!live) return;
-        if (ok && data.user) { location.replace("/cloudphone"); return; }
-        setResult({ configured: data.configured !== false, vpn: data.vpn === true, error: data.error || "" });
-      }).catch(() => { if (live) setResult({ configured: true, vpn: false, error: "" }); });
+        if (ok && data.user) { location.replace(next); return; }
+        setResult({ configured: data.configured !== false, vpn: data.vpn === true, error: data.error || "", next });
+      }).catch(() => { if (live) setResult({ configured: true, vpn: false, error: "", next }); });
     return () => { live = false; };
   }, []);
   if (!result) return <Loading text={initialMode === "register" ? "Preparing your free account…" : "Preparing secure login…"} />;
   if (result.vpn) return <Problem text="This page is disabled while a VPN or proxy is on. Turn it off and reload." action="Reload" />;
-  return <Login configured={result.configured} initialMode={initialMode} adSlot={<HilltopAd />} />;
+  return <Login configured={result.configured} initialMode={initialMode} next={result.next} adSlot={<HilltopAd />} />;
 }
 
 function DashboardRoute({ initialUserId = null }) {
@@ -69,11 +79,11 @@ function App() {
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <RouteRedirect to="/cloudphone/login" text="Moving login into Cloud Phone…" />;
   if (path === "/home") return <PublicHome />;
-  if (path === "/chat/login") return <RealtimeChatAuth mode="login" />;
-  if (path === "/chat/signup") return <RealtimeChatAuth mode="signup" />;
-  if (path === "/chat") return <RealtimeChat />;
-  const realtimeProfile = path.match(/^\/chat\/users\/(\d+)$/);
-  if (realtimeProfile) return <RealtimeChat profileId={realtimeProfile[1]} />;
+  if (path === "/chat/login") return <RouteRedirect to="/cloudphone/login?next=%2Fchat" text="Opening your Nish account…" />;
+  if (path === "/chat/signup") return <RouteRedirect to="/cloudphone/signup?next=%2Fchat" text="Opening your Nish account…" />;
+  if (path === "/chat") return <UsersChatPage />;
+  const chatProfile = path.match(/^\/chat\/users\/(\d+)$/);
+  if (chatProfile) return <UsersChatPage initialUserId={chatProfile[1]} />;
   if (path === "/terms") return <LegalRoute />;
   if (path === "/privacy") return <LegalRoute privacy />;
   if (path === "/cloudphone") return <DashboardRoute />;
