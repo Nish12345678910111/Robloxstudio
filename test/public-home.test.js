@@ -25,10 +25,11 @@ const pageSources = [home, cloudflareRoutes, login, dashboard, phoneRoute, legal
 
 test("public home is a deployments directory with direct Cloud Phone access and no platform links", () => {
   assert.match(home, /id="np-hero-title"/);
-  assert.match(home, /Your deployments\.<br \/><em>One click away\.<\/em>/);
+  assert.match(home, /Your projects\.<br \/><em>One click away\.<\/em>/);
   assert.match(home, /className="np-header-cta" href="\/cloudphone"/);
-  assert.match(home, /href="#deployments">View my deployments/);
-  assert.match(home, /href="\/cloudphone">Open Cloud Phone/);
+  assert.match(home, /href="#deployments">Explore projects/);
+  assert.match(home, /href: "\/cloudphone"/);
+  assert.match(home, /action: "Open Cloud Phone"/);
   assert.match(home, /const FEATURED_PROJECTS = \[/);
   assert.equal((home.match(/name: "Nish Cloud Phone"/g) || []).length, 1);
   assert.equal((home.match(/featured: true/g) || []).length, 1);
@@ -114,8 +115,8 @@ test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone a
   assert.match(cloudflareRoutes, /path === "\/cloudphone\/login"\) return <LoginRoute/);
   assert.match(cloudflareRoutes, /path === "\/cloudphone\/signup"\) return <LoginRoute initialMode="register"/);
   assert.match(cloudflareRoutes, /path\.startsWith\("\/cloudphone\/"\)/);
-  assert.match(login, /href="\/cloudphone\/signup"/);
-  assert.match(login, /href="\/cloudphone\/login"/);
+  assert.match(login, /cloudphone\/signup\$\{nextQuery\}/);
+  assert.match(login, /cloudphone\/login\$\{nextQuery\}/);
   assert.match(dashboard, /location\.replace\("\/cloudphone\/login"\)/);
   assert.match(dashboard, /location\.href = "\/cloudphone\/login"/);
   assert.match(phoneRoute, /location\.replace\("\/cloudphone\/login"\)/);

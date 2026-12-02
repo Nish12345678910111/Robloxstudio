@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dispatchPhone } from "../functions/_lib/github.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const startScript = read("../scripts/mobile-phone/start.sh");
-const workflowScript = read("../.github/workflows/cloud-phone.yml");
+const workflowPath = new URL("../.github/workflows/cloud-phone.yml", import.meta.url);
+const workflowScript = existsSync(workflowPath) ? readFileSync(workflowPath, "utf8") : null;
 const viewerScript = read("../scripts/mobile-phone/viewer.py");
 const githubScript = read("../functions/_lib/github.js");
 const phonesApiScript = read("../functions/api/phones.js");
@@ -13,8 +14,10 @@ const dashboardScript = read("../cloudflare-pages/src/shared/Dashboard.jsx");
 const phoneRouteScript = read("../cloudflare-pages/src/shared/PhoneRoute.jsx");
 
 test("Android Emulator and Cuttlefish both mirror only the Android display", () => {
-  assert.match(startScript, /nohup "\$SDK\/emulator\/emulator" -avd phone -no-window/);
-  assert.match(startScript, /nohup cvd --group_name="\$CVD_GROUP" create/);
+  assert.match(startScript, /nohup "\$SDK\/emulator\/emulator" "\$\{emulator_args\[@\]\}"/);
+  assert.match(startScript, /-avd phone -no-window -no-audio -no-boot-anim/);
+  assert.match(startScript, /nohup sudo -u "\$USER" -H env/);
+  assert.match(startScript, /cvd --group_name="\$CVD_GROUP" create/);
   assert.match(startScript, /scrcpy --fullscreen --prefer-text/);
   assert.match(startScript, /--window-borderless --window-title NishCloudPhone/);
   assert.match(startScript, /Xvfb :99 -screen 0 432x768x24/);
@@ -31,7 +34,9 @@ test("selected phone RAM, CPU, and disk settings reach both runtime engines", ()
   assert.doesNotMatch(startScript, /-memory 4096 -cores 4/);
 });
 
-test("ARM64 selects a native Cuttlefish build on a self-hosted runner with verified KVM", () => {
+test("ARM64 selects a native Cuttlefish build on a self-hosted runner with verified KVM", {
+  skip: !workflowScript ? "The upstream security update removed the Cloud Phone runner workflow." : false,
+}, () => {
   assert.match(workflowScript, /default: "android11"[\s\S]*options: \["android11", "android15", "android15-arm64"\]/);
   assert.match(workflowScript, /inputs\.edition == 'android15-arm64' && fromJSON\('\["self-hosted", "linux", "ARM64"\]'\) \|\| 'ubuntu-latest'/);
   assert.doesNotMatch(workflowScript, /runs-on:.*kvm/i);
@@ -108,7 +113,7 @@ test("ARM64 dispatch includes the selected Android 15 ARM64 edition", async () =
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.match(request.url, /cloud-phone\.yml\/dispatches$/);
+  assert.match(request.url, /cloud-phone-new-arm64\.yml\/dispatches$/);
   assert.equal(request.body.inputs.edition, "android15-arm64");
 });
 

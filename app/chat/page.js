@@ -1,11 +1,11 @@
-import RealtimeChat from "../../cloudflare-pages/src/shared/RealtimeChat.jsx";
+import UsersChatPage from "../../cloudflare-pages/src/shared/UsersChatPage.jsx";
 
 export const metadata = {
-  title: "Realtime Chat",
-  description: "Private direct messages and group conversations.",
+  title: "Nish Chat",
+  description: "Find members, manage friend requests, and message privately with your Cloud Phone account.",
   robots: { index: false, follow: false },
 };
 
-export default function RealtimeChatPage() {
-  return <RealtimeChat />;
+export default function NishChatPage() {
+  return <UsersChatPage />;
 }

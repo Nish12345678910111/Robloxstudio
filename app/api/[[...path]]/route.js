@@ -12,7 +12,6 @@ import { onRequestGet as chatGet, onRequestPost as chatPost, onRequestPatch as c
 import { onRequestGet as friendsGet, onRequestPost as friendsPost, onRequestPatch as friendsPatch, onRequestDelete as friendsDelete } from "../../../functions/api/friends.js";
 import { onRequestGet as messageRequestsGet, onRequestPost as messageRequestsPost } from "../../../functions/api/message-requests.js";
 import { onRequestGet as pushGet, onRequestPost as pushPost, onRequestDelete as pushDelete } from "../../../functions/api/push.js";
-import { onRequest as realtimeChat } from "../../../functions/api/realtime-chat/[[path]].js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 
@@ -67,9 +66,6 @@ async function dispatch(request, context, method) {
   if (parts.length === 2 && parts[0] === "chat") {
     if (method === "PATCH") return chatPatch({ request, env, params: { messageId: parts[1] } });
     if (method === "DELETE") return chatDelete({ request, env, params: { messageId: parts[1] } });
-  }
-  if (parts[0] === "realtime-chat") {
-    return realtimeChat({ request, env, params: { path: parts.slice(1) } });
   }
   if (parts.length === 1 && parts[0] === "phone-directive" && method === "GET") {
     return directiveGet({ request, env });
