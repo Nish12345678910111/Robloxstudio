@@ -15,6 +15,7 @@ import { onRequestGet as pushGet, onRequestPost as pushPost, onRequestDelete as 
 import { onRequestPost as aiChatPost } from "../../../functions/api/ai-chat.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
+import { envWithTrustedAIProviderKey } from "../../../functions/_lib/ai-proxy.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,12 +23,9 @@ export const dynamic = "force-dynamic";
 const env = process.env;
 async function dispatch(request, context, method) {
   const proxyMarker = request.headers.get("x-ncp-api-proxy");
-  if (proxyMarker !== null && (
-    proxyMarker !== "cloudflare-pages" ||
-    !hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY)
-  )) {
-    return json({ error: "unauthorized" }, 401);
-  }
+  const trustedPagesProxy = proxyMarker === "cloudflare-pages" &&
+    hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY);
+  if (proxyMarker !== null && !trustedPagesProxy) return json({ error: "unauthorized" }, 401);
 
   const route = await context?.params || {};
   const parts = Array.isArray(route.path) ? route.path : [];
@@ -54,7 +52,7 @@ async function dispatch(request, context, method) {
     if (method === "DELETE") return pushDelete({ request, env });
   }
   if (parts.length === 1 && parts[0] === "ai-chat" && method === "POST") {
-    return aiChatPost({ request, env });
+    return aiChatPost({ request, env: envWithTrustedAIProviderKey(request, env, trustedPagesProxy) });
   }
   if (parts.length === 1 && parts[0] === "friends") {
     if (method === "GET") return friendsGet({ request, env });

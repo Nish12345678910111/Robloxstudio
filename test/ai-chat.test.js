@@ -30,7 +30,10 @@ test("missing AI configuration returns actionable setup guidance without calling
     fetchImpl: async () => { providerCalled = true; throw new Error("must not call provider"); },
   });
   assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /BAZAARLINK_API_KEY.*Vercel Production/);
+  const diagnostic = (await response.json()).error;
+  assert.match(diagnostic, /BAZAARLINK_API_KEY.*Vercel Production/);
+  assert.match(diagnostic, /Cloudflare Pages Production/);
+  assert.match(diagnostic, /redeploy/i);
   assert.equal(providerCalled, false);
 });
 

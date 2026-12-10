@@ -9,7 +9,7 @@ const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 52_000;
 const MAX_REQUEST_BYTES = 72_000;
 const MAX_TOOL_ROUNDS = 3;
-const AI_CONFIG_ERROR = "AI is not configured on this deployment. Set the server-only BAZAARLINK_API_KEY secret in Vercel Production, then redeploy. Cloudflare Pages previews need the key in their encrypted Function secrets.";
+const AI_CONFIG_ERROR = "AI is not configured. Set the server-only BAZAARLINK_API_KEY in Vercel Production for direct Vercel requests, or as an encrypted Cloudflare Pages Production secret for requests through Pages, then redeploy. Direct Pages previews need their own encrypted Function secret.";
 const encoder = new TextEncoder();
 const rateBuckets = new Map();
 

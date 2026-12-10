@@ -5,43 +5,49 @@ import { useEffect, useRef, useState } from "react";
 const VERCEL_CLOUD_PHONE = "https://nishcloudphone.vercel.app";
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
 
-const FEATURED_PROJECTS = [
-  {
-    name: "Nish Cloud Phone",
-    category: "Cloud Android · Browser",
-    description: "Launch and manage a private cloud Android session right from your browser.",
-    href: VERCEL_CLOUD_PHONE,
-    action: "Open Cloud Phone",
-    mark: "☁",
-    tone: "blue",
-    status: "PUBLISHED",
-    featured: true,
-  },
-  {
-    name: "Nish Chat",
-    category: "Members · Friends · DMs",
-    description: "Find members, manage friend requests, and send private messages with your Cloud Phone account.",
-    href: `${CLOUDFLARE_SITE}/chat/`,
-    action: "Open Nish Chat",
-    mark: "✦",
-    tone: "blue",
-    status: "PUBLISHED",
-    featured: false,
-    footLabel: "PRIVATE MESSAGES · FRIENDS",
-  },
-  {
-    name: "Temporary AI Chat",
-    category: "AI · Web search · Files",
-    description: "Chat with the auto:free model, search public web results, and create temporary downloadable files.",
-    href: `${CLOUDFLARE_SITE}/tempaichat/`,
-    action: "Open Temporary AI Chat",
-    mark: "✧",
-    tone: "blue",
-    status: "PUBLISHED",
-    featured: false,
-    footLabel: "TEMPORARY · PRIVATE SESSION",
-  },
-];
+function cloudflareHref(path, deployment) {
+  return deployment === "vercel" ? `${CLOUDFLARE_SITE}${path}` : path;
+}
+
+function getFeaturedProjects(deployment) {
+  return [
+    {
+      name: "Nish Cloud Phone",
+      category: "Cloud Android · Browser",
+      description: "Launch and manage a private cloud Android session right from your browser.",
+      href: VERCEL_CLOUD_PHONE,
+      action: "Open Cloud Phone",
+      mark: "☁",
+      tone: "blue",
+      status: "PUBLISHED",
+      featured: true,
+    },
+    {
+      name: "Nish Chat",
+      category: "Members · Friends · DMs",
+      description: "Find members, manage friend requests, and send private messages with your Cloud Phone account.",
+      href: cloudflareHref("/chat/", deployment),
+      action: "Open Nish Chat",
+      mark: "✦",
+      tone: "blue",
+      status: "PUBLISHED",
+      featured: false,
+      footLabel: "PRIVATE MESSAGES · FRIENDS",
+    },
+    {
+      name: "Temporary AI Chat",
+      category: "AI · Web search · Files",
+      description: "Chat with the auto:free model, search public web results, and create temporary downloadable files.",
+      href: cloudflareHref("/tempaichat/", deployment),
+      action: "Open Temporary AI Chat",
+      mark: "✧",
+      tone: "blue",
+      status: "PUBLISHED",
+      featured: false,
+      footLabel: "TEMPORARY · PRIVATE SESSION",
+    },
+  ];
+}
 
 function ArrowIcon({ diagonal = false }) {
   return diagonal ? (
@@ -103,7 +109,8 @@ function ProjectCard({ project, index }) {
   );
 }
 
-export default function PublicHome() {
+export default function PublicHome({ deployment = "cloudflare" }) {
+  const featuredProjects = getFeaturedProjects(deployment);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef(null);
   const drawerRef = useRef(null);
@@ -145,9 +152,9 @@ export default function PublicHome() {
         <nav className="np-drawer-nav" aria-label="Site navigation">
           <a href="/home" onClick={closeMenu}><span>01</span> Home <b>↗</b></a>
           <a href="#deployments" onClick={closeMenu}><span>02</span> Projects <b>↗</b></a>
-          <a href={`${CLOUDFLARE_SITE}/chat/`} onClick={closeMenu}><span>03</span> Nish Chat <b>↗</b></a>
-          <a href={`${CLOUDFLARE_SITE}/tempaichat/`} onClick={closeMenu}><span>04</span> Temporary AI Chat <b>↗</b></a>
-          <a className="np-drawer-start" href={`${CLOUDFLARE_SITE}/tempaichat/`} onClick={closeMenu}>Open Temporary AI Chat <ArrowIcon /></a>
+          <a href={cloudflareHref("/chat/", deployment)} onClick={closeMenu}><span>03</span> Nish Chat <b>↗</b></a>
+          <a href={cloudflareHref("/tempaichat/", deployment)} onClick={closeMenu}><span>04</span> Temporary AI Chat <b>↗</b></a>
+          <a className="np-drawer-start" href={cloudflareHref("/tempaichat/", deployment)} onClick={closeMenu}>Open Temporary AI Chat <ArrowIcon /></a>
         </nav>
         <div className="np-drawer-divider" />
         <p className="np-drawer-kicker">GOOD TO KNOW</p>
@@ -165,8 +172,8 @@ export default function PublicHome() {
         </a>
         <nav className="np-header-nav" aria-label="Page sections">
           <a href="#deployments">Projects</a>
-          <a href={`${CLOUDFLARE_SITE}/chat/`}>Nish Chat</a>
-          <a href={`${CLOUDFLARE_SITE}/tempaichat/`}>AI Chat</a>
+          <a href={cloudflareHref("/chat/", deployment)}>Nish Chat</a>
+          <a href={cloudflareHref("/tempaichat/", deployment)}>AI Chat</a>
           <a href={VERCEL_CLOUD_PHONE}>Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href={VERCEL_CLOUD_PHONE} aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
@@ -184,7 +191,7 @@ export default function PublicHome() {
             <p className="np-hero-lede">Explore projects, start a cloud Android session, chat with the community, or open a temporary AI workspace.</p>
             <div className="np-hero-actions">
               <a className="np-button-primary" href="#deployments">Explore projects <ArrowIcon /></a>
-              <a className="np-button-secondary" href={`${CLOUDFLARE_SITE}/chat/`}>Open Nish Chat <b>↗</b></a>
+              <a className="np-button-secondary" href={cloudflareHref("/chat/", deployment)}>Open Nish Chat <b>↗</b></a>
             </div>
             <div className="np-hero-points" aria-label="Deployment overview">
               <span><i>✓</i> 3 published projects</span>
@@ -206,9 +213,9 @@ export default function PublicHome() {
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
           <div className="np-projects-heading">
             <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">Projects.<br /><em>Ready to open.</em></h2><p>Choose a project to open its workspace.</p></div>
-            <a className="np-projects-jump" href={`${CLOUDFLARE_SITE}/chat/`}>Open Nish Chat <span aria-hidden="true">↗</span></a>
+            <a className="np-projects-jump" href={cloudflareHref("/chat/", deployment)}>Open Nish Chat <span aria-hidden="true">↗</span></a>
           </div>
-          <div className="np-project-grid" id="featured-project-cards">{FEATURED_PROJECTS.map((project, index) => <ProjectCard key={project.name} project={project} index={index} />)}</div>
+          <div className="np-project-grid" id="featured-project-cards">{featuredProjects.map((project, index) => <ProjectCard key={project.name} project={project} index={index} />)}</div>
         </section>
 
       </main>

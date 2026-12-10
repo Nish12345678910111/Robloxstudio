@@ -6,5 +6,5 @@ export const metadata = {
 };
 
 export default function PublicHomePage() {
-  return <PublicHome />;
+  return <PublicHome deployment="vercel" />;
 }

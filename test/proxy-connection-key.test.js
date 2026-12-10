@@ -1,7 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hasValidDatabaseConnectionKey } from "../functions/_lib/connection-key.js";
+import { AI_PROVIDER_KEY_HEADER, envWithTrustedAIProviderKey } from "../functions/_lib/ai-proxy.js";
 import { POST as vercelApiPost } from "../app/api/[[...path]]/route.js";
+
+test("only a verified Pages proxy may supply the server-side AI provider key", () => {
+  const providerKey = "fake-test-provider-key";
+  const browserRequest = new Request("https://nishcloudphone.vercel.app/api/ai-chat", {
+    headers: { [AI_PROVIDER_KEY_HEADER]: providerKey },
+  });
+  const directEnvironment = {};
+  assert.equal(envWithTrustedAIProviderKey(browserRequest, directEnvironment, false), directEnvironment);
+  assert.equal(directEnvironment.BAZAARLINK_API_KEY, undefined);
+
+  const proxied = envWithTrustedAIProviderKey(browserRequest, directEnvironment, true);
+  assert.equal(proxied.BAZAARLINK_API_KEY, providerKey);
+  assert.equal(directEnvironment.BAZAARLINK_API_KEY, undefined);
+
+  const vercelEnvironment = { BAZAARLINK_API_KEY: "vercel-test-provider-key" };
+  const noForwardedKey = new Request("https://nishcloudphone.vercel.app/api/ai-chat");
+  assert.equal(envWithTrustedAIProviderKey(noForwardedKey, vercelEnvironment, true), vercelEnvironment);
+});
 
 test("database connection key comparison accepts only an exact non-empty key", () => {
   const key = "fake-test-key-7d9f3c0b";
