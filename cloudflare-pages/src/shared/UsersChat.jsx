@@ -32,8 +32,10 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
     ? `/chat/users/${encodeURIComponent(numericId)}`
     : `/user/${encodeURIComponent(numericId)}/chat`, [routeBase]);
   const cloudPhoneLoginUrl = useCallback(() => {
-    const next = routeBase === "/chat" ? `${location.pathname}${location.search}` : "/cloudphone";
-    return "/cloudphone/login?next=" + encodeURIComponent(next);
+    const isNishChat = routeBase === "/chat";
+    const next = isNishChat ? `${location.pathname}${location.search}` : "/cloudphone";
+    const loginPath = isNishChat ? "/chat/login" : "/cloudphone/login";
+    return loginPath + "?next=" + encodeURIComponent(next);
   }, [routeBase]);
   const [users,setUsers]=useState([]);
   const [friendData,setFriendData]=useState({friends:[],incomingRequests:[],outgoingRequests:[]});

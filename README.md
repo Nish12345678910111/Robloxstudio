@@ -14,6 +14,12 @@ Just create an account, tap **＋ New Cloud Phone**, and your phone appears on s
 
 **Created by nishgamerr**
 
+## Shared account and Temporary AI Chat
+
+Cloud Phone, Nish Chat, and `/tempaichat` use the same Nish Productions account and one site session. Each product has its own branded sign-in route. The account menu lets a signed-in user edit their display name, username, or password, delete the account, and sign out all sessions across the site's products. Account edits and global sign-out rotate the account's session version so old tabs/cookies stop authenticating.
+
+Temporary AI Chat keeps conversation history only in the open page's memory; reloading, closing, or starting a new temporary chat clears it. Messages are sent to the configured AI provider for replies. The server currently allowlists eight tools: public web search, calculation, unit conversion, current time, and temporary text/Markdown, JSON, CSV, and SVG artifact creation. The additional 100-tool set has not been specified or implemented. Browser text-to-speech reads replies aloud; server-side audio-file creation is not implemented. No provider API key is sent to the browser, and provider keys shared in chat or source code should be revoked and rotated.
+
 ## Deploy to Cloudflare Pages (Cloudflare UI, Vercel API, Aiven Postgres)
 
 1. In Cloudflare, open **Workers & Pages → Create application → Pages → Connect to Git** and select this repository. Use the repository root as the project root and `main` as the production branch.
@@ -31,6 +37,7 @@ Just create an account, tap **＋ New Cloud Phone**, and your phone appears on s
    - `SESSION_SECRET` — a long random secret (for example, generate one with `openssl rand -hex 32`).
    - `ADMIN_PASSWORD` — the password used to seed the `admin` account on first startup.
    - `GITHUB_TOKEN` — a repository-scoped GitHub fine-grained token for this repo with **Actions: Read and write** permission. It is used to dispatch, list, cancel, and delete cloud-phone workflow runs.
+   - `BAZAARLINK_API_KEY` — a **sensitive server-only Production secret** for Temporary AI Chat. Use a freshly rotated provider key; never add a `NEXT_PUBLIC_`/`VITE_` version, put it in browser code, or send it from the browser. Production chat calls are authenticated and streamed through the server with the fixed `auto:free` model. For direct Cloudflare Pages preview/local API calls, configure the same secret as an encrypted Pages Function secret; production Pages API requests are proxied to Vercel.
 
    **Optional plain-text runtime variables** (the code has defaults, but setting them explicitly is fine):
    - `GITHUB_OWNER=Nish12345678910111`

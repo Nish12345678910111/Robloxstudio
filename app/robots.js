@@ -3,7 +3,7 @@ export default function robots() {
     rules: {
       userAgent: "*",
       allow: ["/", "/home"],
-      disallow: ["/api", "/cloudphone", "/chat", "/login", "/terms", "/privacy"],
+      disallow: ["/api", "/cloudphone", "/chat", "/tempaichat", "/login", "/terms", "/privacy"],
     },
   };
 }

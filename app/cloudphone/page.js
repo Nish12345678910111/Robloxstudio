@@ -11,6 +11,7 @@ export default async function CloudPhoneDashboardPage() {
   const env = process.env;
   const session = await parseSession((await cookies()).get(COOKIE)?.value, env);
   const user = session ? await findUserById(session.id, env).catch(() => null) : null;
-  if (!user) redirect("/cloudphone/login");
-  return <Dashboard user={user} tokenReady={tokenConfigured(env)} />;
+  if (!user || Number(user.session_version ?? 1) !== session.sessionVersion) redirect("/cloudphone/login");
+  const { session_version: _sessionVersion, ...account } = user;
+  return <Dashboard user={account} tokenReady={tokenConfigured(env)} />;
 }

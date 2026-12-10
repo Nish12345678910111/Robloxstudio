@@ -26,6 +26,18 @@ const FEATURED_PROJECTS = [
     featured: false,
     footLabel: "PRIVATE MESSAGES · FRIENDS",
   },
+  {
+    name: "Temporary AI Chat",
+    category: "AI · Web search · Files",
+    description: "Chat with the auto:free model, search public web results, and create temporary downloadable files.",
+    href: "/tempaichat/",
+    action: "Open Temporary AI Chat",
+    mark: "✧",
+    tone: "blue",
+    status: "PUBLISHED",
+    featured: false,
+    footLabel: "TEMPORARY · PRIVATE SESSION",
+  },
 ];
 
 function ArrowIcon({ diagonal = false }) {
@@ -49,7 +61,7 @@ function CloudPhonePreview() {
         <div className="np-deploy-content">
           <div className="np-deploy-overview">
             <div><p>YOUR DEPLOYMENT CONTROL ROOM</p><h2>Live projects.<br /><em>One click away.</em></h2></div>
-            <span className="np-deploy-total"><b>02</b><small>published<br />projects</small></span>
+            <span className="np-deploy-total"><b>03</b><small>published<br />projects</small></span>
           </div>
           <div className="np-deploy-list">
             <div className="np-deploy-row">
@@ -131,7 +143,8 @@ export default function PublicHome() {
           <a href="/home" onClick={closeMenu}><span>01</span> Home <b>↗</b></a>
           <a href="#deployments" onClick={closeMenu}><span>02</span> Projects <b>↗</b></a>
           <a href="/chat/" onClick={closeMenu}><span>03</span> Nish Chat <b>↗</b></a>
-          <a className="np-drawer-start" href="/chat/" onClick={closeMenu}>Open Nish Chat <ArrowIcon /></a>
+          <a href="/tempaichat/" onClick={closeMenu}><span>04</span> Temporary AI Chat <b>↗</b></a>
+          <a className="np-drawer-start" href="/tempaichat/" onClick={closeMenu}>Open Temporary AI Chat <ArrowIcon /></a>
         </nav>
         <div className="np-drawer-divider" />
         <p className="np-drawer-kicker">GOOD TO KNOW</p>
@@ -150,6 +163,7 @@ export default function PublicHome() {
         <nav className="np-header-nav" aria-label="Page sections">
           <a href="#deployments">Projects</a>
           <a href="/chat/">Nish Chat</a>
+          <a href="/tempaichat/">AI Chat</a>
           <a href="/cloudphone">Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href="/cloudphone" aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
@@ -164,13 +178,13 @@ export default function PublicHome() {
           <div className="np-hero-copy">
             <p className="np-eyebrow"><span className="np-eyebrow-dot" /> NISH PRODUCTIONS <i /> PROJECTS</p>
             <h1 id="np-hero-title">Your projects.<br /><em>One click away.</em></h1>
-            <p className="np-hero-lede">Explore published projects, open a cloud Android session, or start a community conversation.</p>
+            <p className="np-hero-lede">Explore projects, start a cloud Android session, chat with the community, or open a temporary AI workspace.</p>
             <div className="np-hero-actions">
               <a className="np-button-primary" href="#deployments">Explore projects <ArrowIcon /></a>
               <a className="np-button-secondary" href="/chat/">Open Nish Chat <b>↗</b></a>
             </div>
             <div className="np-hero-points" aria-label="Deployment overview">
-              <span><i>✓</i> 2 published projects</span>
+              <span><i>✓</i> 3 published projects</span>
               <span><i>✓</i> Direct app access</span>
               <span><i>✓</i> Community messaging</span>
             </div>
@@ -181,9 +195,9 @@ export default function PublicHome() {
         </section>
 
         <section className="np-proof-strip" aria-label="Deployment summary">
-          <div><span className="np-proof-number">02</span><span><b>Published projects</b><small>Cloud Phone and Nish Chat</small></span></div>
+          <div><span className="np-proof-number">03</span><span><b>Published projects</b><small>Cloud Phone, Nish Chat, and Temporary AI Chat</small></span></div>
           <div><span className="np-proof-number">CHAT</span><span><b>Community messaging</b><small>Members, friend requests, and private messages</small></span></div>
-          <div><span className="np-proof-number">LIVE</span><span><b>Private conversations</b><small>One account across Cloud Phone and Nish Chat</small></span></div>
+          <div><span className="np-proof-number">AI</span><span><b>Temporary AI workspace</b><small>Web search and downloads, cleared when the tab closes</small></span></div>
         </section>
 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">

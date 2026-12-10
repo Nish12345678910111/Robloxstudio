@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import UsersChat from "./UsersChat.jsx";
+import AccountMenu from "./AccountMenu.jsx";
 import "./users-chat-page.css";
 
 export default function UsersChatPage({ initialUserId = null }) {
@@ -19,7 +20,7 @@ export default function UsersChatPage({ initialUserId = null }) {
         if (!active) return;
         if (response.status === 401) {
           const next = location.pathname + location.search;
-          location.replace("/cloudphone/login?next=" + encodeURIComponent(next));
+          location.replace("/chat/login?next=" + encodeURIComponent(next));
           return;
         }
         if (!response.ok || !data.user) throw new Error(data.error || "Could not load your account.");
@@ -40,16 +41,11 @@ export default function UsersChatPage({ initialUserId = null }) {
     window.setTimeout(() => setToasts(current => current.filter(toast => toast.id !== id)), 12000);
   }, []);
 
-  const logout = async () => {
-    await fetch("/api/logout", { method: "POST" }).catch(() => {});
-    location.replace("/cloudphone/login?next=%2Fchat");
-  };
-
   if (loading) return <main className="users-chat-route-loading"><span className="users-chat-spinner" />Opening your Nish Chat…</main>;
   if (!account) return <main className="users-chat-route-loading users-chat-route-error">
     <section><b>Could not open your chat.</b><p>{loadError || "Please try again."}</p>
       <button className="primary" onClick={() => location.reload()}>Try again</button>
-      <a href="/cloudphone/login?next=%2Fchat">Sign in to your Cloud Phone account</a>
+      <a href="/chat/login?next=%2Fchat">Sign in to your Nish Productions account</a>
     </section>
   </main>;
 
@@ -57,10 +53,9 @@ export default function UsersChatPage({ initialUserId = null }) {
     <header className="users-chat-route-header">
       <a className="users-chat-brand" href="/chat/" aria-label="Nish Chat home"><span>n</span><b>Nish Chat</b></a>
       <div className="users-chat-account">
-        <div className="users-chat-account-avatar">{String(account.name || account.username || "U").slice(0, 1).toUpperCase()}</div>
         <div className="users-chat-account-copy"><b>{account.name || account.username}</b><small>@{account.username} · users/{account.numeric_id}</small></div>
         <a className="users-chat-cloudphone" href="/cloudphone">Cloud Phone</a>
-        <button className="users-chat-logout" onClick={logout}>Log out</button>
+        <AccountMenu user={account} currentProduct="Nish Chat" />
       </div>
     </header>
     <UsersChat user={account} initialUserId={initialUserId} routeBase="/chat" onToast={pushToast} />

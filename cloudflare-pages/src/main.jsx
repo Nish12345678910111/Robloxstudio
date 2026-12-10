@@ -7,6 +7,7 @@ import PhoneRoute from "./shared/PhoneRoute.jsx";
 import LegalRoute from "./shared/LegalRoute.jsx";
 import PublicHome from "./shared/PublicHome.jsx";
 import UsersChatPage from "./shared/UsersChatPage.jsx";
+import TempAIChatPage from "./shared/TempAIChatPage.jsx";
 import "./shared/globals.css";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
@@ -35,12 +36,12 @@ function safeNextPath(value) {
   } catch { return "/cloudphone"; }
 }
 
-function LoginRoute({ initialMode = "login" }) {
+function LoginRoute({ initialMode = "login", productTitle = "NishCloudPhone", defaultNext = "/cloudphone" }) {
   const [result, setResult] = useState(null);
   useEffect(() => {
     let live = true;
     const params = new URLSearchParams(location.search);
-    const next = safeNextPath(params.get("next"));
+    const next = safeNextPath(params.get("next") || defaultNext);
     fetch("/api/me", { cache: "no-store" }).then(async r => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
       .then(({ ok, data }) => {
         if (!live) return;
@@ -51,7 +52,7 @@ function LoginRoute({ initialMode = "login" }) {
   }, []);
   if (!result) return <Loading text={initialMode === "register" ? "Preparing your free account…" : "Preparing secure login…"} />;
   if (result.vpn) return <Problem text="This page is disabled while a VPN or proxy is on. Turn it off and reload." action="Reload" />;
-  return <Login configured={result.configured} initialMode={initialMode} next={result.next} adSlot={<HilltopAd />} />;
+  return <Login configured={result.configured} initialMode={initialMode} next={result.next} productTitle={productTitle} adSlot={<HilltopAd />} />;
 }
 
 function DashboardRoute({ initialUserId = null }) {
@@ -79,9 +80,12 @@ function App() {
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <RouteRedirect to="/cloudphone/login" text="Moving login into Cloud Phone…" />;
   if (path === "/home") return <PublicHome />;
-  if (path === "/chat/login") return <RouteRedirect to="/cloudphone/login?next=%2Fchat" text="Opening your Nish account…" />;
-  if (path === "/chat/signup") return <RouteRedirect to="/cloudphone/signup?next=%2Fchat" text="Opening your Nish account…" />;
+  if (path === "/chat/login") return <LoginRoute productTitle="Nish Chat" defaultNext="/chat" />;
+  if (path === "/chat/signup") return <LoginRoute initialMode="register" productTitle="Nish Chat" defaultNext="/chat" />;
   if (path === "/chat") return <UsersChatPage />;
+  if (path === "/tempaichat") return <TempAIChatPage />;
+  if (path === "/tempaichat/login") return <LoginRoute productTitle="Temporary AI Chat" defaultNext="/tempaichat" />;
+  if (path === "/tempaichat/signup") return <LoginRoute initialMode="register" productTitle="Temporary AI Chat" defaultNext="/tempaichat" />;
   const chatProfile = path.match(/^\/chat\/users\/(\d+)$/);
   if (chatProfile) return <UsersChatPage initialUserId={chatProfile[1]} />;
   if (path === "/terms") return <LegalRoute />;

@@ -23,7 +23,7 @@ export async function makeSession(user, env) {
   const keyText = secret(env);
   if (!keyText) throw new Error("Session secret is not configured");
   const exp = Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
-  const body = toBase64Url(encoder.encode(JSON.stringify({ sub: user.id, u: user.username, role: user.role, name: user.name, exp })));
+  const body = toBase64Url(encoder.encode(JSON.stringify({ sub: user.id, u: user.username, role: user.role, name: user.name, sv: Number(user.session_version ?? user.sessionVersion ?? 1), exp })));
   const key = await hmacKey(keyText);
   const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(body)));
   return `${body}.${toBase64Url(signature)}`;
@@ -40,7 +40,7 @@ export async function parseSession(raw, env) {
     if (!await crypto.subtle.verify("HMAC", key, sig, encoder.encode(body))) return null;
     const data = JSON.parse(new TextDecoder().decode(fromBase64Url(body)));
     if (!data.exp || data.exp < Date.now() / 1000 || !data.u || !data.sub) return null;
-    return { id: data.sub, username: data.u, role: data.role || "user", name: data.name || data.u };
+    return { id: data.sub, username: data.u, role: data.role || "user", name: data.name || data.u, sessionVersion: Number(data.sv ?? 1) };
   } catch { return null; }
 }
 
@@ -49,5 +49,10 @@ export async function getUser(request, env) {
   if (!session) return null;
   // A signed cookie is not enough by itself: deleted accounts and revoked
   // roles must stop working immediately, including old admin sessions.
-  try { return await findUserById(session.id, env); } catch { return null; }
+  try {
+    const user = await findUserById(session.id, env);
+    if (!user || Number(user.session_version ?? 1) !== session.sessionVersion) return null;
+    const { session_version: _sessionVersion, ...publicUser } = user;
+    return publicUser;
+  } catch { return null; }
 }
