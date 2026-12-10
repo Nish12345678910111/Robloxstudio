@@ -21,6 +21,19 @@ test("Temporary AI Chat fixes the server-side model and exposes only bounded, sa
   assert.match(AI_SYSTEM_PROMPT, /private chain-of-thought/);
 });
 
+test("missing AI configuration returns actionable setup guidance without calling the provider", async () => {
+  let providerCalled = false;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Hello" }],
+    env: {},
+    userId: "user-1",
+    fetchImpl: async () => { providerCalled = true; throw new Error("must not call provider"); },
+  });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /BAZAARLINK_API_KEY.*Vercel Production/);
+  assert.equal(providerCalled, false);
+});
+
 test("bounded request reading rejects oversized bodies without buffering them unbounded", async () => {
   const small = new Request("https://example.test/api", { method: "POST", body: '{"ok":true}' });
   assert.equal(await readLimitedBody(small, 32), '{"ok":true}');

@@ -1,6 +1,6 @@
 # Nish Productions
 
-The public home for Nish Cloud Phone, a browser-based Android session by nishgamerr. Visit `/home` to open Cloud Phone. Account and dashboard pages live under `/cloudphone`.
+The public project directory lives at `/home`; Cloud Phone opens from the Vercel site root. Nish Chat and Temporary AI Chat are served from Cloudflare Pages.
 
 ## ☁️📱 NishCloudPhone
 
@@ -37,7 +37,7 @@ Temporary AI Chat keeps conversation history only in the open page's memory; rel
    - `SESSION_SECRET` — a long random secret (for example, generate one with `openssl rand -hex 32`).
    - `ADMIN_PASSWORD` — the password used to seed the `admin` account on first startup.
    - `GITHUB_TOKEN` — a repository-scoped GitHub fine-grained token for this repo with **Actions: Read and write** permission. It is used to dispatch, list, cancel, and delete cloud-phone workflow runs.
-   - `BAZAARLINK_API_KEY` — a **sensitive server-only Production secret** for Temporary AI Chat. Use a freshly rotated provider key; never add a `NEXT_PUBLIC_`/`VITE_` version, put it in browser code, or send it from the browser. Production chat calls are authenticated and streamed through the server with the fixed `auto:free` model. For direct Cloudflare Pages preview/local API calls, configure the same secret as an encrypted Pages Function secret; production Pages API requests are proxied to Vercel.
+   - `BAZAARLINK_API_KEY` — a **sensitive server-only Production secret** on the Vercel `nishcloudphone` project; the live Cloudflare Pages production site proxies API requests to Vercel, so adding this key only to Cloudflare will not configure live chat. Use a freshly rotated provider key; never add a `NEXT_PUBLIC_`/`VITE_` version, put it in browser code, or send it from the browser. Production chat calls are authenticated and streamed through the server with the fixed `auto:free` model. For direct Cloudflare Pages preview/local API calls, configure the same secret separately as an encrypted Pages Function secret.
 
    **Optional plain-text runtime variables** (the code has defaults, but setting them explicitly is fine):
    - `GITHUB_OWNER=Nish12345678910111`

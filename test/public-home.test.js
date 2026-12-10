@@ -10,6 +10,7 @@ const readmeLead = read("../README.md").split("\n").slice(0, 3).join("\n");
 const cloudflareRoutes = read("../cloudflare-pages/src/main.jsx");
 const cloudflareRedirects = read("../cloudflare-pages/public/_redirects");
 const rootPage = read("../app/page.js");
+const rootCloudPhone = read("../app/cloudphone/CloudPhoneDashboard.jsx");
 const rootLayout = read("../app/layout.js");
 const login = read("../cloudflare-pages/src/shared/Login.jsx");
 const dashboard = read("../cloudflare-pages/src/shared/Dashboard.jsx");
@@ -23,12 +24,16 @@ const vercelTerms = read("../app/terms/page.js");
 const vercelPrivacy = read("../app/privacy/page.js");
 const pageSources = [home, cloudflareRoutes, login, dashboard, phoneRoute, legalPage, vercelTerms, vercelPrivacy].join("\n");
 
-test("public home is a deployments directory with direct Cloud Phone access and no platform links", () => {
+test("public home sends Cloud Phone to Vercel and other deployments to Cloudflare Pages", () => {
   assert.match(home, /id="np-hero-title"/);
   assert.match(home, /Your projects\.<br \/><em>One click away\.<\/em>/);
-  assert.match(home, /className="np-header-cta" href="\/cloudphone"/);
+  assert.match(home, /const VERCEL_CLOUD_PHONE = "https:\/\/nishcloudphone\.vercel\.app"/);
+  assert.match(home, /const CLOUDFLARE_SITE = "https:\/\/nishproductions\.pages\.dev"/);
+  assert.match(home, /className="np-header-cta" href=\{VERCEL_CLOUD_PHONE\}/);
   assert.match(home, /href="#deployments">Explore projects/);
-  assert.match(home, /href: "\/cloudphone"/);
+  assert.match(home, /href: VERCEL_CLOUD_PHONE/);
+  assert.match(home, /href: `\$\{CLOUDFLARE_SITE\}\/chat\//);
+  assert.match(home, /href: `\$\{CLOUDFLARE_SITE\}\/tempaichat\//);
   assert.match(home, /action: "Open Cloud Phone"/);
   assert.match(home, /const FEATURED_PROJECTS = \[/);
   assert.equal((home.match(/name: "Nish Cloud Phone"/g) || []).length, 1);
@@ -37,14 +42,17 @@ test("public home is a deployments directory with direct Cloud Phone access and 
   assert.match(home, /DEPLOYMENT DIRECTORY/);
   assert.match(home, /<CloudPhonePreview \/>/);
   assert.match(home, /map\(\(project, index\) => <ProjectCard key=\{project\.name\} project=\{project\} index=\{index\} \/>\)/);
-  assert.doesNotMatch(home, /GitHub|github|Cloudflare|cloudflare|pages\.dev|Vercel|vercel\.app|https?:\/\//i);
+  assert.match(home, /href=\{`\$\{CLOUDFLARE_SITE\}\/chat\/`\}/);
+  assert.match(home, /href=\{`\$\{CLOUDFLARE_SITE\}\/tempaichat\/`\}/);
+  assert.match(home, /href=\{VERCEL_CLOUD_PHONE\}/);
   assert.doesNotMatch(homeStyles, /GitHub|github|Cloudflare|cloudflare|Vercel|vercel/i);
   assert.match(cloudflareShell, /Nish Cloud Phone — Android in your browser \| Nish Productions/);
   assert.match(homeMetadata, /Nish Cloud Phone — Android in your browser \| Nish Productions/);
   assert.match(homeMetadata, /description: "Launch and manage a private cloud Android session from your browser with Nish Cloud Phone\."/);
   assert.doesNotMatch(homeMetadata, /on Cloudflare Pages|GitHub|Vercel|pages\.dev/i);
   assert.doesNotMatch(cloudflareShell, /GitHub|Cloudflare|Vercel|pages\.dev/i);
-  assert.doesNotMatch(readmeLead, /GitHub|Cloudflare|Vercel|pages\.dev/i);
+  assert.match(readmeLead, /project directory lives at `\/home`/);
+  assert.match(readmeLead, /Cloud Phone opens from the Vercel site root/);
   assert.doesNotMatch(legalPage, /GitHub|Cloudflare|Vercel|pages\.dev/i);
 });
 
@@ -54,7 +62,7 @@ test("Temporary AI Chat is discoverable, private, and uses its own shared-accoun
   const aiLogin = read("../app/tempaichat/login/page.js");
   const aiSignup = read("../app/tempaichat/signup/page.js");
   assert.match(home, /name: "Temporary AI Chat"/);
-  assert.ok(home.includes('href: "/tempaichat/"'));
+  assert.ok(home.includes('href: `${CLOUDFLARE_SITE}/tempaichat/`'));
   assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat") return <TempAIChatPage />;'));
   assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat/login") return <LoginRoute productTitle="Temporary AI Chat" defaultNext="/tempaichat" />;'));
   assert.match(aiPage, /fetch\("\/api\/ai-chat"/);
@@ -126,10 +134,12 @@ test("Terms of Service and Privacy Policy route on Cloudflare and Vercel", () =>
   assert.doesNotMatch(pageSources, /https?:\/\/github\.com\/|href=["'][^"']*(?:\/repos\/|repository)/i);
 });
 
-test("site root leads to /home on Cloudflare Pages and Vercel", () => {
+test("Vercel root opens Cloud Phone while the public directory stays at /home", () => {
   assert.match(cloudflareRedirects, /^\/ \/home 301$/m);
   assert.match(cloudflareRoutes, /path === "\/"\) return <RouteRedirect to="\/home"/);
-  assert.match(rootPage, /redirect\("\/home"\)/);
+  assert.match(rootPage, /<CloudPhoneDashboard returnTo="\/" \/>/);
+  assert.match(rootPage, /robots: \{ index: false, follow: false \}/);
+  assert.match(rootCloudPhone, /redirect\(`\/cloudphone\/login\?next=\$\{encodeURIComponent\(returnTo\)\}`\)/);
 });
 
 test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone area", () => {
