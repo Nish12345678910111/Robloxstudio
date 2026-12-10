@@ -9,6 +9,7 @@ const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 52_000;
 const MAX_REQUEST_BYTES = 72_000;
 const MAX_TOOL_ROUNDS = 3;
+const AI_CONFIG_ERROR = "AI is not configured. Set the server-only BAZAARLINK_API_KEY in Vercel Production for direct Vercel requests, or as an encrypted Cloudflare Pages Production secret for requests through Pages, then redeploy. Direct Pages previews need their own encrypted Function secret.";
 const encoder = new TextEncoder();
 const rateBuckets = new Map();
 
@@ -425,7 +426,7 @@ async function providerRequest(messages, apiKey, signal, fetchImpl, toolChoice) 
 
 export async function createAIStreamResponse({ messages, env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb }) {
   const apiKey = String(env?.BAZAARLINK_API_KEY || "").trim();
-  if (!apiKey) return json({ error: "AI chat is not configured yet. Please try again later." }, 503);
+  if (!apiKey) return json({ error: AI_CONFIG_ERROR }, 503);
 
   const abort = new AbortController();
   const abortFromRequest = () => abort.abort(requestSignal?.reason);
@@ -504,7 +505,7 @@ export async function onRequestPost({ request, env }) {
   const user = await getUser(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
   if (await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true }, 403);
-  if (!String(env?.BAZAARLINK_API_KEY || "").trim()) return json({ error: "AI chat is not configured yet. Please try again later." }, 503);
+  if (!String(env?.BAZAARLINK_API_KEY || "").trim()) return json({ error: AI_CONFIG_ERROR }, 503);
   if (rateLimited(user.id, clientIp(request))) return json({ error: "Too many AI messages. Wait a minute and try again." }, 429);
 
   let raw;

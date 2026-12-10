@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import AccountMenu from "./AccountMenu.jsx";
 import "./tempaichat.css";
 
+const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const activityLabels = {
   thinking: "Thinking…",
@@ -192,7 +193,7 @@ export default function TempAIChatPage() {
       <a className="temp-ai-brand" href="/home"><span>✧</span><div><b>Temporary AI Chat</b><small>NISH PRODUCTIONS</small></div></a>
       <div className="temp-ai-header-center"><span className="temp-ai-model">MODEL <b>auto:free</b></span><span className="temp-ai-ephemeral">Temporary · not saved</span></div>
       <div className="temp-ai-header-actions">
-        <a className="temp-ai-app-link" href="/chat">Nish Chat</a>
+        <a className="temp-ai-app-link" href={CLOUDFLARE_CHAT}>Nish Chat</a>
         <button className="temp-ai-close" type="button" aria-label="Close and clear temporary chat" title="Close and clear temporary chat" onClick={closeChat}>×</button>
         <AccountMenu user={account} currentProduct="Temporary AI Chat" />
       </div>

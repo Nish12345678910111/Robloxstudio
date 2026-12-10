@@ -5,6 +5,8 @@ import UsersChat from "./UsersChat.jsx";
 import AccountMenu from "./AccountMenu.jsx";
 import "./users-chat-page.css";
 
+const VERCEL_CLOUD_PHONE = "https://nishcloudphone.vercel.app";
+
 export default function UsersChatPage({ initialUserId = null }) {
   const [account, setAccount] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -54,7 +56,7 @@ export default function UsersChatPage({ initialUserId = null }) {
       <a className="users-chat-brand" href="/chat/" aria-label="Nish Chat home"><span>n</span><b>Nish Chat</b></a>
       <div className="users-chat-account">
         <div className="users-chat-account-copy"><b>{account.name || account.username}</b><small>@{account.username} · users/{account.numeric_id}</small></div>
-        <a className="users-chat-cloudphone" href="/cloudphone">Cloud Phone</a>
+        <a className="users-chat-cloudphone" href={VERCEL_CLOUD_PHONE}>Cloud Phone</a>
         <AccountMenu user={account} currentProduct="Nish Chat" />
       </div>
     </header>
