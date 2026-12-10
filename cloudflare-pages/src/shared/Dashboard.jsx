@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import UsersChat from "./UsersChat.jsx";
+import AccountMenu from "./AccountMenu.jsx";
 const fmt = t => t ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 async function embedUrl(p) {
   if (!p.viewerUrl || !p.password) return p.viewerUrl;
@@ -262,6 +263,7 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
     </aside>
     <main className="wrap">
     <header className="top"><button className="burger" onClick={() => setSideOpen(o => !o)} title="Open / close sidebar">{sideOpen ? "✕" : "☰"}</button><div><h1>{view === "users" ? "👥 Users" : user.role === "admin" && view === "all" ? "🌍 Everyone's Cloud Phones" : "📱 My Cloud Phones"}</h1><p className="muted">{view === "users" ? "Browse accounts and chat privately in real time." : "Choose Android 11 or Android 15 · x86_64 / ARM64"}</p></div>
+      <AccountMenu user={user} currentProduct="Cloud Phone" />
       </header>
     {adSlot}
     {!tokenReady && <p className="warn">⏳ Cloud phones are busy right now — Many users are using free cloud phones, try again later.</p>}

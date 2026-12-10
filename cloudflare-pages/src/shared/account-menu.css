@@ -1,0 +1,35 @@
+.account-menu-root{position:relative;z-index:80;display:inline-flex;align-items:center}
+.account-avatar-button{width:42px;height:42px;position:relative;display:grid;place-items:center;padding:0;border:1px solid rgba(161,177,255,.48);border-radius:50%;background:linear-gradient(140deg,#4169df,#8756e9);color:#fff;box-shadow:0 8px 22px rgba(38,57,139,.35);cursor:pointer}
+.account-avatar-button span{font-size:16px;font-weight:900}
+.account-avatar-button i{position:absolute;right:1px;bottom:1px;width:9px;height:9px;border:2px solid #101a34;border-radius:50%;background:#47e1ac}
+.account-avatar-button:hover{transform:translateY(-1px);filter:brightness(1.08)}
+.account-menu-panel{position:absolute;top:calc(100% + 10px);right:0;width:min(290px,calc(100vw - 28px));padding:15px;border:1px solid rgba(140,160,220,.3);border-radius:17px;background:#0d1730;color:#edf1ff;box-shadow:0 22px 60px rgba(0,0,0,.42);z-index:100}
+.account-menu-title,.account-modal>header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.account-menu-title>div,.account-modal>header>div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.account-menu-title small,.account-modal>header small{color:#98a8d2;font-size:9px;font-weight:800;letter-spacing:.14em}
+.account-menu-title b{max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.account-menu-close{width:32px;height:32px;flex:0 0 auto;display:grid;place-items:center;padding:0;border:1px solid #34446b;border-radius:10px;background:#172445;color:#dce5ff;font-size:22px;line-height:1;cursor:pointer}
+.account-menu-close:hover{background:#26365f}
+.account-menu-identity{margin:5px 0 13px;color:#a8b6d7;font-size:11px}
+.account-menu-links{display:grid;grid-template-columns:1fr;gap:6px;margin-bottom:10px}
+.account-menu-links a,.account-menu-action{min-height:38px;display:flex;align-items:center;padding:8px 10px;border:1px solid rgba(133,153,204,.19);border-radius:10px;background:#111e3b;color:#e4eaff;text-decoration:none;font-size:11px;font-weight:700}
+.account-menu-links a:hover,.account-menu-action:hover:not(:disabled){border-color:#697dc4;background:#18284d}
+.account-menu-action{width:100%;justify-content:center;margin-top:7px;cursor:pointer}
+.account-menu-logout{color:#ffc5cc;border-color:rgba(230,106,126,.28)}
+.account-menu-error{margin:10px 0 0;color:#ff9baa;font-size:11px;line-height:1.5}
+.account-menu-panel button:disabled,.account-modal button:disabled{opacity:.6;cursor:wait}
+.account-modal-scrim{position:fixed;inset:0;z-index:300;display:grid;place-items:center;padding:18px;background:rgba(3,7,18,.72);backdrop-filter:blur(8px)}
+.account-modal{width:min(100%,490px);max-height:min(90dvh,760px);overflow:auto;padding:20px;border:1px solid rgba(140,160,220,.32);border-radius:20px;background:#0d1730;color:#edf1ff;box-shadow:0 28px 80px rgba(0,0,0,.54)}
+.account-modal>header{margin-bottom:18px}
+.account-modal>header h2{margin:3px 0 0;font-size:20px;letter-spacing:-.035em}
+.account-modal form{display:flex;flex-direction:column;gap:12px}
+.account-modal label{display:flex;flex-direction:column;gap:6px;color:#dbe4ff;font-size:11px;font-weight:750}
+.account-modal label small{color:#91a1c6;font-size:10px;font-weight:450}
+.account-modal input{width:100%;min-height:41px;padding:9px 11px;border:1px solid #354975;border-radius:10px;background:#081229;color:#f5f7ff;font:inherit;font-size:13px;outline:none}
+.account-modal input:focus{border-color:#8c9cf6;box-shadow:0 0 0 3px rgba(125,139,240,.16)}
+.account-modal-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:6px}
+.account-modal-actions>span{flex:1 1 auto}
+.account-secondary,.account-primary{min-height:38px;padding:8px 11px;border:1px solid #35466c;border-radius:10px;background:#142343;color:#dbe4ff;font-size:10px;font-weight:800;cursor:pointer}
+.account-secondary:first-child{border-color:rgba(230,106,126,.35);color:#ffc0c9}
+.account-primary{border:0;background:linear-gradient(125deg,#466be0,#7956dc);color:white}
+@media(max-width:560px){.account-avatar-button{width:36px;height:36px}.account-modal{padding:16px}.account-modal-actions>span{display:none}.account-modal-actions>*{flex:1 1 auto}}

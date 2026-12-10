@@ -48,6 +48,28 @@ test("public home is a deployments directory with direct Cloud Phone access and 
   assert.doesNotMatch(legalPage, /GitHub|Cloudflare|Vercel|pages\.dev/i);
 });
 
+test("Temporary AI Chat is discoverable, private, and uses its own shared-account sign-in route", () => {
+  const aiPage = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const aiStyles = read("../cloudflare-pages/src/shared/tempaichat.css");
+  const aiLogin = read("../app/tempaichat/login/page.js");
+  const aiSignup = read("../app/tempaichat/signup/page.js");
+  assert.match(home, /name: "Temporary AI Chat"/);
+  assert.ok(home.includes('href: "/tempaichat/"'));
+  assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat") return <TempAIChatPage />;'));
+  assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat/login") return <LoginRoute productTitle="Temporary AI Chat" defaultNext="/tempaichat" />;'));
+  assert.match(aiPage, /fetch\("\/api\/ai-chat"/);
+  assert.match(aiPage, /Only while this page is open/);
+  assert.match(aiPage, /Showing tool activity only, not private reasoning/);
+  assert.match(aiPage, /Temporary AI Chat/);
+  assert.match(aiStyles, /\.temp-ai-thinking-box/);
+  for (const page of [aiLogin, aiSignup]) {
+    assert.match(page, /parseSession/);
+    assert.match(page, /findUserById/);
+    assert.match(page, /productTitle="Temporary AI Chat"/);
+  }
+  assert.ok(vercelRobots.includes('"/tempaichat"'));
+});
+
 test("home page uses layered motion without burdening mobile or reduced-motion users", () => {
   assert.match(home, /<CloudPhonePreview \/>/);
   assert.match(home, /className="np-deploy-preview" aria-hidden="true"/);
@@ -115,11 +137,13 @@ test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone a
   assert.match(cloudflareRoutes, /path === "\/cloudphone\/login"\) return <LoginRoute/);
   assert.match(cloudflareRoutes, /path === "\/cloudphone\/signup"\) return <LoginRoute initialMode="register"/);
   assert.match(cloudflareRoutes, /path\.startsWith\("\/cloudphone\/"\)/);
-  assert.match(login, /cloudphone\/signup\$\{nextQuery\}/);
-  assert.match(login, /cloudphone\/login\$\{nextQuery\}/);
+  assert.match(login, /productTitle === "Temporary AI Chat" \? "\/tempaichat"/);
+  assert.match(login, /productTitle === "Nish Chat" \? "\/chat"/);
+  assert.match(login, /href=\{`\$\{authBase\}\/signup\$\{nextQuery\}`\}/);
+  assert.match(login, /href=\{`\$\{authBase\}\/login\$\{nextQuery\}`\}/);
   assert.match(dashboard, /location\.replace\("\/cloudphone\/login"\)/);
   assert.match(dashboard, /location\.href = "\/cloudphone\/login"/);
-  assert.match(phoneRoute, /location\.replace\("\/cloudphone\/login"\)/);
+  assert.match(phoneRoute, /location\.replace\("\/cloudphone\/login\?next=/);
   assert.match(phoneRoute, /href="\/cloudphone">← My cloud phones/);
 });
 

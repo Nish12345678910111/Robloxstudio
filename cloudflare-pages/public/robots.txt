@@ -2,6 +2,8 @@ User-agent: *
 Allow: /
 Disallow: /api
 Disallow: /cloudphone
+Disallow: /chat
+Disallow: /tempaichat
 Disallow: /login
 Disallow: /terms
 Disallow: /privacy

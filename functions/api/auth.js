@@ -31,7 +31,7 @@ function logAuthFailure(stage, error, env) {
 
 async function sessionResponse(user, env) {
   const pub = { id: user.id, numeric_id: user.numeric_id, name: user.name, username: user.username, role: user.role };
-  const token = await makeSession(pub, env);
+  const token = await makeSession({ ...pub, session_version: user.session_version ?? 1 }, env);
   return appendSessionCookie(json({ ok: true, user: pub }, 200), token);
 }
 

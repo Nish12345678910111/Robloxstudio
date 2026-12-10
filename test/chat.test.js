@@ -62,13 +62,15 @@ test("/chat renders the same Nish Chat component as Cloud Phone Users, with the 
   assert.doesNotMatch(cloudflareRoutes, /RealtimeChat/);
   assert.match(dashboard, /<UsersChat user=\{user\} initialUserId=\{initialUserId\}/);
   assert.match(page, /fetch\("\/api\/me"/);
-  assert.match(page, /location\.replace\("\/cloudphone\/login\?next=/);
+  assert.match(page, /location\.replace\("\/chat\/login\?next=/);
   assert.match(page, /<UsersChat user=\{account\} initialUserId=\{initialUserId\} routeBase="\/chat"/);
   assert.doesNotMatch(page, /\/api\/(?:phones|keys)/);
   assert.match(chatPage, /UsersChatPage/);
   assert.match(profilePage, /UsersChatPage initialUserId=\{numericId\}/);
-  assert.match(loginPage, /redirect\("\/cloudphone\/login\?next=%2Fchat"\)/);
-  assert.match(signupPage, /redirect\("\/cloudphone\/signup\?next=%2Fchat"\)/);
+  assert.match(loginPage, /productTitle="Nish Chat"/);
+  assert.match(signupPage, /productTitle="Nish Chat"/);
+  assert.match(loginPage, /safeNextPath/);
+  assert.match(signupPage, /safeNextPath/);
   for (const authPage of [cloudPhoneLogin, cloudPhoneSignup]) {
     assert.match(authPage, /function safeNextPath/);
     assert.match(authPage, /redirect\(next\)/);

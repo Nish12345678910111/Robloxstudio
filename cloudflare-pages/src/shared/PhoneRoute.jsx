@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import AccountMenu from "./AccountMenu.jsx";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
 
@@ -21,7 +22,7 @@ export default function PhoneRoute({ phoneId }) {
     fetch("/api/me", { cache: "no-store" }).then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }))
       .then(async ({ status, data }) => {
         if (!live) return;
-        if (status === 401) { location.replace("/cloudphone/login"); return; }
+        if (status === 401) { location.replace("/cloudphone/login?next=" + encodeURIComponent(location.pathname + location.search)); return; }
         if (data.vpn) { setState({ vpn: true }); return; }
         if (!data.user) { setState({ error: true }); return; }
         const r = await fetch("/api/phones/" + encodeURIComponent(phoneId), { cache: "no-store" });
@@ -60,7 +61,7 @@ export default function PhoneRoute({ phoneId }) {
     : screen;
 
   return <main className="wrap">
-    <header className="top"><div><h1>📱 Cloud Phone</h1><p className="muted">{phone.phone_id} · {phone.edition === "android15-arm64" ? "Android 15 ARM64 · KVM" : phone.edition === "android15" ? "Android 15 x86_64 test" : "Android 11"} · {phone.status}</p></div><a className="btnLink" href="/cloudphone">← My cloud phones</a></header>
+    <header className="top"><div><h1>📱 Cloud Phone</h1><p className="muted">{phone.phone_id} · {phone.edition === "android15-arm64" ? "Android 15 ARM64 · KVM" : phone.edition === "android15" ? "Android 15 x86_64 test" : "Android 11"} · {phone.status}</p></div><a className="btnLink" href="/cloudphone">← My cloud phones</a><AccountMenu user={state.user} currentProduct="Cloud Phone" /></header>
     <div className="credBox"><p><b>Url -</b> {screen ? <a href={screen} target="_blank" rel="noreferrer">{screen}</a> : "starting…"}</p>
       <p><b>Password -</b> {phone.phone_password ? <code>{phone.phone_password}</code> : "•••••••• (appears when ready)"}</p></div>
     {fallback && <p className="footLinks" style={{ maxWidth: 430, margin: "0 auto 10px" }}><a href={fallback} target="_blank" rel="noreferrer">Fallback screen (noVNC) ↗</a></p>}

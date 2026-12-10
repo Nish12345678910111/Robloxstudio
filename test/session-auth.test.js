@@ -13,6 +13,9 @@ test("session configuration accepts the explicit secret or the admin password fa
 test("session tokens round-trip with the configured signing secret", async () => {
   const env = { SESSION_SECRET: "test-session-secret" };
   const token = await makeSession(user, env);
-  assert.deepEqual(await parseSession(token, env), user);
+  assert.deepEqual(await parseSession(token, env), { ...user, sessionVersion: 1 });
   assert.equal(await parseSession(token, { SESSION_SECRET: "different-secret" }), null);
+
+  const newerSession = await makeSession({ ...user, session_version: 7 }, env);
+  assert.equal((await parseSession(newerSession, env)).sessionVersion, 7);
 });
