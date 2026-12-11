@@ -19,6 +19,8 @@ import { envWithTrustedAIProviderKey } from "../../../functions/_lib/ai-proxy.js
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// AI responses can make multiple provider/search calls before their SSE stream completes.
+export const maxDuration = 60;
 
 const env = process.env;
 async function dispatch(request, context, method) {
