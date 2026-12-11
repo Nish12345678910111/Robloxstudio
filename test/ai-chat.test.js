@@ -13,6 +13,37 @@ function upstreamSse(events) {
   return new Response(content, { headers: { "content-type": "text/event-stream" } });
 }
 
+async function runToolCall(name, args) {
+  let providerCalls = 0;
+  let continuedMessages = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: `Run the ${name} tool.` }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "tool-test",
+    fetchImpl: async (_url, options) => {
+      providerCalls += 1;
+      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant", tool_calls: [{ id: `call-${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+      } }] }), { headers: { "content-type": "application/json" } });
+      continuedMessages = JSON.parse(options.body).messages;
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The tool completed." } }] }), { headers: { "content-type": "application/json" } });
+    },
+    searchImpl: async () => [],
+  });
+  const output = await response.text();
+  const events = output.split("\n\n").map(block => block.replace(/^data:\s*/, "")).filter(Boolean).flatMap(data => {
+    try { return [JSON.parse(data)]; } catch { return []; }
+  });
+  const toolMessage = continuedMessages.find(message => message.role === "tool");
+  return {
+    providerCalls,
+    output,
+    events,
+    toolResult: toolMessage ? JSON.parse(toolMessage.content) : null,
+    artifact: events.find(event => event.type === "artifact")?.artifact,
+  };
+}
+
 test("Temporary AI Chat fixes the server-side model and exposes only bounded, safe tools", () => {
   assert.equal(AI_MODEL, "auto:free");
   const tools = AI_TOOLS.map(item => item.function.name);
@@ -94,7 +125,7 @@ test("web search always calls the fixed public search host and returns plain, bo
 test("web search retries the allowlisted DuckDuckGo lite endpoint and accepts alternate anchor attributes", async () => {
   const hosts = [];
   const html = '<a href="https://example.test/latest" class="result__a">Latest safety update</a><a class="result__snippet">A short public summary.</a>';
-  const results = await searchPublicWeb("AI safety news", async url => {
+  const results = await searchPublicWeb("AI safety update", async url => {
     hosts.push(new URL(url).hostname);
     if (hosts.length === 1) throw new Error("primary endpoint timed out");
     return new Response(html, { status: 200 });
@@ -102,7 +133,7 @@ test("web search retries the allowlisted DuckDuckGo lite endpoint and accepts al
   assert.deepEqual(hosts, ["html.duckduckgo.com", "lite.duckduckgo.com"]);
   assert.deepEqual(results, [{ title: "Latest safety update", url: "https://example.test/latest", snippet: "A short public summary." }]);
 
-  const liteResults = await searchPublicWeb("AI safety news", async url => {
+  const liteResults = await searchPublicWeb("AI safety update", async url => {
     assert.equal(new URL(url).hostname, "html.duckduckgo.com");
     return new Response('<a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.test%2Fwrapped">Wrapped lite result</a><div class="result-snippet">Lite summary</div>', { status: 200 });
   });
@@ -133,7 +164,7 @@ test("web search falls back to DuckDuckGo instant answers when both HTML endpoin
 test("web search switches to Bing results when both DuckDuckGo HTML endpoints fail", async () => {
   const hosts = [];
   const html = '<li class="b_algo"><h2><a href="https://example.test/news">Fresh result</a></h2><div class="b_caption"><p>A recent, public summary.</p></div></li>';
-  const results = await searchPublicWeb("latest public update", async url => {
+  const results = await searchPublicWeb("public update", async url => {
     const host = new URL(url).hostname;
     hosts.push(host);
     if (host !== "www.bing.com") throw new Error("DuckDuckGo endpoint unavailable");
@@ -141,6 +172,65 @@ test("web search switches to Bing results when both DuckDuckGo HTML endpoints fa
   });
   assert.deepEqual(hosts, ["html.duckduckgo.com", "lite.duckduckgo.com", "www.bing.com"]);
   assert.deepEqual(results, [{ title: "Fresh result", url: "https://example.test/news", snippet: "A recent, public summary." }]);
+});
+
+test("a latest-version query stays on general web search rather than being misclassified as news", async () => {
+  let host;
+  const results = await searchPublicWeb("latest version of Node.js", async url => {
+    host = new URL(url).hostname;
+    return new Response('<a class="result__a" href="https://nodejs.org/download">Node.js downloads</a>');
+  });
+  assert.equal(host, "html.duckduckgo.com");
+  assert.equal(results[0].title, "Node.js downloads");
+});
+
+test("current-news searches use dated, source-attributed Google News RSS results ordered newest first", async () => {
+  const now = Date.now();
+  const newestPublished = new Date(now - 60 * 60 * 1000);
+  const feed = `<?xml version="1.0"?><rss><channel>
+    <item><title>Earlier safety coverage - Research Daily</title><link>https://news.google.com/rss/articles/older?oc=5&amp;hl=en</link><pubDate>${new Date(now - 5 * 60 * 60 * 1000).toUTCString()}</pubDate><source url="https://research-daily.example">Research Daily</source><description><![CDATA[An older, still-recent update.]]></description></item>
+    <item><title>New safety report - Policy Journal</title><link>https://news.google.com/rss/articles/newest?oc=5&amp;hl=en</link><pubDate>${newestPublished.toUTCString()}</pubDate><source url="https://policy-journal.example">Policy Journal</source><description><![CDATA[The new report includes <b>independent evaluation</b>.]]></description></item>
+  </channel></rss>`;
+  let requestedUrl;
+  const results = await searchPublicWeb("Search the web for the latest news about AI safety", async (url, options) => {
+    requestedUrl = new URL(url);
+    assert.equal(options.redirect, "manual");
+    return new Response(feed, { headers: { "content-type": "application/rss+xml" } });
+  });
+  assert.equal(requestedUrl.hostname, "news.google.com");
+  assert.match(requestedUrl.searchParams.get("q"), /when:30d/);
+  assert.equal(requestedUrl.searchParams.get("hl"), "en-US");
+  assert.deepEqual(results.map(result => result.title), ["New safety report", "Earlier safety coverage"]);
+  assert.equal(results[0].provider, "Google News");
+  assert.equal(results[0].source, "Policy Journal");
+  assert.equal(results[0].sourceUrl, "https://policy-journal.example/");
+  assert.equal(results[0].snippet, "The new report includes independent evaluation.");
+  assert.equal(results[0].publishedAt, new Date(newestPublished.toUTCString()).toISOString());
+});
+
+test("news search falls back to Bing News and never presents generic pages as headlines", async () => {
+  const hosts = [];
+  const feed = `<rss><channel><item><title>Verified report - Safety Desk</title><link>https://safety-desk.example/report</link><pubDate>${new Date().toUTCString()}</pubDate><source>Safety Desk</source><description>Recent coverage.</description></item></channel></rss>`;
+  const results = await searchPublicWeb("latest AI safety news", async url => {
+    const requestUrl = new URL(url);
+    hosts.push(requestUrl.hostname);
+    if (requestUrl.hostname === "news.google.com") return new Response(null, { status: 302, headers: { location: "https://evil.example/fake-rss" } });
+    assert.equal(requestUrl.hostname, "www.bing.com");
+    assert.equal(requestUrl.searchParams.get("format"), "rss");
+    return new Response(feed);
+  });
+  assert.deepEqual(hosts, ["news.google.com", "www.bing.com"]);
+  assert.equal(results[0].provider, "Bing News");
+  assert.equal(results[0].source, "Safety Desk");
+
+  const emptyHosts = [];
+  const staleFeed = `<rss><channel><item><title>Old safety story - Safety Desk</title><link>https://safety-desk.example/old-report</link><pubDate>${new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toUTCString()}</pubDate><source>Safety Desk</source><description>Outdated coverage.</description></item></channel></rss>`;
+  const empty = await searchPublicWeb("current headlines about AI safety", async url => {
+    emptyHosts.push(new URL(url).hostname);
+    return new Response(staleFeed);
+  });
+  assert.deepEqual(emptyHosts, ["news.google.com", "www.bing.com"]);
+  assert.deepEqual(empty, []);
 });
 
 test("web search follows only safe redirects on the fixed DuckDuckGo allowlist", async () => {
@@ -175,8 +265,59 @@ test("web search follows only safe redirects on the fixed DuckDuckGo allowlist",
 test("safe calculator rejects code and evaluates ordinary arithmetic", () => {
   assert.equal(calculate("(12.5 * 8) / 4"), 25);
   assert.equal(calculate("2^3 + 1"), 9);
+  assert.equal(calculate("-2^2"), -4);
+  assert.equal(calculate("2^-2"), 0.25);
+  assert.throws(() => calculate("2^500"), /out of range/);
   assert.throws(() => calculate("globalThis.process.exit()"), /Invalid arithmetic/);
   assert.throws(() => calculate("10 / 0"), /Division by zero/);
+});
+
+test("all nine advertised tools execute successfully and return usable results or artifacts", async () => {
+  const exercises = [
+    { name: "search_web", args: { query: "ordinary example query" }, verify: ({ toolResult }) => assert.deepEqual(toolResult.results, []) },
+    { name: "calculate", args: { expression: "-2^2 + 6" }, verify: ({ toolResult }) => assert.equal(toolResult.result, 2) },
+    { name: "convert_units", args: { value: 2, from: "km", to: "m" }, verify: ({ toolResult }) => assert.deepEqual(toolResult, { value: 2000, from: "km", to: "m" }) },
+    { name: "get_current_time", args: { timezone: "Asia/Kolkata" }, verify: ({ toolResult }) => {
+      assert.equal(toolResult.timezone, "Asia/Kolkata");
+      assert.ok(Number.isFinite(Date.parse(toolResult.iso)));
+      assert.ok(toolResult.local.length > 0);
+    } },
+    { name: "create_text_file", args: { filename: "notes.md", content: "\n# Retained formatting\n", mediaType: "text/markdown" }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "notes.md");
+      assert.equal(artifact.mediaType, "text/markdown");
+      assert.equal(artifact.content, "\n# Retained formatting\n");
+    } },
+    { name: "create_pdf_file", args: { filename: "brief", title: "Brief", text: "One line\nSecond line" }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "brief.pdf");
+      assert.equal(artifact.mediaType, "application/pdf");
+      assert.ok(Buffer.from(artifact.content, "base64").toString("ascii").startsWith("%PDF-1.4"));
+    } },
+    { name: "create_json_file", args: { filename: "data", data: { source: "test", count: 2 } }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "data.json");
+      assert.equal(artifact.mediaType, "application/json");
+      assert.deepEqual(JSON.parse(artifact.content), { source: "test", count: 2 });
+    } },
+    { name: "create_csv_file", args: { filename: "scores", headers: ["Name", "Score"], rows: [["Ada", 4], ["=1+1", -5]] }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "scores.csv");
+      assert.equal(artifact.mediaType, "text/csv;charset=utf-8");
+      assert.equal(artifact.content, '\"Name\",\"Score\"\r\n\"Ada\",\"4\"\r\n\"\'=1+1\",\"-5\"');
+    } },
+    { name: "create_svg_image", args: { filename: "badge", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><text x="4" y="20">Ready</text><script>bad()</script></svg>' }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "badge.svg");
+      assert.equal(artifact.mediaType, "image/svg+xml");
+      assert.match(artifact.content, /<text/);
+      assert.doesNotMatch(artifact.content, /script|bad\(\)/);
+    } },
+  ];
+  assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).sort());
+  for (const exercise of exercises) {
+    const execution = await runToolCall(exercise.name, exercise.args);
+    assert.equal(execution.providerCalls, 2, `${exercise.name} should return control to the assistant`);
+    assert.equal(execution.toolResult?.error, undefined, `${exercise.name} should not return an error`);
+    assert.ok(execution.events.some(event => event.type === "tool" && event.name === exercise.name && event.state === "complete"), `${exercise.name} should report completion`);
+    if (exercise.name.startsWith("create_")) assert.ok(execution.artifact, `${exercise.name} should emit a downloadable artifact`);
+    exercise.verify(execution);
+  }
 });
 
 test("SVG artifact sanitizer removes scripts, handlers, and external links", () => {
@@ -276,17 +417,23 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
       searchQuery = query;
       assert.ok(options.signal instanceof AbortSignal);
       return [
-        { title: "Safety update one", url: "https://example.test/one", snippet: "Summary one" },
-        { title: "Safety update two", url: "https://example.test/two", snippet: "Summary two" },
+        { title: "Safety update one", url: "https://example.test/one", snippet: "Summary one", provider: "Google News", source: "Safety Journal", publishedAt: "2026-11-07T10:00:00.000Z" },
+        { title: "Safety update two", url: "https://example.test/two", snippet: "Summary two", provider: "Google News", source: "Research Desk", publishedAt: "2026-11-07T09:00:00.000Z" },
       ];
     },
   });
   const output = await response.text();
   assert.equal(providerRequests, 2);
   assert.equal(searchQuery, "AI safety news latest");
-  assert.ok(continuedContext.some(message => message.role === "tool" && message.tool_call_id === "search-1"));
+  const searchToolMessage = continuedContext.find(message => message.role === "tool" && message.tool_call_id === "search-1");
+  assert.ok(searchToolMessage);
+  const searchToolResult = JSON.parse(searchToolMessage.content);
+  assert.equal(searchToolResult.results[0].provider, "Google News");
+  assert.equal(searchToolResult.results[0].source, "Safety Journal");
+  assert.equal(searchToolResult.results[0].publishedAt, "2026-11-07T10:00:00.000Z");
+  assert.ok(searchToolMessage.content.length < 8_000);
   assert.match(output, /"name":"search_web","state":"running"/);
-  assert.match(output, /"name":"search_web","state":"complete","summary":"2 results"/);
+  assert.match(output, /"name":"search_web","state":"complete","summary":"Google News · 2 results"/);
   assert.match(output, /I found two recent public reports\./);
   assert.doesNotMatch(output, /private thought about searching/);
 });
@@ -357,7 +504,7 @@ test("generic file tool honors the selected safe web-preview MIME type and exten
       calls += 1;
       if (calls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
         role: "assistant", tool_calls: [{ id: "call-html", type: "function", function: {
-          name: "create_text_file", arguments: JSON.stringify({ filename: "welcome", content: "<h1>Hello</h1>", mediaType: "text/html" }),
+          name: "create_text_file", arguments: JSON.stringify({ filename: "welcome", content: "\n  <h1>Hello</h1>\n", mediaType: "text/html" }),
         } }],
       } }] }), { headers: { "content-type": "application/json" } });
       return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The HTML file is ready to preview." } }] }), { headers: { "content-type": "application/json" } });
@@ -367,7 +514,7 @@ test("generic file tool honors the selected safe web-preview MIME type and exten
   const artifactEvent = output.split("\n\n").map(block => block.slice(6)).map(data => { try { return JSON.parse(data); } catch { return null; } }).find(event => event?.type === "artifact");
   assert.equal(artifactEvent.artifact.filename, "welcome.html");
   assert.equal(artifactEvent.artifact.mediaType, "text/html");
-  assert.equal(artifactEvent.artifact.content, "<h1>Hello</h1>");
+  assert.equal(artifactEvent.artifact.content, "\n  <h1>Hello</h1>\n");
 });
 
 test("AI function calls create downloadable artifacts and continue with a streamed answer", async () => {
