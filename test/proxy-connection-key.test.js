@@ -1,25 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hasValidDatabaseConnectionKey } from "../functions/_lib/connection-key.js";
-import { AI_PROVIDER_KEY_HEADER, envWithTrustedAIProviderKey } from "../functions/_lib/ai-proxy.js";
+import { AI_PROVIDER_KEY_HEADERS, envWithTrustedAIProviderKeys } from "../functions/_lib/ai-proxy.js";
 import { POST as vercelApiPost } from "../app/api/[[...path]]/route.js";
 
-test("only a verified Pages proxy may supply the server-side AI provider key", () => {
-  const providerKey = "fake-test-provider-key";
-  const browserRequest = new Request("https://nishcloudphone.vercel.app/api/ai-chat", {
-    headers: { [AI_PROVIDER_KEY_HEADER]: providerKey },
-  });
+test("only a verified Pages proxy may supply server-side AI provider keys", () => {
+  const headers = Object.fromEntries(Object.entries(AI_PROVIDER_KEY_HEADERS).map(([key, header]) => [header, `fake-${key.toLowerCase()}`]));
+  const browserRequest = new Request("https://nishcloudphone.vercel.app/api/ai-chat", { headers });
   const directEnvironment = {};
-  assert.equal(envWithTrustedAIProviderKey(browserRequest, directEnvironment, false), directEnvironment);
-  assert.equal(directEnvironment.BAZAARLINK_API_KEY, undefined);
+  assert.equal(envWithTrustedAIProviderKeys(browserRequest, directEnvironment, false), directEnvironment);
 
-  const proxied = envWithTrustedAIProviderKey(browserRequest, directEnvironment, true);
-  assert.equal(proxied.BAZAARLINK_API_KEY, providerKey);
-  assert.equal(directEnvironment.BAZAARLINK_API_KEY, undefined);
+  const proxied = envWithTrustedAIProviderKeys(browserRequest, directEnvironment, true);
+  for (const [key, header] of Object.entries(AI_PROVIDER_KEY_HEADERS)) {
+    assert.equal(proxied[key], headers[header]);
+    assert.equal(directEnvironment[key], undefined);
+  }
 
   const vercelEnvironment = { BAZAARLINK_API_KEY: "vercel-test-provider-key" };
   const noForwardedKey = new Request("https://nishcloudphone.vercel.app/api/ai-chat");
-  assert.equal(envWithTrustedAIProviderKey(noForwardedKey, vercelEnvironment, true), vercelEnvironment);
+  assert.equal(envWithTrustedAIProviderKeys(noForwardedKey, vercelEnvironment, true), vercelEnvironment);
 });
 
 test("database connection key comparison accepts only an exact non-empty key", () => {

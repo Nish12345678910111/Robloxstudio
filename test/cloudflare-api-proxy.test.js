@@ -30,7 +30,14 @@ test("production Pages API requests proxy to Vercel and preserve sessions", asyn
 
     const response = await onRequest({
       request,
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "test-only-key-not-a-secret", BAZAARLINK_API_KEY: "fake-test-provider-key" },
+      env: {
+        CF_PAGES_BRANCH: "main",
+        DATABASE_CONNECTION_KEY: "test-only-key-not-a-secret",
+        BAZAARLINK_API_KEY: "fake-test-provider-key",
+        GEMINI_API_KEY: "fake-test-gemini-key",
+        GROQ_API_KEY: "fake-test-groq-key",
+        OPENROUTER_API_KEY: "fake-test-openrouter-key",
+      },
       next: async () => assert.fail("API should proxy"),
     });
 
@@ -43,6 +50,9 @@ test("production Pages API requests proxy to Vercel and preserve sessions", asyn
     assert.equal(upstreamRequest.headers.get("cookie"), "ncp_session=existing");
     assert.equal(upstreamRequest.headers.get("cf-connecting-ip"), "203.0.113.5");
     assert.equal(upstreamRequest.headers.get("x-ncp-ai-provider-key"), null);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-gemini-key"), null);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-groq-key"), null);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-openrouter-key"), null);
     assert.deepEqual(await upstreamRequest.json(), {
       mode: "login", username: "sample", password: "not-a-real-password",
     });
@@ -58,8 +68,13 @@ test("production Pages API requests proxy to Vercel and preserve sessions", asyn
   }
 });
 
-test("production Pages forwards its server-only AI key only on the AI chat route", async () => {
-  const providerKey = "fake-test-provider-key";
+test("production Pages forwards only configured server-side AI keys on the AI chat route", async () => {
+  const providerKeys = {
+    BAZAARLINK_API_KEY: "fake-test-provider-key",
+    GEMINI_API_KEY: "fake-test-gemini-key",
+    GROQ_API_KEY: "fake-test-groq-key",
+    OPENROUTER_API_KEY: "fake-test-openrouter-key",
+  };
   let upstreamRequest;
   globalThis.fetch = async request => {
     upstreamRequest = request;
@@ -75,6 +90,9 @@ test("production Pages forwards its server-only AI key only on the AI chat route
         origin: "https://nishproductions.pages.dev",
         "content-type": "application/json",
         "x-ncp-ai-provider-key": "browser-controlled-value",
+        "x-ncp-ai-gemini-key": "browser-controlled-gemini-key",
+        "x-ncp-ai-groq-key": "browser-controlled-groq-key",
+        "x-ncp-ai-openrouter-key": "browser-controlled-openrouter-key",
       },
       body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] }),
     });
@@ -83,14 +101,18 @@ test("production Pages forwards its server-only AI key only on the AI chat route
       env: {
         CF_PAGES_BRANCH: "main",
         DATABASE_CONNECTION_KEY: "test-only-key-not-a-secret",
-        BAZAARLINK_API_KEY: providerKey,
+        ...providerKeys,
       },
       next: async () => assert.fail("API should proxy"),
     });
     assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/ai-chat");
-    assert.equal(upstreamRequest.headers.get("x-ncp-ai-provider-key"), providerKey);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-provider-key"), providerKeys.BAZAARLINK_API_KEY);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-gemini-key"), providerKeys.GEMINI_API_KEY);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-groq-key"), providerKeys.GROQ_API_KEY);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-openrouter-key"), providerKeys.OPENROUTER_API_KEY);
     assert.equal(response.status, 200);
-    assert.doesNotMatch(await response.text(), new RegExp(providerKey));
+    const responseText = await response.text();
+    for (const providerKey of Object.values(providerKeys)) assert.doesNotMatch(responseText, new RegExp(providerKey));
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -132,6 +154,9 @@ test("production Pages removes a browser-supplied AI key when no Pages secret is
       headers: {
         origin: "https://nishproductions.pages.dev",
         "x-ncp-ai-provider-key": "browser-controlled-value",
+        "x-ncp-ai-gemini-key": "browser-controlled-gemini-key",
+        "x-ncp-ai-groq-key": "browser-controlled-groq-key",
+        "x-ncp-ai-openrouter-key": "browser-controlled-openrouter-key",
       },
       body: "{}",
     });
@@ -141,7 +166,10 @@ test("production Pages removes a browser-supplied AI key when no Pages secret is
       next: async () => assert.fail("API should proxy"),
     });
     assert.equal(upstreamRequest.headers.get("x-ncp-ai-provider-key"), null);
-    assert.doesNotMatch(await response.text(), /browser-controlled-value/);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-gemini-key"), null);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-groq-key"), null);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-openrouter-key"), null);
+    assert.doesNotMatch(await response.text(), /browser-controlled/);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -230,7 +258,14 @@ test("an upstream failure returns a secret-free 503", async () => {
     });
     const response = await onRequest({
       request,
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "test-only-key-not-a-secret", BAZAARLINK_API_KEY: "fake-test-provider-key" },
+      env: {
+        CF_PAGES_BRANCH: "main",
+        DATABASE_CONNECTION_KEY: "test-only-key-not-a-secret",
+        BAZAARLINK_API_KEY: "fake-test-provider-key",
+        GEMINI_API_KEY: "fake-test-gemini-key",
+        GROQ_API_KEY: "fake-test-groq-key",
+        OPENROUTER_API_KEY: "fake-test-openrouter-key",
+      },
       next: async () => assert.fail("API should proxy"),
     });
     assert.equal(response.status, 503);

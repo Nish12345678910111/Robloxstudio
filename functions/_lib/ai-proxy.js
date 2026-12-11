@@ -1,7 +1,15 @@
-export const AI_PROVIDER_KEY_HEADER = "x-ncp-ai-provider-key";
+export const AI_PROVIDER_KEY_HEADERS = Object.freeze({
+  BAZAARLINK_API_KEY: "x-ncp-ai-provider-key",
+  GEMINI_API_KEY: "x-ncp-ai-gemini-key",
+  GROQ_API_KEY: "x-ncp-ai-groq-key",
+  OPENROUTER_API_KEY: "x-ncp-ai-openrouter-key",
+});
 
-export function envWithTrustedAIProviderKey(request, env, trustedPagesProxy) {
+export function envWithTrustedAIProviderKeys(request, env, trustedPagesProxy) {
   if (!trustedPagesProxy) return env;
-  const providerKey = String(request.headers.get(AI_PROVIDER_KEY_HEADER) || "").trim();
-  return providerKey ? { ...env, BAZAARLINK_API_KEY: providerKey } : env;
+  const configured = Object.entries(AI_PROVIDER_KEY_HEADERS).flatMap(([key, header]) => {
+    const value = String(request.headers.get(header) || "").trim();
+    return value ? [[key, value]] : [];
+  });
+  return configured.length ? { ...env, ...Object.fromEntries(configured) } : env;
 }
