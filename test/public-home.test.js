@@ -79,6 +79,10 @@ test("Temporary AI Chat is discoverable, private, and uses its own shared-accoun
   assert.match(aiPage, /Showing tool usage and brief status only; private reasoning stays private/);
   assert.match(aiPage, /busy && activity && <div className="temp-ai-thinking-box"/);
   assert.match(aiPage, /event\.type === "tool"/);
+  assert.match(aiPage, /if \(streamError\) throw new Error\(streamError\)/);
+  assert.match(aiPage, /if \(!completed\) throw new Error\("The response ended before it was complete/);
+  assert.match(aiPage, /setRetryRequest\(\{ history, assistantMessage, failureText \}\)/);
+  assert.match(aiPage, /onClick=\{retryLastRequest\}/);
   assert.match(aiPage, /Current date &amp; time by timezone/);
   assert.match(aiPage, /aria-label="Tools used for this response"/);
   assert.match(aiPage, /setActivity\(""\);\s*updateMessage\(assistantMessage\.id/);
