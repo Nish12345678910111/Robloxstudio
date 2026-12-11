@@ -9,7 +9,8 @@ const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 52_000;
 const MAX_REQUEST_BYTES = 72_000;
 const MAX_TOOL_ROUNDS = 3;
-const AI_CONFIG_ERROR = "AI is not configured. Set the server-only BAZAARLINK_API_KEY in Vercel Production for direct Vercel requests, or as an encrypted Cloudflare Pages Production secret for requests through Pages, then redeploy. Direct Pages previews need their own encrypted Function secret.";
+const AI_CONFIG_ERROR = "Temporary AI Chat is currently unavailable. Please contact support.";
+const AI_CONFIG_ERROR_CODE = "AI_NOT_CONFIGURED";
 const encoder = new TextEncoder();
 const rateBuckets = new Map();
 
@@ -125,16 +126,18 @@ export function validateHistory(value) {
   return messages;
 }
 
-function rateLimited(userId, ip) {
+export function consumeAIRateLimit(userId, ip, now = Date.now()) {
   const key = `${userId}:${ip}`;
-  const now = Date.now();
   const recent = (rateBuckets.get(key) || []).filter(time => now - time < 60_000);
-  recent.push(now);
-  rateBuckets.set(key, recent);
+  const limited = recent.length >= 12;
+  const retryAfterSeconds = limited ? Math.max(1, Math.ceil((recent[0] + 60_000 - now) / 1000)) : 0;
+  if (!limited) recent.push(now);
+  if (recent.length) rateBuckets.set(key, recent);
+  else rateBuckets.delete(key);
   if (rateBuckets.size > 4000) {
     for (const [bucket, times] of rateBuckets) if (!times.some(time => now - time < 60_000)) rateBuckets.delete(bucket);
   }
-  return recent.length > 12;
+  return { limited, retryAfterSeconds };
 }
 
 function emit(controller, payload) {
@@ -906,6 +909,47 @@ function requestsPdfArtifact(messages) {
     /\b(?:checklist|document|file|report|guide|worksheet|form|plan|invoice|resume|letter|schedule|planner)\b/i.test(request);
 }
 
+function retryAfterSeconds(value, now = Date.now()) {
+  const retryAfter = String(value || "").trim();
+  if (!retryAfter) return null;
+  const seconds = Number(retryAfter);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(Math.ceil(seconds), 604_800);
+  const retryAt = Date.parse(retryAfter);
+  if (!Number.isFinite(retryAt)) return null;
+  return Math.min(Math.max(0, Math.ceil((retryAt - now) / 1000)), 604_800);
+}
+
+function formatRetryDelay(seconds) {
+  if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
+  if (seconds < 3_600) {
+    const minutes = Math.ceil(seconds / 60);
+    return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  }
+  if (seconds < 86_400) {
+    const hours = Math.ceil(seconds / 3_600);
+    return `${hours} hour${hours === 1 ? "" : "s"}`;
+  }
+  const days = Math.ceil(seconds / 86_400);
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+function providerFailure(response) {
+  if (response?.ok) return { message: "The AI service returned an empty response. Please try again.", retryAfterSeconds: null };
+  const status = Number(response?.status) || 0;
+  if (status === 429) {
+    const providerWait = retryAfterSeconds(response.headers?.get("retry-after"));
+    const waitSeconds = providerWait === null ? 60 : Math.max(1, providerWait);
+    const waitMessage = providerWait === null
+      ? " Please wait at least 1 minute before retrying; the provider's rate or usage window may require longer."
+      : ` Please wait about ${formatRetryDelay(waitSeconds)} before retrying.`;
+    return {
+      message: `The AI provider rate-limited this request (HTTP 429).${waitMessage}`,
+      retryAfterSeconds: waitSeconds,
+    };
+  }
+  return { message: `The AI service is temporarily unavailable (HTTP ${status}). Please try again.`, retryAfterSeconds: null };
+}
+
 async function providerRequest(messages, apiKey, signal, fetchImpl, toolChoice) {
   return fetchImpl(PROVIDER_URL, {
     method: "POST",
@@ -926,7 +970,7 @@ async function providerRequest(messages, apiKey, signal, fetchImpl, toolChoice) 
 
 export async function createAIStreamResponse({ messages, env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb }) {
   const apiKey = String(env?.BAZAARLINK_API_KEY || "").trim();
-  if (!apiKey) return json({ error: AI_CONFIG_ERROR }, 503);
+  if (!apiKey) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
 
   const abort = new AbortController();
   const abortFromRequest = () => abort.abort(requestSignal?.reason);
@@ -954,17 +998,24 @@ export async function createAIStreamResponse({ messages, env, userId, requestSig
         try {
           response = await providerRequest([{ role: "system", content: AI_SYSTEM_PROMPT }, ...messages], apiKey, abort.signal, fetchImpl, initialToolChoice);
         } catch {
-          if (!abort.signal.aborted) emit(controller, { type: "error", error: "The AI service could not be reached. Please try again." });
+          if (!abort.signal.aborted) emit(controller, {
+            type: "error",
+            source: "provider",
+            error: "The AI service could not be reached. Please try again.",
+            retryAfterSeconds: 60,
+          });
           return;
         }
         if (!response.ok || !response.body) {
-          const status = response.status;
           try { await response.body?.cancel(); } catch {}
           if (!abort.signal.aborted) {
-            const message = response.ok
-              ? "The AI service returned an empty response. Please try again."
-              : `The AI service is temporarily unavailable (HTTP ${status}). Please try again.`;
-            emit(controller, { type: "error", error: message });
+            const failure = providerFailure(response);
+            emit(controller, {
+              type: "error",
+              source: "provider",
+              error: failure.message,
+              ...(failure.retryAfterSeconds ? { retryAfterSeconds: failure.retryAfterSeconds } : {}),
+            });
           }
           return;
         }
@@ -999,23 +1050,37 @@ export async function createAIStreamResponse({ messages, env, userId, requestSig
             for (const call of result.toolCalls.slice(4)) context.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: "Tool call limit reached for this response." }) });
           }
           emitStatus("thinking");
-          response = await providerRequest(context, apiKey, abort.signal, fetchImpl, round + 1 >= MAX_TOOL_ROUNDS ? "none" : "auto");
+          try {
+            response = await providerRequest(context, apiKey, abort.signal, fetchImpl, round + 1 >= MAX_TOOL_ROUNDS ? "none" : "auto");
+          } catch (error) {
+            if (abort.signal.aborted) throw error;
+            const unreachable = new Error("AI provider could not be reached.");
+            unreachable.providerMessage = "The AI service could not be reached. Please try again.";
+            unreachable.retryAfterSeconds = 60;
+            throw unreachable;
+          }
           if (!response.ok || !response.body) {
-            const status = response.status;
             try { await response.body?.cancel(); } catch {}
+            const failure = providerFailure(response);
             const error = new Error("AI provider response was not successful.");
-            error.providerStatus = status;
+            error.providerMessage = failure.message;
+            error.retryAfterSeconds = failure.retryAfterSeconds;
             throw error;
           }
         }
         if (!abort.signal.aborted) emit(controller, { type: "done" });
       })().catch(error => {
         if (!abort.signal.aborted) {
-          const status = Number(error?.providerStatus);
-          const message = Number.isInteger(status) && status >= 100 && status <= 599
-            ? `The AI service is temporarily unavailable (HTTP ${status}). Please try again.`
+          const message = typeof error?.providerMessage === "string"
+            ? error.providerMessage
             : "The response was interrupted. Please try again.";
-          emit(controller, { type: "error", error: message });
+          const retryAfterSeconds = Number(error?.retryAfterSeconds);
+          emit(controller, {
+            type: "error",
+            source: "provider",
+            error: message,
+            ...(Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0 ? { retryAfterSeconds } : {}),
+          });
         }
       }).finally(() => {
         clearInterval(heartbeat);
@@ -1042,8 +1107,13 @@ export async function onRequestPost({ request, env }) {
     const user = await getUser(request, env);
     if (!user) return json({ error: "unauthorized" }, 401);
     if (await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true }, 403);
-    if (!String(env?.BAZAARLINK_API_KEY || "").trim()) return json({ error: AI_CONFIG_ERROR }, 503);
-    if (rateLimited(user.id, clientIp(request))) return json({ error: "Too many AI messages. Wait a minute and try again." }, 429);
+    if (!String(env?.BAZAARLINK_API_KEY || "").trim()) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
+    const rateLimit = consumeAIRateLimit(user.id, clientIp(request));
+    if (rateLimit.limited) {
+      return json({ error: "Temporary AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" }, 429, {
+        "retry-after": String(rateLimit.retryAfterSeconds),
+      });
+    }
 
     let raw;
     try { raw = await readLimitedBody(request, MAX_REQUEST_BYTES); }
