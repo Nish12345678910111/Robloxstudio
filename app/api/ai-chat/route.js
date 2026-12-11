@@ -1,0 +1,23 @@
+import { onRequestPost as aiChatPost } from "../../../functions/api/ai-chat.js";
+import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
+import { envWithTrustedAIProviderKey } from "../../../functions/_lib/ai-proxy.js";
+import { json } from "../../../functions/_lib/http.js";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+// Current-information requests can require several upstream calls before the SSE stream finishes.
+export const maxDuration = 300;
+
+const env = process.env;
+
+export async function POST(request) {
+  const proxyMarker = request.headers.get("x-ncp-api-proxy");
+  const trustedPagesProxy = proxyMarker === "cloudflare-pages" &&
+    hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY);
+  if (proxyMarker !== null && !trustedPagesProxy) return json({ error: "unauthorized" }, 401);
+
+  return aiChatPost({
+    request,
+    env: envWithTrustedAIProviderKey(request, env, trustedPagesProxy),
+  });
+}
