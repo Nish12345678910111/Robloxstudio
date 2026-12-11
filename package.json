@@ -16,7 +16,6 @@
     "pages:dev": "npm run start"
   },
   "dependencies": {
-    "@heyputer/puter.js": "2.6.3",
     "next": "16.4.5",
     "pg": "^8.23.1",
     "react": "19.1.1",

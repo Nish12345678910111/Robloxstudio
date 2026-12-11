@@ -2,15 +2,21 @@ import { getUser } from "../_lib/auth.js";
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import { VPN_MSG, vpnBlocked } from "../_lib/netguard.js";
 
-const PROVIDER_URL = "https://api.bazaarlink.ai/v1/chat/completions";
 export const AI_MODEL = "auto:free";
 export const MAX_HISTORY_MESSAGES = 48;
+const AI_PROVIDERS = [
+  { key: "BAZAARLINK_API_KEY", url: "https://api.bazaarlink.ai/v1/chat/completions", model: AI_MODEL },
+  { key: "GEMINI_API_KEY", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-flash-latest" },
+  { key: "GROQ_API_KEY", url: "https://api.groq.com/openai/v1/chat/completions", model: "llama-3.3-70b-versatile" },
+  { key: "OPENROUTER_API_KEY", url: "https://openrouter.ai/api/v1/chat/completions", model: "openai/gpt-4o-mini" },
+];
 const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 52_000;
 const MAX_REQUEST_BYTES = 72_000;
 const MAX_TOOL_ROUNDS = 3;
 const AI_CONFIG_ERROR = "Temporary AI Chat is currently unavailable. Please contact support.";
 const AI_CONFIG_ERROR_CODE = "AI_NOT_CONFIGURED";
+const AI_PROVIDER_FAILURE = "The AI service is temporarily unavailable. Please try again.";
 const encoder = new TextEncoder();
 const rateBuckets = new Map();
 
@@ -140,6 +146,17 @@ export function consumeAIRateLimit(userId, ip, now = Date.now()) {
   return { limited, retryAfterSeconds };
 }
 
+function configuredAIProviders(env) {
+  return AI_PROVIDERS.flatMap(provider => {
+    const apiKey = String(env?.[provider.key] || "").trim();
+    return apiKey ? [{ ...provider, apiKey }] : [];
+  });
+}
+
+export function hasConfiguredAIProvider(env) {
+  return configuredAIProviders(env).length > 0;
+}
+
 function emit(controller, payload) {
   try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)); return true; }
   catch { return false; }
@@ -183,30 +200,41 @@ function normalizeToolCall(call, index) {
 
 async function consumeCompletion(response, controller, signal) {
   let finishReason = null;
+  let sawContent = false;
   if (!response.body) throw new Error("AI stream was empty.");
   if ((response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
     const payload = JSON.parse(await readLimitedText(response, 1_000_000));
+    if (payload?.error) throw new Error("AI provider returned an error.");
     const choice = payload?.choices?.[0];
     const message = choice?.message || {};
     if (message.reasoning_content || message.reasoning) emit(controller, { type: "status", status: "thinking" });
-    if (typeof message.content === "string" && message.content) emit(controller, { type: "delta", text: message.content });
+    if (typeof message.content === "string" && message.content) {
+      sawContent = true;
+      emit(controller, { type: "delta", text: message.content });
+    }
     const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls.slice(0, 16).map(normalizeToolCall) : [];
-    return { toolCalls, finishReason: choice?.finish_reason || null };
+    if (!sawContent && !toolCalls.length) throw new Error("AI provider returned an empty response.");
+    return { toolCalls, finishReason: choice?.finish_reason || null, sawDone: true };
   }
 
   const calls = new Map();
   let sawReasoning = false;
+  let sawDone = false;
   for await (const data of parseSse(response.body, signal)) {
-    if (data === "[DONE]") break;
+    if (data === "[DONE]") { sawDone = true; break; }
     let payload;
     try { payload = JSON.parse(data); } catch { continue; }
+    if (payload?.error) throw new Error("AI provider returned an error.");
     const choice = payload?.choices?.[0];
     const delta = choice?.delta;
     if ((delta?.reasoning_content || delta?.reasoning) && !sawReasoning) {
       emit(controller, { type: "status", status: "thinking" });
       sawReasoning = true;
     }
-    if (typeof delta?.content === "string" && delta.content) emit(controller, { type: "delta", text: delta.content });
+    if (typeof delta?.content === "string" && delta.content) {
+      sawContent = true;
+      emit(controller, { type: "delta", text: delta.content });
+    }
     if (Array.isArray(delta?.tool_calls)) {
       for (const partial of delta.tool_calls) {
         const index = Number.isInteger(partial.index) ? partial.index : calls.size;
@@ -220,7 +248,10 @@ async function consumeCompletion(response, controller, signal) {
     }
     if (choice?.finish_reason) finishReason = choice.finish_reason;
   }
-  return { toolCalls: [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call], index) => normalizeToolCall(call, index)), finishReason };
+  const toolCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call], index) => normalizeToolCall(call, index));
+  if (!sawDone && !finishReason) throw new Error("AI provider stream ended before completion.");
+  if (!sawContent && !toolCalls.length) throw new Error("AI provider returned an empty response.");
+  return { toolCalls, finishReason, sawDone };
 }
 
 function decodeHtml(text) {
@@ -909,55 +940,19 @@ function requestsPdfArtifact(messages) {
     /\b(?:checklist|document|file|report|guide|worksheet|form|plan|invoice|resume|letter|schedule|planner)\b/i.test(request);
 }
 
-function retryAfterSeconds(value, now = Date.now()) {
-  const retryAfter = String(value || "").trim();
-  if (!retryAfter) return null;
-  const seconds = Number(retryAfter);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(Math.ceil(seconds), 604_800);
-  const retryAt = Date.parse(retryAfter);
-  if (!Number.isFinite(retryAt)) return null;
-  return Math.min(Math.max(0, Math.ceil((retryAt - now) / 1000)), 604_800);
-}
-
-function formatRetryDelay(seconds) {
-  if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
-  if (seconds < 3_600) {
-    const minutes = Math.ceil(seconds / 60);
-    return `${minutes} minute${minutes === 1 ? "" : "s"}`;
-  }
-  if (seconds < 86_400) {
-    const hours = Math.ceil(seconds / 3_600);
-    return `${hours} hour${hours === 1 ? "" : "s"}`;
-  }
-  const days = Math.ceil(seconds / 86_400);
-  return `${days} day${days === 1 ? "" : "s"}`;
-}
-
-function providerFailure(response) {
-  if (response?.ok) return { message: "The AI service returned an empty response. Please try again.", retryAfterSeconds: null };
-  const status = Number(response?.status) || 0;
-  if (status === 429) {
-    const providerWait = retryAfterSeconds(response.headers?.get("retry-after"));
-    const waitSeconds = providerWait === null ? 60 : Math.max(1, providerWait);
-    const waitMessage = providerWait === null
-      ? " Please wait at least 1 minute before retrying; the provider's rate or usage window may require longer."
-      : ` Please wait about ${formatRetryDelay(waitSeconds)} before retrying.`;
-    return {
-      message: `The AI provider rate-limited this request (HTTP 429).${waitMessage}`,
-      retryAfterSeconds: waitSeconds,
-    };
-  }
-  return { message: `The AI service is temporarily unavailable (HTTP ${status}). Please try again.`, retryAfterSeconds: null };
-}
-
-async function providerRequest(messages, apiKey, signal, fetchImpl, toolChoice) {
-  return fetchImpl(PROVIDER_URL, {
+async function providerRequest(provider, messages, signal, fetchImpl, toolChoice) {
+  return fetchImpl(provider.url, {
     method: "POST",
     redirect: "error",
     signal,
-    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", accept: "text/event-stream" },
+    headers: {
+      authorization: `Bearer ${provider.apiKey}`,
+      ...(provider.key === "GEMINI_API_KEY" ? { "x-goog-api-key": provider.apiKey } : {}),
+      "content-type": "application/json",
+      accept: "text/event-stream",
+    },
     body: JSON.stringify({
-      model: AI_MODEL,
+      model: provider.model,
       messages,
       stream: true,
       max_tokens: 1800,
@@ -968,9 +963,28 @@ async function providerRequest(messages, apiKey, signal, fetchImpl, toolChoice) 
   });
 }
 
+async function requestProviderCompletion({ providers, messages, controller, signal, fetchImpl, toolChoice, emitStatus }) {
+  for (const provider of providers) {
+    if (signal.aborted) throw signal.reason || new Error("Request was cancelled.");
+    let response;
+    try {
+      response = await providerRequest(provider, messages, signal, fetchImpl, toolChoice);
+      if (!response.ok || !response.body) throw new Error("AI provider request failed.");
+      return await consumeCompletion(response, controller, signal);
+    } catch (error) {
+      try { await response?.body?.cancel(); } catch {}
+      if (signal.aborted) throw error;
+      // Discard partial text from the failed stream before trying the next server-side provider.
+      emit(controller, { type: "reset" });
+      emitStatus("thinking");
+    }
+  }
+  throw new Error(AI_PROVIDER_FAILURE);
+}
+
 export async function createAIStreamResponse({ messages, env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb }) {
-  const apiKey = String(env?.BAZAARLINK_API_KEY || "").trim();
-  if (!apiKey) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
+  const providers = configuredAIProviders(env);
+  if (!providers.length) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
 
   const abort = new AbortController();
   const abortFromRequest = () => abort.abort(requestSignal?.reason);
@@ -987,41 +1001,17 @@ export async function createAIStreamResponse({ messages, env, userId, requestSig
       }, 10_000);
       const emitStatus = status => emit(controller, { type: "status", status });
       const emitArtifact = artifact => emit(controller, { type: "artifact", artifact });
+      const requestCompletion = (messages, toolChoice) => requestProviderCompletion({
+        providers, messages, controller, signal: abort.signal, fetchImpl, toolChoice, emitStatus,
+      });
       void (async () => {
-        let context = [{ role: "system", content: AI_SYSTEM_PROMPT }, ...messages];
-        let response;
+        const context = [{ role: "system", content: AI_SYSTEM_PROMPT }, ...messages];
         let nextToolId = 0;
 
-        // Return the SSE response before waiting for the provider's first byte. This keeps
-        // the browser and Pages proxy from sitting on an unstarted HTTP request.
+        // Return the SSE response before waiting for the first provider's first byte.
         emitStatus("thinking");
-        try {
-          response = await providerRequest([{ role: "system", content: AI_SYSTEM_PROMPT }, ...messages], apiKey, abort.signal, fetchImpl, initialToolChoice);
-        } catch {
-          if (!abort.signal.aborted) emit(controller, {
-            type: "error",
-            source: "provider",
-            error: "The AI service could not be reached. Please try again.",
-            retryAfterSeconds: 60,
-          });
-          return;
-        }
-        if (!response.ok || !response.body) {
-          try { await response.body?.cancel(); } catch {}
-          if (!abort.signal.aborted) {
-            const failure = providerFailure(response);
-            emit(controller, {
-              type: "error",
-              source: "provider",
-              error: failure.message,
-              ...(failure.retryAfterSeconds ? { retryAfterSeconds: failure.retryAfterSeconds } : {}),
-            });
-          }
-          return;
-        }
-
+        let result = await requestCompletion(context, initialToolChoice);
         for (let round = 0; round <= MAX_TOOL_ROUNDS && !abort.signal.aborted; round++) {
-          const result = await consumeCompletion(response, controller, abort.signal);
           if (!result.toolCalls.length || round === MAX_TOOL_ROUNDS) break;
           context.push({ role: "assistant", content: null, tool_calls: result.toolCalls });
           for (const toolCall of result.toolCalls.slice(0, 4)) {
@@ -1037,6 +1027,7 @@ export async function createAIStreamResponse({ messages, env, userId, requestSig
               failed = Boolean(toolResult?.error);
               resultText = JSON.stringify(toolResult ?? { error: "Tool returned no result." });
             } catch (error) {
+              if (abort.signal.aborted) throw error;
               failed = true;
               const safeError = name === "search_web"
                 ? "Web search is temporarily unavailable. Tell the user that current facts could not be verified."
@@ -1050,38 +1041,11 @@ export async function createAIStreamResponse({ messages, env, userId, requestSig
             for (const call of result.toolCalls.slice(4)) context.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: "Tool call limit reached for this response." }) });
           }
           emitStatus("thinking");
-          try {
-            response = await providerRequest(context, apiKey, abort.signal, fetchImpl, round + 1 >= MAX_TOOL_ROUNDS ? "none" : "auto");
-          } catch (error) {
-            if (abort.signal.aborted) throw error;
-            const unreachable = new Error("AI provider could not be reached.");
-            unreachable.providerMessage = "The AI service could not be reached. Please try again.";
-            unreachable.retryAfterSeconds = 60;
-            throw unreachable;
-          }
-          if (!response.ok || !response.body) {
-            try { await response.body?.cancel(); } catch {}
-            const failure = providerFailure(response);
-            const error = new Error("AI provider response was not successful.");
-            error.providerMessage = failure.message;
-            error.retryAfterSeconds = failure.retryAfterSeconds;
-            throw error;
-          }
+          result = await requestCompletion(context, round + 1 >= MAX_TOOL_ROUNDS ? "none" : "auto");
         }
         if (!abort.signal.aborted) emit(controller, { type: "done" });
-      })().catch(error => {
-        if (!abort.signal.aborted) {
-          const message = typeof error?.providerMessage === "string"
-            ? error.providerMessage
-            : "The response was interrupted. Please try again.";
-          const retryAfterSeconds = Number(error?.retryAfterSeconds);
-          emit(controller, {
-            type: "error",
-            source: "provider",
-            error: message,
-            ...(Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0 ? { retryAfterSeconds } : {}),
-          });
-        }
+      })().catch(() => {
+        if (!abort.signal.aborted) emit(controller, { type: "error", error: AI_PROVIDER_FAILURE });
       }).finally(() => {
         clearInterval(heartbeat);
         requestSignal?.removeEventListener("abort", abortFromRequest);
@@ -1107,7 +1071,7 @@ export async function onRequestPost({ request, env }) {
     const user = await getUser(request, env);
     if (!user) return json({ error: "unauthorized" }, 401);
     if (await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true }, 403);
-    if (!String(env?.BAZAARLINK_API_KEY || "").trim()) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
+    if (!hasConfiguredAIProvider(env)) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
     const rateLimit = consumeAIRateLimit(user.id, clientIp(request));
     if (rateLimit.limited) {
       return json({ error: "Temporary AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" }, 429, {

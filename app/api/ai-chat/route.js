@@ -1,6 +1,6 @@
 import { onRequestPost as aiChatPost } from "../../../functions/api/ai-chat.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
-import { envWithTrustedAIProviderKey } from "../../../functions/_lib/ai-proxy.js";
+import { envWithTrustedAIProviderKeys } from "../../../functions/_lib/ai-proxy.js";
 import { json } from "../../../functions/_lib/http.js";
 
 export const runtime = "nodejs";
@@ -18,6 +18,6 @@ export async function POST(request) {
 
   return aiChatPost({
     request,
-    env: envWithTrustedAIProviderKey(request, env, trustedPagesProxy),
+    env: envWithTrustedAIProviderKeys(request, env, trustedPagesProxy),
   });
 }

@@ -1,5 +1,5 @@
 import { json, sameOrigin } from "./_lib/http.js";
-import { AI_PROVIDER_KEY_HEADER } from "./_lib/ai-proxy.js";
+import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 
 const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
 const SECURITY_HEADERS = {
@@ -58,13 +58,15 @@ async function proxyApiRequest(request, env) {
   headers.set("x-ncp-api-proxy", "cloudflare-pages");
   headers.set("x-database-connection-key", connectionKey);
 
-  // Never trust a browser-supplied provider key. For AI chat only, attach the
-  // encrypted Pages secret to this HTTPS server-to-server request.
-  headers.delete(AI_PROVIDER_KEY_HEADER);
-  const providerKey = sourceUrl.pathname === "/api/ai-chat" && request.method.toUpperCase() === "POST"
-    ? String(env?.BAZAARLINK_API_KEY || "").trim()
-    : "";
-  if (providerKey) headers.set(AI_PROVIDER_KEY_HEADER, providerKey);
+  // Never trust browser-supplied provider keys. For AI chat only, attach any
+  // configured Pages secrets to this HTTPS server-to-server request.
+  for (const header of Object.values(AI_PROVIDER_KEY_HEADERS)) headers.delete(header);
+  if (sourceUrl.pathname === "/api/ai-chat" && request.method.toUpperCase() === "POST") {
+    for (const [key, header] of Object.entries(AI_PROVIDER_KEY_HEADERS)) {
+      const providerKey = String(env?.[key] || "").trim();
+      if (providerKey) headers.set(header, providerKey);
+    }
+  }
 
   // The Vercel API applies the same-origin check itself. Rewrite Origin to the
   // trusted upstream host after validating the browser's original request.

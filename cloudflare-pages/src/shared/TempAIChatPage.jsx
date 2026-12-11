@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import AccountMenu from "./AccountMenu.jsx";
 import { buildConversationHistory } from "./tempaichat-history.js";
-import { isPuterFallbackEligible, requestPuterFallback } from "./puter-fallback.js";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
@@ -11,7 +10,6 @@ const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.
 const activityLabels = {
   thinking: "Thinking…",
   searching: "Searching the web…",
-  puter: "Generating with Puter…",
 };
 const toolLabels = {
   search_web: "Web search",
@@ -118,7 +116,6 @@ export default function TempAIChatPage() {
   const [activity, setActivity] = useState("");
   const [toolUsage, setToolUsage] = useState([]);
   const [retryRequest, setRetryRequest] = useState(null);
-  const [fallbackRequest, setFallbackRequest] = useState(null);
   const [retryNotBefore, setRetryNotBefore] = useState(0);
   const [retryCountdown, setRetryCountdown] = useState(0);
   const [previewArtifact, setPreviewArtifact] = useState(null);
@@ -129,7 +126,6 @@ export default function TempAIChatPage() {
   const speechRef = useRef(null);
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);
-  const fallbackDenyRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -169,7 +165,7 @@ export default function TempAIChatPage() {
       window.speechSynthesis?.cancel();
       speechRef.current = null;
       setSpeakingMessageId(null);
-      setRetryRequest(null); setFallbackRequest(null);
+      setRetryRequest(null);
       setMessages([]); setDraft("");
     };
     window.addEventListener("pagehide", clearTemporarySession);
@@ -189,21 +185,12 @@ export default function TempAIChatPage() {
   }, [retryNotBefore]);
 
   const stop = useCallback(() => {
-    const stoppedPuterFallback = activity === "puter";
     abortRef.current?.abort();
     abortRef.current = null;
     setBusy(false);
     setActivity("");
     setToolUsage([]);
-    if (stoppedPuterFallback) setError("Stopped waiting for Puter. If the request had started, Puter may still finish processing the message already sent.");
-  }, [activity]);
-  useEffect(() => {
-    if (!fallbackRequest) return;
-    fallbackDenyRef.current?.focus();
-    const closeOnEscape = event => { if (event.key === "Escape") setFallbackRequest(null); };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [fallbackRequest]);
+  }, []);
 
   function retryWaitSeconds() {
     return retryCountdown;
@@ -230,14 +217,10 @@ export default function TempAIChatPage() {
 
   async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.") {
     if (blockDuringCooldown()) return false;
-    setError(""); setActivity("thinking"); setToolUsage([]); setRetryRequest(null); setFallbackRequest(null); setBusy(true);
+    setError(""); setActivity("thinking"); setToolUsage([]); setRetryRequest(null); setBusy(true);
     const abort = new AbortController();
     abortRef.current = abort;
     let streamError = "";
-    let streamRetryAfterSeconds = 0;
-    let fallbackEligible = false;
-    let responseReceived = false;
-    let streamingResponse = false;
     let completed = false;
     try {
       const response = await fetch("/api/ai-chat", {
@@ -245,7 +228,6 @@ export default function TempAIChatPage() {
         headers: { "content-type": "application/json", accept: "text/event-stream" },
         body: JSON.stringify({ messages: history }),
       });
-      responseReceived = true;
       if (response.status === 401) {
         location.replace("/tempaichat/login?next=%2Ftempaichat");
         return false;
@@ -253,18 +235,19 @@ export default function TempAIChatPage() {
       if (!response.ok) {
         if (response.status === 429) deferRequests(retryAfterSeconds(response.headers.get("retry-after")) || 60);
         const data = await response.json().catch(() => null);
-        fallbackEligible = isPuterFallbackEligible({ status: response.status, code: data?.code });
         const error = typeof data?.error === "string" && data.error.trim()
           ? data.error
           : `${failureText} (HTTP ${response.status}).`;
         const requestIds = responseRequestIds(response);
         throw new Error(requestIds ? `${error} [${requestIds}]` : error);
       }
-      streamingResponse = true;
       await readEvents(response, event => {
         if (event.type === "delta" && typeof event.text === "string") {
           setActivity("");
           updateMessage(assistantMessage.id, message => ({ ...message, content: message.content + event.text }));
+        } else if (event.type === "reset") {
+          setActivity("thinking");
+          updateMessage(assistantMessage.id, message => ({ ...message, content: "" }));
         } else if (event.type === "status") {
           setActivity(String(event.status || "thinking").slice(0, 60));
         } else if (event.type === "tool") {
@@ -287,13 +270,7 @@ export default function TempAIChatPage() {
             return { ...message, artifacts: [...remaining, artifact] };
           });
         } else if (event.type === "error") {
-          if (isPuterFallbackEligible({ source: event.source })) fallbackEligible = true;
-          const message = String(event.error || "The response was interrupted. Please retry.");
-          const requestIds = responseRequestIds(response);
-          streamError = requestIds ? `${message} [${requestIds}]` : message;
-          if (Number.isSafeInteger(event.retryAfterSeconds) && event.retryAfterSeconds > 0 && event.retryAfterSeconds <= 604_800) {
-            streamRetryAfterSeconds = event.retryAfterSeconds;
-          }
+          streamError = "The AI service is temporarily unavailable. Please try again.";
         } else if (event.type === "done") {
           completed = true;
           setActivity("");
@@ -304,15 +281,11 @@ export default function TempAIChatPage() {
       return true;
     } catch (reason) {
       if (reason?.name !== "AbortError") {
-        if (!responseReceived || (streamingResponse && !completed && !streamError)) fallbackEligible = true;
-        if (streamRetryAfterSeconds > 0) deferRequests(streamRetryAfterSeconds);
         const message = typeof reason?.message === "string" && reason.message.trim()
           ? reason.message
           : `${failureText} Please retry.`;
-        const failedRequest = { history, assistantMessage, failureText, fallbackEligible };
         setError(message);
-        setRetryRequest(failedRequest);
-        setFallbackRequest(fallbackEligible ? failedRequest : null);
+        setRetryRequest({ history, assistantMessage, failureText });
       }
       return false;
     } finally {
@@ -361,34 +334,11 @@ export default function TempAIChatPage() {
     await requestAssistant(failed.history, failed.assistantMessage, failed.failureText);
   }
 
-  async function runPuterFallback(failed = fallbackRequest) {
-    if (!failed || busy) return;
-    setFallbackRequest(null);
-    setError(""); setActivity("puter"); setToolUsage([]); setBusy(true);
-    const abort = new AbortController();
-    abortRef.current = abort;
-    try {
-      const content = await requestPuterFallback(failed.history, { signal: abort.signal });
-      updateMessage(failed.assistantMessage.id, message => ({ ...message, content, fallbackProvider: "Puter" }));
-      setError(""); setRetryRequest(null);
-    } catch (reason) {
-      if (reason?.name !== "AbortError") {
-        setError("Puter could not complete this fallback. No reply was received; you can try again or retry the primary model.");
-      }
-    } finally {
-      if (abortRef.current === abort) {
-        abortRef.current = null;
-        setBusy(false); setActivity(""); setToolUsage([]);
-        textareaRef.current?.focus();
-      }
-    }
-  }
-
   function newTemporaryChat() {
     if (busy) stop();
     window.speechSynthesis?.cancel();
     speechRef.current = null; setSpeakingMessageId(null); setPreviewArtifact(null);
-    setMessages([]); setError(""); setDraft(""); setActivity(""); setToolUsage([]); setRetryRequest(null); setFallbackRequest(null);
+    setMessages([]); setError(""); setDraft(""); setActivity(""); setToolUsage([]); setRetryRequest(null);
     textareaRef.current?.focus();
   }
 
@@ -396,7 +346,7 @@ export default function TempAIChatPage() {
     if (busy) stop();
     window.speechSynthesis?.cancel();
     speechRef.current = null; setSpeakingMessageId(null); setPreviewArtifact(null);
-    setMessages([]); setActivity(""); setToolUsage([]); setRetryRequest(null); setFallbackRequest(null);
+    setMessages([]); setActivity(""); setToolUsage([]); setRetryRequest(null);
     location.assign("/home");
   }
 
@@ -434,7 +384,7 @@ export default function TempAIChatPage() {
   return <main className="temp-ai-page">
     <header className="temp-ai-header">
       <a className="temp-ai-brand" href="/home"><span>✧</span><div><b>Temporary AI Chat</b><small>NISH PRODUCTIONS</small></div></a>
-      <div className="temp-ai-header-center"><span className="temp-ai-model">MODEL <b>auto:free</b></span><span className="temp-ai-ephemeral">Temporary · not saved</span></div>
+      <div className="temp-ai-header-center"><span className="temp-ai-model">MODEL <b>Auto</b></span><span className="temp-ai-ephemeral">Temporary · not saved</span></div>
       <div className="temp-ai-header-actions">
         <a className="temp-ai-app-link" href={CLOUDFLARE_CHAT}>Nish Chat</a>
         <button className="temp-ai-close" type="button" aria-label="Close and clear temporary chat" title="Close and clear temporary chat" onClick={closeChat}>×</button>
@@ -448,7 +398,7 @@ export default function TempAIChatPage() {
         <section className="temp-ai-sidebar-card"><small>BUILT-IN TOOLS</small><ul>
           <li><span>⌕</span> Public web search</li><li><span>∑</span> Calculator &amp; unit conversion</li><li><span>◷</span> Current date &amp; time by timezone</li><li><span>▤</span> Text, Markdown, JSON, CSV, HTML, XML &amp; code</li><li><span>▧</span> Downloadable PDFs with browser preview</li><li><span>◈</span> Safe downloadable SVG images</li><li><span>◖</span> Read aloud &amp; regenerate controls</li>
         </ul></section>
-        <section className="temp-ai-privacy"><b>Privacy note</b><p>Your messages are not saved in our database. Conversation context is sent to the configured AI service. If it fails, you may choose a Puter.js fallback; the AI prompt then contains only your latest message, not earlier turns. Puter selects its default model and may request sign-in or process account and connection data under its own policies, limits or charges. The fallback is text-only and cannot use this chat's built-in tools. Do not include passwords or confidential data.</p></section>
+        <section className="temp-ai-privacy"><b>Privacy note</b><p>Your messages are not saved in our database. Conversation context may be sent to one or more external AI services; the server automatically tries another if a service cannot complete the request. Closing or refreshing the tab clears local chat memory but cannot retract content already sent to an AI service. Do not include passwords or confidential data.</p></section>
       </aside>
       <section className="temp-ai-chat" aria-label="Temporary AI conversation">
         {messages.length === 0 ? <div className="temp-ai-welcome">
@@ -460,7 +410,7 @@ export default function TempAIChatPage() {
           {messages.map(message => <article key={message.id} className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
             <div className="temp-ai-message-avatar">{message.role === "user" ? String(account.name || account.username).slice(0, 1).toUpperCase() : "✧"}</div>
             <div className="temp-ai-message-content">
-              <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.fallbackProvider ? `Nish AI · ${message.fallbackProvider} fallback` : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
+              <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
               {message.content ? <p>{linkedText(message.content)}</p> : message.role === "assistant" && busy && activity ? <div className="temp-ai-inline-thinking"><span className="temp-ai-dots"><i /><i /><i /></span>{activityText}</div> : null}
               {message.artifacts?.length > 0 && <div className="temp-ai-artifacts">{message.artifacts.map(artifact => <div className="temp-ai-artifact" key={artifact.id}>
                 <span aria-hidden="true">{artifact.mediaType === "image/svg+xml" ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : "▤"}</span><div><b>{artifact.filename}</b><small>Temporary · {artifact.mediaType}</small></div>
@@ -482,15 +432,14 @@ export default function TempAIChatPage() {
               {toolUsage.length > 0 && <ul className="temp-ai-tool-usage" aria-label="Tools used for this response">{toolUsage.map(tool => <li key={tool.id} className={`is-${tool.state}`}><span>{tool.label}</span><small>{tool.summary || (tool.state === "running" ? "Running…" : "Complete")}</small></li>)}</ul>}
               <small>Showing tool usage and brief status only; private reasoning stays private.</small>
             </div>
-                <button type="button" onClick={stop}>{activity === "puter" ? "Stop waiting" : "Stop"}</button>
+                <button type="button" onClick={stop}>Stop</button>
           </div>}
           <div ref={bottomRef} />
         </div>}
         {error && <div className="temp-ai-error" role="alert">
           <span>{error}</span>
-          {retryRequest?.fallbackEligible && !fallbackRequest && <button type="button" onClick={() => setFallbackRequest(retryRequest)} disabled={busy}>Switch to Puter</button>}
           {retryRequest && <button type="button" onClick={retryLastRequest} disabled={busy || retrySeconds > 0}>{retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}</button>}
-          <button type="button" onClick={() => { setError(""); setRetryRequest(null); setFallbackRequest(null); }}>Dismiss</button>
+          <button type="button" onClick={() => { setError(""); setRetryRequest(null); }}>Dismiss</button>
         </div>}
         <form className="temp-ai-composer" onSubmit={sendMessage}>
           <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={busy || retrySeconds > 0} placeholder={retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Temporary AI Chat…"}
@@ -500,23 +449,9 @@ export default function TempAIChatPage() {
             <button type="submit" disabled={!draft.trim() || busy || retrySeconds > 0}>Send <b>↑</b></button>
           </div>
         </form>
-        <p className="temp-ai-disclaimer">Temporary session · powered by the auto:free model · verify important information.</p>
+        <p className="temp-ai-disclaimer">Temporary session · powered by AI · verify important information.</p>
       </section>
     </div>
-    {fallbackRequest && <div className="temp-ai-preview-backdrop">
-      <section className="temp-ai-preview-dialog temp-ai-fallback-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-fallback-title" aria-describedby="temp-ai-fallback-details">
-        <header><div><b id="temp-ai-fallback-title">Primary AI is unavailable</b></div></header>
-        <div className="temp-ai-fallback-content" id="temp-ai-fallback-details">
-          <p>Would you like to switch this reply to Puter?</p>
-              <p>The AI prompt contains only your latest message; earlier chat turns are not included. Puter selects its default model and may request sign-in or process account and connection data under its own policies, usage limits or charges.</p>
-          <p>This fallback is text-only and cannot use Temporary AI Chat's built-in search or file tools.</p>
-        </div>
-        <footer>
-          <button ref={fallbackDenyRef} type="button" onClick={() => setFallbackRequest(null)}>No thanks</button>
-          <button type="button" onClick={() => runPuterFallback()} disabled={busy}>Send latest message to Puter</button>
-        </footer>
-      </section>
-    </div>}
     {previewArtifact && <div className="temp-ai-preview-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setPreviewArtifact(null); }}>
       <section className="temp-ai-preview-dialog" role="dialog" aria-modal="true" aria-label={`Preview ${previewArtifact.filename}`}>
         <header><div><b>{previewArtifact.filename}</b><small>{previewArtifact.mediaType}</small></div><button type="button" aria-label="Close preview" onClick={() => setPreviewArtifact(null)}>×</button></header>

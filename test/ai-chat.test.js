@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, calculate, consumeAIRateLimit, createAIStreamResponse, sanitizeSvg, searchPublicWeb, validateHistory } from "../functions/api/ai-chat.js";
+import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, calculate, consumeAIRateLimit, createAIStreamResponse, hasConfiguredAIProvider, sanitizeSvg, searchPublicWeb, validateHistory } from "../functions/api/ai-chat.js";
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
@@ -12,6 +12,13 @@ import { buildConversationHistory } from "../cloudflare-pages/src/shared/tempaic
 function upstreamSse(events) {
   const content = [...events.map(event => `data: ${JSON.stringify(event)}\n\n`), "data: [DONE]\n\n"].join("");
   return new Response(content, { headers: { "content-type": "text/event-stream" } });
+}
+
+function serverEvents(output) {
+  return output.split(/\r?\n\r?\n/).flatMap(block => {
+    const data = block.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+    try { return [JSON.parse(data)]; } catch { return []; }
+  });
 }
 
 async function runToolCall(name, args) {
@@ -83,6 +90,8 @@ test("missing AI configuration returns a provider-neutral error without calling 
   assert.equal(diagnostic.error, "Temporary AI Chat is currently unavailable. Please contact support.");
   assert.equal(diagnostic.code, "AI_NOT_CONFIGURED");
   assert.equal(providerCalled, false);
+  assert.equal(hasConfiguredAIProvider({ GEMINI_API_KEY: " gemini-test-key " }), true);
+  assert.equal(hasConfiguredAIProvider({ GROQ_API_KEY: "  ", OPENROUTER_API_KEY: "" }), false);
 });
 
 test("bounded request reading rejects oversized bodies without buffering them unbounded", async () => {
@@ -403,84 +412,155 @@ test("the SSE response starts before waiting for the initial provider response",
   assert.match(output, /"type":"done"/);
 });
 
-test("initial provider failures are reported inside the SSE stream with their HTTP status", async () => {
-  const response = await createAIStreamResponse({
-    messages: [{ role: "user", content: "Search for current AI safety news." }],
-    env: { BAZAARLINK_API_KEY: "test-key" },
-    userId: "user-1",
-    fetchImpl: async () => new Response("upstream failure", { status: 502 }),
-  });
-  const output = await response.text();
-  assert.equal(response.status, 200);
-  assert.match(output, /"type":"error","source":"provider","error":"The AI service is temporarily unavailable \(HTTP 502\)/);
-});
-
-test("provider HTTP 429 explains rate limits and honors Retry-After", async () => {
+test("AI automatically fails over in priority order and streams the alternate response without provider details", async () => {
+  const attempts = [];
+  const keys = {
+    BAZAARLINK_API_KEY: "primary-test-secret",
+    GEMINI_API_KEY: "gemini-test-secret",
+    GROQ_API_KEY: "groq-test-secret",
+    OPENROUTER_API_KEY: "openrouter-test-secret",
+  };
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
-    env: { BAZAARLINK_API_KEY: "test-key" },
+    env: keys,
     userId: "user-1",
-    fetchImpl: async () => new Response("rate limited", { status: 429, headers: { "retry-after": "45" } }),
-  });
-  const output = await response.text();
-  const errorEvent = output.split("\n\n").map(block => block.slice(6)).flatMap(data => {
-    try { return [JSON.parse(data)]; } catch { return []; }
-  }).find(event => event.type === "error");
-  assert.equal(response.status, 200);
-  assert.equal(errorEvent.source, "provider");
-  assert.equal(errorEvent.retryAfterSeconds, 45);
-  assert.equal(errorEvent.error, "The AI provider rate-limited this request (HTTP 429). Please wait about 45 seconds before retrying.");
-
-  const noRetryHint = await createAIStreamResponse({
-    messages: [{ role: "user", content: "Say hello" }],
-    env: { BAZAARLINK_API_KEY: "test-key" },
-    userId: "user-1",
-    fetchImpl: async () => new Response("rate limited", { status: 429 }),
-  });
-  const noHintOutput = await noRetryHint.text();
-  const noHintError = noHintOutput.split("\n\n").map(block => block.slice(6)).flatMap(data => {
-    try { return [JSON.parse(data)]; } catch { return []; }
-  }).find(event => event.type === "error");
-  assert.equal(noHintError.retryAfterSeconds, 60);
-  assert.match(noHintError.error, /wait at least 1 minute before retrying; the provider's rate or usage window may require longer/);
-
-  const retryAt = new Date(Date.now() + 120_000).toUTCString();
-  const dateHint = await createAIStreamResponse({
-    messages: [{ role: "user", content: "Say hello" }],
-    env: { BAZAARLINK_API_KEY: "test-key" },
-    userId: "user-1",
-    fetchImpl: async () => new Response("rate limited", { status: 429, headers: { "retry-after": retryAt } }),
-  });
-  const dateHintOutput = await dateHint.text();
-  const dateHintError = dateHintOutput.split("\n\n").map(block => block.slice(6)).flatMap(data => {
-    try { return [JSON.parse(data)]; } catch { return []; }
-  }).find(event => event.type === "error");
-  assert.equal(dateHintError.retryAfterSeconds, 120);
-});
-
-test("provider HTTP 429 after a tool call preserves its cooldown", async () => {
-  let providerCalls = 0;
-  const response = await createAIStreamResponse({
-    messages: [{ role: "user", content: "Calculate two plus two." }],
-    env: { BAZAARLINK_API_KEY: "test-key" },
-    userId: "user-1",
-    fetchImpl: async () => {
-      providerCalls += 1;
-      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
-        role: "assistant",
-        tool_calls: [{ id: "calculate-1", type: "function", function: { name: "calculate", arguments: JSON.stringify({ expression: "2 + 2" }) } }],
-      } }] }), { headers: { "content-type": "application/json" } });
-      return new Response("rate limited", { status: 429, headers: { "retry-after": "120" } });
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), body, authorization: options.headers.authorization });
+      if (attempts.length === 1) return new Response("primary provider internal failure", { status: 429, headers: { "retry-after": "45" } });
+      if (attempts.length === 2) return upstreamSse([
+        { choices: [{ delta: { content: "Hello from the fallback." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+      assert.fail("later providers should not be called after a successful fallback");
     },
   });
   const output = await response.text();
-  const errorEvent = output.split("\n\n").map(block => block.slice(6)).flatMap(data => {
-    try { return [JSON.parse(data)]; } catch { return []; }
-  }).find(event => event.type === "error");
-  assert.equal(providerCalls, 2);
-  assert.equal(errorEvent.source, "provider");
-  assert.equal(errorEvent.retryAfterSeconds, 120);
-  assert.equal(errorEvent.error, "The AI provider rate-limited this request (HTTP 429). Please wait about 2 minutes before retrying.");
+  const events = serverEvents(output);
+  assert.equal(response.status, 200);
+  assert.deepEqual(attempts.map(({ url, body }) => [url, body.model]), [
+    ["https://api.bazaarlink.ai/v1/chat/completions", "auto:free"],
+    ["https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-flash-latest"],
+  ]);
+  assert.deepEqual(attempts.map(attempt => attempt.authorization), ["Bearer primary-test-secret", "Bearer gemini-test-secret"]);
+  assert.ok(attempts.every(attempt => attempt.body.stream === true));
+  assert.match(output, /Hello from the fallback\./);
+  assert.ok(events.some(event => event.type === "reset"));
+  assert.equal(events.at(-1).type, "done");
+  assert.doesNotMatch(output, /provider internal failure|HTTP 429|primary-test-secret|gemini-test-secret|source/);
+});
+
+test("a fallback provider can serve requests when the primary key is not configured", async () => {
+  let request;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { GEMINI_API_KEY: "gemini-only-secret" },
+    userId: "user-1",
+    fetchImpl: async (url, options) => {
+      request = { url: String(url), options, body: JSON.parse(options.body) };
+      return upstreamSse([
+        { choices: [{ delta: { content: "A streamed Gemini answer." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  assert.equal(request.url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+  assert.equal(request.options.headers.authorization, "Bearer gemini-only-secret");
+  assert.equal(request.options.headers["x-goog-api-key"], "gemini-only-secret");
+  assert.equal(request.body.model, "gemini-flash-latest");
+  assert.equal(request.body.stream, true);
+  assert.match(output, /A streamed Gemini answer\./);
+});
+
+test("a partial failed stream is reset before the next provider response is streamed", async () => {
+  let requests = 0;
+  const partial = `data: ${JSON.stringify({ choices: [{ delta: { content: "Discard this incomplete fragment." }, finish_reason: null }] })}\n\n`;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Answer this" }],
+    env: { BAZAARLINK_API_KEY: "primary-test-secret", GEMINI_API_KEY: "gemini-test-secret" },
+    userId: "user-1",
+    fetchImpl: async () => {
+      requests += 1;
+      if (requests === 1) return new Response(partial, { headers: { "content-type": "text/event-stream" } });
+      return upstreamSse([
+        { choices: [{ delta: { content: "Complete replacement answer." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const recovery = events.filter(event => ["delta", "reset", "done"].includes(event.type));
+  assert.deepEqual(recovery.map(event => event.type), ["delta", "reset", "delta", "done"]);
+  assert.equal(recovery[0].text, "Discard this incomplete fragment.");
+  assert.equal(recovery[2].text, "Complete replacement answer.");
+});
+
+test("provider failures remain private and all configured providers end with one generic error", async () => {
+  const attempts = [];
+  const secrets = ["primary-private-error", "gemini-private-error", "groq-private-error", "router-private-error"];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: {
+      BAZAARLINK_API_KEY: "primary-test-secret",
+      GEMINI_API_KEY: "gemini-test-secret",
+      GROQ_API_KEY: "groq-test-secret",
+      OPENROUTER_API_KEY: "openrouter-test-secret",
+    },
+    userId: "user-1",
+    fetchImpl: async url => {
+      attempts.push(String(url));
+      if (attempts.length === 1) return new Response(secrets[0], { status: 429, headers: { "retry-after": "60" } });
+      if (attempts.length === 2) throw new Error(secrets[1]);
+      if (attempts.length === 3) return new Response(secrets[2], { status: 403 });
+      if (attempts.length === 4) return new Response(secrets[3], { status: 503 });
+      assert.fail("no provider should be attempted twice");
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  const errors = events.filter(event => event.type === "error");
+  assert.deepEqual(attempts, [
+    "https://api.bazaarlink.ai/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://openrouter.ai/api/v1/chat/completions",
+  ]);
+  assert.deepEqual(errors, [{ type: "error", error: "The AI service is temporarily unavailable. Please try again." }]);
+  assert.doesNotMatch(output, /primary-private-error|gemini-private-error|groq-private-error|router-private-error|primary-test-secret|gemini-test-secret|groq-test-secret|openrouter-test-secret|HTTP 429|source/);
+});
+
+test("provider failover after a tool call keeps the existing tool result and capabilities", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Calculate two plus two." }],
+    env: { BAZAARLINK_API_KEY: "primary-test-secret", GEMINI_API_KEY: "gemini-test-secret" },
+    userId: "user-1",
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), body });
+      if (attempts.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "calculate-1", type: "function", function: { name: "calculate", arguments: JSON.stringify({ expression: "2 + 2" }) } }],
+      } }] }), { headers: { "content-type": "application/json" } });
+      if (attempts.length === 2) return new Response("primary follow-up failed", { status: 502 });
+      return upstreamSse([
+        { choices: [{ delta: { content: "The calculation is 4." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(attempts.length, 3);
+  assert.equal(attempts[0].url, "https://api.bazaarlink.ai/v1/chat/completions");
+  assert.equal(attempts[1].url, "https://api.bazaarlink.ai/v1/chat/completions");
+  assert.equal(attempts[2].url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+  const toolResult = attempts[2].body.messages.find(message => message.role === "tool");
+  assert.deepEqual(JSON.parse(toolResult.content), { expression: "2 + 2", result: 4 });
+  assert.ok(events.some(event => event.type === "tool" && event.name === "calculate" && event.state === "complete"));
+  assert.match(output, /The calculation is 4\./);
+  assert.equal(events.at(-1).type, "done");
 });
 
 test("JSON provider replies are parsed without exposing private reasoning_content", async () => {

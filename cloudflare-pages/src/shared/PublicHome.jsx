@@ -37,7 +37,7 @@ function getFeaturedProjects(deployment) {
     {
       name: "Temporary AI Chat",
       category: "AI · Web search · Files",
-      description: "Chat with the auto:free model, search public web results, and create temporary downloadable files.",
+      description: "Chat with AI, search public web results, and create temporary downloadable files.",
       href: cloudflareHref("/tempaichat/", deployment),
       action: "Open Temporary AI Chat",
       mark: "✧",
