@@ -54,6 +54,7 @@ test("Temporary AI Chat fixes the server-side model and exposes only bounded, sa
   assert.match(AI_SYSTEM_PROMPT, /slash-prefixed status\/action markers/);
   assert.match(AI_SYSTEM_PROMPT, /private chain-of-thought/);
   assert.match(AI_SYSTEM_PROMPT, /user-facing 'Approach:'/);
+  assert.match(AI_SYSTEM_PROMPT, /user requests a PDF deliverable.*MUST call create_pdf_file/);
 });
 
 test("missing AI configuration returns actionable setup guidance without calling the provider", async () => {
@@ -492,6 +493,83 @@ test("PDF tool creates a downloadable, previewable PDF artifact", async () => {
   assert.match(pdf, /xref\n/);
   assert.match(output, /"name":"create_pdf_file","state":"complete"/);
   assert.match(output, /Your PDF is ready to view and download\./);
+});
+
+test("PDF how-to questions do not force file creation", async () => {
+  let providerRequest;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "How do I create a PDF checklist?" }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: async (_url, options) => {
+      providerRequest = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Use a document editor and export it as a PDF." } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(providerRequest.tool_choice, "auto");
+  const events = (await response.text()).split("\n\n").map(block => block.slice(6)).flatMap(data => {
+    try { return [JSON.parse(data)]; } catch { return []; }
+  });
+  assert.equal(events.some(event => event.type === "artifact"), false);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("PDF requests require the PDF tool and stream a one-page artifact with the final answer", async () => {
+  const providerRequests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create a one-page PDF checklist for launching the website." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: async (_url, options) => {
+      const providerRequest = JSON.parse(options.body);
+      providerRequests.push(providerRequest);
+      if (providerRequests.length === 1) {
+        assert.deepEqual(providerRequest.tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+        return upstreamSse([
+          { choices: [{ delta: { tool_calls: [{ index: 0, id: "call-checklist-pdf", type: "function", function: {
+            name: "create_pdf_file", arguments: '{"filename":"website-checklist.pdf","title":"Website launch checklist",',
+          } }] }, finish_reason: null }] },
+          { choices: [{ delta: { tool_calls: [{ index: 0, function: {
+            arguments: '"text":"Verify the domain\\nRun the smoke tests\\nReview the release notes"}',
+          } }] }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+        ]);
+      }
+      assert.equal(providerRequest.tool_choice, "auto");
+      return upstreamSse([
+        { choices: [{ delta: { content: "Approach: I prepared the checklist as a PDF." }, finish_reason: null }] },
+        { choices: [{ delta: { content: " Your one-page PDF is ready to download." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  assert.match(response.headers.get("content-type"), /text\/event-stream/i);
+  const output = await response.text();
+  const events = output.split("\n\n").map(block => block.slice(6)).flatMap(data => {
+    try { return [JSON.parse(data)]; } catch { return []; }
+  });
+  const artifact = events.find(event => event.type === "artifact")?.artifact;
+  assert.equal(providerRequests.length, 2);
+  assert.equal(artifact.filename, "website-checklist.pdf");
+  assert.equal(artifact.mediaType, "application/pdf");
+  assert.equal(artifact.encoding, "base64");
+  const toolMessage = providerRequests[1].messages.find(message => message.role === "tool");
+  assert.ok(toolMessage);
+  assert.deepEqual(JSON.parse(toolMessage.content), {
+    ok: true,
+    filename: "website-checklist.pdf",
+    mediaType: "application/pdf",
+    note: "The artifact was delivered to the user as a temporary download. It is not stored on the server.",
+  });
+  const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
+  assert.ok(pdf.startsWith("%PDF-1.4"));
+  assert.match(pdf, /\/Count 1\b/);
+  assert.equal([...pdf.matchAll(/\/Type \/Page\b/g)].length, 1);
+  assert.ok(pdf.includes(`<${Buffer.from("Verify the domain").toString("hex")}> Tj`));
+  assert.deepEqual(events.filter(event => event.type === "tool").map(event => event.state), ["running", "complete"]);
+  assert.equal(events.filter(event => event.type === "artifact").length, 1);
+  assert.equal(events.filter(event => event.type === "delta").map(event => event.text).join(""), "Approach: I prepared the checklist as a PDF. Your one-page PDF is ready to download.");
+  assert.equal(events.at(-1).type, "done");
 });
 
 test("generic file tool honors the selected safe web-preview MIME type and extension", async () => {

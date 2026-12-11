@@ -98,6 +98,7 @@ export default function TempAIChatPage() {
   const [busy, setBusy] = useState(false);
   const [activity, setActivity] = useState("");
   const [toolUsage, setToolUsage] = useState([]);
+  const [retryRequest, setRetryRequest] = useState(null);
   const [previewArtifact, setPreviewArtifact] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [speakingMessageId, setSpeakingMessageId] = useState(null);
@@ -145,6 +146,7 @@ export default function TempAIChatPage() {
       window.speechSynthesis?.cancel();
       speechRef.current = null;
       setSpeakingMessageId(null);
+      setRetryRequest(null);
       setMessages([]); setDraft("");
     };
     window.addEventListener("pagehide", clearTemporarySession);
@@ -164,9 +166,11 @@ export default function TempAIChatPage() {
   }
 
   async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.") {
-    setError(""); setActivity("thinking"); setToolUsage([]); setBusy(true);
+    setError(""); setActivity("thinking"); setToolUsage([]); setRetryRequest(null); setBusy(true);
     const abort = new AbortController();
     abortRef.current = abort;
+    let streamError = "";
+    let completed = false;
     try {
       const response = await fetch("/api/ai-chat", {
         method: "POST", cache: "no-store", signal: abort.signal,
@@ -175,11 +179,14 @@ export default function TempAIChatPage() {
       });
       if (response.status === 401) {
         location.replace("/tempaichat/login?next=%2Ftempaichat");
-        return;
+        return false;
       }
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data.error || failureText);
+        const data = await response.json().catch(() => null);
+        const error = typeof data?.error === "string" && data.error.trim()
+          ? data.error
+          : `${failureText} (HTTP ${response.status}).`;
+        throw new Error(error);
       }
       await readEvents(response, event => {
         if (event.type === "delta" && typeof event.text === "string") {
@@ -201,15 +208,30 @@ export default function TempAIChatPage() {
           });
         } else if (event.type === "artifact" && event.artifact && typeof event.artifact.content === "string") {
           const artifact = event.artifact;
-          updateMessage(assistantMessage.id, message => ({ ...message, artifacts: [...message.artifacts, artifact] }));
+          updateMessage(assistantMessage.id, message => {
+            const artifacts = Array.isArray(message.artifacts) ? message.artifacts : [];
+            const remaining = artifacts.filter(item => item.filename !== artifact.filename || item.mediaType !== artifact.mediaType);
+            return { ...message, artifacts: [...remaining, artifact] };
+          });
         } else if (event.type === "error") {
-          setError(String(event.error || "The response was interrupted."));
+          streamError = String(event.error || "The response was interrupted. Please retry.");
         } else if (event.type === "done") {
+          completed = true;
           setActivity("");
         }
       });
+      if (streamError) throw new Error(streamError);
+      if (!completed) throw new Error("The response ended before it was complete. Please retry.");
+      return true;
     } catch (reason) {
-      if (reason.name !== "AbortError") setError(reason.message || failureText);
+      if (reason?.name !== "AbortError") {
+        const message = typeof reason?.message === "string" && reason.message.trim()
+          ? reason.message
+          : `${failureText} Please retry.`;
+        setError(message);
+        setRetryRequest({ history, assistantMessage, failureText });
+      }
+      return false;
     } finally {
       if (abortRef.current === abort) abortRef.current = null;
       setBusy(false);
@@ -246,11 +268,18 @@ export default function TempAIChatPage() {
     await requestAssistant(history, newAnswer, "Could not regenerate this answer.");
   }
 
+  async function retryLastRequest() {
+    const failed = retryRequest;
+    if (!failed || busy) return;
+    updateMessage(failed.assistantMessage.id, message => ({ ...message, content: "" }));
+    await requestAssistant(failed.history, failed.assistantMessage, failed.failureText);
+  }
+
   function newTemporaryChat() {
     if (busy) stop();
     window.speechSynthesis?.cancel();
     speechRef.current = null; setSpeakingMessageId(null); setPreviewArtifact(null);
-    setMessages([]); setError(""); setDraft(""); setActivity(""); setToolUsage([]);
+    setMessages([]); setError(""); setDraft(""); setActivity(""); setToolUsage([]); setRetryRequest(null);
     textareaRef.current?.focus();
   }
 
@@ -258,7 +287,7 @@ export default function TempAIChatPage() {
     if (busy) stop();
     window.speechSynthesis?.cancel();
     speechRef.current = null; setSpeakingMessageId(null); setPreviewArtifact(null);
-    setMessages([]); setActivity(""); setToolUsage([]);
+    setMessages([]); setActivity(""); setToolUsage([]); setRetryRequest(null);
     location.assign("/home");
   }
 
@@ -347,7 +376,7 @@ export default function TempAIChatPage() {
           </div>}
           <div ref={bottomRef} />
         </div>}
-        {error && <div className="temp-ai-error" role="alert"><span>{error}</span><button type="button" onClick={() => setError("")}>Dismiss</button></div>}
+        {error && <div className="temp-ai-error" role="alert"><span>{error}</span>{retryRequest && <button type="button" onClick={retryLastRequest} disabled={busy}>Retry</button>}<button type="button" onClick={() => { setError(""); setRetryRequest(null); }}>Dismiss</button></div>}
         <form className="temp-ai-composer" onSubmit={sendMessage}>
           <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={busy} placeholder="Message Temporary AI Chat…"
             onChange={event => setDraft(event.target.value)}
