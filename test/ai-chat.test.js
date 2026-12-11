@@ -4,7 +4,7 @@ import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, calculate, createAIStreamResponse
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
-import { POST as vercelPost } from "../app/api/[[...path]]/route.js";
+import { POST as vercelPost, maxDuration as vercelMaxDuration } from "../app/api/[[...path]]/route.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
 import { buildConversationHistory } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 
@@ -644,6 +644,10 @@ test("AI, profile updates, and global logout reject cross-origin mutations", asy
   }), env: { BAZAARLINK_API_KEY: "must-not-be-used" } });
   assert.equal(unauthenticated.status, 401);
   assert.equal((await unauthenticated.json()).error, "unauthorized");
+});
+
+test("Vercel gives streamed AI and web-search requests enough execution time", () => {
+  assert.equal(vercelMaxDuration, 60);
 });
 
 test("Vercel routes temporary AI Chat through the authenticated shared account", async () => {
