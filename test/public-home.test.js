@@ -66,6 +66,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
 
 test("Temporary AI Chat is discoverable, private, and uses its own shared-account sign-in route", () => {
   const aiPage = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const aiHistory = read("../cloudflare-pages/src/shared/tempaichat-history.js");
   const aiStyles = read("../cloudflare-pages/src/shared/tempaichat.css");
   const aiLogin = read("../app/tempaichat/login/page.js");
   const aiSignup = read("../app/tempaichat/signup/page.js");
@@ -75,9 +76,24 @@ test("Temporary AI Chat is discoverable, private, and uses its own shared-accoun
   assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat/login") return <LoginRoute productTitle="Temporary AI Chat" defaultNext="/tempaichat" />;'));
   assert.match(aiPage, /fetch\("\/api\/ai-chat"/);
   assert.match(aiPage, /Only while this page is open/);
-  assert.match(aiPage, /Showing tool activity only, not private reasoning/);
+  assert.match(aiPage, /Showing tool usage and brief status only; private reasoning stays private/);
+  assert.match(aiPage, /busy && activity && <div className="temp-ai-thinking-box"/);
+  assert.match(aiPage, /event\.type === "tool"/);
+  assert.match(aiPage, /aria-label="Tools used for this response"/);
+  assert.match(aiPage, /setActivity\(""\);\s*updateMessage\(assistantMessage\.id/);
+  assert.match(aiPage, /import \{ buildConversationHistory \} from ".\/tempaichat-history\.js"/);
+  assert.match(aiHistory, /if \(message\.superseded\) continue/);
+  assert.match(aiPage, /async function regenerateMessage/);
+  assert.match(aiPage, /superseded: true/);
+  assert.match(aiPage, /aria-label=\"Regenerate response\"/);
+  assert.match(aiPage, /aria-label=\{speakingMessageId === message\.id \? \"Stop read aloud\" : \"Read aloud\"\}/);
+  assert.match(aiPage, /create_pdf_file: \"PDF document\"/);
+  assert.match(aiPage, /sandbox=\"\" srcDoc=\{isolatedHtmlPreview/);
+  assert.match(aiPage, /application\/pdf.*iframe/s);
   assert.match(aiPage, /Temporary AI Chat/);
   assert.match(aiStyles, /\.temp-ai-thinking-box/);
+  assert.match(aiStyles, /\.temp-ai-preview-dialog/);
+  assert.match(aiStyles, /\.temp-ai-icon-button/);
   for (const page of [aiLogin, aiSignup]) {
     assert.match(page, /parseSession/);
     assert.match(page, /findUserById/);
