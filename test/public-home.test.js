@@ -79,6 +79,7 @@ test("Temporary AI Chat is discoverable, private, and uses its own shared-accoun
   assert.match(aiPage, /Showing tool usage and brief status only; private reasoning stays private/);
   assert.match(aiPage, /busy && activity && <div className="temp-ai-thinking-box"/);
   assert.match(aiPage, /event\.type === "tool"/);
+  assert.match(aiPage, /Current date &amp; time by timezone/);
   assert.match(aiPage, /aria-label="Tools used for this response"/);
   assert.match(aiPage, /setActivity\(""\);\s*updateMessage\(assistantMessage\.id/);
   assert.match(aiPage, /import \{ buildConversationHistory \} from ".\/tempaichat-history\.js"/);

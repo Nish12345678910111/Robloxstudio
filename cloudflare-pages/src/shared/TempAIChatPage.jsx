@@ -307,7 +307,7 @@ export default function TempAIChatPage() {
         <button type="button" className="temp-ai-new" onClick={newTemporaryChat}>＋ New temporary chat</button>
         <section className="temp-ai-sidebar-card"><small>SESSION MEMORY</small><b>Only while this page is open</b><p>Messages live in this tab's memory and are sent as context when you chat. Refreshing or closing this page clears them.</p></section>
         <section className="temp-ai-sidebar-card"><small>BUILT-IN TOOLS</small><ul>
-          <li><span>⌕</span> Public web search</li><li><span>∑</span> Calculator &amp; unit conversion</li><li><span>▤</span> Text, Markdown, JSON, CSV, HTML, XML &amp; code</li><li><span>▧</span> Downloadable PDFs with browser preview</li><li><span>◈</span> Safe downloadable SVG images</li><li><span>◖</span> Read aloud &amp; regenerate controls</li>
+          <li><span>⌕</span> Public web search</li><li><span>∑</span> Calculator &amp; unit conversion</li><li><span>◷</span> Current date &amp; time by timezone</li><li><span>▤</span> Text, Markdown, JSON, CSV, HTML, XML &amp; code</li><li><span>▧</span> Downloadable PDFs with browser preview</li><li><span>◈</span> Safe downloadable SVG images</li><li><span>◖</span> Read aloud &amp; regenerate controls</li>
         </ul></section>
         <section className="temp-ai-privacy"><b>Privacy note</b><p>Your messages are not saved in our database. When you send them, conversation context is sent to the configured AI provider to generate a reply. Do not include passwords or confidential data.</p></section>
       </aside>
