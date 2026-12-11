@@ -81,8 +81,14 @@ test("Temporary AI Chat is discoverable, private, and uses its own shared-accoun
   assert.match(aiPage, /event\.type === "tool"/);
   assert.match(aiPage, /if \(streamError\) throw new Error\(streamError\)/);
   assert.match(aiPage, /if \(!completed\) throw new Error\("The response ended before it was complete/);
-  assert.match(aiPage, /setRetryRequest\(\{ history, assistantMessage, failureText \}\)/);
+  assert.match(aiPage, /const failedRequest = \{ history, assistantMessage, failureText, fallbackEligible \}/);
+  assert.match(aiPage, /setRetryRequest\(failedRequest\)/);
   assert.match(aiPage, /onClick=\{retryLastRequest\}/);
+  assert.match(aiPage, /role="dialog" aria-modal="true"/);
+  assert.match(aiPage, /onClick=\{\(\) => setFallbackRequest\(null\)\}>No thanks/);
+  assert.match(aiPage, /onClick=\{\(\) => runPuterFallback\(\)\} disabled=\{busy\}>Send latest message to Puter/);
+  assert.match(aiPage, /AI prompt contains only your latest message; earlier chat turns are not included/);
+  assert.doesNotMatch(aiPage, /BAZAARLINK/i);
   assert.match(aiPage, /Current date &amp; time by timezone/);
   assert.match(aiPage, /aria-label="Tools used for this response"/);
   assert.match(aiPage, /setActivity\(""\);\s*updateMessage\(assistantMessage\.id/);
@@ -158,6 +164,9 @@ test("Terms of Service and Privacy Policy route on Cloudflare and Vercel", () =>
   assert.match(cloudflareRoutes, /path === "\/terms"\) return <LegalRoute \/>/);
   assert.match(cloudflareRoutes, /path === "\/privacy"\) return <LegalRoute privacy \/>/);
   assert.match(legalPage, /privacy \? "Privacy Policy" : "Terms of Service"/);
+  assert.match(legalPage, /Temporary AI Chat and AI services/);
+  assert.match(legalPage, /only your latest message, not earlier chat turns/);
+  assert.match(legalPage, /usage limits, or charges/);
   assert.match(vercelTerms, /<LegalRoute \/>/);
   assert.match(vercelPrivacy, /<LegalRoute privacy \/>/);
   assert.doesNotMatch(pageSources, /https?:\/\/github\.com\/|href=["'][^"']*(?:\/repos\/|repository)/i);

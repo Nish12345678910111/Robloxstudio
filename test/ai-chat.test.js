@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, calculate, createAIStreamResponse, sanitizeSvg, searchPublicWeb, validateHistory } from "../functions/api/ai-chat.js";
+import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, calculate, consumeAIRateLimit, createAIStreamResponse, sanitizeSvg, searchPublicWeb, validateHistory } from "../functions/api/ai-chat.js";
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
@@ -58,7 +58,19 @@ test("Temporary AI Chat fixes the server-side model and exposes only bounded, sa
   assert.match(AI_SYSTEM_PROMPT, /user requests a PDF deliverable.*MUST call create_pdf_file/);
 });
 
-test("missing AI configuration returns actionable setup guidance without calling the provider", async () => {
+test("the app limiter returns an exact retry window and does not count blocked retries", () => {
+  const userId = "rate-limit-unit-test";
+  const ip = "203.0.113.42";
+  const start = Date.now();
+  for (let index = 0; index < 12; index++) {
+    assert.deepEqual(consumeAIRateLimit(userId, ip, start + index * 1_000), { limited: false, retryAfterSeconds: 0 });
+  }
+  assert.deepEqual(consumeAIRateLimit(userId, ip, start + 12_000), { limited: true, retryAfterSeconds: 48 });
+  assert.deepEqual(consumeAIRateLimit(userId, ip, start + 13_000), { limited: true, retryAfterSeconds: 47 });
+  assert.deepEqual(consumeAIRateLimit(userId, ip, start + 60_000), { limited: false, retryAfterSeconds: 0 });
+});
+
+test("missing AI configuration returns a provider-neutral error without calling the provider", async () => {
   let providerCalled = false;
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Hello" }],
@@ -67,10 +79,9 @@ test("missing AI configuration returns actionable setup guidance without calling
     fetchImpl: async () => { providerCalled = true; throw new Error("must not call provider"); },
   });
   assert.equal(response.status, 503);
-  const diagnostic = (await response.json()).error;
-  assert.match(diagnostic, /BAZAARLINK_API_KEY.*Vercel Production/);
-  assert.match(diagnostic, /Cloudflare Pages Production/);
-  assert.match(diagnostic, /redeploy/i);
+  const diagnostic = await response.json();
+  assert.equal(diagnostic.error, "Temporary AI Chat is currently unavailable. Please contact support.");
+  assert.equal(diagnostic.code, "AI_NOT_CONFIGURED");
   assert.equal(providerCalled, false);
 });
 
@@ -401,7 +412,75 @@ test("initial provider failures are reported inside the SSE stream with their HT
   });
   const output = await response.text();
   assert.equal(response.status, 200);
-  assert.match(output, /"type":"error","error":"The AI service is temporarily unavailable \(HTTP 502\)/);
+  assert.match(output, /"type":"error","source":"provider","error":"The AI service is temporarily unavailable \(HTTP 502\)/);
+});
+
+test("provider HTTP 429 explains rate limits and honors Retry-After", async () => {
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: async () => new Response("rate limited", { status: 429, headers: { "retry-after": "45" } }),
+  });
+  const output = await response.text();
+  const errorEvent = output.split("\n\n").map(block => block.slice(6)).flatMap(data => {
+    try { return [JSON.parse(data)]; } catch { return []; }
+  }).find(event => event.type === "error");
+  assert.equal(response.status, 200);
+  assert.equal(errorEvent.source, "provider");
+  assert.equal(errorEvent.retryAfterSeconds, 45);
+  assert.equal(errorEvent.error, "The AI provider rate-limited this request (HTTP 429). Please wait about 45 seconds before retrying.");
+
+  const noRetryHint = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: async () => new Response("rate limited", { status: 429 }),
+  });
+  const noHintOutput = await noRetryHint.text();
+  const noHintError = noHintOutput.split("\n\n").map(block => block.slice(6)).flatMap(data => {
+    try { return [JSON.parse(data)]; } catch { return []; }
+  }).find(event => event.type === "error");
+  assert.equal(noHintError.retryAfterSeconds, 60);
+  assert.match(noHintError.error, /wait at least 1 minute before retrying; the provider's rate or usage window may require longer/);
+
+  const retryAt = new Date(Date.now() + 120_000).toUTCString();
+  const dateHint = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: async () => new Response("rate limited", { status: 429, headers: { "retry-after": retryAt } }),
+  });
+  const dateHintOutput = await dateHint.text();
+  const dateHintError = dateHintOutput.split("\n\n").map(block => block.slice(6)).flatMap(data => {
+    try { return [JSON.parse(data)]; } catch { return []; }
+  }).find(event => event.type === "error");
+  assert.equal(dateHintError.retryAfterSeconds, 120);
+});
+
+test("provider HTTP 429 after a tool call preserves its cooldown", async () => {
+  let providerCalls = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Calculate two plus two." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: async () => {
+      providerCalls += 1;
+      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "calculate-1", type: "function", function: { name: "calculate", arguments: JSON.stringify({ expression: "2 + 2" }) } }],
+      } }] }), { headers: { "content-type": "application/json" } });
+      return new Response("rate limited", { status: 429, headers: { "retry-after": "120" } });
+    },
+  });
+  const output = await response.text();
+  const errorEvent = output.split("\n\n").map(block => block.slice(6)).flatMap(data => {
+    try { return [JSON.parse(data)]; } catch { return []; }
+  }).find(event => event.type === "error");
+  assert.equal(providerCalls, 2);
+  assert.equal(errorEvent.source, "provider");
+  assert.equal(errorEvent.retryAfterSeconds, 120);
+  assert.equal(errorEvent.error, "The AI provider rate-limited this request (HTTP 429). Please wait about 2 minutes before retrying.");
 });
 
 test("JSON provider replies are parsed without exposing private reasoning_content", async () => {

@@ -96,6 +96,30 @@ test("production Pages forwards its server-only AI key only on the AI chat route
   }
 });
 
+test("production Pages proxy preserves a local AI rate-limit response and Retry-After", async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: "Temporary AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" }), {
+    status: 429,
+    headers: { "content-type": "application/json", "retry-after": "23" },
+  });
+  try {
+    const request = new Request("https://nishproductions.pages.dev/api/ai-chat", {
+      method: "POST",
+      headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] }),
+    });
+    const response = await onRequest({
+      request,
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "test-only-key-not-a-secret" },
+      next: async () => assert.fail("API should proxy"),
+    });
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get("retry-after"), "23");
+    assert.deepEqual(await response.json(), { error: "Temporary AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("production Pages removes a browser-supplied AI key when no Pages secret is configured", async () => {
   let upstreamRequest;
   globalThis.fetch = async request => {
