@@ -936,27 +936,39 @@ export async function createAIStreamResponse({ messages, env, userId, requestSig
   const initialToolChoice = requestsPdfArtifact(messages)
     ? { type: "function", function: { name: "create_pdf_file" } }
     : "auto";
-  let initialResponse;
-  try { initialResponse = await providerRequest([{ role: "system", content: AI_SYSTEM_PROMPT }, ...messages], apiKey, abort.signal, fetchImpl, initialToolChoice); }
-  catch {
-    requestSignal?.removeEventListener("abort", abortFromRequest);
-    return json({ error: "The AI service could not be reached. Please try again." }, 503);
-  }
-  if (!initialResponse.ok || !initialResponse.body) {
-    try { await initialResponse.body?.cancel(); } catch {}
-    requestSignal?.removeEventListener("abort", abortFromRequest);
-    return json({ error: "The AI service is temporarily unavailable. Please try again." }, 502);
-  }
-
   const stream = new ReadableStream({
     start(controller) {
+      const heartbeat = setInterval(() => {
+        if (!abort.signal.aborted) emit(controller, { type: "heartbeat" });
+      }, 10_000);
       const emitStatus = status => emit(controller, { type: "status", status });
       const emitArtifact = artifact => emit(controller, { type: "artifact", artifact });
       void (async () => {
         let context = [{ role: "system", content: AI_SYSTEM_PROMPT }, ...messages];
-        let response = initialResponse;
+        let response;
         let nextToolId = 0;
+
+        // Return the SSE response before waiting for the provider's first byte. This keeps
+        // the browser and Pages proxy from sitting on an unstarted HTTP request.
         emitStatus("thinking");
+        try {
+          response = await providerRequest([{ role: "system", content: AI_SYSTEM_PROMPT }, ...messages], apiKey, abort.signal, fetchImpl, initialToolChoice);
+        } catch {
+          if (!abort.signal.aborted) emit(controller, { type: "error", error: "The AI service could not be reached. Please try again." });
+          return;
+        }
+        if (!response.ok || !response.body) {
+          const status = response.status;
+          try { await response.body?.cancel(); } catch {}
+          if (!abort.signal.aborted) {
+            const message = response.ok
+              ? "The AI service returned an empty response. Please try again."
+              : `The AI service is temporarily unavailable (HTTP ${status}). Please try again.`;
+            emit(controller, { type: "error", error: message });
+          }
+          return;
+        }
+
         for (let round = 0; round <= MAX_TOOL_ROUNDS && !abort.signal.aborted; round++) {
           const result = await consumeCompletion(response, controller, abort.signal);
           if (!result.toolCalls.length || round === MAX_TOOL_ROUNDS) break;
@@ -988,12 +1000,25 @@ export async function createAIStreamResponse({ messages, env, userId, requestSig
           }
           emitStatus("thinking");
           response = await providerRequest(context, apiKey, abort.signal, fetchImpl, round + 1 >= MAX_TOOL_ROUNDS ? "none" : "auto");
-          if (!response.ok || !response.body) throw new Error("AI service unavailable.");
+          if (!response.ok || !response.body) {
+            const status = response.status;
+            try { await response.body?.cancel(); } catch {}
+            const error = new Error("AI provider response was not successful.");
+            error.providerStatus = status;
+            throw error;
+          }
         }
         if (!abort.signal.aborted) emit(controller, { type: "done" });
-      })().catch(() => {
-        if (!abort.signal.aborted) emit(controller, { type: "error", error: "The response was interrupted. Please try again." });
+      })().catch(error => {
+        if (!abort.signal.aborted) {
+          const status = Number(error?.providerStatus);
+          const message = Number.isInteger(status) && status >= 100 && status <= 599
+            ? `The AI service is temporarily unavailable (HTTP ${status}). Please try again.`
+            : "The response was interrupted. Please try again.";
+          emit(controller, { type: "error", error: message });
+        }
       }).finally(() => {
+        clearInterval(heartbeat);
         requestSignal?.removeEventListener("abort", abortFromRequest);
         try { controller.close(); } catch {}
       });

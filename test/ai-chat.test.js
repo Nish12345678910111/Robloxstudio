@@ -4,7 +4,8 @@ import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, calculate, createAIStreamResponse
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
-import { POST as vercelPost, maxDuration as vercelMaxDuration } from "../app/api/[[...path]]/route.js";
+import { maxDuration as vercelMaxDuration } from "../app/api/[[...path]]/route.js";
+import { POST as vercelAiChatPost, maxDuration as vercelAiChatMaxDuration } from "../app/api/ai-chat/route.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
 import { buildConversationHistory } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 
@@ -354,6 +355,55 @@ test("AI completion streams deltas and never returns the server key", async () =
   assert.doesNotMatch(output, /test-server-only-key/);
 });
 
+test("the SSE response starts before waiting for the initial provider response", async () => {
+  let resolveProvider;
+  let providerCalled = false;
+  const providerResponse = new Promise(resolve => { resolveProvider = resolve; });
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Search for current AI safety news." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: () => {
+      providerCalled = true;
+      return providerResponse;
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /text\/event-stream/i);
+  assert.equal(providerCalled, true);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const first = await reader.read();
+  assert.equal(first.done, false);
+  let output = decoder.decode(first.value, { stream: true });
+  assert.match(output, /"type":"status","status":"thinking"/);
+
+  resolveProvider(new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The search request completed." } }] }), {
+    headers: { "content-type": "application/json" },
+  }));
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    output += decoder.decode(value, { stream: true });
+  }
+  output += decoder.decode();
+  assert.match(output, /The search request completed\./);
+  assert.match(output, /"type":"done"/);
+});
+
+test("initial provider failures are reported inside the SSE stream with their HTTP status", async () => {
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Search for current AI safety news." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: async () => new Response("upstream failure", { status: 502 }),
+  });
+  const output = await response.text();
+  assert.equal(response.status, 200);
+  assert.match(output, /"type":"error","error":"The AI service is temporarily unavailable \(HTTP 502\)/);
+});
+
 test("JSON provider replies are parsed without exposing private reasoning_content", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
@@ -646,18 +696,27 @@ test("AI, profile updates, and global logout reject cross-origin mutations", asy
   assert.equal((await unauthenticated.json()).error, "unauthorized");
 });
 
-test("Vercel gives streamed AI and web-search requests enough execution time", () => {
+test("Vercel scopes longer execution to the dedicated AI Chat route", () => {
   assert.equal(vercelMaxDuration, 60);
+  assert.equal(vercelAiChatMaxDuration, 300);
 });
 
-test("Vercel routes temporary AI Chat through the authenticated shared account", async () => {
-  const response = await vercelPost(
+test("the dedicated Vercel AI Chat route keeps proxy trust and account authentication", async () => {
+  const unauthenticated = await vercelAiChatPost(
     new Request("https://nishcloudphone.test/api/ai-chat", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ messages: [{ role: "user", content: "Hi" }] }),
     }),
-    { params: Promise.resolve({ path: ["ai-chat"] }) },
   );
-  assert.equal(response.status, 401);
-  assert.equal((await response.json()).error, "unauthorized");
+  assert.equal(unauthenticated.status, 401);
+  assert.equal((await unauthenticated.json()).error, "unauthorized");
+
+  const untrustedProxy = await vercelAiChatPost(
+    new Request("https://nishcloudphone.test/api/ai-chat", {
+      method: "POST", headers: { "content-type": "application/json", "x-ncp-api-proxy": "cloudflare-pages" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hi" }] }),
+    }),
+  );
+  assert.equal(untrustedProxy.status, 401);
+  assert.equal((await untrustedProxy.json()).error, "unauthorized");
 });

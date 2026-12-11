@@ -12,14 +12,12 @@ import { onRequestGet as chatGet, onRequestPost as chatPost, onRequestPatch as c
 import { onRequestGet as friendsGet, onRequestPost as friendsPost, onRequestPatch as friendsPatch, onRequestDelete as friendsDelete } from "../../../functions/api/friends.js";
 import { onRequestGet as messageRequestsGet, onRequestPost as messageRequestsPost } from "../../../functions/api/message-requests.js";
 import { onRequestGet as pushGet, onRequestPost as pushPost, onRequestDelete as pushDelete } from "../../../functions/api/push.js";
-import { onRequestPost as aiChatPost } from "../../../functions/api/ai-chat.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
-import { envWithTrustedAIProviderKey } from "../../../functions/_lib/ai-proxy.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// AI responses can make multiple provider/search calls before their SSE stream completes.
+// Keep a bounded duration for the remaining catch-all APIs. AI chat has a dedicated route.
 export const maxDuration = 60;
 
 const env = process.env;
@@ -52,9 +50,6 @@ async function dispatch(request, context, method) {
     if (method === "GET") return pushGet({ request, env });
     if (method === "POST") return pushPost({ request, env });
     if (method === "DELETE") return pushDelete({ request, env });
-  }
-  if (parts.length === 1 && parts[0] === "ai-chat" && method === "POST") {
-    return aiChatPost({ request, env: envWithTrustedAIProviderKey(request, env, trustedPagesProxy) });
   }
   if (parts.length === 1 && parts[0] === "friends") {
     if (method === "GET") return friendsGet({ request, env });

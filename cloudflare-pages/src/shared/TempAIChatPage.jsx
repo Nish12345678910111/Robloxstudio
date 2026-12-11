@@ -186,7 +186,11 @@ export default function TempAIChatPage() {
         const error = typeof data?.error === "string" && data.error.trim()
           ? data.error
           : `${failureText} (HTTP ${response.status}).`;
-        throw new Error(error);
+        const requestIds = [
+          response.headers.get("x-vercel-id") && `Vercel ${response.headers.get("x-vercel-id")}`,
+          response.headers.get("cf-ray") && `Cloudflare ${response.headers.get("cf-ray")}`,
+        ].filter(Boolean);
+        throw new Error(requestIds.length ? `${error} [${requestIds.join("; ")}]` : error);
       }
       await readEvents(response, event => {
         if (event.type === "delta" && typeof event.text === "string") {
