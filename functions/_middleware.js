@@ -1,7 +1,8 @@
-import { json, sameOrigin } from "./_lib/http.js";
+import { json, readLimitedBody, sameOrigin } from "./_lib/http.js";
 import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 
 const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
+const PRESENCE_MAX_REQUEST_BYTES = 2048;
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -74,19 +75,23 @@ async function proxyApiRequest(request, env) {
 
   const method = request.method.toUpperCase();
   const init = { method, headers, redirect: "manual" };
-  if (method !== "GET" && method !== "HEAD") init.body = await request.arrayBuffer();
+  if (method !== "GET" && method !== "HEAD") {
+    if ((sourceUrl.pathname === "/api/presence" || sourceUrl.pathname === "/api/presence/") && method === "POST") {
+      try { init.body = await readLimitedBody(request, PRESENCE_MAX_REQUEST_BYTES); }
+      catch (error) {
+        const tooLarge = error instanceof RangeError;
+        return json({ error: tooLarge ? "Request body too large." : "Invalid request." }, tooLarge ? 413 : 400);
+      }
+    } else {
+      init.body = await request.arrayBuffer();
+    }
+  }
   return fetch(new Request(upstreamUrl, init));
 }
 
 export async function onRequest({ request, next, env }) {
   let response;
-  const pathname = new URL(request.url).pathname;
-  const isPresenceEndpoint = pathname === "/api/presence" || pathname === "/api/presence/";
-  if (isPresenceEndpoint) {
-    // Presence is implemented as a Cloudflare Pages Function and must not be
-    // sent through the production Vercel API proxy with the rest of /api/*.
-    response = await next();
-  } else if (isProductionApiRequest(request, env || {})) {
+  if (isProductionApiRequest(request, env || {})) {
     try {
       response = await proxyApiRequest(request, env);
     } catch (error) {
