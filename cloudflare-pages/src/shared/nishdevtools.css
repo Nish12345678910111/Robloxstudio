@@ -160,6 +160,43 @@
 .nd-footer a { color: #a7bbec; text-decoration: none; }
 .nd-footer a:hover { color: #fff; }
 
+.nd-workspace-browser { margin: 0 0 20px; padding: 14px; border: 1px solid var(--nd-line); border-radius: 14px; background: rgba(12, 20, 36, .64); }
+.nd-workspace-browser .nd-directory-search { min-height: 48px; margin-bottom: 12px; }
+.nd-workspace-browser .nd-directory-search input { height: 46px; }
+.nd-workspace-browser .nd-category-pills { justify-content: flex-start; margin: 0; }
+.nd-inline-tool-matches { margin-top: 13px; }
+.nd-inline-tool-matches>p { margin: 0 0 9px; color: var(--nd-muted); font-size: 12px; }
+.nd-inline-tool-results { grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); max-height: 360px; overflow: auto; padding: 2px; }
+.nd-inline-tool-results .nd-tool-card { min-height: 154px; padding: 13px; }
+.nd-interactive-panel { display: grid; gap: 12px; margin: 14px 0 8px; }
+.nd-interactive-panel .nd-editor { min-height: 150px; }
+.nd-interactive-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nd-interactive-readout { display: grid; gap: 3px; padding: 13px; border: 1px solid var(--nd-line); border-radius: 11px; background: #080e1a; }
+.nd-interactive-readout b { color: #eaf0ff; font-size: 20px; font-variant-numeric: tabular-nums; }
+.nd-interactive-readout span, .nd-meter-copy { margin: 0; color: var(--nd-muted); font-size: 12px; line-height: 1.5; }
+.nd-interactive-status { margin: 0; color: #aebbd4; font-size: 12px; line-height: 1.55; }
+.nd-meter-track { height: 24px; overflow: hidden; border: 1px solid var(--nd-line); border-radius: 8px; background: #080e1a; }
+.nd-meter-track i { display: block; height: 100%; min-width: 0; border-radius: inherit; background: linear-gradient(90deg, #5fd59d, #f2d35d 72%, #e96a77); transition: width .08s linear; }
+.nd-timer-readout { padding: 13px; border: 1px solid var(--nd-line); border-radius: 11px; background: #080e1a; color: #eaf0ff; font-size: clamp(36px, 8vw, 58px); font-variant-numeric: tabular-nums; font-weight: 850; letter-spacing: .04em; text-align: center; }
+.nd-mouse-target { display: grid; min-height: 150px; place-items: center; border: 2px solid rgba(145, 176, 255, .55); border-radius: 16px; background: linear-gradient(135deg, #385fc4, #7952c4); color: #fff; font-size: 24px; font-weight: 850; cursor: crosshair; user-select: none; }
+.nd-mouse-target:active { transform: scale(.99); background: #344c92; }
+.nd-screen-test-overlay { position: fixed; inset: 0; z-index: 1300; display: grid; place-items: center; outline: 0; cursor: pointer; }
+.nd-screen-test-overlay>span { position: absolute; inset: auto 12px 12px; padding: 8px 11px; border-radius: 9px; background: #101827d9; color: white !important; font-size: 12px; text-align: center; }
+.nd-screen-test-overlay>button { position: absolute; top: 18px; right: 18px; min-height: 44px; padding: 9px 14px; border: 1px solid #ffffff80; border-radius: 10px; background: #101827e8; color: #fff; font-weight: 750; cursor: pointer; }
+.nd-screen-test-focus { color: var(--nd-soft); font-size: 10px; }
+.nd-keyboard-target { display: grid; min-height: 112px; place-content: center; gap: 7px; padding: 16px; border: 1px dashed var(--nd-line-strong); border-radius: 12px; outline: 0; background: #080e1a; color: #dbe6fb; text-align: center; cursor: text; }
+.nd-keyboard-target:focus { border-color: var(--nd-blue); box-shadow: 0 0 0 3px rgba(104, 146, 242, .14); }
+.nd-keyboard-target span { color: #aebbd4; font: 13px ui-monospace, monospace; }
+.nd-keyboard-keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.nd-keyboard-keys kbd { padding: 6px 9px; border: 1px solid var(--nd-line-strong); border-radius: 7px; background: #080e1a; color: #dbe6fb; font: 11px ui-monospace, monospace; }
+.nd-voice-control { margin-top: 4px; }
+.nd-style-results { display: grid; width: 100%; align-self: stretch; gap: 8px; padding: 10px; }
+.nd-style-card { min-width: 0; padding: 9px 11px; border: 1px solid var(--nd-line); border-radius: 10px; background: #0b1324; }
+.nd-style-card>div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.nd-style-card b { color: #c6d4ee; font-size: 10px; }
+.nd-style-card button { min-height: 34px; padding: 5px 10px; border: 1px solid var(--nd-line-strong); border-radius: 8px; background: rgba(145, 176, 255, .1); color: #e0e9fa; font-size: 11px; font-weight: 750; cursor: pointer; }
+.nd-style-card p { margin: 8px 0 0; color: #f1f4ff; font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
+
 @media (max-width: 820px) {
   .nd-main { padding-inline: 18px; }
   .nd-topbar { min-height: 64px; gap: 10px; }

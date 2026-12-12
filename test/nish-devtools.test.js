@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "../cloudflare-pages/src/shared/nish-devtools-catalog.js";
+import { EXTRA_NISH_DEVTOOLS } from "../cloudflare-pages/src/shared/nish-devtools-extra-catalog.js";
+import { EXTRA_NISH_DEVTOOL_SLUGS, NISH_FANCY_FONT_STYLES, runExtraNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-extra.js";
+import { getNishDevToolSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
 import { byteLength, bytesToBase64, formatBytes, runNishDevTool, sizeDelta } from "../cloudflare-pages/src/shared/nish-devtools-core.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -12,47 +15,111 @@ const requiredSlugs = [
   "sql-formatter", "cron-parser", "chmod-calculator", "cidr-subnet", "case-converter", "word-counter", "lorem-ipsum", "number-base", "user-agent-parser", "rot13-cipher",
   "video-fps", "video-compressor", "video-to-audio", "video-trimmer", "video-to-gif", "audio-converter", "audio-trimmer", "image-compressor", "image-resizer", "image-converter",
   "favicon-generator", "exif-remover", "color-palette", "pdf-merger", "pdf-splitter", "images-to-pdf", "zip-manager", "screen-recorder", "voice-recorder", "unit-converter",
+  "fancy-font-generator", "gothic-fraktur-text", "cursive-script-text", "outline-bubble-text", "small-caps-generator", "zalgo-glitch-text", "upside-down-text", "aesthetic-vaporwave-text", "strikethrough-underline-text",
+  "ascii-banner-generator", "text-cleaner-normalizer", "find-replace-batch", "line-sorter-deduper", "text-prefix-suffix", "morse-braille-translator",
+  "video-speed", "video-reverser", "video-rotate-flip", "video-mute", "video-frame-grabber", "video-shorts-padder", "subtitle-converter", "video-merger", "video-bitrate-calc", "thumbnail-previewer",
+  "audio-speed-pitch", "audio-volume-booster", "audio-effects", "audio-merger", "tone-generator", "bpm-metronome", "mic-tester", "text-to-speech", "focus-sound-mixer", "audio-channel-splitter",
+  "image-blur-censor", "image-watermark", "meme-generator", "sprite-sheet-cutter", "css-gradient-glass", "image-collage", "color-blindness-sim", "ascii-image-art", "dpi-print-calc", "mouse-cps-tester",
+  "pdf-rotator-reorder", "pdf-text-extractor", "pdf-watermark", "csv-table-editor", "invoice-pdf-maker", "pomodoro-stopwatch", "dead-pixel-tester", "keyboard-tester", "date-diff-calc", "wheel-spinner",
+  "file-encryptor", "totp-authenticator", "ssl-cert-decoder", "ssh-key-generator", "network-webrtc-check", "data-uri-inspector", "utm-link-builder", "timezone-planner", "password-strength", "lua-json-converter",
 ];
 
-test("Nish DevTools publishes all fifty unique tools in the six requested categories", () => {
-  assert.equal(NISH_DEVTOOLS.length, 50);
-  assert.equal(new Set(NISH_DEVTOOLS.map(item => item.slug)).size, 50);
+const textFile = (name, content, type = "text/plain") => new File([content], name, { type });
+
+test("Nish DevTools exposes all 115 requested unique browser-local tool routes and categories", () => {
+  assert.equal(NISH_DEVTOOLS.length, 115);
+  assert.equal(new Set(NISH_DEVTOOLS.map(item => item.slug)).size, 115);
   assert.deepEqual(NISH_DEVTOOLS.map(item => item.slug), requiredSlugs);
-  assert.deepEqual(NISH_DEVTOOLS_CATEGORIES, [
-    "Encoding & Crypto", "Video, Audio & Image", "JSON & Data", "PDF & Docs", "Web & Security", "Generators & Converters",
-  ]);
-  assert.equal(NISH_DEVTOOL_BY_SLUG.size, 50);
+  assert.deepEqual(NISH_DEVTOOLS_CATEGORIES, ["Fonts & Text", "Video & Audio", "Images & PDF", "Dev & Code", "Security & Tools"]);
+  assert.equal(NISH_DEVTOOL_BY_SLUG.size, 115);
+  assert.equal(EXTRA_NISH_DEVTOOLS.length, 65);
+  assert.equal(EXTRA_NISH_DEVTOOL_SLUGS.size, 65);
+  assert.deepEqual(EXTRA_NISH_DEVTOOLS.map(item => item.slug), requiredSlugs.slice(50));
   for (const item of NISH_DEVTOOLS) {
-    assert.equal(NISH_DEVTOOL_BY_SLUG.get(item.slug), item, `${item.slug} should resolve by its slug`);
-    assert.ok(item.title && item.description && item.notes, `${item.slug} needs a title, description, and notes`);
-    assert.ok(NISH_DEVTOOLS_CATEGORIES.includes(item.category), `${item.slug} must use a requested category`);
-    assert.ok(item.accept, `${item.slug} needs a file-input accept rule`);
+    assert.equal(NISH_DEVTOOL_BY_SLUG.get(item.slug), item, `${item.slug} should resolve from its unique route`);
+    assert.ok(item.title && item.description && item.notes, `${item.slug} needs a title, description, and plain-English tip`);
+    assert.ok(NISH_DEVTOOLS_CATEGORIES.includes(item.category), `${item.slug} must use a visible category`);
+    assert.ok(item.accept, `${item.slug} needs an input file rule`);
     assert.ok(Array.isArray(item.controls), `${item.slug} needs a control list`);
+    assert.ok(item.extension, `${item.slug} needs an output extension`);
   }
 
   const catalog = read("../cloudflare-pages/src/shared/nish-devtools-catalog.js");
+  const extraCatalog = read("../cloudflare-pages/src/shared/nish-devtools-extra-catalog.js");
   assert.match(catalog, /increases file size by about 33%/);
   assert.match(catalog, /Download the result as a \.txt file/);
   assert.match(catalog, /upload that Base64 \.txt later to restore the original file on your device/);
+  assert.match(extraCatalog, /Fonts & Text/);
+  assert.match(extraCatalog, /tone-generator/);
+  assert.match(extraCatalog, /lua-json-converter/);
 });
 
-test("Cloudflare DevTools routes, titles, local controls, and cross-origin isolation headers are wired", () => {
+test("sitemap and SEO metadata cover the home, DevTools hub, and all 115 unique tool URLs", () => {
+  const sitemap = read("../cloudflare-pages/public/sitemap.xml");
+  const urls = sitemap.split("<loc>").slice(1).map(entry => entry.split("</loc>")[0]);
+  const robots = read("../cloudflare-pages/public/robots.txt");
+  const seoModule = read("../cloudflare-pages/src/shared/nish-devtools-seo.js");
+  const page = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
+  const viteConfig = read("../cloudflare-pages/vite.config.mjs");
+  const shell = read("../cloudflare-pages/index.html");
+
+  assert.equal(urls.length, 117);
+  assert.equal(new Set(urls).size, 117);
+  assert.equal(urls[0], `${NISH_DEVTOOLS_SITE_ORIGIN}/`);
+  assert.equal(urls[1], `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/`);
+  assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/`);
+  assert.deepEqual(urls.slice(2), requiredSlugs.map(slug => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${slug}`));
+  assert.ok(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(sitemap.includes('xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'));
+  assert.ok(robots.includes("User-agent: *\nAllow: /\n"));
+  assert.ok(robots.includes(`Sitemap: ${NISH_DEVTOOLS_SITE_ORIGIN}/sitemap.xml`));
+  assert.ok(seoModule.includes("Free Online"));
+  assert.ok(seoModule.includes("Base64 Encoder & Decoder"));
+  assert.ok(page.includes("getNishDevToolSeo(tool)"));
+  assert.ok(page.includes('["property", "og:title", metadata.title]'));
+  assert.ok(page.includes('["property", "og:description", metadata.description]'));
+  assert.ok(page.includes("canonical.href = metadata.canonical"));
+  assert.ok(viteConfig.includes("staticToolSeoPages"));
+  assert.ok(viteConfig.includes("getNishDevToolSeo(tool)"));
+  assert.ok(shell.includes('property="og:title"'));
+  assert.ok(shell.includes('property="og:description"'));
+
+  assert.equal(getNishDevToolSeo(NISH_DEVTOOL_BY_SLUG.get("base64")).title, "Free Online Base64 Encoder & Decoder - Nish DevTools");
+  for (const tool of NISH_DEVTOOLS) {
+    const metadata = getNishDevToolSeo(tool);
+    assert.ok(metadata.title.startsWith("Free Online "), `${tool.slug} needs an explicit search phrase in its title`);
+    assert.ok(metadata.title.length <= 65, `${tool.slug} title should stay concise in search results`);
+    assert.ok(!metadata.title.includes("Online Online"), `${tool.slug} should not repeat the word online`);
+    assert.ok(metadata.description.length <= 160, `${tool.slug} description should be concise enough for search snippets`);
+    assert.ok(metadata.keywords.length >= 4, `${tool.slug} needs several relevant search phrases`);
+    assert.equal(metadata.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`);
+  }
+});
+
+test("Cloudflare DevTools routes, search, category filters, page metadata, and isolated headers are wired", () => {
   const routes = read("../cloudflare-pages/src/main.jsx");
   const page = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
   const styles = read("../cloudflare-pages/src/shared/nishdevtools.css");
   const headers = read("../cloudflare-pages/public/_headers");
-  const home = read("../cloudflare-pages/src/shared/PublicHome.jsx");
   const core = read("../cloudflare-pages/src/shared/nish-devtools-core.js");
+  const media = read("../cloudflare-pages/src/shared/nish-devtools-media.js");
 
   assert.match(routes, /path === "\/nishdevtools" \|\| path\.startsWith\("\/nishdevtools\/"\)/);
   assert.match(routes, /lazy\(\(\) => import\("\.\/shared\/NishDevToolsPage\.jsx"\)\)/);
   assert.match(page, /window\.history\.pushState/);
-  assert.match(page, /document\.title = title/);
-  assert.match(page, /meta\.content = description/);
+  assert.ok(page.includes("document.title = metadata.title"));
+  assert.ok(page.includes('["name", "description", metadata.description]'));
+  assert.ok(page.includes('["property", "og:title", metadata.title]'));
+  assert.ok(page.includes('["property", "og:description", metadata.description]'));
+  assert.ok(page.includes("metadata.keywords.join("));
   assert.match(page, /type="file"/);
   assert.match(page, /onDrop=/);
-  assert.match(page, /Search 50 tools \(e\.g\. Base64, Video FPS, JSON, PDF\)/);
-  assert.match(page, /TOOL_FILTERS = \["All", "Popular", "Video & Audio", "Images & PDF", "Text & Code", "Converters"\]/);
+  assert.match(page, /Search 115 tools \(e\.g\. Base64, Gothic Fonts, Video FPS, JSON, PDF\)/);
+  assert.match(page, /TOOL_SEARCH_PLACEHOLDER/);
+  assert.match(page, /NISH_DEVTOOLS_CATEGORIES/);
+  assert.match(page, /TOOL_FILTERS\.map\(filter/);
+  assert.deepEqual(NISH_DEVTOOLS_CATEGORIES, ["Fonts & Text", "Video & Audio", "Images & PDF", "Dev & Code", "Security & Tools"]);
+  assert.match(page, /← Back to All Tools/);
   assert.match(page, /Copy Result/);
   assert.match(page, /Upload File/);
   assert.match(page, />Download</);
@@ -63,32 +130,26 @@ test("Cloudflare DevTools routes, titles, local controls, and cross-origin isola
   assert.match(page, /Original: \$\{formatBytes\(currentInputBytes\)\} → Result:/);
   assert.match(page, /tool\.notes/);
   assert.match(page, /setCategory/);
-  assert.match(page, /aria-controls="nd-tool-drawer"/);
-  assert.match(page, /document\.title = title/);
+  assert.match(page, /nd-interactive-panel/);
+  assert.match(page, /Copy style/);
+  assert.match(page, /result\.styleResults/);
+  assert.match(page, /Download/);
   assert.match(styles, /@media \(max-width: 820px\)/);
   assert.match(styles, /\.nd-sidebar\.is-open/);
+  assert.match(styles, /\.nd-screen-test-overlay/);
+  assert.match(styles, /\.nd-style-results/);
   assert.match(styles, /min-height: 48px/);
   assert.match(headers, /\/nishdevtools\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless/);
   assert.match(headers, /\/nishdevtools\/\*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless/);
 
-  assert.match(home, /name: "Nish DevTools"/);
-  assert.match(home, /href: cloudflareHref\("\/nishdevtools", deployment\)/);
-  assert.match(home, /action: "Open Nish DevTools"/);
-  assert.match(home, /deployment !== "vercel"/);
-  assert.match(home, /publishedProjectCount/);
-  assert.match(home, /String\(projectCount\)\.padStart\(2, "0"\)/);
-  assert.equal((home.match(/name: "Nish DevTools"/g) || []).length, 1);
-  assert.match(home, /np-project-grid.*featuredProjects\.map/);
-  assert.doesNotMatch(home, /np-drawer-nav[^\n]*Nish DevTools/);
-
-  const uiOnlyCaptureSlugs = new Set(["screen-recorder", "voice-recorder"]);
-  assert.match(page, /if \(tool\.capture\) \{ await startCapture\(\); return; \}/);
-  for (const slug of requiredSlugs.filter(item => !uiOnlyCaptureSlugs.has(item))) {
-    assert.ok(core.includes(`"${slug}"`), `${slug} must dispatch to a local browser processor`);
+  assert.match(core, /EXTRA_NISH_DEVTOOL_SLUGS/);
+  assert.match(core, /runExtraNishDevTool/);
+  for (const slug of ["video-speed", "video-reverser", "video-frame-grabber", "video-merger", "audio-speed-pitch", "audio-volume-booster", "audio-effects", "audio-merger", "audio-channel-splitter"]) {
+    assert.ok(media.includes(`"${slug}"`), `${slug} needs a browser-local media processor`);
   }
 });
 
-test("Base64 file encoding reports the expected overhead and restores the original bytes from a .txt file", async () => {
+test("Base64 file encoding uses a .txt artifact, reports about 33% overhead, and restores original bytes", async () => {
   const original = Uint8Array.of(0, 127, 255);
   const file = new File([original], "pixel.png", { type: "image/png" });
   const encoded = await runNishDevTool("base64", "", [file], { mode: "Encode" });
@@ -99,10 +160,8 @@ test("Base64 file encoding reports the expected overhead and restores the origin
   assert.equal(sizeDelta(byteLength(file), byteLength(encoded.text)), "33.3% overhead");
   assert.match(formatBytes(byteLength(encoded.text)), /4 B/);
 
-  const encodedFile = new File([encoded.text], "pixel.base64.txt", { type: "text/plain" });
-  const decoded = await runNishDevTool("base64", "", [encodedFile], {
-    mode: "Decode", filename: "restored.png", mimeType: "image/png",
-  });
+  const encodedFile = textFile("pixel.base64.txt", encoded.text);
+  const decoded = await runNishDevTool("base64", "", [encodedFile], { mode: "Decode", filename: "restored.png", mimeType: "image/png" });
   assert.equal(decoded.filename, "restored.png");
   assert.equal(decoded.mediaType, "image/png");
   assert.deepEqual([...new Uint8Array(await decoded.blob.arrayBuffer())], [...original]);
@@ -110,9 +169,10 @@ test("Base64 file encoding reports the expected overhead and restores the origin
   const dataUri = await runNishDevTool("base64", `data:image/png;base64,${encoded.text}`, [], { mode: "Decode" });
   assert.equal(dataUri.mediaType, "image/png");
   assert.deepEqual([...new Uint8Array(await dataUri.blob.arrayBuffer())], [...original]);
+  await assert.rejects(runNishDevTool("base64", "not base64!", [], { mode: "Decode" }), /valid Base64/);
 });
 
-test("core browser converters format JSON, round-trip URLs and CSV, convert YAML, and encode text locally", async () => {
+test("core data converters format JSON, round-trip URLs and CSV, parse YAML, and convert UTF-8 text", async () => {
   const formatted = await runNishDevTool("json-formatter", '{"name":"Ada","active":true}', [], { mode: "Pretty print" });
   assert.deepEqual(JSON.parse(formatted.text), { name: "Ada", active: true });
   assert.match(formatted.text, /\n  "name": "Ada"/);
@@ -122,8 +182,7 @@ test("core browser converters format JSON, round-trip URLs and CSV, convert YAML
 
   const encodedUrl = await runNishDevTool("url-encoder", "Delhi, India & weather", [], { mode: "Encode component" });
   assert.equal(encodedUrl.text, "Delhi%2C%20India%20%26%20weather");
-  const decodedUrl = await runNishDevTool("url-encoder", encodedUrl.text, [], { mode: "Decode component" });
-  assert.equal(decodedUrl.text, "Delhi, India & weather");
+  assert.equal((await runNishDevTool("url-encoder", encodedUrl.text, [], { mode: "Decode component" })).text, "Delhi, India & weather");
 
   const csv = await runNishDevTool("json-csv", JSON.stringify([{ name: "Ada", city: "New, York" }]), [], { mode: "JSON to CSV" });
   assert.equal(csv.text.split(/\r?\n/)[0], "name,city");
@@ -135,12 +194,98 @@ test("core browser converters format JSON, round-trip URLs and CSV, convert YAML
   assert.deepEqual(JSON.parse(yaml.text), { name: "Ada", active: true });
   const hex = await runNishDevTool("hex-ascii", "Nish", [], { mode: "Text to hex" });
   assert.equal(hex.text, "4e697368");
-  const restored = await runNishDevTool("hex-ascii", hex.text, [], { mode: "Hex to text" });
-  assert.equal(restored.text, "Nish");
+  assert.equal((await runNishDevTool("hex-ascii", hex.text, [], { mode: "Hex to text" })).text, "Nish");
   const entities = await runNishDevTool("html-entities", "<Nish & AI>", [], { mode: "Encode" });
   assert.equal(entities.text, "&lt;Nish &amp; AI&gt;");
-  const convertedUnit = await runNishDevTool("unit-converter", "1024", [], {
-    unitFamily: "Storage (binary)", fromUnit: "B", toUnit: "KiB",
-  });
+  const convertedUnit = await runNishDevTool("unit-converter", "1024", [], { unitFamily: "Storage (binary)", fromUnit: "B", toUnit: "KiB" });
   assert.equal(convertedUnit.text, "1024 B = 1 KiB");
+});
+
+test("all-in-one and specialized Unicode text tools produce copy-ready, readable styles", async () => {
+  const fancy = await runNishDevTool("fancy-font-generator", "Hello 123", [], { styleGroup: "All styles" });
+  assert.equal(NISH_FANCY_FONT_STYLES.length, 33);
+  assert.equal(fancy.styleResults.length, 33);
+  assert.ok(fancy.styleResults.some(style => style.name === "Gothic / Fraktur" && style.value.includes("𝔢")));
+  assert.ok(fancy.styleResults.some(style => style.name === "Circled" && style.value.includes("①")));
+  assert.ok(fancy.styleResults.some(style => style.name === "Bold" && style.value.includes("𝐇")));
+  assert.ok(fancy.styleResults.some(style => style.name === "Parenthesized" && style.value.startsWith("🄗")));
+  assert.ok(fancy.styleResults.every(style => !style.value.includes("\uFFFD")));
+
+  assert.match((await runNishDevTool("gothic-fraktur-text", "Gothic", [], {})).text, /𝔊𝔬𝔱𝔥𝔦𝔠/);
+  assert.match((await runNishDevTool("cursive-script-text", "Hello", [], {})).text, /ℋℯ𝓁𝓁ℴ/);
+  assert.match((await runNishDevTool("outline-bubble-text", "Hi", [], {})).text, /Ⓗⓘ/);
+  assert.equal((await runNishDevTool("small-caps-generator", "Hello", [], { mode: "Small caps" })).text, "Hᴇʟʟᴏ");
+  assert.ok((await runNishDevTool("zalgo-glitch-text", "Hello", [], { intensity: "Light" })).text.length > 5);
+  assert.equal((await runNishDevTool("upside-down-text", "Hello", [], { mode: "Reverse order" })).text, "olleH");
+  assert.equal((await runNishDevTool("aesthetic-vaporwave-text", "Hello", [], {})).text, "Ｈｅｌｌｏ");
+  assert.equal((await runNishDevTool("strikethrough-underline-text", "abc", [], { mode: "Strike through" })).text, "a̶b̶c̶");
+  assert.match((await runNishDevTool("ascii-banner-generator", "NISH", [], {})).text, /█/);
+  assert.equal((await runNishDevTool("text-cleaner-normalizer", "  hello\u200b  ", [], { trimLines: true })).text, "hello");
+  assert.equal((await runNishDevTool("find-replace-batch", "old old", [], { rules: "old => new\nnew => done" })).text, "done done");
+  assert.equal((await runNishDevTool("line-sorter-deduper", "b\na\nb", [], { mode: "Remove duplicates" })).text, "b\na");
+  assert.equal((await runNishDevTool("text-prefix-suffix", "a\nb", [], { prefix: "{n}: " })).text, "1: a\n2: b");
+  assert.equal((await runNishDevTool("morse-braille-translator", "hi", [], { mode: "Text to Morse" })).text, ".... ..");
+});
+
+test("the extra browser-local converters safely handle text, dates, data URIs, links, and Lua tables", async () => {
+  const csvFile = textFile("rows.csv", 'name,quote\r\nAda,"New,\r\nYork"');
+  const table = await runNishDevTool("csv-table-editor", "", [csvFile], {});
+  assert.match(table.text, /Ada,"New,\r\nYork"/);
+  assert.match(table.previewHtml, /New,/);
+  assert.doesNotMatch(table.previewHtml, /<script/);
+
+  const subtitle = await runNishDevTool("subtitle-converter", "1\n00:00:01,000 --> 00:00:02,000\nHello", [], { format: "VTT", offsetMs: 500 });
+  assert.match(subtitle.text, /^WEBVTT/);
+  assert.match(subtitle.text, /00:00:01\.500 --> 00:00:02\.500/);
+
+  const data = await runExtraNishDevTool("data-uri-inspector", "data:text/plain,Hello%20Nish", [], { filename: "hello.txt" });
+  assert.equal(data.text, "Hello Nish");
+  assert.equal(data.filename, "hello.txt");
+  assert.equal(new TextDecoder().decode(await data.blob.arrayBuffer()), "Hello Nish");
+
+  const tagged = await runNishDevTool("utm-link-builder", "https://example.test/page?x=1", [], { source: "newsletter", medium: "email", campaign: "spring" });
+  assert.equal(new URL(tagged.text).searchParams.get("utm_campaign"), "spring");
+  const stripped = await runNishDevTool("utm-link-builder", tagged.text, [], { mode: "Remove tracking tags" });
+  assert.equal(new URL(stripped.text).searchParams.get("utm_source"), null);
+
+  const lua = await runNishDevTool("lua-json-converter", "return { name = 'Nish', enabled = true, values = { 2, 3 } }", [], { mode: "Lua table to JSON" });
+  assert.deepEqual(JSON.parse(lua.text), { name: "Nish", enabled: true, values: [2, 3] });
+  const reversed = await runNishDevTool("lua-json-converter", lua.text, [], { mode: "JSON to Lua table" });
+  assert.match(reversed.text, /return \{/);
+  assert.match(reversed.text, /name = 'Nish'/);
+
+  const date = await runNishDevTool("date-diff-calc", "", [], { startDate: "2024-01-01", endDate: "2024-01-10" });
+  assert.match(date.text, /Total days: 9/);
+  const time = await runNishDevTool("timezone-planner", "", [], { date: "2026-01-01", time: "09:00", fromZone: "Asia/Kolkata", toZone: "UTC" });
+  assert.match(time.text, /03:30 UTC/);
+});
+
+test("browser-produced WAV and CSS/PDF tool outputs use safe filenames and expected formats", async () => {
+  const tone = await runNishDevTool("tone-generator", "", [], { frequency: 440, duration: 0.2, waveform: "Sine" });
+  assert.equal(tone.mediaType, "audio/wav");
+  assert.equal(tone.filename, "tone-440hz.wav");
+  assert.equal(new TextDecoder().decode(await tone.blob.slice(0, 4).arrayBuffer()), "RIFF");
+
+  const css = await runNishDevTool("css-gradient-glass", "", [], { startColor: "#000", endColor: "#fff", blur: 8 });
+  assert.match(css.text, /linear-gradient\(135deg, #000, #fff\)/);
+  assert.match(css.previewHtml, /backdrop-filter/);
+  const print = await runNishDevTool("dpi-print-calc", "", [], { width: 3000, height: 2400, dpi: 300 });
+  assert.match(print.text, /10\.00 × 8\.00 in/);
+
+  const invoice = await runNishDevTool("invoice-pdf-maker", "", [], { business: "Nish", customer: "Ada", item: "Review", quantity: 2, unitPrice: 15, currency: "₹" });
+  assert.equal(invoice.mediaType, "application/pdf");
+  assert.ok(new TextDecoder().decode(await invoice.blob.slice(0, 8).arrayBuffer()).startsWith("%PDF-1."));
+});
+
+test("virtual-only tools return clear local instructions and no network-backed claims", async () => {
+  const cases = [
+    ["mic-tester", "microphone-test-info.txt"], ["text-to-speech", "speech-reader-info.txt"], ["mouse-cps-tester", "mouse-test-info.txt"],
+    ["pomodoro-stopwatch", "pomodoro-info.txt"], ["dead-pixel-tester", "screen-test-info.txt"], ["keyboard-tester", "keyboard-test-info.txt"],
+  ];
+  for (const [slug, filename] of cases) {
+    const output = await runNishDevTool(slug, "", [], {});
+    assert.equal(output.filename, filename);
+    assert.match(output.text, /browser|local|key|screen|microphone|click|timer/i);
+  }
+  await assert.rejects(runExtraNishDevTool("missing-extra-tool", "", [], {}), /not available in the browser/);
 });

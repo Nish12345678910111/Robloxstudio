@@ -179,13 +179,6 @@ function retryAfterSeconds(value, now = Date.now()) {
   return Math.min(Math.max(0, Math.ceil((retryAt - now) / 1000)), 604_800);
 }
 
-function responseRequestIds(response) {
-  return [
-    response.headers.get("x-vercel-id") && `Vercel ${response.headers.get("x-vercel-id")}`,
-    response.headers.get("cf-ray") && `Cloudflare ${response.headers.get("cf-ray")}`,
-  ].filter(Boolean).join("; ");
-}
-
 function safeSearchResults(results) {
   if (!Array.isArray(results)) return [];
   return results.slice(0, 6).flatMap(result => {
@@ -685,8 +678,7 @@ export default function TempAIChatPage() {
           const error = typeof data?.error === "string" && data.error.trim()
             ? data.error
             : `${failureText} (HTTP ${response.status}).`;
-          const requestIds = responseRequestIds(response);
-          throw new Error(requestIds ? `${error} [${requestIds}]` : error);
+          throw new Error(error);
         }
         await readEvents(response, event => {
           const contentDelta = event.type === "content" && typeof event.delta === "string"
