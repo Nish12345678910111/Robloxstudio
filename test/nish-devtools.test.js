@@ -59,13 +59,14 @@ test("sitemap and SEO metadata cover the home, DevTools hub, and all 115 unique 
   const urls = sitemap.split("<loc>").slice(1).map(entry => entry.split("</loc>")[0]);
   const robots = read("../cloudflare-pages/public/robots.txt");
   const seoModule = read("../cloudflare-pages/src/shared/nish-devtools-seo.js");
+  const homeSeoModule = read("../cloudflare-pages/src/shared/public-home-seo.js");
   const page = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
   const viteConfig = read("../cloudflare-pages/vite.config.mjs");
   const shell = read("../cloudflare-pages/index.html");
 
   assert.equal(urls.length, 117);
   assert.equal(new Set(urls).size, 117);
-  assert.equal(urls[0], `${NISH_DEVTOOLS_SITE_ORIGIN}/`);
+  assert.equal(urls[0], `${NISH_DEVTOOLS_SITE_ORIGIN}/home`);
   assert.equal(urls[1], `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/`);
   assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/`);
   assert.deepEqual(urls.slice(2), requiredSlugs.map(slug => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${slug}`));
@@ -75,6 +76,10 @@ test("sitemap and SEO metadata cover the home, DevTools hub, and all 115 unique 
   assert.ok(robots.includes(`Sitemap: ${NISH_DEVTOOLS_SITE_ORIGIN}/sitemap.xml`));
   assert.ok(seoModule.includes("Free Online"));
   assert.ok(seoModule.includes("Base64 Encoder & Decoder"));
+  assert.ok(homeSeoModule.includes("115 Free Browser Tools"));
+  assert.ok(homeSeoModule.includes("/home"));
+  assert.ok(viteConfig.includes("CLOUDFLARE_HOME_SEO"));
+  assert.ok(viteConfig.includes('"home.html"'));
   assert.ok(page.includes("getNishDevToolSeo(tool)"));
   assert.ok(page.includes('["property", "og:title", metadata.title]'));
   assert.ok(page.includes('["property", "og:description", metadata.description]'));

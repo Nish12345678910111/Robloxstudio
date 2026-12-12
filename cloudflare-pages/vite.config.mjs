@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { NISH_DEVTOOLS } from "./src/shared/nish-devtools-catalog.js";
+import { CLOUDFLARE_HOME_SEO } from "./src/shared/public-home-seo.js";
 import { getNishDevToolSeo } from "./src/shared/nish-devtools-seo.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -48,7 +49,7 @@ function renderSeoHead(template, metadata, tool = null) {
     ["property", "og:description", metadata.description],
     ["property", "og:type", "website"],
     ["property", "og:url", metadata.canonical],
-    ["property", "og:site_name", "Nish DevTools"],
+    ["property", "og:site_name", metadata.siteName || "Nish DevTools"],
     ["name", "twitter:card", "summary"],
     ["name", "twitter:title", metadata.title],
     ["name", "twitter:description", metadata.description],
@@ -68,6 +69,8 @@ function staticToolSeoPages() {
     apply: "build",
     async writeBundle() {
       const template = await readFile(path.join(outputDirectory, "index.html"), "utf8");
+      const homePath = path.join(outputDirectory, "home.html");
+      await writeFile(homePath, renderSeoHead(template, CLOUDFLARE_HOME_SEO), "utf8");
       const hubPath = path.join(outputDirectory, "nishdevtools", "index.html");
       await mkdir(path.dirname(hubPath), { recursive: true });
       await writeFile(hubPath, renderSeoHead(template, getNishDevToolSeo()), "utf8");
