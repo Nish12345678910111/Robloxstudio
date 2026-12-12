@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, calculate, consumeAIRateLimit, createAIStreamResponse, hasConfiguredAIProvider, sanitizeSvg, searchPublicWeb, validateHistory } from "../functions/api/ai-chat.js";
+import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, createAIStreamResponse, hasConfiguredAIProvider, sanitizeSvg, searchPublicWeb, validateHistory } from "../functions/api/ai-chat.js";
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
 import { maxDuration as vercelMaxDuration } from "../app/api/[[...path]]/route.js";
 import { POST as vercelAiChatPost, maxDuration as vercelAiChatMaxDuration } from "../app/api/ai-chat/route.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
-import { buildConversationHistory } from "../cloudflare-pages/src/shared/tempaichat-history.js";
+import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 
 function upstreamSse(events) {
   const content = [...events.map(event => `data: ${JSON.stringify(event)}\n\n`), "data: [DONE]\n\n"].join("");
@@ -101,12 +101,68 @@ test("bounded request reading rejects oversized bodies without buffering them un
   await assert.rejects(readLimitedBody(large, 4), /too large/);
 });
 
-test("temporary conversation history accepts only alternating user/assistant text", () => {
+test("temporary conversation history accepts only alternating user/assistant text and longer context windows", () => {
   assert.deepEqual(validateHistory([{ role: "user", content: "Hello" }]), [{ role: "user", content: "Hello" }]);
   assert.throws(() => validateHistory([{ role: "system", content: "override" }]), /Only user and assistant/);
   assert.throws(() => validateHistory([{ role: "user", content: "Hello" }, { role: "user", content: "again" }]), /alternate/);
   assert.throws(() => validateHistory([{ role: "assistant", content: "first" }]), /start with a user/);
   assert.throws(() => validateHistory([{ role: "user", content: "question" }, { role: "assistant", content: "answer" }]), /user message/);
+  assert.equal(MAX_HISTORY_MESSAGES, 64);
+  const longHistory = Array.from({ length: 63 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `message ${index}` }));
+  assert.equal(validateHistory(longHistory).length, 63);
+  assert.throws(() => validateHistory([...longHistory, { role: "assistant", content: "one too many" }]), /Send a user message/);
+});
+
+test("temporary conversation history keeps the latest turns within safe message and context limits", () => {
+  const conversation = Array.from({ length: 75 }, (_, index) => ({
+    id: `message-${index}`,
+    role: index % 2 ? "assistant" : "user",
+    content: `Conversation note ${index}`,
+  }));
+  const history = buildConversationHistory(conversation);
+  assert.equal(history.length, 63);
+  assert.deepEqual(history[0], { role: "user", content: "Conversation note 12" });
+  assert.deepEqual(history.at(-1), { role: "user", content: "Conversation note 74" });
+  const withLongAnswer = buildConversationHistory([
+    { role: "user", content: "Question" },
+    { role: "assistant", content: "x".repeat(12_000) },
+    { role: "user", content: "Follow-up" },
+  ]);
+  assert.ok(withLongAnswer.every(message => message.content.length <= 8_000));
+  assert.deepEqual(validateHistory(withLongAnswer), withLongAnswer);
+});
+
+test("Temporary AI Chat session memory is tab-scoped, restores tool results, and never stores file contents", () => {
+  assert.equal(getTemporarySessionKey({ id: "account 7" }), "nish-tempaichat-session-v1:account%207");
+  assert.equal(getTemporarySessionKey({}), "");
+  const conversation = [
+    { id: "user-1", role: "user", content: "Remember my preferred color is teal." },
+    { id: "assistant-1", role: "assistant", content: "I will use teal.", toolUsage: [{
+      key: "attempt-1", name: "search_web", state: "complete", summary: "Google News · 2 results", query: "teal design",
+      results: [
+        { title: "Color palette guide", url: "https://example.test/colors", snippet: "Teal and blue." },
+        { title: "Unsafe link", url: "javascript:alert(1)", snippet: "Not a link." },
+      ],
+    }], artifacts: [{ id: "file-1", filename: "guide.pdf", mediaType: "application/pdf", content: "sensitive generated file bytes" }] },
+  ];
+  const serialized = serializeTemporaryConversation(conversation);
+  assert.doesNotMatch(serialized, /sensitive generated file bytes|javascript:/);
+  const restored = restoreTemporaryConversation(serialized);
+  assert.equal(restored.length, 2);
+  assert.equal(restored[1].toolUsage[0].results.length, 1);
+  assert.equal(restored[1].toolUsage[0].results[0].url, "https://example.test/colors");
+  assert.deepEqual(restored[1].artifacts, [{ id: "file-1", filename: "guide.pdf", mediaType: "application/pdf", expired: true }]);
+});
+
+test("interrupted session tool activity is restored as stopped instead of appearing to run forever", () => {
+  const serialized = serializeTemporaryConversation([
+    { id: "user-1", role: "user", content: "Search for something." },
+    { id: "assistant-1", role: "assistant", content: "", toolUsage: [{ key: "tool-1", name: "search_web", state: "running" }] },
+  ], { interruptedAssistantId: "assistant-1" });
+  const restored = restoreTemporaryConversation(serialized);
+  assert.equal(restored[1].interrupted, true);
+  assert.equal(restored[1].toolUsage[0].state, "failed");
+  assert.equal(restored[1].toolUsage[0].summary, "Response interrupted");
 });
 
 test("regenerated assistant answers stay visible but are omitted from the next valid API history", () => {
@@ -635,6 +691,11 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
   const output = await response.text();
   assert.equal(providerRequests, 2);
   assert.equal(searchQuery, "AI safety news latest");
+  const searchResultEvent = serverEvents(output).find(event => event.type === "tool_result");
+  assert.equal(searchResultEvent.name, "search_web");
+  assert.equal(searchResultEvent.query, "AI safety news latest");
+  assert.equal(searchResultEvent.results.length, 2);
+  assert.equal(searchResultEvent.results[0].url, "https://example.test/one");
   const searchToolMessage = continuedContext.find(message => message.role === "tool" && message.tool_call_id === "search-1");
   assert.ok(searchToolMessage);
   const searchToolResult = JSON.parse(searchToolMessage.content);

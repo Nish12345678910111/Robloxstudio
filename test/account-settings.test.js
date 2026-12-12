@@ -54,11 +54,16 @@ test("account menu is available across all authenticated production areas", () =
   assert.match(login, /href=\{`\$\{authBase\}\/signup\$\{nextQuery\}`\}/);
 });
 
-test("Temporary AI Chat keeps conversation context in memory and clears it on page exit", () => {
+test("Temporary AI Chat restores this tab's session context and clears it when requested", () => {
   const ai = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const history = read("../cloudflare-pages/src/shared/tempaichat-history.js");
   const api = read("../functions/api/ai-chat.js");
-  assert.match(ai, /useState\(\[\]\)/);
-  assert.match(ai, /window\.addEventListener\("pagehide", clearTemporarySession\)/);
-  assert.doesNotMatch(ai, /localStorage|sessionStorage|indexedDB/);
+  assert.match(ai, /window\.sessionStorage\.getItem\(key\)/);
+  assert.match(ai, /serializeTemporaryConversation/);
+  assert.match(ai, /window\.addEventListener\("pagehide", endTemporaryPage\)/);
+  assert.match(ai, /window\.sessionStorage\.removeItem\(key\)/);
+  assert.doesNotMatch(ai, /localStorage|indexedDB/);
+  assert.match(history, /MAX_HISTORY_MESSAGES = 64/);
+  assert.match(history, /message\.interrupted/);
   assert.doesNotMatch(api, /chat_messages_cloudphone|INSERT INTO|UPDATE .*messages/i);
 });
