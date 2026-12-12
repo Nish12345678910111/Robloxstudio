@@ -10,6 +10,8 @@ import {
 } from "../functions/_lib/presence.js";
 import { onRequest as middlewareOnRequest } from "../functions/_middleware.js";
 import { onRequest as presenceOnRequest, onRequestOptions } from "../functions/api/presence.js";
+import { onRequestPost as userPresenceOnRequestPost } from "../functions/api/users/presence.js";
+import { POST as vercelPresencePost, OPTIONS as vercelPresenceOptions } from "../app/api/[[...path]]/route.js";
 import { presenceServiceForPath, PRESENCE_HEARTBEAT_MS } from "../cloudflare-pages/src/shared/useLivePresence.js";
 
 const ORIGIN = "https://nishproductions.pages.dev";
@@ -167,6 +169,7 @@ test("presence CORS allows only the exact production origin and local developmen
   assert.equal(isAllowedPresenceOrigin("https://preview.nishproductions.pages.dev"), false);
   assert.equal(isAllowedPresenceOrigin("https://pages.dev"), false);
   assert.equal(isAllowedPresenceOrigin("https://attacker.example"), false);
+  assert.equal(isAllowedPresenceOrigin("https://nishcloudphone.vercel.app"), false);
   assert.equal(isAllowedPresenceOrigin(`${ORIGIN}/`), false);
   assert.equal(isAllowedPresenceOrigin("null"), false);
 });
@@ -187,6 +190,16 @@ test("presence preflight grants only the exact configured origin", async () => {
   }));
   assert.equal(blocked.status, 403);
   assert.equal(blocked.headers.get("access-control-allow-origin"), null);
+
+  const proxyOrigin = "https://nishcloudphone.vercel.app";
+  const proxyRequest = new Request(`${ORIGIN}/api/presence`, {
+    method: "OPTIONS",
+    headers: { origin: proxyOrigin },
+  });
+  assert.equal(presenceOptionsResponse(proxyRequest).status, 403);
+  const trustedProxyPreflight = presenceOptionsResponse(proxyRequest, { trustedVercelProxy: true });
+  assert.equal(trustedProxyPreflight.status, 204);
+  assert.equal(trustedProxyPreflight.headers.get("access-control-allow-origin"), proxyOrigin);
 });
 
 test("Cloudflare Pages presence route exposes OPTIONS and returns a safe 405 for GET", async () => {
@@ -202,6 +215,83 @@ test("Cloudflare Pages presence route exposes OPTIONS and returns a safe 405 for
   }), env: {} });
   assert.equal(get.status, 405);
   assert.deepEqual(await get.json(), { error: "Method not allowed." });
+
+  const userPing = await userPresenceOnRequestPost({
+    request: new Request(`${ORIGIN}/api/users/presence`, {
+      method: "POST",
+      headers: { origin: ORIGIN },
+    }),
+    env: {},
+  });
+  assert.equal(userPing.status, 401);
+  assert.deepEqual(await userPing.json(), { error: "unauthorized" });
+});
+
+test("Vercel routes telemetry only for a verified Pages proxy and accepts its rewritten origin", async () => {
+  const keyName = "DATABASE_CONNECTION_KEY";
+  const previousKey = process.env[keyName];
+  const databaseNames = ["AIVEN_DATABASE_URL", "DATABASE_URL", "SESSION_SALT", "JWT_SECRET", "SESSION_SECRET"];
+  const previousBindings = new Map(databaseNames.map(name => [name, process.env[name]]));
+  const proxyKey = "presence-proxy-test-key-not-a-secret";
+  for (const name of databaseNames) delete process.env[name];
+  process.env[keyName] = proxyKey;
+
+  const requestHeaders = {
+    origin: "https://nishcloudphone.vercel.app",
+    "x-ncp-api-proxy": "cloudflare-pages",
+    "x-database-connection-key": proxyKey,
+    "cf-connecting-ip": TEST_IP,
+    "user-agent": TEST_AGENT,
+    "content-type": "application/json",
+  };
+  const context = { params: Promise.resolve({ path: ["presence"] }) };
+  try {
+    const request = new Request("https://nishcloudphone.vercel.app/api/presence", {
+      method: "POST",
+      headers: requestHeaders,
+      body: JSON.stringify({ service: "cloudphone", nonce: TEST_NONCE }),
+    });
+    const response = await vercelPresencePost(request, context);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), emptyPresenceSnapshot());
+
+    const preflight = await vercelPresenceOptions(new Request("https://nishcloudphone.vercel.app/api/presence", {
+      method: "OPTIONS",
+      headers: requestHeaders,
+    }), context);
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), "https://nishcloudphone.vercel.app");
+
+    const directRequest = new Request("https://nishcloudphone.vercel.app/api/presence", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ service: "cloudphone", nonce: TEST_NONCE }),
+    });
+    const direct = await vercelPresencePost(directRequest, context);
+    assert.equal(direct.status, 404);
+
+    const userPresence = await vercelPresencePost(new Request("https://nishcloudphone.vercel.app/api/users/presence", {
+      method: "POST",
+      headers: requestHeaders,
+    }), { params: Promise.resolve({ path: ["users", "presence"] }) });
+    assert.equal(userPresence.status, 401);
+    assert.deepEqual(await userPresence.json(), { error: "unauthorized" });
+
+    const invalidProxyRequest = new Request("https://nishcloudphone.vercel.app/api/presence", {
+      method: "POST",
+      headers: { ...requestHeaders, "x-database-connection-key": "wrong-key" },
+      body: JSON.stringify({ service: "cloudphone", nonce: TEST_NONCE }),
+    });
+    const invalidProxy = await vercelPresencePost(invalidProxyRequest, context);
+    assert.equal(invalidProxy.status, 401);
+  } finally {
+    if (previousKey === undefined) delete process.env[keyName];
+    else process.env[keyName] = previousKey;
+    for (const [name, value] of previousBindings) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
 
 test("presence fingerprints are keyed, server-derived, and validate the short nonce", () => {
@@ -301,6 +391,48 @@ test("presence handler only uses DATABASE_URL, persists keyed visit data, and pa
     assert.equal(statements.includes(rawValue), false, `raw value leaked into database statements: ${rawValue}`);
   }
   assert.ok(client.queryLog.some(({ sql, params }) => sql.includes("insert into live_sessions") && /^[a-f0-9]{64}$/.test(params[0])));
+});
+
+test("trusted Pages proxy uses Vercel Aiven and SESSION_SECRET bindings without broadening browser origins", async () => {
+  const client = new MemoryPresenceClient();
+  const vercelEnvironment = {
+    AIVEN_DATABASE_URL: "postgres://vercel-presence-test.example/existing-db",
+    SESSION_SECRET: STRONG_TEST_SALT,
+  };
+  let helperEnvironment;
+  const proxyRequest = makePresenceRequest({
+    origin: "https://nishcloudphone.vercel.app",
+    body: { service: "cloudphone", nonce: TEST_NONCE },
+  });
+  const response = await handlePresenceRequest({
+    request: proxyRequest,
+    env: vercelEnvironment,
+    trustedVercelProxy: true,
+  }, {
+    withClient: async (databaseEnv, operation) => {
+      helperEnvironment = databaseEnv;
+      return operation(client);
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    totalVisits: 1,
+    liveNow: 1,
+    services: { ...BASE_SERVICES, cloudphone: 1 },
+  });
+  assert.equal(helperEnvironment, vercelEnvironment);
+  assert.equal(helperEnvironment.AIVEN_DATABASE_URL, "postgres://vercel-presence-test.example/existing-db");
+  assert.equal(helperEnvironment.DATABASE_URL, undefined);
+  assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists site_metrics")));
+
+  let untrustedConnectCalls = 0;
+  const untrusted = await handlePresenceRequest({
+    request: proxyRequest,
+    env: vercelEnvironment,
+  }, { withClient: async () => { untrustedConnectCalls += 1; throw new Error("must not connect"); } });
+  assert.equal(untrusted.status, 403);
+  assert.equal(untrustedConnectCalls, 0);
 });
 
 test("presence heartbeats enforce the 15-second interval, leave state, and dedupe after TTL pruning", async () => {
@@ -415,27 +547,75 @@ test("a recently left session cannot reactivate above the five-session IP cap", 
   assert.equal(client.sessions.get(firstSessionHash).isActive, false);
 });
 
-test("Cloudflare production middleware leaves only the presence endpoint on Pages", async () => {
-  const allowed = await middlewareOnRequest({
-    request: new Request(`${ORIGIN}/api/presence`, { method: "POST" }),
-    env: { CF_PAGES_BRANCH: "main" },
-    next: async () => new Response("Pages presence handler"),
-  });
-  assert.equal(await allowed.text(), "Pages presence handler");
-  assert.equal(allowed.status, 200);
-  assert.equal(allowed.headers.get("x-frame-options"), "SAMEORIGIN");
+test("Cloudflare production middleware proxies telemetry through the authenticated Vercel API", async () => {
+  const originalFetch = globalThis.fetch;
+  let upstreamRequest;
+  let upstreamCalls = 0;
+  globalThis.fetch = async request => {
+    upstreamRequest = request;
+    upstreamCalls += 1;
+    return new Response("Vercel presence handler", { status: 200 });
+  };
+  try {
+    const env = { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "presence-proxy-test-key" };
+    const allowed = await middlewareOnRequest({
+      request: new Request(`${ORIGIN}/api/presence?source=home`, {
+        method: "POST",
+        headers: {
+          origin: ORIGIN,
+          "content-type": "application/json",
+          "cf-connecting-ip": TEST_IP,
+          "user-agent": TEST_AGENT,
+        },
+        body: JSON.stringify({ service: "home", nonce: TEST_NONCE }),
+      }),
+      env,
+      next: async () => assert.fail("Production telemetry must use the Vercel proxy"),
+    });
+    assert.equal(await allowed.text(), "Vercel presence handler");
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.headers.get("x-frame-options"), "SAMEORIGIN");
+    assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/presence?source=home");
+    assert.equal(upstreamRequest.method, "POST");
+    assert.equal(upstreamRequest.headers.get("origin"), "https://nishcloudphone.vercel.app");
+    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY);
+    assert.equal(upstreamRequest.headers.get("cf-connecting-ip"), TEST_IP);
+    assert.deepEqual(await upstreamRequest.json(), { service: "home", nonce: TEST_NONCE });
 
-  const trailingSlash = await middlewareOnRequest({
-    request: new Request(`${ORIGIN}/api/presence/`, { method: "OPTIONS" }),
-    env: { CF_PAGES_BRANCH: "main" },
-    next: async () => new Response("Pages preflight handler"),
-  });
-  assert.equal(await trailingSlash.text(), "Pages preflight handler");
+    const trailingSlash = await middlewareOnRequest({
+      request: new Request(`${ORIGIN}/api/presence/`, {
+        method: "OPTIONS",
+        headers: { origin: ORIGIN },
+      }),
+      env,
+      next: async () => assert.fail("Production presence preflight must use the Vercel proxy"),
+    });
+    assert.equal(await trailingSlash.text(), "Vercel presence handler");
+    assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/presence/");
+    assert.equal(upstreamRequest.method, "OPTIONS");
 
-  const nested = await middlewareOnRequest({
-    request: new Request(`${ORIGIN}/api/presence/other`, { method: "POST" }),
-    env: { CF_PAGES_BRANCH: "main" },
-    next: async () => new Response("should not bypass proxy"),
-  });
-  assert.equal(nested.status, 503);
+    const callsBeforeOversizedRequest = upstreamCalls;
+    const oversized = await middlewareOnRequest({
+      request: new Request(`${ORIGIN}/api/presence`, {
+        method: "POST",
+        headers: { origin: ORIGIN, "content-type": "application/json" },
+        body: "x".repeat(2049),
+      }),
+      env,
+      next: async () => assert.fail("Oversized telemetry must be rejected before forwarding"),
+    });
+    assert.equal(oversized.status, 413);
+    assert.deepEqual(await oversized.json(), { error: "Request body too large." });
+    assert.equal(upstreamCalls, callsBeforeOversizedRequest);
+
+    const nested = await middlewareOnRequest({
+      request: new Request(`${ORIGIN}/api/presence/other`, { method: "POST" }),
+      env: { CF_PAGES_BRANCH: "main" },
+      next: async () => assert.fail("Production API must not bypass the proxy"),
+    });
+    assert.equal(nested.status, 503);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

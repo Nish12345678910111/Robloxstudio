@@ -7,7 +7,8 @@ import { onRequestGet as phonesGet, onRequestPost as phonesPost } from "../../..
 import { onRequestGet as phoneGet } from "../../../functions/api/phones/[id].js";
 import { onRequestPost as phoneStop } from "../../../functions/api/phones/[runId]/stop.js";
 import { onRequestDelete as phoneDelete } from "../../../functions/api/phones/[runId]/delete.js";
-import { onRequestGet as usersGet, onRequestPost as presencePost } from "../../../functions/api/users.js";
+import { onRequestGet as usersGet, onRequestPost as userPresencePost } from "../../../functions/api/users.js";
+import { handlePresenceRequest, presenceOptionsResponse } from "../../../functions/_lib/presence.js";
 import { onRequestGet as chatGet, onRequestPost as chatPost, onRequestPatch as chatPatch, onRequestDelete as chatDelete } from "../../../functions/api/chat.js";
 import { onRequestGet as friendsGet, onRequestPost as friendsPost, onRequestPatch as friendsPatch, onRequestDelete as friendsDelete } from "../../../functions/api/friends.js";
 import { onRequestGet as messageRequestsGet, onRequestPost as messageRequestsPost } from "../../../functions/api/message-requests.js";
@@ -44,7 +45,16 @@ async function dispatch(request, context, method) {
   if (parts.length === 1 && parts[0] === "users") {
     if (method === "GET") return usersGet({ request, env });
   }
-  if (parts.length === 1 && parts[0] === "presence" && method === "POST") return presencePost({ request, env });
+  if (parts.length === 2 && parts[0] === "users" && parts[1] === "presence" && method === "POST") {
+    return userPresencePost({ request, env });
+  }
+  if (parts.length === 1 && parts[0] === "presence") {
+    // Live telemetry is available only through the authenticated Pages proxy;
+    // keep this endpoint separate from the authenticated user-presence API.
+    if (!trustedPagesProxy) return json({ error: "not found" }, 404);
+    if (method === "OPTIONS") return presenceOptionsResponse(request, { trustedVercelProxy: true });
+    return handlePresenceRequest({ request, env, trustedVercelProxy: true });
+  }
   if (parts.length === 1 && parts[0] === "message-requests" && method === "GET") return messageRequestsGet({ request, env });
   if (parts.length === 2 && parts[0] === "message-requests" && method === "POST") return messageRequestsPost({ request, env, params: { numericId: parts[1] } });
   if (parts.length === 1 && parts[0] === "push") {
@@ -97,3 +107,4 @@ export const GET = (request, context) => dispatch(request, context, "GET");
 export const POST = (request, context) => dispatch(request, context, "POST");
 export const DELETE = (request, context) => dispatch(request, context, "DELETE");
 export const PATCH = (request, context) => dispatch(request, context, "PATCH");
+export const OPTIONS = (request, context) => dispatch(request, context, "OPTIONS");

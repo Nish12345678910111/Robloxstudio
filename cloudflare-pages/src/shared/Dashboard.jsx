@@ -132,7 +132,7 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
   }, [setNotice]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    const ping = () => fetch("/api/presence", { method: "POST" }).catch(() => {});
+    const ping = () => fetch("/api/users/presence", { method: "POST" }).catch(() => {});
     ping();
     const timer = setInterval(ping, 30000);
     document.addEventListener("visibilitychange", ping);

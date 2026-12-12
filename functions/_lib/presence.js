@@ -4,6 +4,7 @@ import { json, readLimitedBody } from "./http.js";
 
 export const PRESENCE_SERVICES = Object.freeze(["home", "cloudphone", "chat", "aichat", "devtools"]);
 export const PRESENCE_ORIGIN = "https://nishproductions.pages.dev";
+const PRESENCE_PROXY_ORIGIN = "https://nishcloudphone.vercel.app";
 export const PRESENCE_TTL_SECONDS = 45;
 export const HEARTBEAT_INTERVAL_SECONDS = 15;
 export const MAX_ACTIVE_SESSIONS_PER_IP = 5;
@@ -68,14 +69,22 @@ function corsHeaders(origin) {
   };
 }
 
-export function presenceOptionsResponse(request) {
+function requestOriginAllowed(origin, trustedVercelProxy) {
+  return trustedVercelProxy
+    ? origin === PRESENCE_PROXY_ORIGIN
+    : isAllowedPresenceOrigin(origin);
+}
+
+export function presenceOptionsResponse(request, { trustedVercelProxy = false } = {}) {
   const origin = request.headers.get("origin") || "";
-  if (!isAllowedPresenceOrigin(origin)) return json({ error: "Request blocked." }, 403, { vary: "Origin" });
+  if (!requestOriginAllowed(origin, trustedVercelProxy)) {
+    return json({ error: "Request blocked." }, 403, { vary: "Origin" });
+  }
   return new Response(null, { status: 204, headers: corsHeaders(origin) });
 }
 
 function secretFromEnv(env) {
-  for (const name of ["SESSION_SALT", "JWT_SECRET"]) {
+  for (const name of ["SESSION_SALT", "JWT_SECRET", "SESSION_SECRET"]) {
     const value = String(env?.[name] || "").trim();
     if (value.length >= 32) return value;
   }
@@ -100,12 +109,18 @@ export function derivePresenceHashes({ ip, userAgent, nonce, secret }) {
   return { ipHash, sessionHash };
 }
 
-function presenceDatabaseEnv(env) {
-  const databaseUrl = String(env?.DATABASE_URL || "").trim();
-  // Presence uses only DATABASE_URL. Do not accidentally switch to a legacy
-  // AIVEN_DATABASE_URL binding through the shared application's DB selector.
+function presenceDatabaseConfig(env, trustedVercelProxy) {
+  // The Pages runtime uses a DATABASE_URL binding only when called directly in
+  // development. Production requests are authenticated by the existing Pages
+  // API proxy and use the database binding already configured on Vercel.
+  const databaseUrl = String(trustedVercelProxy
+    ? (env?.AIVEN_DATABASE_URL || env?.DATABASE_URL || "")
+    : (env?.DATABASE_URL || "")).trim();
   if (!databaseUrl) return null;
-  return { DATABASE_URL: databaseUrl, AIVEN_DATABASE_URL: "" };
+  return {
+    databaseEnv: trustedVercelProxy ? env : { DATABASE_URL: databaseUrl, AIVEN_DATABASE_URL: "" },
+    databaseUrl,
+  };
 }
 
 async function ensurePresenceSchema(client, databaseUrl) {
@@ -294,9 +309,9 @@ function parseBody(text) {
   } catch { return null; }
 }
 
-export async function handlePresenceRequest({ request, env }, dependencies = {}) {
+export async function handlePresenceRequest({ request, env, trustedVercelProxy = false }, dependencies = {}) {
   const origin = request.headers.get("origin") || "";
-  if (!isAllowedPresenceOrigin(origin)) return json({ error: "Request blocked." }, 403, { vary: "Origin" });
+  if (!requestOriginAllowed(origin, trustedVercelProxy)) return json({ error: "Request blocked." }, 403, { vary: "Origin" });
   const headers = corsHeaders(origin);
   if (request.method.toUpperCase() !== "POST") return json({ error: "Method not allowed." }, 405, headers);
 
@@ -326,8 +341,8 @@ export async function handlePresenceRequest({ request, env }, dependencies = {})
   if (!userAgent) return json({ error: "User-Agent required." }, 400, headers);
 
   const secret = secretFromEnv(env);
-  const databaseEnv = presenceDatabaseEnv(env);
-  if (!secret || !databaseEnv) return json(emptyPresenceSnapshot(), 200, headers);
+  const databaseConfig = presenceDatabaseConfig(env, trustedVercelProxy);
+  if (!secret || !databaseConfig) return json(emptyPresenceSnapshot(), 200, headers);
 
   let hashes;
   try { hashes = derivePresenceHashes({ ip, userAgent, nonce, secret }); }
@@ -335,8 +350,8 @@ export async function handlePresenceRequest({ request, env }, dependencies = {})
 
   const connect = dependencies.withClient || withDatabaseClient;
   try {
-    const result = await connect(databaseEnv, async client => {
-      await ensurePresenceSchema(client, databaseEnv.DATABASE_URL);
+    const result = await connect(databaseConfig.databaseEnv, async client => {
+      await ensurePresenceSchema(client, databaseConfig.databaseUrl);
       return recordPresenceWithClient(client, { ...hashes, service, action });
     });
     const extraHeaders = result.retryAfter ? { ...headers, "retry-after": String(result.retryAfter) } : headers;
