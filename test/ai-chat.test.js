@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, hasConfiguredAIProvider, configuredAIProviders, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateHistory } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
@@ -101,6 +102,20 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /For a large file, create the first chunk/);
   assert.throws(() => normalizeAIClientToolArguments("not_a_tool", {}), /Invalid browser-tool request/);
   assert.deepEqual(normalizeAIClientToolArguments("weather", { city: "Delhi", extra: "discard me" }), { city: "Delhi" });
+});
+
+test("Nish AI Chat uses plain working labels, one auto-closing Thinking Process, and four starters", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
+  assert.match(page, /className="temp-ai-status-pill"/);
+  assert.match(page, /friendlyWorkingStatus\(message\)/);
+  assert.equal((page.match(/<span>Thinking Process<\/span>/g) || []).length, 1);
+  assert.match(page, /if \(details && hasContent && !hadContent\) details\.open = false/);
+  assert.match(page, /if \(details && !hasContent && hadContent && isStreaming\) details\.open = true/);
+  assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
+  assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
+  assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);
+  assert.equal((page.match(/className="temp-ai-reasoning"/g) || []).length, 1, "there is one Thinking Process dropdown component");
 });
 
 test("every assistant-callable browser tool has bounded argument normalization", () => {

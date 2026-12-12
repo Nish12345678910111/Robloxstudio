@@ -48,9 +48,9 @@ function getFeaturedProjects(deployment) {
     },
     ...(deployment !== "vercel" ? [{
       name: "Nish DevTools",
-      category: "Base64 · Video · 50+ Tools",
-      description: "Convert video FPS, encode Base64, format JSON, edit PDFs/images, and use 50 simple tools right in your browser.",
-      href: cloudflareHref("/nishdevtools", deployment),
+      category: "Base64 · Video · 115+ Tools",
+      description: "Convert video FPS, encode Base64, format JSON, edit PDFs/images, and use 115 simple tools right in your browser.",
+      href: cloudflareHref("/nishdevtools/", deployment),
       action: "Open Nish DevTools",
       mark: "⌘",
       tone: "blue",

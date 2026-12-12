@@ -1,10 +1,11 @@
+import { EXTRA_NISH_DEVTOOLS } from "./nish-devtools-extra-catalog.js";
+
 export const NISH_DEVTOOLS_CATEGORIES = Object.freeze([
-  "Encoding & Crypto",
-  "Video, Audio & Image",
-  "JSON & Data",
-  "PDF & Docs",
-  "Web & Security",
-  "Generators & Converters",
+  "Fonts & Text",
+  "Video & Audio",
+  "Images & PDF",
+  "Dev & Code",
+  "Security & Tools",
 ]);
 
 const tool = (slug, title, category, description, notes, options = {}) => ({
@@ -23,7 +24,7 @@ const text = (key, label, initial = "") => ({ key, label, type: "text", initial 
 const textarea = (key, label, initial = "") => ({ key, label, type: "textarea", initial });
 const checkbox = (key, label, initial = false) => ({ key, label, type: "checkbox", initial });
 
-export const NISH_DEVTOOLS = Object.freeze([
+const CORE_NISH_DEVTOOLS = [
   tool("base64", "Base64 Encoder & Decoder", "Encoding & Crypto", "Encode text or local files to Base64, or decode Base64 text back into a downloadable file.", "Tip: Base64 turns text or a file into safe plain text, which increases file size by about 33%. Download the result as a .txt file, or upload that Base64 .txt later to restore the original file on your device.", { extension: "txt", accept: "*/*", controls: [select("mode", "Action", ["Encode", "Decode"]), text("filename", "Decoded filename", "decoded-file.bin"), text("mimeType", "Decoded MIME type", "application/octet-stream")] }),
   tool("url-encoder", "URL Encoder & Decoder", "Encoding & Crypto", "Percent-encode or decode URL components without sending them anywhere.", "Use component mode for query values and full URL mode when preserving URL separators.", { controls: [select("mode", "Action", ["Encode component", "Decode component", "Encode full URL", "Decode full URL"])] }),
   tool("json-formatter", "JSON Formatter, Minifier & Validator", "JSON & Data", "Validate JSON, pretty-print it, or minify it for transport.", "Parsing is local. Invalid JSON reports the browser parser's error without changing your input.", { extension: "json", accept: ".json,.txt", controls: [select("mode", "Action", ["Pretty print", "Minify", "Validate only"])] }),
@@ -74,6 +75,34 @@ export const NISH_DEVTOOLS = Object.freeze([
   tool("screen-recorder", "Browser Screen & Tab Recorder", "Video, Audio & Image", "Record a screen, window, or browser tab to a local WebM/MP4 download.", "The browser asks permission before capture. Stop recording to finalize the file; no stream is uploaded.", { extension: "webm", capture: "screen", controls: [checkbox("includeAudio", "Include tab/system audio", true)] }),
   tool("voice-recorder", "Browser Mic Voice Recorder", "Video, Audio & Image", "Record microphone audio locally with a live level visualizer and a downloadable audio file.", "Microphone permission is requested only after pressing Start. Stop to save the recording in this browser.", { extension: "webm", capture: "microphone" }),
   tool("unit-converter", "Developer & Data Storage Unit Converter", "Generators & Converters", "Convert storage sizes, CSS lengths, time units, and network throughput units.", "Binary units use powers of 1024; decimal units use powers of 1000. Network rates are converted to bytes per second.", { extension: "txt", controls: [select("unitFamily", "Unit family", ["Storage (decimal)", "Storage (binary)", "CSS length", "Time", "Network speed"]), text("fromUnit", "From unit", "MB"), text("toUnit", "To unit", "MiB")] }),
+];
+
+const FONT_TOOL_SLUGS = new Set([
+  "fancy-font-generator", "gothic-fraktur-text", "cursive-script-text", "outline-bubble-text", "small-caps-generator", "zalgo-glitch-text",
+  "upside-down-text", "aesthetic-vaporwave-text", "strikethrough-underline-text", "ascii-banner-generator", "text-cleaner-normalizer",
+  "find-replace-batch", "line-sorter-deduper", "text-prefix-suffix", "morse-braille-translator", "word-counter",
+]);
+const VIDEO_AUDIO_TOOL_SLUGS = new Set([
+  "screen-recorder", "voice-recorder", "tone-generator", "bpm-metronome", "mic-tester", "text-to-speech", "focus-sound-mixer",
+]);
+const IMAGE_PDF_TOOL_SLUGS = new Set([
+  "svg-optimizer", "image-base64", "favicon-generator", "color-palette", "exif-remover", "image-compressor", "image-resizer", "image-converter",
+  "pdf-merger", "pdf-splitter", "images-to-pdf", "thumbnail-previewer", "image-blur-censor", "image-watermark", "meme-generator",
+  "sprite-sheet-cutter", "image-collage", "color-blindness-sim", "ascii-image-art", "pdf-rotator-reorder", "pdf-text-extractor", "pdf-watermark", "invoice-pdf-maker",
+]);
+const SECURITY_TOOL_SLUGS = new Set([
+  "jwt-decoder", "hash-generator", "password-generator", "regex-tester", "chmod-calculator", "cidr-subnet", "rot13-cipher",
+  "mouse-cps-tester", "pomodoro-stopwatch", "dead-pixel-tester", "keyboard-tester", "date-diff-calc", "wheel-spinner", "file-encryptor",
+  "totp-authenticator", "ssl-cert-decoder", "ssh-key-generator", "network-webrtc-check", "data-uri-inspector", "utm-link-builder", "timezone-planner", "password-strength",
 ]);
 
+function toolCategory(slug) {
+  if (FONT_TOOL_SLUGS.has(slug)) return "Fonts & Text";
+  if (VIDEO_AUDIO_TOOL_SLUGS.has(slug) || /^(?:video-|audio-)/.test(slug)) return "Video & Audio";
+  if (IMAGE_PDF_TOOL_SLUGS.has(slug) || /^(?:image-|pdf-)/.test(slug)) return "Images & PDF";
+  if (SECURITY_TOOL_SLUGS.has(slug)) return "Security & Tools";
+  return "Dev & Code";
+}
+
+export const NISH_DEVTOOLS = Object.freeze([...CORE_NISH_DEVTOOLS, ...EXTRA_NISH_DEVTOOLS].map(item => Object.freeze({ ...item, category: toolCategory(item.slug) })));
 export const NISH_DEVTOOL_BY_SLUG = new Map(NISH_DEVTOOLS.map(item => [item.slug, item]));

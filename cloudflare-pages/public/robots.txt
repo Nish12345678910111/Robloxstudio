@@ -7,3 +7,5 @@ Disallow: /tempaichat
 Disallow: /login
 Disallow: /terms
 Disallow: /privacy
+
+Sitemap: https://nishproductions.pages.dev/sitemap.xml

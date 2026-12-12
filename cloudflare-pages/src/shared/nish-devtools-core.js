@@ -1,3 +1,5 @@
+import { EXTRA_NISH_DEVTOOL_SLUGS, runExtraNishDevTool } from "./nish-devtools-extra.js";
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -74,6 +76,13 @@ async function inputBytes(input, file) {
 async function inputText(input, file) {
   if (file && typeof file.text === "function") return file.text();
   return String(input ?? "");
+}
+
+const TEXT_FILE_EXTENSIONS = new Set(["txt", "md", "markdown", "json", "csv", "tsv", "js", "mjs", "cjs", "css", "html", "svg", "xml", "yaml", "yml", "toml", "sql", "sh", "lua", "luau", "py", "diff", "b64", "jwt", "srt", "vtt", "pem", "crt", "cer"]);
+function isTextFile(file) {
+  if (!file) return false;
+  const extension = String(file.name || "").split(".").at(-1)?.toLowerCase() || "";
+  return file.type?.startsWith("text/") || file.type === "application/json" || file.type === "application/xml" || TEXT_FILE_EXTENSIONS.has(extension);
 }
 
 function parseCsv(source) {
@@ -892,9 +901,10 @@ function safeSvgText(value) {
 }
 
 export async function runNishDevTool(slug, input = "", files = [], options = {}) {
+  if (EXTRA_NISH_DEVTOOL_SLUGS.has(slug)) return runExtraNishDevTool(slug, input, files, options);
   const fileList = (Array.isArray(files) ? files : files ? [files] : []).filter(Boolean);
   const file = fileList[0] || null;
-  const source = await inputText(input, file && !file.type.startsWith("image/") && !file.type.startsWith("video/") && !file.type.startsWith("audio/") && file.type !== "application/pdf" && file.type !== "application/zip" ? file : null);
+  const source = await inputText(input, isTextFile(file) ? file : null);
   let result;
   switch (slug) {
     case "base64": {
@@ -1046,7 +1056,7 @@ export async function runNishDevTool(slug, input = "", files = [], options = {})
     case "cidr-subnet": return textResult(cidrSummary(source), "cidr-subnet.txt");
     case "case-converter": return textResult(convertCase(source, option(options, "mode", "camelCase")), "converted-case.txt");
     case "word-counter": {
-      const textValue = await inputText(input, file); const words = wordsOf(textValue); const characters = [...textValue].length; const graphemes = typeof Intl.Segmenter === "function" ? [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(textValue)].length : characters;
+      const textValue = await inputText(input, isTextFile(file) ? file : null); const words = wordsOf(textValue); const characters = [...textValue].length; const graphemes = typeof Intl.Segmenter === "function" ? [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(textValue)].length : characters;
       const lines = textValue ? textValue.split(/\r\n|\n|\r/).length : 0; const bytes = encoder.encode(textValue).byteLength;
       return textResult(`Words: ${words.length}\nCharacters: ${characters}\nGrapheme clusters: ${graphemes}\nLines: ${lines}\nUTF-8 bytes: ${bytes} (${formatBytes(bytes)})`, "word-count.txt");
     }
@@ -1102,7 +1112,7 @@ export async function runNishDevTool(slug, input = "", files = [], options = {})
       return pdfTool(slug, fileList, source, options);
     case "zip-manager":
       return zipTool(file, source, options);
-    default: throw new Error("Choose one of the 50 available Nish DevTools tools.");
+    default: throw new Error("Choose an available Nish DevTools tool.");
   }
 }
 

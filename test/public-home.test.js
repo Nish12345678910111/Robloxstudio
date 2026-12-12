@@ -245,12 +245,12 @@ test("public home is indexable while Cloud Phone pages stay out of search result
 
 test("Cloudflare Deployment Directory lists Nish DevTools as the fourth published project", () => {
   assert.match(home, /name: "Nish DevTools"/);
-  assert.match(home, /category: "Base64 · Video · 50\+ Tools"/);
+  assert.match(home, /category: "Base64 · Video · 115\+ Tools"/);
   assert.match(home, /<h3>\{project\.name\}<\/h3>/);
-  assert.match(home, /Convert video FPS, encode Base64, format JSON, edit PDFs\/images, and use 50 simple tools right in your browser\./);
+  assert.match(home, /Convert video FPS, encode Base64, format JSON, edit PDFs\/images, and use 115 simple tools right in your browser\./);
   assert.match(home, /footLabel: "100% BROWSER-ONLY · ZERO SERVER"/);
   assert.match(home, /action: "Open Nish DevTools"/);
-  assert.match(home, /href: cloudflareHref\("\/nishdevtools", deployment\)/);
+  assert.match(home, /href: cloudflareHref\("\/nishdevtools\/", deployment\)/);
   assert.match(home, /deployment !== "vercel"/);
   assert.equal((home.match(/status: "PUBLISHED"/g) || []).length, 4);
   assert.match(home, /featuredProjects\.filter\(project => project\.status === "PUBLISHED"\)\.length/);
