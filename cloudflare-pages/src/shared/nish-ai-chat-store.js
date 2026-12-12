@@ -1,0 +1,356 @@
+const DB_NAME = "nish-ai-chat-browser";
+const DB_VERSION = 1;
+const OBJECT_STORE = "chats";
+const STORAGE_PREFIX = "nish-ai-chat-local-v1";
+const MAX_TITLE_CHARS = 72;
+const MAX_PINNED_FILES = 40;
+const MAX_PINNED_CHARS = 24_000;
+const MAX_WORKSPACE_FILES = 50;
+const MAX_WORKSPACE_CHARS = 24_000;
+
+const now = () => Date.now();
+const makeId = () => globalThis.crypto?.randomUUID?.() || `chat-${now()}-${Math.random().toString(36).slice(2)}`;
+
+function safeStorage() {
+  try { return globalThis.localStorage || null; } catch { return null; }
+}
+
+function cleanText(value, max = 100_000) {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+function safeFilePath(value) {
+  const path = String(value || "").trim().replaceAll("\\", "/");
+  if (!path || path.length > 180 || path.startsWith("/") || /^[a-z]:/i.test(path) || /[\u0000-\u001f]/.test(path)) return "";
+  if (path.split("/").some(part => !part || part === "." || part === "..")) return "";
+  return path;
+}
+
+function normalizeFiles(value, maxFiles, maxChars) {
+  const source = Array.isArray(value)
+    ? value.map(item => [item?.filename || item?.path, item?.content])
+    : value && typeof value === "object" ? Object.entries(value) : [];
+  const files = [];
+  const seen = new Set();
+  let total = 0;
+  for (const [rawPath, rawContent] of source) {
+    const path = safeFilePath(rawPath);
+    if (!path || seen.has(path) || typeof rawContent !== "string" || files.length >= maxFiles) continue;
+    const remaining = maxChars - total;
+    if (remaining <= 0) break;
+    const content = rawContent.slice(0, remaining);
+    files.push({ filename: path, content });
+    seen.add(path);
+    total += content.length;
+  }
+  return files;
+}
+
+function safeResults(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 6).flatMap(result => {
+    if (!result || typeof result !== "object") return [];
+    let url;
+    try { url = new URL(String(result.url || "")); } catch { return []; }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.href.length > 2_000) return [];
+    const title = cleanText(result.title, 240).trim();
+    if (!title) return [];
+    return [{ title, url: url.href, snippet: cleanText(result.snippet, 420) }];
+  });
+}
+
+function safeToolUsage(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(-100).flatMap((tool, index) => {
+    if (!tool || typeof tool !== "object" || typeof tool.name !== "string") return [];
+    return [{
+      key: cleanText(String(tool.key || tool.id || index), 160),
+      name: cleanText(tool.name, 80),
+      state: ["running", "complete", "failed"].includes(tool.state) ? tool.state : "complete",
+      summary: cleanText(tool.summary, 120),
+      ...(typeof tool.query === "string" ? { query: cleanText(tool.query, 240) } : {}),
+      ...(tool.name === "search_web" ? { results: safeResults(tool.results) } : {}),
+    }];
+  });
+}
+
+function safeArtifacts(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 12).flatMap((artifact, index) => {
+    if (!artifact || typeof artifact !== "object") return [];
+    const filename = cleanText(artifact.filename, 180).trim();
+    const mediaType = cleanText(artifact.mediaType, 80).trim();
+    if (!filename || !mediaType) return [];
+    return [{ id: cleanText(String(artifact.id || `expired-${index}`), 160), filename, mediaType, expired: true }];
+  });
+}
+
+export function cleanChatTitle(value, fallback = "New chat") {
+  const title = String(value || "").replace(/[<>\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_CHARS).trim();
+  return title || fallback;
+}
+
+export function suggestedChatTitle(value, fallback = "New chat") {
+  const clean = String(value || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]*`/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return fallback;
+  const sentence = clean.split(/(?<=[.!?])\s+/)[0] || clean;
+  const words = sentence.split(" ").slice(0, 8).join(" ");
+  const title = words.length > MAX_TITLE_CHARS ? `${words.slice(0, MAX_TITLE_CHARS - 1).trimEnd()}…` : words;
+  return title || fallback;
+}
+
+export function createChatRecord(accountId, options = {}) {
+  const timestamp = now();
+  return {
+    id: String(options.id || makeId()),
+    accountId: String(accountId || ""),
+    title: cleanChatTitle(options.title || "", "New chat"),
+    titleSource: options.titleSource === "user" ? "user" : "default",
+    createdAt: Number(options.createdAt) || timestamp,
+    updatedAt: Number(options.updatedAt) || timestamp,
+    messages: [],
+    memorySummary: "",
+    memoryThrough: 0,
+    pinnedFiles: [],
+    workspaceFiles: [],
+  };
+}
+
+export function sanitizeStoredMessage(message, index = 0) {
+  if (!message || !["user", "assistant"].includes(message.role)) return null;
+  const stored = {
+    id: cleanText(String(message.id || `message-${index}`), 160),
+    role: message.role,
+    content: cleanText(message.content, 300_000),
+  };
+  if (message.superseded === true) stored.superseded = true;
+  if (message.interrupted === true) stored.interrupted = true;
+  if (message.incomplete === true) {
+    stored.incomplete = true;
+    stored.incompleteReason = message.incompleteReason === "text_file" ? "text_file" : "output_limit";
+  }
+  if (message.clientToolResult === true) stored.clientToolResult = true;
+  if (typeof message.regeneratedFrom === "string") stored.regeneratedFrom = cleanText(message.regeneratedFrom, 160);
+  const toolUsage = safeToolUsage(message.toolUsage);
+  const artifacts = safeArtifacts(message.artifacts);
+  if (toolUsage.length) stored.toolUsage = toolUsage;
+  if (artifacts.length) stored.artifacts = artifacts;
+  return stored;
+}
+
+export function normalizeChatRecord(chat, accountId = chat?.accountId) {
+  if (!chat || typeof chat !== "object") throw new Error("Chat data is invalid.");
+  const owner = String(accountId || "");
+  if (!owner || String(chat.accountId || owner) !== owner) throw new Error("Chat does not belong to this browser account.");
+  const messages = (Array.isArray(chat.messages) ? chat.messages : []).map(sanitizeStoredMessage).filter(Boolean);
+  const pinnedFiles = normalizeFiles(chat.pinnedFiles, MAX_PINNED_FILES, MAX_PINNED_CHARS);
+  const workspaceFiles = normalizeFiles(chat.workspaceFiles, MAX_WORKSPACE_FILES, MAX_WORKSPACE_CHARS);
+  const timestamp = now();
+  const title = cleanChatTitle(chat.title, "New chat");
+  return {
+    id: cleanText(String(chat.id || makeId()), 160),
+    accountId: owner,
+    title,
+    titleSource: chat.titleSource === "user" ? "user" : chat.titleSource === "ai" ? "ai" : "default",
+    createdAt: Number.isFinite(Number(chat.createdAt)) ? Number(chat.createdAt) : timestamp,
+    updatedAt: Number.isFinite(Number(chat.updatedAt)) ? Number(chat.updatedAt) : timestamp,
+    messages,
+    memorySummary: cleanText(chat.memorySummary, 12_000),
+    memoryThrough: Math.max(0, Math.min(messages.length, Math.floor(Number(chat.memoryThrough) || 0))),
+    pinnedFiles,
+    workspaceFiles,
+  };
+}
+
+function requestResult(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Browser chat storage request failed."));
+  });
+}
+
+function transactionComplete(transaction) {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error("Browser chat storage transaction failed."));
+    transaction.onabort = () => reject(transaction.error || new Error("Browser chat storage transaction was interrupted."));
+  });
+}
+
+export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, storage = safeStorage() } = {}) {
+  let databasePromise = null;
+  const memoryFallback = new Map();
+  const prefix = `${STORAGE_PREFIX}:`;
+
+  function openDatabase() {
+    if (!indexedDBImpl) return Promise.resolve(null);
+    if (databasePromise) return databasePromise;
+    databasePromise = new Promise((resolve, reject) => {
+      let request;
+      try { request = indexedDBImpl.open(DB_NAME, DB_VERSION); }
+      catch (error) { reject(error); return; }
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(OBJECT_STORE)) {
+          const store = database.createObjectStore(OBJECT_STORE, { keyPath: "id" });
+          store.createIndex("accountId", "accountId", { unique: false });
+          store.createIndex("updatedAt", "updatedAt", { unique: false });
+        }
+      };
+      request.onsuccess = () => {
+        const database = request.result;
+        database.onversionchange = () => database.close();
+        resolve(database);
+      };
+      request.onerror = () => reject(request.error || new Error("IndexedDB is unavailable."));
+      request.onblocked = () => reject(new Error("IndexedDB is blocked by another tab."));
+    }).catch(error => {
+      databasePromise = null;
+      throw error;
+    });
+    return databasePromise;
+  }
+
+  function indexKey(accountId) { return `${prefix}index:${encodeURIComponent(String(accountId || ""))}`; }
+  function chatKey(accountId, chatId) { return `${prefix}chat:${encodeURIComponent(String(accountId || ""))}:${encodeURIComponent(String(chatId || ""))}`; }
+  function activeKey(accountId) { return `${prefix}active:${encodeURIComponent(String(accountId || ""))}`; }
+
+  function getFallbackIndex(accountId) {
+    if (!storage) return [...memoryFallback.values()].filter(chat => chat.accountId === String(accountId)).map(chat => chat.id);
+    try {
+      const parsed = JSON.parse(storage.getItem(indexKey(accountId)) || "[]");
+      return Array.isArray(parsed) ? parsed.filter(id => typeof id === "string").slice(0, 2_000) : [];
+    } catch { return []; }
+  }
+
+  function saveFallback(record) {
+    memoryFallback.set(record.id, record);
+    if (!storage) return;
+    const ids = getFallbackIndex(record.accountId);
+    if (!ids.includes(record.id)) ids.unshift(record.id);
+    storage.setItem(chatKey(record.accountId, record.id), JSON.stringify(record));
+    storage.setItem(indexKey(record.accountId), JSON.stringify(ids.slice(0, 2_000)));
+  }
+
+  function readFallback(accountId, chatId) {
+    if (!storage) return memoryFallback.get(chatId)?.accountId === String(accountId) ? memoryFallback.get(chatId) : null;
+    try {
+      const value = JSON.parse(storage.getItem(chatKey(accountId, chatId)) || "null");
+      if (value?.accountId === String(accountId)) return normalizeChatRecord(value, accountId);
+    } catch {}
+    return null;
+  }
+
+  async function list(accountId) {
+    const owner = String(accountId || "");
+    if (!owner) return [];
+    try {
+      const database = await openDatabase();
+      if (database) {
+        const transaction = database.transaction(OBJECT_STORE, "readonly");
+        const records = await requestResult(transaction.objectStore(OBJECT_STORE).index("accountId").getAll(owner));
+        await transactionComplete(transaction);
+        return records.map(record => normalizeChatRecord(record, owner)).sort((a, b) => b.updatedAt - a.updatedAt);
+      }
+    } catch {}
+    return getFallbackIndex(owner).map(id => readFallback(owner, id)).filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async function get(accountId, chatId) {
+    const owner = String(accountId || "");
+    const id = String(chatId || "");
+    if (!owner || !id) return null;
+    try {
+      const database = await openDatabase();
+      if (database) {
+        const transaction = database.transaction(OBJECT_STORE, "readonly");
+        const record = await requestResult(transaction.objectStore(OBJECT_STORE).get(id));
+        await transactionComplete(transaction);
+        return record?.accountId === owner ? normalizeChatRecord(record, owner) : null;
+      }
+    } catch {}
+    return readFallback(owner, id);
+  }
+
+  async function save(chat) {
+    const record = normalizeChatRecord(chat, chat?.accountId);
+    try {
+      const database = await openDatabase();
+      if (database) {
+        const transaction = database.transaction(OBJECT_STORE, "readwrite");
+        transaction.objectStore(OBJECT_STORE).put(record);
+        await transactionComplete(transaction);
+        return record;
+      }
+    } catch (error) {
+      if (!storage) throw new Error(`Could not save this chat in your browser: ${error?.message || "storage failed"}`);
+    }
+    try { saveFallback(record); return record; }
+    catch (error) { throw new Error(`Could not save this chat in your browser: ${error?.message || "storage is full"}`); }
+  }
+
+  async function remove(accountId, chatId) {
+    const owner = String(accountId || "");
+    const id = String(chatId || "");
+    if (!owner || !id) return;
+    try {
+      const database = await openDatabase();
+      if (database) {
+        const transaction = database.transaction(OBJECT_STORE, "readwrite");
+        const store = transaction.objectStore(OBJECT_STORE);
+        const existing = await requestResult(store.get(id));
+        if (existing?.accountId === owner) store.delete(id);
+        await transactionComplete(transaction);
+      }
+    } catch {}
+    memoryFallback.delete(id);
+    if (storage) {
+      try {
+        storage.removeItem(chatKey(owner, id));
+        storage.setItem(indexKey(owner), JSON.stringify(getFallbackIndex(owner).filter(item => item !== id)));
+      } catch {}
+    }
+    if (getActiveChatId(owner) === id) setActiveChatId(owner, "");
+  }
+
+  function getActiveChatId(accountId) {
+    if (!storage) return "";
+    try { return storage.getItem(activeKey(accountId)) || ""; } catch { return ""; }
+  }
+
+  function setActiveChatId(accountId, chatId) {
+    if (!storage) return;
+    try {
+      if (chatId) storage.setItem(activeKey(accountId), String(chatId));
+      else storage.removeItem(activeKey(accountId));
+    } catch {}
+  }
+
+  async function migrateLegacySession(accountId, sessionStorageImpl = globalThis.sessionStorage) {
+    try {
+      const owner = String(accountId || "");
+      const key = `nish-tempaichat-session-v1:${encodeURIComponent(owner)}`;
+      const raw = sessionStorageImpl?.getItem(key);
+      if (!raw) return null;
+      const messages = JSON.parse(raw);
+      if (!Array.isArray(messages) || !messages.length) return null;
+      const record = createChatRecord(owner, { title: "Restored chat" });
+      record.messages = messages.map(sanitizeStoredMessage).filter(Boolean);
+      record.updatedAt = now();
+      await save(record);
+      sessionStorageImpl.removeItem(key);
+      return record;
+    } catch { return null; }
+  }
+
+  return { list, get, save, remove, getActiveChatId, setActiveChatId, migrateLegacySession };
+}
+
+export const CHAT_STORE_LIMITS = Object.freeze({ MAX_TITLE_CHARS, MAX_PINNED_FILES, MAX_PINNED_CHARS, MAX_WORKSPACE_FILES, MAX_WORKSPACE_CHARS });

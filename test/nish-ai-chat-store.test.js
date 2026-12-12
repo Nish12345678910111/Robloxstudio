@@ -1,0 +1,108 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  cleanChatTitle,
+  createBrowserChatStore,
+  createChatRecord,
+  normalizeChatRecord,
+  suggestedChatTitle,
+} from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
+
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem(key) { return values.has(key) ? values.get(key) : null; },
+    setItem(key, value) { values.set(String(key), String(value)); },
+    removeItem(key) { values.delete(key); },
+    values,
+  };
+}
+
+test("browser-saved chats persist through the localStorage fallback and remain isolated by account", async () => {
+  const storage = memoryStorage();
+  const store = createBrowserChatStore({ indexedDBImpl: null, storage });
+  const chat = createChatRecord("account-a", { title: "A deliberately long user-selected title with many words" });
+  chat.titleSource = "user";
+  chat.messages = [
+    { id: "user-1", role: "user", content: "Remember the blue garden." },
+    { id: "assistant-1", role: "assistant", content: "I will remember it.", artifacts: [{ id: "file-1", filename: "garden.pdf", mediaType: "application/pdf", content: "temporary file bytes" }] },
+  ];
+  chat.memorySummary = "The user is planning a blue garden.";
+  chat.memoryThrough = 1;
+  chat.pinnedFiles = [{ filename: "notes/plan.md", content: "Use blue flowers." }];
+  chat.workspaceFiles = [{ filename: "src/main.lua", content: "print('hello')" }];
+
+  const saved = await store.save(chat);
+  assert.equal(saved.title, "A deliberately long user-selected title with many words");
+  assert.equal(saved.titleSource, "user");
+  assert.equal(saved.messages[1].artifacts[0].expired, true);
+  assert.equal("content" in saved.messages[1].artifacts[0], false);
+  assert.doesNotMatch(JSON.stringify(saved), /temporary file bytes/);
+
+  const loaded = await store.get("account-a", chat.id);
+  assert.equal(loaded.memorySummary, chat.memorySummary);
+  assert.equal(loaded.workspaceFiles[0].filename, "src/main.lua");
+  assert.equal(loaded.pinnedFiles[0].content, "Use blue flowers.");
+  assert.equal(await store.get("account-b", chat.id), null);
+  assert.equal((await store.list("account-a")).length, 1);
+  assert.throws(() => normalizeChatRecord({ ...chat, accountId: "account-b" }, "account-a"), /does not belong/);
+
+  store.setActiveChatId("account-a", chat.id);
+  assert.equal(store.getActiveChatId("account-a"), chat.id);
+  await store.remove("account-a", chat.id);
+  assert.equal(await store.get("account-a", chat.id), null);
+  assert.equal(store.getActiveChatId("account-a"), "");
+});
+
+test("legacy tab transcripts migrate once into browser-saved chat history", async () => {
+  const store = createBrowserChatStore({ indexedDBImpl: null, storage: memoryStorage() });
+  const session = memoryStorage();
+  const accountId = "legacy account";
+  const key = `nish-tempaichat-session-v1:${encodeURIComponent(accountId)}`;
+  session.setItem(key, JSON.stringify([
+    { id: "legacy-user", role: "user", content: "Please remember this old chat." },
+    { id: "legacy-assistant", role: "assistant", content: "I found the old transcript.", artifacts: [{ filename: "old.txt", mediaType: "text/plain", content: "not migrated" }] },
+  ]));
+
+  const migrated = await store.migrateLegacySession(accountId, session);
+  assert.ok(migrated);
+  assert.equal(migrated.title, "Restored chat");
+  assert.equal(migrated.messages.length, 2);
+  assert.equal(migrated.messages[1].artifacts[0].expired, true);
+  assert.equal(session.getItem(key), null);
+  assert.equal((await store.list(accountId))[0].id, migrated.id);
+  assert.equal(await store.migrateLegacySession(accountId, session), null);
+});
+
+test("titles stay readable, user renames are preserved, and saved file paths are safe", () => {
+  const title = "A user-chosen title with several specific descriptive words preserved";
+  assert.equal(cleanChatTitle(`  ${title}  `), title);
+  assert.equal(cleanChatTitle("  Hello\n<world>  "), "Hello world");
+  assert.equal(cleanChatTitle("  ", ""), "");
+  assert.equal(suggestedChatTitle("Create a detailed garden plan with a blue border and a pond."), "Create a detailed garden plan with a blue");
+
+  const normalized = normalizeChatRecord({
+    id: "chat-1",
+    accountId: "owner",
+    title,
+    titleSource: "user",
+    workspaceFiles: [
+      { filename: "src/main.lua", content: "print('hello')" },
+      { filename: "../private.txt", content: "unsafe" },
+    ],
+  }, "owner");
+  assert.equal(normalized.title, title);
+  assert.equal(normalized.titleSource, "user");
+  assert.deepEqual(normalized.workspaceFiles, [{ filename: "src/main.lua", content: "print('hello')" }]);
+  assert.throws(() => normalizeChatRecord({ id: "chat-1", accountId: "someone-else" }, "owner"), /does not belong/);
+});
+
+test("the in-memory fallback supports chat operations when browser storage APIs are blocked", async () => {
+  const store = createBrowserChatStore({ indexedDBImpl: null, storage: null });
+  const chat = createChatRecord("owner", { title: "Private draft" });
+  await store.save(chat);
+  assert.equal((await store.list("owner"))[0].title, "Private draft");
+  assert.equal((await store.get("owner", chat.id)).id, chat.id);
+  await store.remove("owner", chat.id);
+  assert.deepEqual(await store.list("owner"), []);
+});

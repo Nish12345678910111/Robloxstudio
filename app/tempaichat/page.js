@@ -1,11 +1,11 @@
 import TempAIChatPage from "../../cloudflare-pages/src/shared/TempAIChatPage.jsx";
 
 export const metadata = {
-  title: "Temporary AI Chat",
-  description: "A private, temporary AI conversation with web search and downloadable files.",
+  title: "Nish AI Chat",
+  description: "A private AI conversation with browser-saved history, helpful tools, and downloadable files.",
   robots: { index: false, follow: false },
 };
 
-export default function TemporaryAIChatPage() {
+export default function NishAIChatPage() {
   return <TempAIChatPage />;
 }

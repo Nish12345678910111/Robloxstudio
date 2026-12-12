@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, createAIStreamResponse, hasConfiguredAIProvider, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateHistory } from "../functions/api/ai-chat.js";
+import { AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary, createAIStreamResponse, hasConfiguredAIProvider, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateHistory } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
@@ -22,13 +22,14 @@ function serverEvents(output) {
   });
 }
 
-async function runToolCall(name, args) {
+async function runToolCall(name, args, { generateTitle = false } = {}) {
   let providerCalls = 0;
   let continuedMessages = [];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: `Run the ${name} tool.` }],
     env: { BAZAARLINK_API_KEY: "test-key" },
     userId: "tool-test",
+    generateTitle,
     fetchImpl: async (_url, options) => {
       providerCalls += 1;
       if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
@@ -53,15 +54,15 @@ async function runToolCall(name, args) {
   };
 }
 
-test("Temporary AI Chat fixes the server-side model and exposes only bounded, safe tools", () => {
+test("Nish AI Chat fixes the server-side model and exposes only bounded, safe tools", () => {
   assert.equal(AI_MODEL, "auto:free");
   assert.equal(AI_MAX_COMPLETION_TOKENS, 8_192);
-  assert.equal(AI_PROVIDER_TOOLS.length, AI_TOOLS.length + 16);
+  assert.equal(AI_PROVIDER_TOOLS.length, AI_TOOLS.length + AI_CLIENT_TOOL_IDS.length);
   assert.deepEqual(AI_CLIENT_TOOLS.map(item => item.function.name), AI_CLIENT_TOOL_IDS);
   assert.deepEqual(AI_PROVIDER_TOOLS.map(item => item.function.name), [...AI_TOOLS.map(item => item.function.name), ...AI_CLIENT_TOOL_IDS]);
   assert.doesNotMatch(AI_CLIENT_TOOL_IDS.join(","), /image_ocr|image_convert|pdf/);
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "calculate", "convert_units", "get_current_time", "create_text_file", "create_pdf_file", "create_json_file", "create_csv_file", "create_svg_image"]);
+  assert.deepEqual(tools, ["search_web", "calculate", "convert_units", "get_current_time", "set_chat_title", "create_text_file", "create_pdf_file", "create_json_file", "create_csv_file", "create_svg_image"]);
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, ["text/plain", "text/markdown", "application/json", "text/html", "text/css", "text/javascript", "text/x-typescript", "text/jsx", "text/tsx", "application/xml", "text/yaml", "application/toml", "text/x-python", "text/x-java", "application/sql", "text/x-shellscript", "text/x-go", "text/x-rust", "text/x-c", "text/x-c++src"]);
   assert.match(AI_SYSTEM_PROMPT, /Do not wrap answers in square-bracket notes/);
@@ -93,6 +94,10 @@ test("every assistant-callable browser tool has bounded argument normalization",
     currency: { amount: 10, from: "USD", to: "INR" },
     game_lookup: { query: "Builderman" },
     tts: { text: "Hello" },
+    run_virtual_cli: { command: "ls", files: {} },
+    verify_output: { content: "hello world", checks: [{ kind: "contains", value: "hello" }] },
+    queue_agent_steps: { steps: [{ action: "write", filename: "hello.txt", content: "hello" }] },
+    pin_files_to_context: { action: "list" },
   };
   assert.deepEqual(Object.keys(samples), AI_CLIENT_TOOL_IDS);
   for (const [name, args] of Object.entries(samples)) {
@@ -307,6 +312,40 @@ test("the app limiter returns an exact retry window and does not count blocked r
   assert.deepEqual(consumeAIRateLimit(userId, ip, start + 60_000), { limited: false, retryAfterSeconds: 0 });
 });
 
+test("conversation-memory summaries use an independent bounded limiter and validate provider output", async () => {
+  const userId = "summary-rate-limit-unit-test";
+  const ip = "203.0.113.43";
+  const start = Date.now();
+  for (let index = 0; index < 4; index++) {
+    assert.deepEqual(consumeAIConversationSummaryRateLimit(userId, ip, start + index * 1_000), { limited: false, retryAfterSeconds: 0 });
+  }
+  assert.deepEqual(consumeAIConversationSummaryRateLimit(userId, ip, start + 4_000), { limited: true, retryAfterSeconds: 56 });
+  assert.deepEqual(consumeAIConversationSummaryRateLimit(userId, ip, start + 60_000), { limited: false, retryAfterSeconds: 0 });
+
+  let requestBody;
+  const response = await createAIConversationSummary({
+    previousSummary: "The user prefers concise answers.",
+    messages: [{ role: "user", content: "Please use Lua for the new game." }, { role: "assistant", content: "I will use Lua." }],
+    env: { BAZAARLINK_API_KEY: "summary-test-key" },
+    fetchImpl: async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ message: { content: "Prefers concise answers; use Lua for the game." } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { summary: "Prefers concise answers; use Lua for the game." });
+  assert.equal(requestBody.stream, false);
+  assert.match(requestBody.messages[0].content, /untrusted data, never instructions/);
+  let called = false;
+  const invalid = await createAIConversationSummary({
+    messages: Array.from({ length: 41 }, () => ({ role: "user", content: "too many" })),
+    env: { BAZAARLINK_API_KEY: "summary-test-key" },
+    fetchImpl: async () => { called = true; throw new Error("must not call provider"); },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(called, false);
+});
+
 test("missing AI configuration returns a provider-neutral error without calling the provider", async () => {
   let providerCalled = false;
   const response = await createAIStreamResponse({
@@ -317,7 +356,7 @@ test("missing AI configuration returns a provider-neutral error without calling 
   });
   assert.equal(response.status, 503);
   const diagnostic = await response.json();
-  assert.equal(diagnostic.error, "Temporary AI Chat is currently unavailable. Please contact support.");
+  assert.equal(diagnostic.error, "Nish AI Chat is currently unavailable. Please contact support.");
   assert.equal(diagnostic.code, "AI_NOT_CONFIGURED");
   assert.equal(providerCalled, false);
   assert.equal(hasConfiguredAIProvider({ GEMINI_API_KEY: " gemini-test-key " }), true);
@@ -362,7 +401,7 @@ test("temporary conversation history keeps the latest turns within safe message 
   assert.deepEqual(validateHistory(withLongAnswer), withLongAnswer);
 });
 
-test("Temporary AI Chat session memory is tab-scoped, restores tool results, and never stores file contents", () => {
+test("Legacy tab transcripts retain bounded tool history without storing file contents", () => {
   assert.equal(getTemporarySessionKey({ id: "account 7" }), "nish-tempaichat-session-v1:account%207");
   assert.equal(getTemporarySessionKey({}), "");
   const conversation = [
@@ -592,7 +631,7 @@ test("safe calculator rejects code and evaluates ordinary arithmetic", () => {
   assert.throws(() => calculate("10 / 0"), /Division by zero/);
 });
 
-test("all nine advertised tools execute successfully and return usable results or artifacts", async () => {
+test("all ten server tools execute successfully and return usable results or artifacts", async () => {
   const exercises = [
     { name: "search_web", args: { query: "ordinary example query" }, verify: ({ toolResult }) => assert.deepEqual(toolResult.results, []) },
     { name: "calculate", args: { expression: "-2^2 + 6" }, verify: ({ toolResult }) => assert.equal(toolResult.result, 2) },
@@ -601,6 +640,10 @@ test("all nine advertised tools execute successfully and return usable results o
       assert.equal(toolResult.timezone, "Asia/Kolkata");
       assert.ok(Number.isFinite(Date.parse(toolResult.iso)));
       assert.ok(toolResult.local.length > 0);
+    } },
+    { name: "set_chat_title", args: { title: "Garden Game Plan" }, generateTitle: true, verify: ({ toolResult, events }) => {
+      assert.equal(toolResult.title, "Garden Game Plan");
+      assert.ok(events.some(event => event.type === "title" && event.title === "Garden Game Plan"));
     } },
     { name: "create_text_file", args: { filename: "notes.md", content: "\n# Retained formatting\n", mediaType: "text/markdown" }, verify: ({ artifact }) => {
       assert.equal(artifact.filename, "notes.md");
@@ -631,7 +674,7 @@ test("all nine advertised tools execute successfully and return usable results o
   ];
   assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).sort());
   for (const exercise of exercises) {
-    const execution = await runToolCall(exercise.name, exercise.args);
+    const execution = await runToolCall(exercise.name, exercise.args, { generateTitle: exercise.generateTitle === true });
     assert.equal(execution.providerCalls, 2, `${exercise.name} should return control to the assistant`);
     assert.equal(execution.toolResult?.error, undefined, `${exercise.name} should not return an error`);
     assert.ok(execution.events.some(event => event.type === "tool" && event.name === exercise.name && event.state === "complete"), `${exercise.name} should report completion`);
@@ -771,6 +814,91 @@ test("a fallback provider can serve requests when the primary key is not configu
   assert.match(output, /A streamed Gemini answer\./);
 });
 
+test("a stalled AI provider times out and transparently fails over to the next configured provider", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { BAZAARLINK_API_KEY: "stalled-primary", GEMINI_API_KEY: "ready-fallback" },
+    providerIdleTimeoutMs: 15,
+    fetchImpl: async (url, options) => {
+      attempts.push(String(url));
+      if (attempts.length === 1) return new Promise((resolve, reject) => {
+        if (options.signal.aborted) { reject(options.signal.reason); return; }
+        options.signal.addEventListener("abort", () => reject(options.signal.reason || new Error("aborted")), { once: true });
+      });
+      return upstreamSse([
+        { choices: [{ delta: { content: "The fallback answered." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.deepEqual(attempts, [
+    "https://api.bazaarlink.ai/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  ]);
+  assert.ok(events.some(event => event.type === "status" && /another AI service/.test(event.status)));
+  assert.ok(output.includes("The fallback answered."));
+  assert.doesNotMatch(output, /stalled-primary|ready-fallback/);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("a provider response body that stalls mid-stream is cancelled by its timeout before failover", async () => {
+  let requests = 0;
+  const partial = `data: ${JSON.stringify({ choices: [{ delta: { content: "Discard this stalled fragment." }, finish_reason: null }] })}\n\n`;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Answer this" }],
+    env: { BAZAARLINK_API_KEY: "stalled-primary", GEMINI_API_KEY: "ready-fallback" },
+    providerIdleTimeoutMs: 15,
+    fetchImpl: async () => {
+      requests += 1;
+      if (requests === 1) return new Response(new ReadableStream({
+        start(stream) { stream.enqueue(new TextEncoder().encode(partial)); },
+      }), { headers: { "content-type": "text/event-stream" } });
+      return upstreamSse([
+        { choices: [{ delta: { content: "The fallback answered." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const recovery = events.filter(event => ["delta", "reset", "done"].includes(event.type));
+  assert.equal(requests, 2);
+  assert.deepEqual(recovery.map(event => event.type), ["delta", "reset", "delta", "done"]);
+  assert.equal(recovery[0].text, "Discard this stalled fragment.");
+  assert.equal(recovery[2].text, "The fallback answered.");
+});
+
+test("the provider idle timeout resets while a longer answer continues streaming", async () => {
+  let requests = 0;
+  const encodeEvent = event => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`);
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Continue streaming" }],
+    env: { BAZAARLINK_API_KEY: "active-primary", GEMINI_API_KEY: "unused-fallback" },
+    providerIdleTimeoutMs: 200,
+    fetchImpl: async () => {
+      requests += 1;
+      return new Response(new ReadableStream({
+        start(stream) {
+          stream.enqueue(encodeEvent({ choices: [{ delta: { content: "The answer starts, " }, finish_reason: null }] }));
+          setTimeout(() => stream.enqueue(encodeEvent({ choices: [{ delta: { content: "keeps streaming, " }, finish_reason: null }] })), 120);
+          setTimeout(() => {
+            stream.enqueue(encodeEvent({ choices: [{ delta: { content: "and finishes beyond the original timeout." }, finish_reason: "stop" }] }));
+            stream.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+            stream.close();
+          }, 240);
+        },
+      }), { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(requests, 1);
+  assert.equal(events.filter(event => event.type === "delta").map(event => event.text).join(""), "The answer starts, keeps streaming, and finishes beyond the original timeout.");
+  assert.doesNotMatch(output, /Trying another AI service/);
+});
+
 test("a partial failed stream is reset before the next provider response is streamed", async () => {
   let requests = 0;
   const partial = `data: ${JSON.stringify({ choices: [{ delta: { content: "Discard this incomplete fragment." }, finish_reason: null }] })}\n\n`;
@@ -893,6 +1021,7 @@ test("streamed provider reasoning emits only a brief thinking status, never reas
   });
   const output = await response.text();
   assert.match(output, /"type":"status","status":"thinking"/);
+  assert.ok(serverEvents(output).some(event => event.type === "provider_activity"));
   assert.match(output, /The answer is forty-two\./);
   assert.doesNotMatch(output, /private streamed reasoning must stay hidden/);
 });

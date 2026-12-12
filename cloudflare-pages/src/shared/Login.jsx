@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 export default function Login({ configured, adSlot = null, initialMode = "login", next = "", productTitle = "NishCloudPhone" }) {
   const mode = initialMode === "register" ? "register" : "login";
   const nextQuery = next ? `?next=${encodeURIComponent(next)}` : "";
-  const authBase = productTitle === "Temporary AI Chat" ? "/tempaichat" : productTitle === "Nish Chat" ? "/chat" : "/cloudphone";
+  const authBase = productTitle === "Nish AI Chat" ? "/tempaichat" : productTitle === "Nish Chat" ? "/chat" : "/cloudphone";
   const [name, setName] = useState(""), [username, setUsername] = useState(""), [pw, setPw] = useState("");
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const [vpn, setVpn] = useState(false);
@@ -16,8 +16,8 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
     const d = await r?.json().catch(() => ({})) || {};
     if (r?.ok) location.reload(); else { setErr(d.error || "The service is temporarily unavailable. Please try again."); setBusy(false); } }
   const form = (<form className="loginCard" onSubmit={go}>
-    <div className="logo">{productTitle === "Temporary AI Chat" ? "✧" : productTitle === "Nish Chat" ? "✦" : "☁️📱"}</div><h1>{productTitle}</h1>
-    <p className="muted">{productTitle === "Temporary AI Chat"
+    <div className="logo">{productTitle === "Nish AI Chat" ? "✧" : productTitle === "Nish Chat" ? "✦" : "☁️📱"}</div><h1>{productTitle}</h1>
+    <p className="muted">{productTitle === "Nish AI Chat"
       ? mode === "register" ? "Create one account for all Nish Productions apps" : "Sign in with your Nish Productions account"
       : mode === "register" ? "Create your free account" : "Welcome back — login to your cloud phones"}</p>
     {!configured && <p className="warn">Service setup is in progress — please try again shortly.</p>}
@@ -31,7 +31,7 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
     <p className="switch">{mode === "register"
       ? <>Already have an account? <a href={`${authBase}/login${nextQuery}`}>Login</a></>
       : <>New here? <a href={`${authBase}/signup${nextQuery}`}>Create account</a></>}</p>
-    <p className="tiny">🔒 {productTitle === "Temporary AI Chat" ? "One account works across Nish Productions. Passwords are stored as secure hashes." : "Passwords are stored only as secure hashes. Max 5 free cloud phones per account."}</p>
+    <p className="tiny">🔒 {productTitle === "Nish AI Chat" ? "One account works across Nish Productions. Passwords are stored as secure hashes." : "Passwords are stored only as secure hashes. Max 5 free cloud phones per account."}</p>
     <p className="tiny"><a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Policy</a><br />Created by <b>nishgamerr</b></p>
     <p className="tiny"><a href="/home">← Nish Productions</a></p>
   </form>);

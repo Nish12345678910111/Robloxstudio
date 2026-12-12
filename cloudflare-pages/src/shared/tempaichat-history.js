@@ -10,7 +10,8 @@ const TOOL_NAMES = new Set([
   "create_pdf_file", "create_json_file", "create_csv_file", "create_svg_image",
   "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker", "image_generate",
   "image_ocr", "image_convert", "qr", "chart", "mermaid", "zip", "pdf", "youtube", "wiki",
-  "weather", "currency", "game_lookup", "tts",
+  "weather", "currency", "game_lookup", "tts", "set_chat_title", "run_virtual_cli",
+  "verify_output", "queue_agent_steps", "pin_files_to_context",
 ]);
 const STORED_ARTIFACT_TYPES = new Set([
   "application/pdf", "image/svg+xml", "text/plain", "text/markdown", "application/json", "text/html", "text/csv;charset=utf-8",
@@ -138,20 +139,23 @@ export function restoreTemporaryConversation(serialized) {
   });
 }
 
-export function buildConversationHistory(conversation) {
+export function buildConversationContext(conversation) {
+  const source = Array.isArray(conversation) ? conversation : [];
   const normalized = [];
-  for (const message of conversation) {
-    if (message.superseded) continue;
+  for (let sourceIndex = 0; sourceIndex < source.length; sourceIndex++) {
+    const message = source[sourceIndex];
+    if (!message || message.superseded || !["user", "assistant"].includes(message.role)) continue;
     const rawContent = String(message.content || "").trim();
     if (!rawContent) continue;
     const content = rawContent.length > MAX_HISTORY_MESSAGE_CHARS
       ? rawContent.slice(-MAX_HISTORY_MESSAGE_CHARS)
       : rawContent;
-    const entry = { role: message.role, content };
+    const entry = { role: message.role, content, sourceStart: sourceIndex, sourceEnd: sourceIndex + 1 };
     const previous = normalized.at(-1);
     if (previous?.role === entry.role) {
       if (entry.role === "user") previous.content = `${previous.content}\n\n${entry.content}`.slice(-MAX_HISTORY_MESSAGE_CHARS);
       else previous.content = entry.content;
+      previous.sourceEnd = entry.sourceEnd;
     } else normalized.push(entry);
   }
   while (normalized[0]?.role === "assistant") normalized.shift();
@@ -162,5 +166,12 @@ export function buildConversationHistory(conversation) {
     recent.shift();
     while (recent[0]?.role === "assistant") recent.shift();
   }
-  return recent;
+  return {
+    messages: recent.map(({ role, content }) => ({ role, content })),
+    historyStart: recent[0]?.sourceStart ?? source.length,
+  };
+}
+
+export function buildConversationHistory(conversation) {
+  return buildConversationContext(conversation).messages;
 }
