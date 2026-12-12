@@ -80,7 +80,13 @@ async function proxyApiRequest(request, env) {
 
 export async function onRequest({ request, next, env }) {
   let response;
-  if (isProductionApiRequest(request, env || {})) {
+  const pathname = new URL(request.url).pathname;
+  const isPresenceEndpoint = pathname === "/api/presence" || pathname === "/api/presence/";
+  if (isPresenceEndpoint) {
+    // Presence is implemented as a Cloudflare Pages Function and must not be
+    // sent through the production Vercel API proxy with the rest of /api/*.
+    response = await next();
+  } else if (isProductionApiRequest(request, env || {})) {
     try {
       response = await proxyApiRequest(request, env);
     } catch (error) {

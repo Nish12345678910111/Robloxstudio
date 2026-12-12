@@ -23,6 +23,7 @@ function getFeaturedProjects(deployment) {
       tone: "blue",
       status: "PUBLISHED",
       featured: true,
+      service: "cloudphone",
     },
     {
       name: "Nish Chat",
@@ -34,6 +35,7 @@ function getFeaturedProjects(deployment) {
       tone: "blue",
       status: "PUBLISHED",
       featured: false,
+      service: "chat",
       footLabel: "PRIVATE MESSAGES · FRIENDS",
     },
     {
@@ -46,6 +48,7 @@ function getFeaturedProjects(deployment) {
       tone: "blue",
       status: "PUBLISHED",
       featured: false,
+      service: "aichat",
       footLabel: "SAVED LOCALLY · PRIVATE CHAT",
     },
     ...(deployment !== "vercel" ? [{
@@ -58,6 +61,7 @@ function getFeaturedProjects(deployment) {
       tone: "blue",
       status: "PUBLISHED",
       featured: false,
+      service: "devtools",
       footLabel: "100% BROWSER-ONLY · ZERO SERVER",
     }] : []),
   ];
@@ -105,7 +109,10 @@ function CloudPhonePreview({ projectCount = 3 }) {
   );
 }
 
-function ProjectCard({ project, index }) {
+function ProjectCard({ project, index, presence }) {
+  const liveCount = presence?.available === true && Number.isSafeInteger(presence.services?.[project.service])
+    ? presence.services[project.service]
+    : null;
   return (
     <article className={`np-project-card tone-${project.tone}${project.featured ? " is-featured" : ""}`} style={{ "--card-index": index }}>
       <div className="np-project-topline">
@@ -116,14 +123,52 @@ function ProjectCard({ project, index }) {
       <h3>{project.name}</h3>
       <p className="np-project-description">{project.description}</p>
       <div className="np-project-bottom">
-        <span className="np-project-featured-label">{project.footLabel || "BROWSER APP · ANDROID"}</span>
+        <div className="np-project-card-meta">
+          <span className="np-project-featured-label">{project.footLabel || "BROWSER APP · ANDROID"}</span>
+          {presence && <span className={`np-project-live-count${liveCount === null ? " is-pending" : ""}`} aria-label={liveCount === null ? `${project.name} live count unavailable` : `${liveCount} live on ${project.name}`}><i />{liveCount === null ? "LIVE —" : `${liveCount} LIVE`}</span>}
+        </div>
         <a className="np-project-link" href={project.href}>{project.action}<ArrowIcon /></a>
       </div>
     </article>
   );
 }
 
-export default function PublicHome({ deployment = "cloudflare" }) {
+const TELEMETRY_SERVICES = [
+  { key: "cloudphone", label: "Cloud Phone" },
+  { key: "chat", label: "Nish Chat" },
+  { key: "aichat", label: "AI Chat" },
+  { key: "devtools", label: "DevTools" },
+];
+
+function LiveTelemetry({ presence }) {
+  const available = presence?.available === true;
+  const statusLabel = available ? "UPDATING EVERY 25 SECONDS" : presence?.status === "unavailable" ? "TELEMETRY UNAVAILABLE" : "WAITING FOR TELEMETRY";
+  const metric = value => available && Number.isSafeInteger(value) ? value.toLocaleString() : "—";
+  return (
+    <div className="np-live-telemetry" role="region" aria-label="Live site telemetry">
+      <div className="np-live-telemetry-heading">
+        <span className="np-live-telemetry-kicker"><i /> CONTROL ROOM <b>/</b> LIVE TELEMETRY</span>
+        <span className={`np-live-telemetry-state${available ? " is-active" : ""}`}>{statusLabel}</span>
+      </div>
+      <div className="np-live-telemetry-body">
+        <div className="np-live-telemetry-metrics" aria-live="polite">
+          <div className="np-live-telemetry-metric"><span>TOTAL VISITS</span><b>{metric(presence?.totalVisits)}</b></div>
+          <div className="np-live-telemetry-divider" aria-hidden="true" />
+          <div className="np-live-telemetry-metric is-live"><span>LIVE NOW</span><b>{metric(presence?.liveNow)}</b></div>
+        </div>
+        <div className="np-live-telemetry-services" aria-label="Live sessions by project">
+          {TELEMETRY_SERVICES.map(({ key, label }) => (
+            <span className={`np-live-service-pill service-${key}`} key={key}>
+              <i aria-hidden="true" /><span>{label}</span><b>{metric(presence?.services?.[key])}</b>
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function PublicHome({ deployment = "cloudflare", presence = null }) {
   const featuredProjects = getFeaturedProjects(deployment);
   const publishedProjectCount = featuredProjects.filter(project => project.status === "PUBLISHED").length;
   const publishedProjectNames = featuredProjects.map(project => project.name).join(", ");
@@ -232,11 +277,12 @@ export default function PublicHome({ deployment = "cloudflare" }) {
         </section>
 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
+          {deployment === "cloudflare" && <LiveTelemetry presence={presence} />}
           <div className="np-projects-heading">
             <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">Projects.<br /><em>Ready to open.</em></h2><p>Choose a project to open its workspace.</p></div>
             <a className="np-projects-jump" href={cloudflareHref("/chat/", deployment)}>Open Nish Chat <span aria-hidden="true">↗</span></a>
           </div>
-          <div className="np-project-grid" id="featured-project-cards">{featuredProjects.map((project, index) => <ProjectCard key={project.name} project={project} index={index} />)}</div>
+          <div className="np-project-grid" id="featured-project-cards">{featuredProjects.map((project, index) => <ProjectCard key={project.name} project={project} index={index} presence={deployment === "cloudflare" ? presence : null} />)}</div>
         </section>
 
       </main>
