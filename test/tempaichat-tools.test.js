@@ -14,6 +14,7 @@ import {
 } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
 
 const TOOL_IDS = [
+  "web_search", "fetch_url_markdown", "api_test", "javascript_sandbox",
   "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker", "image_generate", "image_ocr",
   "image_convert", "qr", "chart", "mermaid", "zip", "pdf", "youtube", "wiki", "weather", "currency", "game_lookup", "tts",
 ];
@@ -76,7 +77,7 @@ function mockPdfRuntime() {
   };
 }
 
-test("Browser utility registry exposes 19 tools with descriptions and categories", () => {
+test("Browser utility registry exposes 23 tools with descriptions and categories", () => {
   assert.deepEqual(TEMP_AI_CLIENT_TOOLS.map(tool => tool.id), TOOL_IDS);
   assert.ok(TEMP_AI_CLIENT_TOOLS.every(tool => tool.label && tool.description && tool.category));
 });

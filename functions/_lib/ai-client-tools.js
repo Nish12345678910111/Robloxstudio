@@ -1,3 +1,5 @@
+import { normalizeQueuedAction } from "../../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
+
 const stringProperty = (description, maxLength = 2_000) => ({ type: "string", description, maxLength });
 const browserFunction = (name, description, properties, required = []) => ({
   type: "function",
@@ -82,7 +84,7 @@ export const AI_CLIENT_TOOLS = [
     voice: stringProperty("Optional installed speech voice identifier; usually leave blank for the browser default.", 160),
     rate: { type: "number", minimum: 0.5, maximum: 2 },
   }, ["text"]),
-  browserFunction("run_virtual_cli", "Run one safe command inside this conversation's browser-only virtual workspace. Supports ls, cat, literal grep, ZIP packaging, Node-like JavaScript with a read-only virtual fs helper, and sandboxed Lua scripts. It cannot access your real device, filesystem, terminal, or operating system and never invokes a host shell.", {
+  browserFunction("run_virtual_cli", "Run safe shell-like commands inside this conversation's browser-only virtual workspace. Use this tool when the user asks to run commands, install simulated OS packages (apt, apt-get, apk, brew), test public APIs, fetch files, or execute workspace scripts; supports sequential && and ; commands, > and >> redirection, workspace file operations, safe curl/wget, jq, ZIP tools, Node/npm when WebContainer is available, and isolated JavaScript/Python/Lua fallbacks. It cannot access the user's real device, filesystem, terminal, operating system, credentials, or host shell.", {
     command: stringProperty("One virtual command, such as ls, cat main.luau, grep TODO src/main.luau, node main.js, lua main.lua, or zip.", 500),
     path: stringProperty("Optional workspace-relative path.", 180),
     query: stringProperty("Optional literal grep query.", 240),
@@ -108,8 +110,9 @@ export const AI_CLIENT_TOOLS = [
   }, ["action"]),
 ];
 
-function assertKnownKeys(args, allowed) {
-  if (Object.keys(args).some(key => !allowed.includes(key))) throw new Error("Browser-tool arguments included an unsupported field.");
+function assertKnownKeys(_args, _allowed) {
+  // Normalizers below construct new allow-listed objects, so unknown keys are
+  // intentionally discarded rather than turning an otherwise safe call into a failure.
 }
 
 function stringArgument(args, key, maxLength, required = false) {
@@ -122,31 +125,73 @@ function stringArgument(args, key, maxLength, required = false) {
 }
 
 function safeProjectPath(value) {
-  const path = String(value || "").trim().replaceAll("\\", "/");
-  if (!path || path.length > 180 || path.startsWith("/") || /^[a-z]:/i.test(path) || /[\\u0000-\\u001f]/.test(path)) throw new Error("File names must be safe relative paths.");
-  if (path.split("/").some(part => !part || part === "." || part === "..")) throw new Error("File names must not contain dot or parent-directory segments.");
+  const raw = String(value || "").trim().replaceAll("\\", "/");
+  if (!raw || raw.length > 188 || /^[a-z]:/i.test(raw) || [...raw].some(character => character.charCodeAt(0) < 32)) throw new Error("File names must be safe relative paths.");
+  const parts = raw.split("/");
+  if (parts.includes("..")) throw new Error("File names cannot escape the virtual workspace.");
+  const path = parts.filter(part => part && part !== ".").join("/");
+  if (!path || path.length > 180) throw new Error("File names must be safe relative paths.");
   return path;
 }
 
 function normalizeFileMap(value, maxFiles = 50, maxChars = 24_000) {
-  if (value === undefined) return {};
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Files must be an object mapping safe relative paths to text.");
-  const entries = Object.entries(value);
+  if (value === undefined || value === null || value === "") return {};
+  let source = value;
+  if (typeof source === "string") {
+    try { source = JSON.parse(source); } catch { throw new Error("Files must be valid JSON mapping safe paths to text."); }
+  }
+  if (!source || typeof source !== "object" || Array.isArray(source)) throw new Error("Files must be an object mapping safe relative paths to text.");
+  const entries = Object.entries(source);
   if (entries.length > maxFiles) throw new Error(`Use no more than ${maxFiles} files in this tool call.`);
   let total = 0;
   const files = {};
+  const seen = new Set();
   for (const [rawPath, rawContent] of entries) {
     const path = safeProjectPath(rawPath);
+    if (seen.has(path)) throw new Error(`Duplicate normalized workspace path: ${path}`);
     if (typeof rawContent !== "string") throw new Error("Virtual workspace files must contain text.");
     total += rawContent.length;
     if (total > maxChars) throw new Error(`Virtual workspace file contents are limited to ${maxChars.toLocaleString()} characters.`);
     files[path] = rawContent;
+    seen.add(path);
   }
   return files;
 }
 
+function normalizeArgumentAliases(name, source) {
+  const args = { ...source };
+  if (["verify_output", "pin_files_to_context"].includes(name)) {
+    if (args.filename === undefined) args.filename = args.file_path ?? args.path;
+  } else if (!["zip", "queue_agent_steps"].includes(name) && args.path === undefined) {
+    if (args.file_path !== undefined) args.path = args.file_path;
+    else if (args.filename !== undefined) args.path = args.filename;
+  }
+  if (args.content === undefined) {
+    if (args.code !== undefined) args.content = args.code;
+    else if (args.text !== undefined && !["tts", "weather"].includes(name)) args.content = args.text;
+  }
+  if (args.code === undefined && name === "run_virtual_cli") {
+    if (args.text !== undefined) args.code = args.text;
+    else if (args.content !== undefined) args.code = args.content;
+  }
+  if (name === "queue_agent_steps" && Array.isArray(args.steps)) {
+    args.steps = args.steps.map(step => {
+      if (!step || typeof step !== "object" || Array.isArray(step)) return step;
+      const action = normalizeQueuedAction(step.action);
+      const filename = step.filename ?? step.file_path ?? step.path;
+      const find = step.find ?? step.search ?? step.findText;
+      const content = step.content ?? step.code ?? (["write", "append"].includes(action) ? step.text : undefined);
+      const replacement = step.replacement ?? step.replace_with ?? (action === "replace" ? step.content ?? step.code ?? step.text : undefined);
+      const text = step.text ?? step.expected ?? (action.startsWith("assert_") ? step.content : undefined);
+      return { ...step, action, filename, find, content, replacement, text };
+    });
+  }
+  return args;
+}
+
 export function normalizeAIClientToolArguments(name, args) {
   if (!AI_CLIENT_TOOL_NAMES.has(name) || !args || typeof args !== "object" || Array.isArray(args)) throw new Error("Invalid browser-tool request.");
+  args = normalizeArgumentAliases(name, args);
   switch (name) {
     case "deep_scrape": assertKnownKeys(args, ["url"]); return { url: stringArgument(args, "url", 2_048, true) };
     case "bulk_links":

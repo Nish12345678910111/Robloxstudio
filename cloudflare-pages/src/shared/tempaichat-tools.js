@@ -1,6 +1,18 @@
 const MAX_TEXT_OUTPUT = 7_500;
 const MAX_FETCH_BYTES = 2_000_000;
 const MAX_ARTIFACT_BYTES = 20_000_000;
+const FAST_PUBLIC_TOOL_TIMEOUT_MS = 6_000;
+const PUBLIC_API_HOST_ALLOWLIST = new Set([
+  "api.dictionaryapi.dev", "api.github.com", "api.open-meteo.com", "dummyjson.com",
+  "httpbin.org", "jsonplaceholder.typicode.com", "pokeapi.co", "postman-echo.com",
+  "restcountries.com", "worldtimeapi.org",
+]);
+const PUBLIC_API_POST_PATHS = new Map([
+  ["dummyjson.com", new Set(["/posts/add"])],
+  ["httpbin.org", new Set(["/post"])],
+  ["jsonplaceholder.typicode.com", new Set(["/posts"])],
+  ["postman-echo.com", new Set(["/post"])],
+]);
 const PYODIDE_VERSION = "0.27.2";
 const CDNS = {
   tesseract: "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js",
@@ -12,6 +24,10 @@ const CDNS = {
 };
 
 export const TEMP_AI_CLIENT_TOOLS = [
+  { id: "web_search", label: "Quick web search", description: "One bounded public search request (six-second timeout, no provider fallback). Results are untrusted text.", category: "Web" },
+  { id: "fetch_url_markdown", label: "Fetch webpage as Markdown", description: "Fetch a public URL through Jina Reader with a six-second timeout and a downloadable Markdown copy.", category: "Web" },
+  { id: "api_test", label: "Safe public JSON API test", description: "Try GET or safe demo POST requests on an HTTPS host/path allowlist; responses are untrusted.", category: "Web" },
+  { id: "javascript_sandbox", label: "Three-second JavaScript sandbox", description: "Run isolated JavaScript with captured logs and return values in a network-restricted worker.", category: "Build" },
   { id: "deep_scrape", label: "Deep webpage scraper", description: "Extract clean Markdown, title, metadata, and links from a public webpage.", category: "Web" },
   { id: "bulk_links", label: "Bulk link & sitemap extractor", description: "Collect page links, images, or sitemap URLs into a downloadable list.", category: "Web" },
   { id: "html_sandbox", label: "Live HTML/CSS/JS sandbox", description: "Preview a small interactive component in an isolated iframe.", category: "Build" },
@@ -185,7 +201,7 @@ function randomId() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-async function fetchBytes(url, { timeoutMs = 15_000, maxBytes = MAX_FETCH_BYTES, headers = {}, signal, method = "GET", body, credentials = "omit" } = {}) {
+export async function fetchBytes(url, { timeoutMs = 15_000, maxBytes = MAX_FETCH_BYTES, headers = {}, signal, method = "GET", body, credentials = "omit", redirect = "follow", allowHttpErrors = false, fetchImpl = fetch } = {}) {
   const safeCredentials = credentials === "same-origin" && String(url).startsWith("/") ? "same-origin" : "omit";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException("Request timed out.", "TimeoutError")), timeoutMs);
@@ -193,11 +209,11 @@ async function fetchBytes(url, { timeoutMs = 15_000, maxBytes = MAX_FETCH_BYTES,
   signal?.addEventListener("abort", relayAbort, { once: true });
   if (signal?.aborted) relayAbort();
   try {
-    const response = await fetch(url, {
+    const response = await fetchImpl(url, {
       method, ...(body !== undefined ? { body } : {}), cache: "no-store", credentials: safeCredentials, referrerPolicy: "no-referrer",
-      redirect: "follow", headers, signal: controller.signal,
+      redirect, headers, signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`Public service returned HTTP ${response.status}.`);
+    if (!response.ok && !allowHttpErrors) throw new Error(`Public service returned HTTP ${response.status}.`);
     const declared = Number(response.headers.get("content-length") || 0);
     if (declared > maxBytes) throw new Error("The response was too large to process in the browser.");
     if (!response.body) return { response, bytes: new Uint8Array() };
@@ -221,7 +237,7 @@ async function fetchBytes(url, { timeoutMs = 15_000, maxBytes = MAX_FETCH_BYTES,
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     return { response, bytes };
   } catch (error) {
-    if (controller.signal.aborted && error?.name === "AbortError") throw new Error("The request timed out or was cancelled. Please try again.");
+    if (controller.signal.aborted) throw new Error(signal?.aborted ? "The browser tool was cancelled." : "The request timed out. Please try again.");
     throw error;
   } finally {
     clearTimeout(timer);
@@ -382,10 +398,12 @@ async function readJinaMarkdown(targetUrl, options = {}) {
   const target = normalizePublicUrl(targetUrl);
   const endpoint = `https://r.jina.ai/${target.href}`;
   const { text } = await fetchText(endpoint, {
-    timeoutMs: options.timeoutMs || 35_000,
-    maxBytes: options.maxBytes || MAX_FETCH_BYTES,
+    timeoutMs: options.timeoutMs ?? 35_000,
+    maxBytes: options.maxBytes ?? MAX_FETCH_BYTES,
     headers: { accept: "text/markdown", "x-return-format": "markdown" },
     signal: options.signal,
+    redirect: options.redirect || "follow",
+    fetchImpl: options.fetchImpl,
   });
   return text;
 }
@@ -497,9 +515,11 @@ function dataUrlToBlob(dataUrl) {
   return new Blob([decodeURIComponent(payload)], { type });
 }
 
-function runWorker(source, { timeoutMs = 8_000, pyodide = false, input, virtualNode = false, signal, isolatedRunner = runIsolatedTool } = {}) {
+function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages = [], input, virtualNode = false, signal, isolatedRunner = runIsolatedTool } = {}) {
   const code = String(source || "");
   if (code.length > 10_000) throw new Error("Code must contain at most 10,000 characters.");
+  const packages = Array.isArray(pythonPackages) ? pythonPackages.map(String) : [];
+  if (packages.length > 10 || packages.some(name => !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}(?:==[0-9][A-Za-z0-9.+_-]{0,40})?$/.test(name))) throw new Error("Python package installs accept up to 10 simple PyPI package names or pinned versions.");
   const token = randomId();
   const workerSource = pyodide ? `
     (() => {
@@ -513,6 +533,28 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, input, virtualN
           const lines = [];
           runtime.setStdout({ batched: line => { if (lines.join("").length < 20_000) lines.push(String(line).slice(0, 2_000)); } });
           runtime.setStderr({ batched: line => { if (lines.join("").length < 20_000) lines.push(String(line).slice(0, 2_000)); } });
+          const inputFiles = event.data?.input?.files;
+          let workspaceChars = 0;
+          if (inputFiles && typeof inputFiles === "object" && !Array.isArray(inputFiles)) {
+            for (const [rawPath, content] of Object.entries(inputFiles).slice(0, 50)) {
+              if (typeof content !== "string" || content.startsWith("base64:") || workspaceChars + content.length > 24_000) continue;
+              const parts = String(rawPath).replaceAll(String.fromCharCode(92), "/").split("/").filter(part => part && part !== ".");
+              if (!parts.length || parts.includes("..") || [...String(rawPath)].some(character => character.charCodeAt(0) < 32)) continue;
+              const path = parts.join("/");
+              try {
+                const parent = parts.slice(0, -1).join("/");
+                if (parent) runtime.FS.mkdirTree(parent);
+                runtime.FS.writeFile(path, content);
+                workspaceChars += content.length;
+              } catch {}
+            }
+          }
+          const packages = Array.isArray(event.data?.packages) ? event.data.packages.slice(0, 10) : [];
+          if (packages.length) {
+            await runtime.loadPackage("micropip");
+            const micropip = runtime.pyimport("micropip");
+            try { await micropip.install(packages); } finally { micropip.destroy?.(); }
+          }
           const deniedGlobals = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "importScripts", "Worker", "SharedWorker", "WorkerGlobalScope", "BroadcastChannel", "MessageChannel", "navigator", "location", "indexedDB", "caches", "postMessage", "close"];
           for (const name of deniedGlobals) {
             try { Object.defineProperty(workerGlobal, name, { value: undefined, writable: false, configurable: false }); } catch { try { workerGlobal[name] = undefined; } catch {} }
@@ -568,18 +610,23 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, input, virtualN
         try {
           const input = event.data?.input;
           const virtualFiles = input?.files && typeof input.files === "object" ? input.files : Object.create(null);
+          const normalizeVirtualPath = path => {
+            const raw = String(path || "").trim().replaceAll(String.fromCharCode(92), "/");
+            const parts = raw.split("/");
+            if (!raw || parts.includes("..") || [...raw].some(character => character.charCodeAt(0) < 32)) throw new Error("Virtual file paths cannot escape the workspace root.");
+            return parts.filter(part => part && part !== ".").join("/");
+          };
           const readOnlyFs = Object.freeze({
             readFileSync: (path, encoding = "utf8") => {
               if (!["utf8", "utf-8"].includes(String(encoding).toLowerCase())) throw new Error("The virtual fs only supports UTF-8 text files.");
-              const key = String(path || "");
+              const key = normalizeVirtualPath(path);
               if (!Object.hasOwn(virtualFiles, key) || typeof virtualFiles[key] !== "string") throw new Error("Virtual file not found: " + key);
               return virtualFiles[key];
             },
-            existsSync: path => Object.hasOwn(virtualFiles, String(path || "")),
+            existsSync: path => { try { return Object.hasOwn(virtualFiles, normalizeVirtualPath(path)); } catch { return false; } },
             readdirSync: path => {
-              const normalized = String(path || "").split(String.fromCharCode(92)).join("/");
-              const trimmed = normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
-              const prefix = path && path !== "." ? trimmed + "/" : "";
+              const normalized = String(path || "").trim() === "." || !String(path || "").trim() ? "" : normalizeVirtualPath(path);
+              const prefix = normalized ? normalized + "/" : "";
               return [...new Set(Object.keys(virtualFiles).filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length).split("/")[0]).filter(Boolean))].sort();
             },
           });
@@ -616,7 +663,7 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, input, virtualN
         finish(resolve, output || "Code finished without printed output.");
       };
       worker.onerror = event => finish(reject, new Error(event.message || "The isolated worker failed."));
-      worker.postMessage({ code: snippet, input: workerInput, virtualNode: nodeMode === true });
+      worker.postMessage({ code: snippet, input: workerInput, virtualNode: nodeMode === true, packages });
     });
   };
   return isolatedRunner(operation, { code, sourceText: workerSource, resultToken: token, python: pyodide, input, virtualNode }, {
@@ -630,6 +677,39 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, input, virtualN
 
 export function runJavaScriptInSandbox(source, { input, timeoutMs = 8_000, signal, isolatedRunner = runIsolatedTool } = {}) {
   return runWorker(source, { input, virtualNode: true, timeoutMs, signal, isolatedRunner });
+}
+
+export function runPythonInSandbox(source, { packages = [], input, timeoutMs = 90_000, signal, isolatedRunner = runIsolatedTool } = {}) {
+  return runWorker(source, { timeoutMs, pyodide: true, pythonPackages: packages, input, signal, isolatedRunner });
+}
+
+export async function unzipTextArchive(base64, { signal, isolatedRunner = runIsolatedTool } = {}) {
+  const encoded = String(base64 || "").replace(/^base64:/, "").trim();
+  if (!encoded || encoded.length > 1_500_000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new Error("Choose a small base64-encoded ZIP archive from the virtual workspace.");
+  const binary = atob(encoded);
+  if (binary.length > 1_000_000) throw new Error("ZIP archives are limited to 1 MB for virtual-workspace extraction.");
+  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+  const extracted = await isolatedRunner(async ({ archiveBytes }) => {
+    const zip = await JSZip.loadAsync(archiveBytes, { checkCRC32: false });
+    const output = [];
+    let total = 0;
+    for (const [name, file] of Object.entries(zip.files)) {
+      if (file.dir || output.length >= 50) continue;
+      const path = String(name).replaceAll("\\\\", "/");
+      if (!path || path.startsWith("/") || /^[a-z]:/i.test(path) || path.split("/").some(part => !part || part === "." || part === "..") || /[\\u0000-\\u001f]/.test(path)) continue;
+      if (Number(file._data?.uncompressedSize || 0) > 24_000) continue;
+      try {
+        const data = await file.async("uint8array");
+        if (total + data.byteLength > 24_000) break;
+        const content = new TextDecoder("utf-8", { fatal: true }).decode(data);
+        total += content.length;
+        output.push([path, content]);
+      } catch {}
+    }
+    return output;
+  }, { archiveBytes: bytes }, { scripts: [CDNS.jszip], timeoutMs: 60_000, signal });
+  if (!Array.isArray(extracted) || !extracted.length) throw new Error("The ZIP contained no small, safe UTF-8 text files.");
+  return extracted;
 }
 
 export function runLuaInSandbox(source, { input = {}, timeoutMs = 15_000, signal, isolatedRunner = runIsolatedTool } = {}) {
@@ -846,9 +926,184 @@ function chartColors(value, fallback) {
   return safe(value) || fallback[0];
 }
 
-export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRunner = runIsolatedTool } = {}) {
+function isSensitiveFieldName(value) {
+  const normalized = String(value).toLowerCase().replace(/[-_]/g, "");
+  return /^(?:auth|authentication|authorization|token|accesstoken|refreshtoken|secret|clientsecret|password|passphrase|credential|apikey|privatekey)$/.test(normalized)
+    || /(?:token|secret|password|credential|apikey|authorization)$/.test(normalized);
+}
+
+function normalizeAllowlistedApiUrl(input, method) {
+  const url = normalizePublicUrl(input);
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (url.protocol !== "https:" || (url.port && url.port !== "443") || !PUBLIC_API_HOST_ALLOWLIST.has(host)) {
+    throw new Error("Use HTTPS on one of the built-in public JSON API hosts.");
+  }
+  for (const key of url.searchParams.keys()) {
+    if (isSensitiveFieldName(key)) throw new Error("Secret-bearing API query parameters are not allowed.");
+  }
+  if (method === "POST" && !PUBLIC_API_POST_PATHS.get(host)?.has(url.pathname.replace(/\/$/, "") || "/")) {
+    throw new Error("POST is allowed only on the built-in safe echo/demo endpoints.");
+  }
+  return url;
+}
+
+function containsSensitiveRequestField(value, depth = 0) {
+  if (depth > 12) throw new Error("The API test body is nested too deeply.");
+  if (!value || typeof value !== "object") return false;
+  for (const [key, item] of Object.entries(value)) {
+    if (isSensitiveFieldName(key)) return true;
+    if (containsSensitiveRequestField(item, depth + 1)) return true;
+  }
+  return false;
+}
+
+function parseApiTestBody(value) {
+  if (value === undefined || value === "") return {};
+  let body;
+  try { body = typeof value === "string" ? JSON.parse(value) : value; }
+  catch { throw new Error("POST body must be valid JSON."); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("POST body must be a JSON object.");
+  let serialized;
+  try { serialized = JSON.stringify(body); } catch { throw new Error("POST body is not valid JSON."); }
+  if (!serialized || serialized.length > 8_000) throw new Error("POST JSON is limited to 8,000 characters.");
+  if (containsSensitiveRequestField(body)) throw new Error("Secret-like field names are not allowed in public API test bodies.");
+  return JSON.parse(serialized);
+}
+
+function cleanSearchText(value) {
+  let text = String(value || "");
+  const entities = { amp: "&", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", quot: '"', apos: "'", lt: "<", gt: ">", mdash: "—", ndash: "–", hellip: "…", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", copy: "©", reg: "®" };
+  for (let pass = 0; pass < 2; pass++) {
+    text = text.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi, (match, key) => {
+      if (key[0] === "#") {
+        const number = key[1]?.toLowerCase() === "x" ? parseInt(key.slice(2), 16) : Number(key.slice(1));
+        try { return Number.isInteger(number) && number > 0 && number <= 0x10ffff ? String.fromCodePoint(number) : match; } catch { return match; }
+      }
+      return entities[key.toLowerCase()] ?? match;
+    });
+  }
+  return text.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ").replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<[^>]*>/g, " ").replace(/[\s\u00a0\u2000-\u200b\u202f\u205f\u3000]+/g, " ").trim();
+}
+
+function parseJinaSearch(markdown) {
+  const source = cleanSearchText(String(markdown || "").trim());
+  const blocks = String(markdown || "").trim().split(/(?=^Title:\s)/m).filter(Boolean);
+  const results = [];
+  const seen = new Set();
+  for (const block of blocks) {
+    const title = cleanSearchText(block.match(/^Title:\s*(.+)$/im)?.[1] || block.match(/^#\s+(.+)$/m)?.[1] || "").slice(0, 240);
+    const rawUrl = block.match(/^(?:URL Source|URL):\s*(https?:\/\/[^\s]+)\s*$/im)?.[1] || "";
+    if (!title || !rawUrl) continue;
+    try {
+      const url = normalizePublicUrl(rawUrl).href;
+      if (seen.has(url)) continue;
+      seen.add(url);
+      const snippet = cleanSearchText(block.split(/^Markdown Content:\s*/im).at(1) || "").slice(0, 420);
+      results.push({ title, url, snippet });
+      if (results.length >= 6) break;
+    } catch {}
+  }
+  if (!results.length) return source ? `Search response (untrusted reference text):\n${truncateOutput(source, 5_500)}` : "No web search results were returned.";
+  return results.map((result, index) => `${index + 1}. ${result.title}\n${result.url}${result.snippet ? `\n${result.snippet}` : ""}`).join("\n\n");
+}
+
+async function executePublicApiTest(values, { signal, fetchImpl }) {
+  const method = values.method;
+  if (!["GET", "POST"].includes(method)) throw new Error("Public API tests support GET or POST only.");
+  const url = normalizeAllowlistedApiUrl(values.url, method);
+  const body = method === "POST" ? JSON.stringify(parseApiTestBody(values.body)) : undefined;
+  const { response, bytes } = await fetchBytes(url.href, {
+    timeoutMs: FAST_PUBLIC_TOOL_TIMEOUT_MS,
+    maxBytes: 256_000,
+    headers: { accept: "application/json", ...(method === "POST" ? { "content-type": "application/json" } : {}) },
+    method,
+    ...(body !== undefined ? { body } : {}),
+    signal,
+    credentials: "omit",
+    redirect: "error",
+    allowHttpErrors: true,
+    fetchImpl,
+  });
+  if (response.redirected || (response.status >= 300 && response.status < 400)) throw new Error("Redirects are disabled for public API tests.");
+  if (response.url) {
+    const finalUrl = normalizePublicUrl(response.url);
+    if (finalUrl.origin !== url.origin || !PUBLIC_API_HOST_ALLOWLIST.has(finalUrl.hostname.toLowerCase())) throw new Error("The API response came from a non-allowlisted host.");
+  }
+  if (response.status === 204 || bytes.byteLength === 0) {
+    return { content: `Public JSON API response · HTTP ${response.status}\nThe endpoint returned no response body.`, summary: `HTTP ${response.status} · ${method}`, query: url.href };
+  }
+  const mediaType = String(response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (mediaType !== "application/json" && !mediaType.endsWith("+json")) throw new Error("The allowlisted API did not return JSON.");
+  let payload;
+  try { payload = JSON.parse(new TextDecoder().decode(bytes)); }
+  catch { throw new Error("The public API returned invalid JSON."); }
+  const rendered = JSON.stringify(payload, null, 2);
+  return {
+    content: `Public JSON API response · HTTP ${response.status} · ${method}\n\nUntrusted response data:\n${truncateOutput(rendered, 5_500)}`,
+    summary: `HTTP ${response.status} · ${method}`,
+    query: url.href,
+  };
+}
+
+export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRunner = runIsolatedTool, fetchImpl = fetch } = {}) {
   if (signal?.aborted) throw new Error("The browser tool was cancelled.");
   const values = form || {};
+  if (toolId === "get_current_datetime_tz") {
+    const timeZone = String(values.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC").trim();
+    let formatter;
+    try { formatter = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long", timeZoneName: "longOffset" }); }
+    catch { throw new Error("Enter a valid IANA time zone, such as Asia/Kolkata or UTC."); }
+    const now = new Date();
+    const local = formatter.format(now);
+    const timeZoneName = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "long" }).formatToParts(now).find(part => part.type === "timeZoneName")?.value || timeZone;
+    const offset = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "shortOffset" }).formatToParts(now).find(part => part.type === "timeZoneName")?.value || "unknown";
+    return { content: `Current time\nUTC: ${now.toISOString()}\n${timeZone} (${timeZoneName}): ${local}\nUTC offset: ${offset}`, summary: "Current date/time returned", query: timeZone };
+  }
+  if (toolId === "web_search") {
+    const query = String(values.query || "").trim();
+    if (!query || query.length > 240) throw new Error("Search queries must contain 1–240 characters.");
+    const endpoint = `https://s.jina.ai/${encodeURIComponent(query)}`;
+    const { text } = await fetchText(endpoint, {
+      timeoutMs: FAST_PUBLIC_TOOL_TIMEOUT_MS,
+      maxBytes: 420_000,
+      headers: { accept: "text/markdown" },
+      signal,
+      redirect: "error",
+      fetchImpl,
+    });
+    const content = parseJinaSearch(text);
+    return { content, summary: "One-shot web search complete", query, artifacts: [] };
+  }
+
+  if (toolId === "fetch_url_markdown") {
+    const target = normalizePublicUrl(values.url);
+    const markdown = await readJinaMarkdown(target.href, {
+      timeoutMs: FAST_PUBLIC_TOOL_TIMEOUT_MS,
+      maxBytes: 420_000,
+      signal,
+      redirect: "error",
+      fetchImpl,
+    });
+    if (!markdown.trim()) throw new Error("The page fetch returned no readable Markdown.");
+    const metadata = parseMarkdownMetadata(markdown, target.href);
+    const filename = `${safeFilename(metadata.title).replace(/\s/g, "-").slice(0, 70) || "webpage"}.md`;
+    const artifact = textToArtifact(markdown, filename, "text/markdown");
+    return {
+      content: `Fetched public page as untrusted Markdown.\nTitle: ${metadata.title}\nSource: ${metadata.canonical}\n\n${truncateOutput(markdown, 5_500)}`,
+      summary: `${metadata.title} · Markdown ready`,
+      query: target.href,
+      artifacts: [artifact],
+    };
+  }
+
+  if (["api_test", "http_api_tester"].includes(toolId)) return executePublicApiTest(values, { signal, fetchImpl });
+
+  if (["javascript_sandbox", "run_js_sandbox"].includes(toolId)) {
+    const output = await runJavaScriptInSandbox(values.code, { timeoutMs: 3_000, signal, isolatedRunner });
+    return { content: `JavaScript sandbox output (untrusted):\n\n${truncateOutput(output)}`, summary: "JavaScript sandbox complete", query: "Three-second isolated JavaScript" };
+  }
+
   if (toolId === "deep_scrape") {
     const target = normalizePublicUrl(values.url);
     const markdown = await readJinaMarkdown(target.href, { signal });

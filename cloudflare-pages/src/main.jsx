@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import Dashboard from "./shared/Dashboard.jsx";
 import HilltopAd from "./shared/HilltopAd.jsx";
@@ -8,6 +8,7 @@ import LegalRoute from "./shared/LegalRoute.jsx";
 import PublicHome from "./shared/PublicHome.jsx";
 import UsersChatPage from "./shared/UsersChatPage.jsx";
 import TempAIChatPage from "./shared/TempAIChatPage.jsx";
+const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 import "./shared/globals.css";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
@@ -80,6 +81,7 @@ function App() {
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <RouteRedirect to="/cloudphone/login" text="Moving login into Cloud Phone…" />;
   if (path === "/home") return <PublicHome />;
+  if (path === "/nishdevtools" || path.startsWith("/nishdevtools/")) return <Suspense fallback={<Loading text="Loading Nish DevTools…" />}><NishDevToolsPage /></Suspense>;
   if (path === "/chat/login") return <LoginRoute productTitle="Nish Chat" defaultNext="/chat" />;
   if (path === "/chat/signup") return <LoginRoute initialMode="register" productTitle="Nish Chat" defaultNext="/chat" />;
   if (path === "/chat") return <UsersChatPage />;

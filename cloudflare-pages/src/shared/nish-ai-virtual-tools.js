@@ -1,25 +1,64 @@
-import { lintLuaInSandbox, runBrowserTool, runJavaScriptInSandbox, runLuaInSandbox } from "./tempaichat-tools.js";
+import { fetchBytes, lintLuaInSandbox, normalizePublicUrl, runBrowserTool, runJavaScriptInSandbox, runLuaInSandbox, runPythonInSandbox, textToArtifact, unzipTextArchive } from "./tempaichat-tools.js";
+import { runInBrowserWebContainer, webContainerSupported } from "./nish-ai-webcontainer.js";
+import { normalizeQueuedAction } from "./nish-ai-browser-tools.js";
 
 const MAX_WORKSPACE_FILES = 50;
-const MAX_WORKSPACE_CHARS = 24_000;
+const MAX_WORKSPACE_CHARS = 28_000_000;
 const MAX_TOOL_OUTPUT = 7_500;
 const MAX_FILENAME_CHARS = 180;
+const VIRTUAL_DOWNLOAD_TYPES = new Map([
+  [".json", "application/json"], [".csv", "text/csv;charset=utf-8"], [".lua", "text/plain"], [".luau", "text/plain"],
+  [".js", "text/javascript"], [".mjs", "text/javascript"], [".cjs", "text/javascript"], [".ts", "text/x-typescript"],
+  [".html", "text/html"], [".htm", "text/html"], [".md", "text/markdown"], [".txt", "text/plain"], [".css", "text/css"],
+  [".xml", "application/xml"], [".yaml", "text/yaml"], [".yml", "text/yaml"], [".toml", "application/toml"],
+  [".py", "text/x-python"], [".sh", "text/x-shellscript"], [".sql", "application/sql"], [".pdf", "application/pdf"],
+  [".zip", "application/zip"], [".svg", "image/svg+xml"], [".png", "image/png"], [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"], [".webp", "image/webp"], [".gif", "image/gif"], [".avif", "image/avif"],
+]);
+const TEXT_DOWNLOAD_TYPES = new Map([
+  ...VIRTUAL_DOWNLOAD_TYPES,
+  [".py", "text/x-python"], [".css", "text/css"], [".xml", "application/xml"],
+  [".yaml", "text/yaml"], [".yml", "text/yaml"], [".toml", "application/toml"],
+  [".sql", "application/sql"], [".sh", "text/x-shellscript"], [".ts", "text/x-typescript"],
+]);
+const VIRTUAL_DIRECTORIES = new Map();
+const VIRTUAL_ENVIRONMENT = new Map();
+const VIRTUAL_INSTALLED_TOOLS = new Map();
+const TEXT_REPOSITORY_EXTENSIONS = new Set([".md", ".txt", ".json", ".csv", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".html", ".css", ".lua", ".luau", ".py", ".toml", ".yaml", ".yml", ".xml", ".svg", ".sh"]);
 
 export function safeVirtualPath(value) {
-  const path = String(value || "").trim().replaceAll("\\", "/");
-  if (!path || path.length > MAX_FILENAME_CHARS || path.startsWith("/") || /^[a-z]:/i.test(path) || /[\u0000-\u001f]/.test(path)) {
+  const raw = String(value || "").trim().replaceAll("\\", "/");
+  if (!raw || raw.length > MAX_FILENAME_CHARS + 8 || /^[a-z]:/i.test(raw) || /[\u0000-\u001f]/.test(raw)) {
     throw new Error("Use a safe, relative virtual-workspace file path.");
   }
-  if (path.split("/").some(part => !part || part === "." || part === "..")) {
-    throw new Error("Virtual-workspace paths cannot contain empty, dot, or parent-directory segments.");
-  }
+  // Accept common model/user path spellings but keep every result inside the workspace root.
+  const parts = raw.split("/");
+  if (parts.includes("..")) throw new Error("Virtual-workspace paths cannot escape the workspace root.");
+  const path = parts.filter(part => part && part !== ".").join("/");
+  if (!path || path.length > MAX_FILENAME_CHARS) throw new Error("Use a safe, relative virtual-workspace file path.");
   return path;
+}
+
+export function resolveVirtualPath(value, files) {
+  const requested = safeVirtualPath(value);
+  if (files.has(requested)) return requested;
+  const basename = requested.split("/").at(-1);
+  const matches = [...files.keys()].filter(filename => filename.split("/").at(-1) === basename);
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) throw new Error(`More than one virtual file is named ${basename}; use its full workspace path.`);
+  throw new Error(`Virtual file not found: ${requested}`);
+}
+
+function resolveVirtualPathOrDirectory(value, files, directories) {
+  const requested = safeVirtualPath(value);
+  if (files.has(requested) || directories.has(requested)) return requested;
+  return resolveVirtualPath(requested, files);
 }
 
 export function normalizeVirtualFiles(value) {
   const entries = Array.isArray(value)
     ? value.map(file => [file?.filename || file?.path, file?.content])
-    : value && typeof value === "object" ? Object.entries(value) : [];
+    : value && typeof value === "object" && !(value instanceof Map) ? Object.entries(value) : value instanceof Map ? [...value] : [];
   if (entries.length > MAX_WORKSPACE_FILES) throw new Error(`The virtual workspace supports at most ${MAX_WORKSPACE_FILES} files.`);
   const files = new Map();
   let total = 0;
@@ -28,10 +67,36 @@ export function normalizeVirtualFiles(value) {
     if (files.has(path)) throw new Error(`Duplicate virtual-workspace path: ${path}`);
     if (typeof rawContent !== "string") throw new Error(`Virtual file contents must be text: ${path}`);
     total += rawContent.length;
-    if (total > MAX_WORKSPACE_CHARS) throw new Error(`Virtual workspace contents are limited to ${MAX_WORKSPACE_CHARS.toLocaleString()} characters.`);
+    if (total > MAX_WORKSPACE_CHARS) throw new Error(`Virtual workspace contents, including saved binary artifacts, are limited to ${MAX_WORKSPACE_CHARS.toLocaleString()} characters.`);
     files.set(path, rawContent);
   }
   return files;
+}
+
+export function mergeArtifactsIntoWorkspace(workspaceFiles, artifacts) {
+  const files = normalizeVirtualFiles(workspaceFiles);
+  const saved = [];
+  const skipped = [];
+  for (const artifact of (Array.isArray(artifacts) ? artifacts : []).slice(0, 12)) {
+    if (!artifact || typeof artifact !== "object" || typeof artifact.content !== "string") continue;
+    const rawName = String(artifact.filename || "").trim();
+    let filename;
+    try { filename = safeVirtualPath(rawName); }
+    catch {
+      const basename = rawName.split(/[\\/]/).filter(Boolean).at(-1) || "";
+      try { filename = safeVirtualPath(basename); } catch { skipped.push(rawName || "unnamed file"); continue; }
+    }
+    const content = artifact.encoding === "base64" && !artifact.content.startsWith("base64:") ? `base64:${artifact.content}` : artifact.content;
+    const previous = files.get(filename) || "";
+    const total = [...files.values()].reduce((sum, value) => sum + value.length, 0) - previous.length + content.length;
+    if ((!files.has(filename) && files.size >= MAX_WORKSPACE_FILES) || total > MAX_WORKSPACE_CHARS) {
+      skipped.push(filename);
+      continue;
+    }
+    files.set(filename, content);
+    saved.push(filename);
+  }
+  return { files: [...files].map(([filename, content]) => ({ filename, content })), saved, skipped };
 }
 
 function parseFileMap(value, label = "File map") {
@@ -70,6 +135,18 @@ function mapToObject(files) {
   return result;
 }
 
+function textFilesForPythonSandbox(files) {
+  const result = Object.create(null);
+  let total = 0;
+  for (const [filename, content] of files) {
+    if (content.startsWith("base64:")) continue;
+    if (total + content.length > 24_000) break;
+    result[filename] = content;
+    total += content.length;
+  }
+  return result;
+}
+
 function assertWorkspaceMap(files) {
   if (files.size > MAX_WORKSPACE_FILES) throw new Error(`The virtual workspace supports at most ${MAX_WORKSPACE_FILES} files.`);
   let total = 0;
@@ -77,18 +154,20 @@ function assertWorkspaceMap(files) {
     safeVirtualPath(filename);
     if (typeof content !== "string") throw new Error(`Virtual file contents must be text: ${filename}`);
     total += content.length;
-    if (total > MAX_WORKSPACE_CHARS) throw new Error(`Virtual workspace contents are limited to ${MAX_WORKSPACE_CHARS.toLocaleString()} characters.`);
+    if (total > MAX_WORKSPACE_CHARS) throw new Error(`Virtual workspace contents, including saved binary artifacts, are limited to ${MAX_WORKSPACE_CHARS.toLocaleString()} characters.`);
   }
 }
 
-function tokenizeCommand(command) {
+function parseVirtualCommand(command) {
   const source = String(command || "").trim();
-  if (!source || source.length > 500) throw new Error("Enter one virtual command up to 500 characters.");
-  const tokens = [];
+  if (!source || source.length > 500) throw new Error("Enter virtual commands up to 500 characters.");
+  const lexemes = [];
   let value = "";
   let quote = "";
   let escaping = false;
-  for (const character of source) {
+  const flush = () => { if (value) lexemes.push({ type: "word", value }); value = ""; };
+  for (let index = 0; index < source.length; index++) {
+    const character = source[index];
     if (escaping) { value += character; escaping = false; continue; }
     if (character === "\\" && quote) { escaping = true; continue; }
     if (quote) {
@@ -97,17 +176,74 @@ function tokenizeCommand(command) {
       continue;
     }
     if (character === "'" || character === '"') { quote = character; continue; }
-    if (/[;&|><`$]/.test(character)) throw new Error("The virtual CLI accepts one command only; shell chaining, redirection, substitutions, and host-shell syntax are disabled.");
-    if (/\s/.test(character)) {
-      if (value) { tokens.push(value); value = ""; }
+    if (character === "$" || character === "`") throw new Error("Shell substitutions and backticks are disabled in the virtual CLI.");
+    if (character === "|") throw new Error("Pipelines are not supported; use safe virtual commands and redirection.");
+    if (character === "<") throw new Error("Input redirection is disabled in the virtual CLI.");
+    if (character === "&") {
+      flush();
+      if (source[index + 1] !== "&") throw new Error("Use && for sequential conditional commands; background shell syntax is disabled.");
+      lexemes.push({ type: "separator", value: "&&" });
+      index++;
       continue;
     }
+    if (character === ";") { flush(); lexemes.push({ type: "separator", value: ";" }); continue; }
+    if (character === ">") {
+      flush();
+      const append = source[index + 1] === ">";
+      lexemes.push({ type: "redirect", value: append ? ">>" : ">" });
+      if (append) index++;
+      continue;
+    }
+    if (/\s/.test(character)) { flush(); continue; }
     value += character;
   }
   if (escaping || quote) throw new Error("The virtual command contains an unfinished quote or escape.");
-  if (value) tokens.push(value);
-  if (!tokens.length || tokens.length > 16) throw new Error("Use one virtual command with no more than 15 arguments.");
-  return tokens;
+  flush();
+
+  const segments = [];
+  let words = [];
+  let redirect = null;
+  let connectorBefore = "";
+  const finalize = () => {
+    if (!words.length) throw new Error("Each virtual command needs a command name.");
+    if (words.length > 16) throw new Error("Use no more than 15 arguments per virtual command.");
+    const segment = { tokens: words, connectorBefore };
+    if (redirect) {
+      if (!redirect.path) throw new Error("Redirection needs a safe workspace filename after > or >>.");
+      segment.redirect = { mode: redirect.mode, path: safeVirtualPath(redirect.path) };
+    }
+    segments.push(segment);
+    words = [];
+    redirect = null;
+  };
+  for (const lexeme of lexemes) {
+    if (lexeme.type === "separator") {
+      if (!words.length && !redirect && lexeme.value === ";" && segments.length && !connectorBefore) continue;
+      finalize();
+      connectorBefore = lexeme.value;
+      continue;
+    }
+    if (lexeme.type === "redirect") {
+      if (redirect) throw new Error("Use one > or >> redirect per virtual command.");
+      redirect = { mode: lexeme.value, path: "" };
+      continue;
+    }
+    if (redirect) {
+      if (redirect.path) throw new Error("Redirection must be the last part of each virtual command.");
+      redirect.path = lexeme.value;
+    } else words.push(lexeme.value);
+  }
+  if (words.length || redirect) finalize();
+  else if (connectorBefore === "&&") throw new Error("A trailing && needs another virtual command.");
+  if (!segments.length) throw new Error("Enter at least one safe virtual command.");
+  if (segments.length > 12) throw new Error("A virtual command sequence can contain at most 12 commands.");
+  return segments;
+}
+
+function tokenizeCommand(command) {
+  const segments = parseVirtualCommand(command);
+  if (segments.length !== 1 || segments[0].redirect) throw new Error("This operation accepts only one virtual command without redirection.");
+  return segments[0].tokens;
 }
 
 function displayText(value, limit = MAX_TOOL_OUTPUT) {
@@ -115,7 +251,15 @@ function displayText(value, limit = MAX_TOOL_OUTPUT) {
   return source.length > limit ? `${source.slice(0, limit)}\n\n[Output shortened for chat.]` : source;
 }
 
-function listEntries(files, directory = "") {
+function virtualFileDisplay(filename, content) {
+  if (!content.startsWith("base64:")) return content;
+  const encoded = content.slice("base64:".length);
+  const padding = encoded.match(/=+$/)?.[0].length || 0;
+  const bytes = Math.max(0, Math.floor(encoded.length * 3 / 4) - padding);
+  return `[${filename} is a saved binary artifact · approximately ${bytes.toLocaleString()} bytes · base64 content is not printed]`;
+}
+
+function listEntries(files, directory = "", directories = new Set()) {
   const normalizedDirectory = directory ? safeVirtualPath(directory) : "";
   const prefix = normalizedDirectory ? `${normalizedDirectory}/` : "";
   const entries = new Set();
@@ -125,6 +269,13 @@ function listEntries(files, directory = "") {
     if (!remainder) continue;
     const [first, ...rest] = remainder.split("/");
     entries.add(rest.length ? `${first}/` : first);
+  }
+  for (const path of directories) {
+    if (!path.startsWith(prefix) || path === normalizedDirectory) continue;
+    const remainder = path.slice(prefix.length);
+    if (!remainder) continue;
+    const [first] = remainder.split("/");
+    entries.add(`${first}/`);
   }
   return [...entries].sort((a, b) => a.localeCompare(b));
 }
@@ -193,70 +344,1059 @@ async function makeZip(files, filename, { signal, runTool }) {
   return runTool("zip", { filename: filename || "virtual-workspace.zip", files: JSON.stringify(mapToObject(files)) }, { signal });
 }
 
-async function runVirtualCli(args, context) {
+function virtualFileArtifact(filename, content) {
+  const extension = filename.slice(filename.lastIndexOf(".")).toLowerCase();
+  const mediaType = VIRTUAL_DOWNLOAD_TYPES.get(extension);
+  if (!mediaType) return null;
+  if (content.startsWith("base64:")) {
+    const encoded = content.slice("base64:".length);
+    const padding = (encoded.match(/=+$/)?.[0].length || 0);
+    const size = Math.max(0, Math.floor(encoded.length * 3 / 4) - padding);
+    return { id: `virtual-${encodeURIComponent(filename)}-${Date.now()}`, filename, mediaType, content: encoded, encoding: "base64", size };
+  }
+  return { id: `virtual-${encodeURIComponent(filename)}-${Date.now()}`, filename, mediaType, content };
+}
+
+function compactWorkspaceTree(files, directory = "") {
+  const prefix = directory ? `${directory}/` : "";
+  const entries = [...files].filter(([filename]) => filename.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b));
+  if (!entries.length) return "The browser virtual workspace is empty.";
+  return entries.map(([filename, content], index) => {
+    const relative = filename.slice(prefix.length);
+    const binary = content.startsWith("base64:");
+    const encoded = binary ? content.slice("base64:".length) : "";
+    const padding = encoded.match(/=+$/)?.[0].length || 0;
+    const bytes = binary ? Math.max(0, Math.floor(encoded.length * 3 / 4) - padding) : new TextEncoder().encode(content).byteLength;
+    const lines = binary ? 0 : content ? content.split(/\r\n|\n|\r/).length : 0;
+    const branch = index === entries.length - 1 ? "└─" : "├─";
+    return binary ? `${branch} ${relative} · binary artifact · approximately ${bytes} bytes` : `${branch} ${relative} · ${lines} lines · ${bytes} bytes`;
+  }).join("\n");
+}
+
+async function patchVirtualFile(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const filename = resolveVirtualPath(args.path, files);
+  if (typeof args.find !== "string" || !args.find || args.find.length > 4_000) throw new Error("Provide the exact text to find (1–4,000 characters).");
+  if (typeof args.content !== "string" || args.content.length > 8_000) throw new Error("Replacement content must be text (up to 8,000 characters).");
+  const current = files.get(filename);
+  const first = current.indexOf(args.find);
+  if (first < 0) throw new Error(`The exact target text was not found in ${filename}; no changes were made.`);
+  if (current.indexOf(args.find, first + args.find.length) >= 0) throw new Error(`The exact target text occurs more than once in ${filename}; no changes were made.`);
+  const updated = `${current.slice(0, first)}${args.content}${current.slice(first + args.find.length)}`;
+  files.set(filename, updated);
+  assertWorkspaceMap(files);
+  await context.saveWorkspace?.([...files].map(([path, content]) => ({ filename: path, content })));
+  const artifact = virtualFileArtifact(filename, updated);
+  return {
+    content: `Applied one unique exact-text patch to ${filename}. The updated file is saved in this browser's virtual workspace; unrelated files were not changed.`,
+    summary: `Patched ${filename}`,
+    query: filename,
+    artifacts: artifact ? [artifact] : [],
+  };
+}
+
+async function inspectWorkspace(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const directory = args.path ? safeVirtualPath(args.path) : "";
+  const prefix = directory ? `${directory}/` : "";
+  const entries = [...files].filter(([filename]) => filename.startsWith(prefix));
+  if (directory && !entries.length) throw new Error(`Virtual workspace directory not found: ${directory}`);
+  const tree = compactWorkspaceTree(new Map(entries), directory);
+  return {
+    content: `${directory ? `${directory}/` : ""}Workspace tree · ${entries.length} file${entries.length === 1 ? "" : "s"}\n${tree}`,
+    summary: `${entries.length} virtual file${entries.length === 1 ? "" : "s"} inspected`,
+    query: directory || "Virtual workspace",
+  };
+}
+
+async function exportVirtualFile(args, context) {
+  const requested = safeVirtualPath(args.path);
+  const extension = requested.slice(requested.lastIndexOf(".")).toLowerCase();
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const filename = extension === ".zip" ? requested : resolveVirtualPath(requested, files);
+  const savedContent = files.get(filename);
+  if (extension === ".zip" && typeof savedContent === "string" && savedContent.startsWith("base64:")) {
+    return { content: `Prepared the saved ZIP ${filename} for a browser download.`, summary: `${filename} ready to download`, query: filename, artifacts: [virtualFileArtifact(filename, savedContent)] };
+  }
+  if (extension === ".zip") {
+    const sourceFiles = new Map([...files].filter(([, content]) => !content.startsWith("base64:")));
+    const zipped = await makeZip(sourceFiles, filename, context);
+    return {
+      content: zipped.content || `Packaged ${sourceFiles.size} virtual-workspace text files as ${filename}.`,
+      summary: zipped.summary || "Virtual workspace ZIP ready",
+      query: filename,
+      artifacts: Array.isArray(zipped.artifacts) ? zipped.artifacts : [],
+    };
+  }
+  if (typeof savedContent !== "string") throw new Error(`Virtual file not found: ${filename}`);
+  const artifact = virtualFileArtifact(filename, savedContent);
+  if (!artifact) throw new Error("Download supports common text, image, PDF, and ZIP files stored in the virtual workspace.");
+  return {
+    content: `Prepared ${filename} from the browser's saved virtual workspace.`,
+    summary: `${filename} ready to download`,
+    query: filename,
+    artifacts: [artifact],
+  };
+}
+
+function virtualWorkspaceKey(context) {
+  return String(context.workspaceId || "default").slice(0, 160);
+}
+
+function workspaceDirectorySet(context, files) {
+  const key = virtualWorkspaceKey(context);
+  let directories = VIRTUAL_DIRECTORIES.get(key);
+  if (!directories) { directories = new Set(); VIRTUAL_DIRECTORIES.set(key, directories); }
+  for (const filename of files.keys()) {
+    const parts = filename.split("/");
+    for (let index = 1; index < parts.length; index++) directories.add(parts.slice(0, index).join("/"));
+  }
+  return directories;
+}
+
+function workspaceEnvironment(context) {
+  const key = virtualWorkspaceKey(context);
+  let environment = VIRTUAL_ENVIRONMENT.get(key);
+  if (!environment) {
+    environment = new Map([["PATH", "/usr/local/bin:/usr/bin:/bin"]]);
+    VIRTUAL_ENVIRONMENT.set(key, environment);
+  }
+  return environment;
+}
+
+function workspaceInstalledTools(context) {
+  const key = virtualWorkspaceKey(context);
+  let installed = VIRTUAL_INSTALLED_TOOLS.get(key);
+  if (!installed) { installed = new Set(); VIRTUAL_INSTALLED_TOOLS.set(key, installed); }
+  return installed;
+}
+
+const VIRTUAL_BUILTIN_COMMANDS = new Set([
+  "ls", "dir", "cat", "grep", "find", "mkdir", "rm", "unlink", "cp", "mv", "touch", "echo", "env", "export",
+  "curl", "wget", "git", "zip", "unzip", "jq", "which", "command", "apt", "apt-get", "apk", "brew",
+  "node", "js", "javascript", "npm", "npx", "python", "python3", "pip", "pip3", "lua", "help",
+]);
+
+const PACKAGE_BINARIES = new Map([
+  ["python", "python"], ["python3", "python3"], ["python3-pip", "pip3"], ["node", "node"], ["nodejs", "node"], ["npm", "npm"], ["npx", "npx"],
+  ["curl", "curl"], ["wget", "wget"], ["git", "git"], ["jq", "jq"], ["zip", "zip"], ["unzip", "unzip"],
+  ["bash", "bash"], ["busybox", "busybox"], ["coreutils", "coreutils"], ["findutils", "find"], ["grep", "grep"],
+]);
+
+function normalizePackageName(value) {
+  const name = String(value || "").split(/[=@]/, 1)[0].toLowerCase();
+  return PACKAGE_BINARIES.get(name) || name;
+}
+
+function runVirtualPackageManager(tokens, installedTools) {
+  const manager = tokens[0].toLowerCase();
+  const subcommand = tokens[1]?.toLowerCase() || "";
+  if (["apt", "apt-get"].includes(manager) && ["update", "upgrade", "autoremove", "clean"].includes(subcommand)) {
+    return { content: `Virtual ${manager} ${subcommand} completed. No host operating system or device files were changed.`, summary: `Virtual ${manager} ${subcommand} complete` };
+  }
+  const installCommand = manager === "apk" ? "add" : "install";
+  if (subcommand !== installCommand && !(manager === "brew" && subcommand === "install")) {
+    throw new Error(`Virtual ${manager} supports ${installCommand} <package> only; it never invokes a host package manager.`);
+  }
+  const packages = tokens.slice(2).filter(value => !["-y", "-q", "-qq", "--yes", "--assume-yes", "--no-install-recommends", "--no-cache", "--quiet"].includes(value));
+  if (!packages.length || packages.length > 12 || packages.some(name => !/^[A-Za-z0-9][A-Za-z0-9+._=-]{0,80}$/.test(name))) {
+    throw new Error(`Use ${manager} ${installCommand} with up to 12 simple public package names; no host shell or credentials are available.`);
+  }
+  const binaries = [...new Set(packages.map(normalizePackageName))];
+  for (const binary of binaries) installedTools.add(binary);
+  return {
+    content: `Virtual package manager marked ${binaries.join(", ")} as installed/available in this chat's in-browser PATH. This is an isolated simulation; no host OS or device files were changed.`,
+    summary: `${binaries.length} virtual package${binaries.length === 1 ? "" : "s"} installed`,
+  };
+}
+
+async function saveVirtualWorkspace(files, context) {
+  assertWorkspaceMap(files);
+  await context.saveWorkspace?.([...files].map(([filename, content]) => ({ filename, content })));
+}
+
+function safeTextValue(value, maxLength, label, allowEmpty = false) {
+  const range = allowEmpty ? `at most ${maxLength}` : `1–${maxLength}`;
+  if (typeof value !== "string" || value.length > maxLength || (!allowEmpty && !value.trim())) throw new Error(`${label} must be text containing ${range} characters.`);
+  return value;
+}
+
+async function createWorkspaceFile(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const filename = safeVirtualPath(args.path);
+  const content = safeTextValue(args.content, 12_000, "File contents", true);
+  if (args.overwrite === false && files.has(filename)) throw new Error(`Virtual file already exists: ${filename}`);
+  files.set(filename, content);
+  assertWorkspaceMap(files);
+  workspaceDirectorySet(context, files);
+  await saveVirtualWorkspace(files, context);
+  const artifact = virtualFileArtifact(filename, content);
+  return { content: `Created ${filename} in this browser's virtual workspace.`, summary: `Created ${filename}`, query: filename, artifacts: artifact ? [artifact] : [] };
+}
+
+async function readWorkspaceFile(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const filename = resolveVirtualPath(args.path, files);
+  const content = files.get(filename);
+  if (content.startsWith("base64:")) return { content: `${filename} · ${virtualFileDisplay(filename, content)}`, summary: `Located binary file ${filename}`, query: filename };
+  const lines = content.split(/\r\n|\n|\r/);
+  const start = Number.isInteger(args.startLine) ? args.startLine : 1;
+  const end = Number.isInteger(args.endLine) ? args.endLine : lines.length;
+  if (start < 1 || end < start) throw new Error("Choose a valid inclusive line range.");
+  const selected = lines.slice(start - 1, Math.min(end, lines.length));
+  return { content: `${filename} · lines ${start}-${Math.min(end, lines.length)} of ${lines.length}\n${displayText(selected.join("\n"))}`, summary: `Read ${filename}`, query: filename };
+}
+
+async function deleteWorkspacePath(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const directories = workspaceDirectorySet(context, files);
+  const requested = safeVirtualPath(args.path);
+  const filename = files.has(requested) || directories.has(requested) ? requested : resolveVirtualPath(requested, files);
+  if (files.has(filename)) {
+    files.delete(filename);
+    directories.delete(filename);
+    await saveVirtualWorkspace(files, context);
+    return { content: `Deleted ${filename} from the browser virtual workspace.`, summary: `Deleted ${filename}`, query: filename };
+  }
+  const prefix = `${filename}/`;
+  const children = [...files.keys()].filter(path => path.startsWith(prefix));
+  const childDirectories = [...directories].filter(path => path.startsWith(prefix));
+  if (!children.length && !childDirectories.length) throw new Error(`Virtual file or directory not found: ${filename}`);
+  if (args.recursive !== true && children.length) throw new Error(`Directory ${filename} contains files. Use recursive=true only when the user has authorized deleting the entire subtree.`);
+  for (const path of children) files.delete(path);
+  directories.delete(filename);
+  for (const path of childDirectories) directories.delete(path);
+  await saveVirtualWorkspace(files, context);
+  return { content: `Deleted ${filename}/ and ${children.length} nested file${children.length === 1 ? "" : "s"} from the browser virtual workspace.`, summary: `Deleted ${filename}/`, query: filename };
+}
+
+async function searchWorkspaceGrep(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const query = safeTextValue(args.query, 240, "Search text");
+  const directories = workspaceDirectorySet(context, files);
+  let requestedPath = args.path ? safeVirtualPath(args.path) : "";
+  if (requestedPath && !files.has(requestedPath) && !directories.has(requestedPath)) requestedPath = resolveVirtualPath(requestedPath, files);
+  const entries = [...files].filter(([filename]) => !requestedPath || filename === requestedPath || filename.startsWith(`${requestedPath}/`));
+  if (requestedPath && !entries.length) throw new Error(`No virtual workspace file or directory matched ${requestedPath}.`);
+  const needle = args.caseSensitive === true ? query : query.toLowerCase();
+  const matches = [];
+  for (const [filename, content] of entries) {
+    if (content.startsWith("base64:")) continue;
+    content.split(/\r\n|\n|\r/).forEach((line, index) => {
+      const candidate = args.caseSensitive === true ? line : line.toLowerCase();
+      if (candidate.includes(needle) && matches.length < 100) matches.push(`${filename}:${index + 1}:${line}`);
+    });
+  }
+  return { content: displayText(matches.join("\n") || `No matches for ${JSON.stringify(query)}.`, 6_500), summary: `${matches.length} workspace match${matches.length === 1 ? "" : "es"}`, query };
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let quoted = false;
+  const source = String(text);
+  for (let index = 0; index < source.length; index++) {
+    const character = source[index];
+    if (quoted) {
+      if (character === '"' && source[index + 1] === '"') { field += '"'; index++; }
+      else if (character === '"') quoted = false;
+      else field += character;
+    } else if (character === '"' && field.length === 0) quoted = true;
+    else if (character === ",") { row.push(field); field = ""; }
+    else if (character === "\n" || character === "\r") {
+      if (character === "\r" && source[index + 1] === "\n") index++;
+      row.push(field); rows.push(row); row = []; field = "";
+    } else field += character;
+  }
+  if (quoted) throw new Error("CSV input ended inside a quoted field.");
+  if (field.length || row.length) { row.push(field); rows.push(row); }
+  if (rows.at(-1)?.length === 1 && rows.at(-1)[0] === "") rows.pop();
+  return rows;
+}
+
+function csvText(rows) {
+  return rows.map(row => row.map(value => `"${String(value ?? "").replaceAll('"', '""')}"`).join(",")).join("\r\n");
+}
+
+function parseJsonInput(input) {
+  try { return JSON.parse(input); }
+  catch { throw new Error("The supplied JSON is invalid."); }
+}
+
+function jsonToCsv(value) {
+  const rows = Array.isArray(value) ? value : value && typeof value === "object" ? [value] : null;
+  if (!rows || rows.length > 1_000 || rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) throw new Error("json_to_csv expects an object or an array of at most 1,000 flat objects.");
+  const headers = [...new Set(rows.flatMap(row => Object.keys(row)))];
+  if (!headers.length || headers.length > 50) throw new Error("JSON-to-CSV needs 1–50 object properties.");
+  const values = [headers, ...rows.map(row => headers.map(key => {
+    const value = row[key];
+    return value && typeof value === "object" ? JSON.stringify(value) : value ?? "";
+  }))];
+  return csvText(values);
+}
+
+function csvToJson(input) {
+  const rows = parseCsv(input);
+  const headers = rows.shift()?.map(header => header.trim());
+  if (!headers?.length || headers.length > 50 || headers.some(header => !header) || new Set(headers).size !== headers.length) throw new Error("CSV needs 1–50 unique, non-empty header columns.");
+  if (rows.length > 1_000) throw new Error("CSV conversion is limited to 1,000 data rows.");
+  if (rows.some(row => row.length !== headers.length)) throw new Error("Each CSV row must match the header column count.");
+  return rows.map(row => Object.fromEntries(headers.map((key, index) => [key, row[index]])));
+}
+
+async function transformJsonCsv(args, context) {
+  const input = safeTextValue(args.input, 24_000, "JSON/CSV input");
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  let output;
+  let data;
+  if (args.operation === "json_to_csv") output = jsonToCsv(parseJsonInput(input));
+  else if (args.operation === "csv_to_json") output = JSON.stringify(csvToJson(input), null, 2);
+  else if (args.operation === "validate_json") {
+    data = parseJsonInput(input);
+    const targets = Array.isArray(data) ? data : [data];
+    for (const item of targets) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("validate_json expects a JSON object or an array of objects.");
+      const missing = (args.requiredKeys || []).filter(key => !Object.hasOwn(item, key));
+      if (missing.length) throw new Error(`JSON object is missing required key${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`);
+    }
+    output = JSON.stringify(data, null, 2);
+  } else if (args.operation === "query_json") {
+    data = parseJsonInput(input);
+    const path = String(args.selector || "").split(".").filter(Boolean);
+    if (!path.length || path.length > 20 || path.some(key => ["__proto__", "prototype", "constructor"].includes(key))) throw new Error("query_json needs a safe dot-separated selector.");
+    let selected = data;
+    for (const key of path) selected = selected !== null && typeof selected === "object" ? selected[key] : undefined;
+    if (selected === undefined) throw new Error("The JSON selector did not match any value.");
+    output = JSON.stringify(selected, null, 2);
+  } else if (args.operation === "filter_json") {
+    data = parseJsonInput(input);
+    if (!Array.isArray(data) || data.length > 1_000) throw new Error("filter_json expects an array of at most 1,000 objects.");
+    const field = safeTextValue(args.field, 180, "Filter field");
+    output = JSON.stringify(data.filter(row => row && typeof row === "object" && !Array.isArray(row) && String(row[field] ?? "") === String(args.equals ?? "")), null, 2);
+  } else if (args.operation === "filter_csv") {
+    const rows = parseCsv(input);
+    const headers = rows.shift()?.map(header => header.trim());
+    if (!headers?.length || headers.length > 50 || new Set(headers).size !== headers.length) throw new Error("CSV needs unique header columns.");
+    const field = safeTextValue(args.field, 180, "Filter column");
+    const columnIndex = headers.indexOf(field);
+    if (columnIndex < 0) throw new Error(`CSV does not contain column ${field}.`);
+    const filtered = rows.filter(row => row[columnIndex] === String(args.equals ?? ""));
+    output = csvText([headers, ...filtered]);
+  } else throw new Error("Choose a supported JSON/CSV transformation.");
+
+  if (output.length > 24_000) throw new Error("Transformed output is limited to 24,000 characters.");
+  let artifact;
+  const extension = args.operation.includes("csv") ? "csv" : "json";
+  const filename = args.outputFilename ? safeVirtualPath(args.outputFilename) : `transformed.${extension}`;
+  const mediaType = extension === "csv" ? "text/csv;charset=utf-8" : "application/json";
+  artifact = textToArtifact(output, filename.split("/").at(-1), mediaType);
+  if (args.save) {
+    if (!args.outputFilename) throw new Error("Provide outputFilename when save=true.");
+    files.set(filename, output);
+    assertWorkspaceMap(files);
+    await saveVirtualWorkspace(files, context);
+  }
+  return { content: `Transformation ${args.operation} completed${args.save ? ` and saved to ${filename}` : ""}.\n\n${displayText(output, 6_500)}`, summary: `${args.operation} complete`, query: args.save ? filename : args.operation, artifacts: [artifact] };
+}
+
+function safeHtmlCheck(source) {
+  const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+  const stack = [];
+  for (const token of String(source).matchAll(/<!--[\s\S]*?-->|<![^>]*>|<\/?[A-Za-z][^>]*>/g)) {
+    const tag = token[0];
+    if (tag.startsWith("<!--") || tag.startsWith("<!")) continue;
+    const match = tag.match(/^<(\/)?([A-Za-z][\w:-]*)/);
+    if (!match) continue;
+    const closing = Boolean(match[1]);
+    const name = match[2].toLowerCase();
+    if (closing) {
+      const last = stack.pop();
+      if (last !== name) throw new Error(`HTML closing tag </${name}> does not match ${last ? `<${last}>` : "an open element"}.`);
+    } else if (!voidTags.has(name) && !/\/\s*>$/.test(tag)) stack.push(name);
+  }
+  if (stack.length) throw new Error(`HTML contains unclosed tag${stack.length === 1 ? "" : "s"}: ${stack.slice(-5).map(name => `<${name}>`).join(", ")}`);
+  return "Basic HTML tag-balance check passed.";
+}
+
+function safeCssCheck(source) {
+  const text = String(source).replace(/\/\*[\s\S]*?\*\//g, " ");
+  const stack = [];
+  let quote = "";
+  let escaping = false;
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
+    if (escaping) { escaping = false; continue; }
+    if (quote && character === "\\") { escaping = true; continue; }
+    if (quote) { if (character === quote) quote = ""; continue; }
+    if (character === "'" || character === '"') quote = character;
+    else if (character === "{") stack.push(index);
+    else if (character === "}" && !stack.pop()) throw new Error("CSS contains a closing brace without a matching opening brace.");
+  }
+  if (quote || stack.length) throw new Error("CSS contains an unfinished string or unbalanced braces.");
+  return "Basic CSS string/brace check passed.";
+}
+
+async function formatAndLintCode(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const filename = args.path ? resolveVirtualPath(args.path, files) : "";
+  let source = args.content;
+  if (filename) source = files.get(filename);
+  source = safeTextValue(source, 12_000, "Code source", true);
+  const language = String(args.language || "").toLowerCase();
+  if (!["json", "js", "javascript", "html", "css", "lua", "luau"].includes(language)) throw new Error("Choose JSON, JavaScript, HTML, CSS, Lua, or Luau.");
+  let formatted = source.trim() ? `${source.trim()}\n` : "";
+  let lintResult;
+  if (language === "json") {
+    formatted = `${JSON.stringify(parseJsonInput(source), null, 2)}\n`;
+    lintResult = "Valid JSON.";
+  } else if (["js", "javascript"].includes(language)) {
+    await context.runJavaScript(`new Function(${JSON.stringify(source)}); console.log("JavaScript syntax check passed.");`, { signal: context.signal, timeoutMs: 8_000 });
+    lintResult = "JavaScript syntax check passed in an isolated Worker.";
+  } else if (language === "html") lintResult = safeHtmlCheck(source);
+  else if (language === "css") lintResult = safeCssCheck(source);
+  else lintResult = await context.lintLua(source, { signal: context.signal, timeoutMs: 15_000 });
+  if (args.save) {
+    if (!filename) throw new Error("Provide path when save=true.");
+    files.set(filename, formatted);
+    assertWorkspaceMap(files);
+    await saveVirtualWorkspace(files, context);
+  }
+  const extension = language === "javascript" ? "js" : language;
+  const mediaType = TEXT_DOWNLOAD_TYPES.get(`.${extension}`) || "text/plain";
+  const artifact = textToArtifact(formatted, filename ? filename.split("/").at(-1) : `formatted.${extension}`, mediaType);
+  return { content: `${lintResult}${args.save ? ` Saved formatted text to ${filename}.` : ""}\n\n${displayText(formatted)}`, summary: `${language} check passed`, query: filename || language, artifacts: [artifact] };
+}
+
+async function testRegex(args, context) {
+  const pattern = safeTextValue(args.pattern, 500, "Regular expression");
+  const text = safeTextValue(args.text, 10_000, "Regex input", true);
+  const flags = String(args.flags || "");
+  if (!/^[gimsuy]*$/.test(flags) || new Set(flags).size !== flags.length) throw new Error("Regex flags must be unique g, i, m, s, u, or y letters.");
+  const script = `const re=new RegExp(${JSON.stringify(pattern)},${JSON.stringify(flags)});const text=${JSON.stringify(text)};const matches=[];let m;while((m=re.exec(text))&&matches.length<100){matches.push({match:m[0],index:m.index,groups:Array.from(m).slice(1)});if(m[0]==="")re.lastIndex++;}console.log(JSON.stringify(matches));`;
+  const output = await context.runJavaScript(script, { signal: context.signal, timeoutMs: 3_000 });
+  return { content: `Regular expression completed in an isolated Worker. Matches (untrusted input):\n${displayText(output, 6_500)}`, summary: "Regex test complete", query: pattern };
+}
+
+function fileExtension(path) {
+  return path.match(/\.[^.]+$/)?.[0]?.toLowerCase() || "";
+}
+
+async function generateWorkspaceDownload(args, context) {
+  const filename = String(args.filename || "download.txt").split(/[\\/]/).at(-1) || "download.txt";
+  if (args.includeWorkspace) {
+    const files = normalizeVirtualFiles(context.workspaceFiles);
+    const sourceFiles = new Map([...files].filter(([, content]) => !content.startsWith("base64:")));
+    const zipped = await makeZip(sourceFiles, filename.endsWith(".zip") ? filename : `${filename}.zip`, context);
+    return { content: zipped.content || `Workspace ZIP prepared as ${filename}.`, summary: zipped.summary || "Workspace download ready", query: filename, artifacts: zipped.artifacts || [] };
+  }
+  if (args.path) return exportVirtualFile({ path: args.path }, context);
+  const content = safeTextValue(args.content, 24_000, "Download content", true);
+  if (content === "") throw new Error("Provide content, a workspace path, or includeWorkspace=true.");
+  const extension = fileExtension(filename);
+  const expectedType = TEXT_DOWNLOAD_TYPES.get(extension);
+  if (!expectedType) throw new Error("Choose a downloadable text extension such as .txt, .md, .json, .csv, .js, .lua, .py, .html, or .css.");
+  const mediaType = String(args.mediaType || expectedType);
+  if (mediaType.toLowerCase().split(";")[0] !== expectedType.toLowerCase().split(";")[0]) throw new Error("Choose a media type that matches the download filename extension.");
+  const artifact = textToArtifact(content, filename, mediaType);
+  return { content: `Prepared ${filename} as a temporary browser download.`, summary: `${filename} ready`, query: filename, artifacts: [artifact] };
+}
+
+async function saveMemoryNote(args, context) {
+  const note = safeTextValue(args.note, 500, "Chat memory note");
+  if (/(?:api.?key|access.?token|secret|password|passwd|authorization|credential|private.?key)/i.test(note)) throw new Error("Chat memory cannot contain credentials, API keys, tokens, or secrets.");
+  const current = Array.isArray(context.memoryNotes) ? context.memoryNotes.filter(value => typeof value === "string").slice(-20) : [];
+  if (current.includes(note)) return { content: "That non-secret note is already saved in this browser chat.", summary: "Memory note already saved", query: "Chat memory" };
+  const next = [...current, note].slice(-20);
+  if (next.reduce((total, value) => total + value.length, 0) > 10_000) throw new Error("Saved chat notes are limited to 10,000 characters total.");
+  await context.saveMemoryNotes?.(next);
+  return { content: "Saved the user-authorized, non-secret note in this browser chat. It will be included as untrusted context on later turns.", summary: "Chat memory note saved", query: "Chat memory" };
+}
+
+function currentDateTime(args) {
+  const timeZone = String(args.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC").trim();
+  let formatter;
+  try { formatter = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long", timeZoneName: "longOffset" }); }
+  catch { throw new Error("Enter a valid IANA time zone, such as Asia/Kolkata or UTC."); }
+  const now = new Date();
+  const local = formatter.format(now);
+  const timeZoneName = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "long" }).formatToParts(now).find(part => part.type === "timeZoneName")?.value || timeZone;
+  const offset = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "shortOffset" }).formatToParts(now).find(part => part.type === "timeZoneName")?.value || "unknown";
+  return { content: `Current time\nUTC: ${now.toISOString()}\n${timeZone} (${timeZoneName}): ${local}\nUTC offset: ${offset}`, summary: "Current date/time returned", query: timeZone };
+}
+
+function parseSafePublicUrl(value) {
+  const url = normalizePublicUrl(value);
+  for (const [key] of url.searchParams) if (/(?:api.?key|token|secret|password|passwd|authorization|credential)/i.test(key)) throw new Error("Public browser fetches cannot include secret-like query parameters.");
+  return url;
+}
+
+async function fetchPublicUrl(urlValue, { destination = "", files, context } = {}) {
+  const url = parseSafePublicUrl(urlValue);
+  const { response, bytes } = await fetchBytes(url.href, {
+    timeoutMs: 8_000,
+    maxBytes: 256_000,
+    signal: context.signal,
+    redirect: "error",
+    allowHttpErrors: true,
+    fetchImpl: context.fetchImpl || fetch,
+    headers: { accept: "text/plain, text/markdown, text/html, application/json, application/xml;q=0.9, */*;q=0.1" },
+  });
+  if (response.redirected || response.status >= 300 && response.status < 400) throw new Error("Public browser fetches do not follow redirects.");
+  if (response.url) {
+    const finalUrl = parseSafePublicUrl(response.url);
+    if (finalUrl.origin !== url.origin) throw new Error("The response came from a different origin and was not accepted.");
+  }
+  const mediaType = String(response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  let text = "";
+  let binary = false;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    binary = text.includes("\u0000");
+  } catch { binary = true; }
+  if (binary) text = `base64:${btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""))}`;
+  if (destination) {
+    const filename = safeVirtualPath(destination);
+    if (text.length > 24_000) throw new Error("Downloaded workspace files are limited to 24,000 characters.");
+    files.set(filename, text);
+    assertWorkspaceMap(files);
+    await saveVirtualWorkspace(files, context);
+    return { output: `Saved HTTP ${response.status} response (${bytes.byteLength} bytes, ${mediaType || "unknown type"}) to ${filename}.`, filename, status: response.status };
+  }
+  if (binary) throw new Error("The response is binary. Use wget URL -O path to save it in the virtual workspace.");
+  return { output: `HTTP ${response.status}${mediaType ? ` · ${mediaType}` : ""}\n${displayText(text)}`, status: response.status };
+}
+
+async function runCurlOrWget(command, tokens, files, context) {
+  const argumentsList = tokens.slice(1);
+  let outputPath = "";
+  let url = "";
+  const rest = [];
+  for (let index = 0; index < argumentsList.length; index++) {
+    const token = argumentsList[index];
+    if (["-o", "-O", "--output", "--output-document"].includes(token)) {
+      if (outputPath || !argumentsList[index + 1]) throw new Error("Provide one output filename after -o or -O.");
+      outputPath = argumentsList[++index];
+    } else if (token.startsWith("--output-document=")) outputPath = token.slice("--output-document=".length);
+    else if (["-s", "--silent", "-q", "--quiet"].includes(token)) continue;
+    else if (token.startsWith("-")) throw new Error("Only one public GET URL and an optional -o/-O output path are supported; redirects, headers, credentials, and other curl/wget flags are disabled.");
+    else if (!url) url = token;
+    else rest.push(token);
+  }
+  if (!url || rest.length) throw new Error(`${command} needs exactly one public URL.`);
+  if (command === "wget" && !outputPath) {
+    const parsed = parseSafePublicUrl(url);
+    outputPath = parsed.pathname.split("/").filter(Boolean).at(-1) || "download.txt";
+  }
+  const result = await fetchPublicUrl(url, { destination: outputPath, files, context });
+  return { content: result.output, summary: outputPath ? `Downloaded ${outputPath}` : `HTTP ${result.status}`, query: url };
+}
+
+async function cloneGithubSnapshot(tokens, files, context) {
+  const args = tokens.slice(2);
+  const rawUrl = args.find(value => /^https:\/\//i.test(value));
+  if (!rawUrl) throw new Error("Use git clone https://github.com/owner/repository[.git] [destination].");
+  let branch = "";
+  let destination = "";
+  for (let index = 0; index < args.length; index++) {
+    const token = args[index];
+    if (token === rawUrl) continue;
+    if (["--branch", "-b"].includes(token)) {
+      branch = args[++index] || "";
+      if (!branch || !/^[A-Za-z0-9._/-]{1,120}$/.test(branch)) throw new Error("git clone supports one simple public branch or tag name.");
+    } else if (token === "--depth") {
+      if (args[++index] !== "1") throw new Error("Only git clone --depth 1 is supported.");
+    } else if (token === "--single-branch") continue;
+    else if (token.startsWith("-")) throw new Error("Only public GitHub clone URLs, --branch, --single-branch, and --depth 1 are supported.");
+    else if (!destination) destination = token;
+    else throw new Error("git clone accepts one repository URL and an optional destination path.");
+  }
+  let remote;
+  try { remote = new URL(rawUrl); } catch { throw new Error("Enter a valid public GitHub repository URL."); }
+  if (remote.protocol !== "https:" || remote.hostname.toLowerCase() !== "github.com" || remote.username || remote.password || remote.search || remote.hash || remote.port) throw new Error("git clone accepts public HTTPS GitHub repository URLs only; credentials and extra URL data are blocked.");
+  const parts = remote.pathname.split("/").filter(Boolean);
+  if (parts.length !== 2 || !/^[A-Za-z0-9_.-]{1,100}$/.test(parts[0]) || !/^[A-Za-z0-9_.-]{1,100}(?:\.git)?$/.test(parts[1])) throw new Error("Use a simple GitHub owner/repository URL.");
+  const owner = parts[0];
+  const repository = parts[1].replace(/\.git$/i, "");
+  const root = safeVirtualPath(destination || repository);
+  const fetchJson = async url => {
+    const { response, bytes } = await fetchBytes(url, {
+      timeoutMs: 8_000, maxBytes: 600_000, signal: context.signal, redirect: "error", fetchImpl: context.fetchImpl || fetch,
+      headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+    });
+    const value = JSON.parse(new TextDecoder().decode(bytes));
+    if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}: ${String(value.message || "request failed").slice(0, 160)}`);
+    return value;
+  };
+  const repositoryInfo = await fetchJson(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`);
+  const ref = branch || String(repositoryInfo.default_branch || "main");
+  const tree = await fetchJson(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+  if (!Array.isArray(tree.tree)) throw new Error("GitHub did not return a repository tree.");
+  const candidates = tree.tree.filter(entry => {
+    if (entry?.type !== "blob" || !Number.isFinite(Number(entry.size)) || entry.size > 12_000) return false;
+    const path = String(entry.path || "");
+    const extension = fileExtension(path);
+    return TEXT_REPOSITORY_EXTENSIONS.has(extension) && !path.split("/").some(part => [".git", "node_modules", "dist", "build"].includes(part)) && !/(?:^|\/)\.env(?:\.|$)|(?:secret|credential|private[-_]?key)/i.test(path);
+  }).slice(0, 100);
+  if (!candidates.length) throw new Error("The public repository contains no small, supported text files to clone into this virtual workspace.");
+  const selected = [];
+  let plannedBytes = 0;
+  for (const entry of candidates) {
+    if (selected.length >= 50 || plannedBytes + Number(entry.size) > 24_000) continue;
+    selected.push(entry);
+    plannedBytes += Number(entry.size);
+  }
+  const cloned = [];
+  for (let offset = 0; offset < selected.length; offset += 5) {
+    const batch = selected.slice(offset, offset + 5);
+    const results = await Promise.all(batch.map(async entry => {
+      const path = String(entry.path).split("/").map(encodeURIComponent).join("/");
+      const branchPath = String(ref).split("/").map(encodeURIComponent).join("/");
+      const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/${branchPath}/${path}`;
+      const { response, bytes } = await fetchBytes(rawUrl, { timeoutMs: 8_000, maxBytes: 12_000, signal: context.signal, redirect: "error", fetchImpl: context.fetchImpl || fetch, headers: { accept: "text/plain" } });
+      if (!response.ok) return null;
+      try {
+        const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        if (content.includes("\u0000")) return null;
+        return [safeVirtualPath(`${root}/${entry.path}`), content];
+      } catch { return null; }
+    }));
+    cloned.push(...results.filter(Boolean));
+  }
+  if (!cloned.length) throw new Error("The GitHub repository could not be read as public UTF-8 text.");
+  for (const [filename] of cloned) if (files.has(filename)) throw new Error(`git clone would overwrite existing virtual-workspace file ${filename}; choose another destination.`);
+  for (const [filename, content] of cloned) files.set(filename, content);
+  assertWorkspaceMap(files);
+  workspaceDirectorySet(context, files);
+  await saveVirtualWorkspace(files, context);
+  const completeness = tree.truncated || candidates.length > selected.length ? " (lightweight snapshot; virtual workspaces cap stored content at 50 files and 24,000 characters)" : " (public source snapshot; no Git history or credentials are downloaded)";
+  return { content: `Cloned ${owner}/${repository}@${ref} into ${root}/ as ${cloned.length} public text files${completeness}.`, summary: `${cloned.length} GitHub files cloned`, query: remote.href };
+}
+
+async function runPythonCommand(tokens, args, files, context) {
+  const command = tokens[0].toLowerCase();
+  if (command === "pip" || command === "pip3") {
+    if (tokens[1] !== "install") throw new Error("The browser Python runtime supports pip install <package> only; network access is limited to public PyPI packages and credentials are not accepted.");
+    const names = tokens.slice(2);
+    if (!names.length || names.length > 10 || names.some(name => !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}(?:==[0-9][A-Za-z0-9.+_-]{0,40})?$/.test(name))) throw new Error("Use pip install with up to 10 simple public PyPI package names, optionally pinned with ==version.");
+    const output = await context.runPython("print('Installed packages: " + names.join(", ").replace(/['\\\\]/g, "") + "')", { packages: names, signal: context.signal, timeoutMs: 120_000 });
+    return { content: `Pyodide package install completed in an isolated Worker.\n${displayText(output)}`, summary: `${names.length} Python package${names.length === 1 ? "" : "s"} installed`, query: names.join(", ") };
+  }
+  const path = args.path || tokens[1];
+  let source = String(args.code || "");
+  if (tokens[1] === "-c") source = tokens.slice(2).join(" ");
+  else if (!source && path) {
+    const filename = resolveVirtualPath(path, files);
+    source = files.get(filename);
+  }
+  if (!source) throw new Error("Use python <file.py>, python -c 'print(1 + 1)', or supply code.");
+  const output = await context.runPython(source, { input: { files: textFilesForPythonSandbox(files) }, signal: context.signal, timeoutMs: 90_000 });
+  return { content: `Python (Pyodide) ran in an isolated browser Worker.\n\n${displayText(output)}`, summary: "Python virtual-workspace script completed", query: path || "Python command" };
+}
+
+async function runWebContainerCommand(command, tokens, args, files, context, environment) {
+  let commandArgs = tokens.slice(1);
+  const sourcePath = args.path || "";
+  if (command === "node" && sourcePath && !commandArgs.length) commandArgs = [resolveVirtualPath(sourcePath, files)];
+  else if (command === "node" && commandArgs[0] && !commandArgs[0].startsWith("-")) commandArgs[0] = resolveVirtualPath(commandArgs[0], files);
+  const result = await context.runWebContainer(command, commandArgs, {
+    files, workspaceId: context.workspaceId, environment: Object.fromEntries(environment), signal: context.signal,
+    timeoutMs: command === "npm" && ["install", "i", "ci"].includes(commandArgs[0]) ? 120_000 : 30_000,
+  });
+  if (result?.files instanceof Map) {
+    assertWorkspaceMap(result.files);
+    await saveVirtualWorkspace(result.files, context);
+  }
+  const code = Number(result?.exitCode) || 0;
+  return { content: `Browser WebContainer · ${command} · exit ${code}\n${displayText(result?.output || "Command completed without output.")}`, summary: `${command} finished with exit ${code}`, query: [command, ...commandArgs].join(" ").slice(0, 240) };
+}
+
+async function runVirtualShellScript(tokens, files, context) {
+  if (context.shellFallbackDepth > 0) throw new Error("Nested bash/sh invocations are disabled in the browser shell fallback.");
+  let script = "";
+  if (["-c", "-lc", "-cl"].includes(tokens[1])) script = tokens.slice(2).join(" ");
+  else if (tokens[1] && !tokens[1].startsWith("-")) script = files.get(resolveVirtualPath(tokens[1], files)) || "";
+  else throw new Error("The mobile/Safari shell fallback supports bash -c 'safe commands' or a virtual .sh script file.");
+  if (!script.trim() || script.length > 500) throw new Error("The browser shell fallback needs a nonempty script up to 500 characters.");
+  const safeLines = script.replace(/^#![^\r\n]*/, "").split(/\r\n|\n|\r/).map(line => line.trim()).filter(line => line && !line.startsWith("#"));
+  const source = safeLines.join(" ; ");
+  const segments = parseVirtualCommand(source);
+  if (segments.some(segment => ["bash", "sh"].includes(segment.tokens[0].toLowerCase()))) throw new Error("Nested bash/sh invocations are disabled in the browser shell fallback.");
+  const result = await runVirtualCli({ command: source }, {
+    ...context,
+    workspaceFiles: [...files].map(([filename, content]) => ({ filename, content })),
+    shellFallbackDepth: 1,
+  });
+  return { ...result, rawOutput: result.content, summary: result.summary || "Safe browser shell fallback completed" };
+}
+
+async function runVirtualCliCommand(args, context, commandTokens) {
   const files = normalizeVirtualFiles(context.workspaceFiles);
   const additions = parseFileMap(args.files, "Virtual CLI files");
   for (const [filename, content] of additions) files.set(filename, content);
   if (files.size > MAX_WORKSPACE_FILES || [...files.values()].reduce((total, content) => total + content.length, 0) > MAX_WORKSPACE_CHARS) {
-    throw new Error("These changes exceed the browser virtual workspace limits (50 text files, 24,000 characters total).");
+    throw new Error("These changes exceed the browser virtual workspace limits (50 files, 28,000,000 total characters including binary artifacts).");
   }
-  if (additions.size) await context.saveWorkspace?.([...files].map(([filename, content]) => ({ filename, content })));
-  const tokens = tokenizeCommand(args.command);
+  const directories = workspaceDirectorySet(context, files);
+  const environment = workspaceEnvironment(context);
+  const installedTools = workspaceInstalledTools(context);
+  if (additions.size) await saveVirtualWorkspace(files, context);
+  const tokens = commandTokens;
   const command = tokens[0].toLowerCase();
   const path = args.path ? safeVirtualPath(args.path) : "";
-  let output;
+  let output = "";
   let artifacts = [];
-  let summary;
+  let summary = "Virtual command complete";
+  let commandOk = true;
+  let commandError = "";
+
   if (["ls", "dir"].includes(command)) {
     const directory = path || tokens[1] || "";
-    output = listEntries(files, directory).join("\n") || "The virtual workspace is empty.";
-    summary = `${listEntries(files, directory).length} virtual entries`;
+    const entries = listEntries(files, directory, directories);
+    output = entries.join("\n") || "The virtual workspace is empty.";
+    summary = `${entries.length} virtual entr${entries.length === 1 ? "y" : "ies"}`;
   } else if (command === "cat") {
-    const paths = path ? [path] : tokens.slice(1).map(safeVirtualPath);
+    const paths = path ? [resolveVirtualPath(path, files)] : tokens.slice(1).map(filename => resolveVirtualPath(filename, files));
     if (!paths.length) throw new Error("Use cat with one or more virtual file paths.");
-    output = paths.map(filename => {
-      if (!files.has(filename)) throw new Error(`Virtual file not found: ${filename}`);
-      return paths.length > 1 ? `--- ${filename} ---\n${files.get(filename)}` : files.get(filename);
-    }).join("\n\n");
+    output = paths.map(filename => paths.length > 1 ? `--- ${filename} ---\n${virtualFileDisplay(filename, files.get(filename))}` : virtualFileDisplay(filename, files.get(filename))).join("\n\n");
     summary = `Read ${paths.length} virtual file${paths.length === 1 ? "" : "s"}`;
   } else if (command === "grep") {
-    const query = String(args.query || tokens[1] || "");
-    if (!query) throw new Error("Use grep with a literal search query.");
-    const paths = path ? [path] : tokens.slice(2).map(safeVirtualPath);
-    if (paths.some(filename => !files.has(filename))) throw new Error(`Virtual file not found: ${paths.find(filename => !files.has(filename))}`);
-    const selected = paths.length ? paths.map(filename => [filename, files.get(filename)]) : [...files];
+    const options = tokens.slice(1);
+    let ignoreCase = false;
+    let lineNumbers = false;
+    let listFiles = false;
+    while (options[0] && /^-[inl]+$/.test(options[0])) {
+      for (const flag of options.shift().slice(1)) {
+        if (flag === "i") ignoreCase = true;
+        if (flag === "n") lineNumbers = true;
+        if (flag === "l") listFiles = true;
+      }
+    }
+    const query = safeTextValue(args.query || options.shift() || "", 240, "Literal grep query");
+    if (args.query && options[0] === args.query) options.shift();
+    const requestedPaths = path ? [resolveVirtualPathOrDirectory(path, files, directories)] : options.map(filename => resolveVirtualPathOrDirectory(filename, files, directories));
+    const selected = [...files].filter(([filename]) => !requestedPaths.length || requestedPaths.some(target => filename === target || filename.startsWith(`${target}/`)));
     const matches = [];
     for (const [filename, contents] of selected) {
-      contents.split(/\r?\n/).forEach((line, index) => { if (line.includes(query) && matches.length < 100) matches.push(`${filename}:${index + 1}:${line}`); });
+      if (contents.startsWith("base64:")) continue;
+      let fileMatched = false;
+      contents.split(/\r\n|\n|\r/).forEach((line, index) => {
+        const haystack = ignoreCase ? line.toLowerCase() : line;
+        const needle = ignoreCase ? query.toLowerCase() : query;
+        if (!haystack.includes(needle) || matches.length >= 100) return;
+        fileMatched = true;
+        matches.push(listFiles ? filename : `${filename}${lineNumbers ? `:${index + 1}` : ""}:${line}`);
+      });
+      if (listFiles && fileMatched) matches.push(filename);
     }
     output = matches.join("\n") || `No matches for ${JSON.stringify(query)}.`;
-    summary = `${matches.length} grep match${matches.length === 1 ? "" : "es"}`;
-  } else if (["node", "js", "javascript"].includes(command)) {
-    const filename = path || tokens[1] || "";
-    const source = String(args.code || (filename ? files.get(safeVirtualPath(filename)) : "") || "");
+    summary = `${new Set(matches).size} grep match${matches.length === 1 ? "" : "es"}`;
+  } else if (command === "find") {
+    const operands = tokens.slice(1);
+    let root = path || ".";
+    let namePattern = "";
+    const rootIndex = operands.findIndex(token => !token.startsWith("-"));
+    if (!path && rootIndex >= 0) root = operands.splice(rootIndex, 1)[0];
+    while (operands.length) {
+      const option = operands.shift();
+      if (option === "-name") namePattern = operands.shift() || "";
+      else if (option === "-type") {
+        const type = operands.shift();
+        if (!["f", "d"].includes(type)) throw new Error("find -type supports f (files) or d (directories) only.");
+      } else throw new Error("find supports only a relative root and an optional -name glob; -exec and shell syntax are disabled.");
+    }
+    if (root !== ".") root = safeVirtualPath(root);
+    const prefix = root === "." ? "" : `${root}/`;
+    const allPaths = [...files.keys(), ...directories].filter(value => !prefix || value === root || value.startsWith(prefix)).sort();
+    const matcher = namePattern ? new RegExp(`^${namePattern.replace(/[.+^${}()|[\\]\\]/g, "\\\\$&").replaceAll("*", ".*").replaceAll("?", ".")}$`) : null;
+    const results = allPaths.filter(value => !matcher || matcher.test(value.split("/").at(-1))).slice(0, 200);
+    output = results.map(value => `${value.endsWith("/") ? value : value}`).join("\n") || "No virtual workspace paths found.";
+    summary = `${results.length} virtual path${results.length === 1 ? "" : "s"} found`;
+  } else if (command === "mkdir") {
+    const operands = tokens.slice(1).filter(token => token !== "-p" && token !== "--parents");
+    if (!operands.length || tokens.slice(1).some(token => token.startsWith("-") && !["-p", "--parents"].includes(token))) throw new Error("mkdir supports one or more relative paths and optional -p.");
+    for (const raw of operands) {
+      const directory = safeVirtualPath(raw);
+      if (files.has(directory)) throw new Error(`${directory} is already a file.`);
+      const parts = directory.split("/");
+      for (let index = 1; index <= parts.length; index++) directories.add(parts.slice(0, index).join("/"));
+    }
+    output = `Created ${operands.length} virtual director${operands.length === 1 ? "y" : "ies"}.`;
+    summary = "Virtual directory created";
+  } else if (["rm", "unlink"].includes(command)) {
+    const operands = tokens.slice(1);
+    let recursive = false;
+    let force = false;
+    while (operands[0]?.startsWith("-")) {
+      const option = operands.shift();
+      if (["-r", "-R", "--recursive", "-rf", "-fr"].includes(option)) recursive = true;
+      else if (["-f", "--force"].includes(option)) force = true;
+      else throw new Error("rm supports -r/-R and -f only; paths remain inside the virtual workspace.");
+    }
+    const rawTargets = path ? [path] : operands;
+    if (!rawTargets.length) throw new Error("Use rm with one or more virtual paths.");
+    const targets = rawTargets.map(raw => {
+      const normalized = safeVirtualPath(raw);
+      if (files.has(normalized) || directories.has(normalized)) return normalized;
+      try { return resolveVirtualPath(normalized, files); } catch (error) { if (force) return normalized; throw error; }
+    });
+    let removed = 0;
+    for (const target of targets) {
+      if (files.has(target)) { files.delete(target); removed++; continue; }
+      const prefix = `${target}/`;
+      const children = [...files.keys()].filter(filename => filename.startsWith(prefix));
+      if (!children.length && !directories.has(target)) {
+        if (force) continue;
+        throw new Error(`Virtual path not found: ${target}`);
+      }
+      if ((children.length || [...directories].some(directory => directory.startsWith(prefix))) && !recursive) throw new Error(`Directory ${target} is not empty; use rm -r only when deletion is authorized.`);
+      for (const child of children) { files.delete(child); removed++; }
+      directories.delete(target);
+      for (const child of [...directories]) if (child.startsWith(prefix)) directories.delete(child);
+    }
+    await saveVirtualWorkspace(files, context);
+    output = `Removed ${removed} virtual file${removed === 1 ? "" : "s"}.`;
+    summary = `${removed} virtual file${removed === 1 ? "" : "s"} removed`;
+  } else if (["cp", "mv"].includes(command)) {
+    const operands = tokens.slice(1);
+    if (operands.length !== 2) throw new Error(`${command} supports one source file and one destination file only.`);
+    const source = resolveVirtualPath(operands[0], files);
+    const destination = safeVirtualPath(operands[1]);
+    const dest = directories.has(destination) ? `${destination}/${source.split("/").at(-1)}` : destination;
+    if (files.has(dest) && dest !== source) throw new Error(`Virtual file already exists: ${dest}`);
+    files.set(dest, files.get(source));
+    if (command === "mv") files.delete(source);
+    workspaceDirectorySet(context, files);
+    await saveVirtualWorkspace(files, context);
+    output = `${command === "cp" ? "Copied" : "Moved"} ${source} ${command === "cp" ? "to" : "to"} ${dest}.`;
+    summary = `${command === "cp" ? "Copied" : "Moved"} ${source}`;
+  } else if (command === "echo") {
+    const values = tokens.slice(1);
+    const newline = values[0] !== "-n";
+    if (!newline) values.shift();
+    output = values.join(" ");
+    if (newline) output += "\n";
+    summary = "Printed virtual shell text";
+  } else if (command === "touch") {
+    const names = tokens.slice(1).filter(token => token !== "-c");
+    if (!names.length) throw new Error("Use touch with one or more virtual-workspace file paths.");
+    for (const rawName of names) {
+      const filename = safeVirtualPath(rawName);
+      if (!files.has(filename)) files.set(filename, "");
+      const parts = filename.split("/");
+      for (let index = 1; index < parts.length; index++) directories.add(parts.slice(0, index).join("/"));
+    }
+    assertWorkspaceMap(files);
+    await saveVirtualWorkspace(files, context);
+    output = `Touched ${names.length} virtual file${names.length === 1 ? "" : "s"}.`;
+    summary = `${names.length} virtual file${names.length === 1 ? "" : "s"} ready`;
+  } else if (command === "which" || command === "command" && tokens[1] === "-v") {
+    const names = command === "which" ? tokens.slice(1) : tokens.slice(2);
+    if (!names.length) throw new Error(`${command} needs one or more virtual command names.`);
+    const available = names.filter(name => VIRTUAL_BUILTIN_COMMANDS.has(name) || installedTools.has(name));
+    output = available.map(name => `/usr/bin/${name}`).join("\n") || "No requested command is installed in this virtual PATH.";
+    if (available.length !== names.length) throw new Error(`${output}\nNot found: ${names.filter(name => !available.includes(name)).join(", ")}`);
+    summary = `${available.length} command${available.length === 1 ? "" : "s"} available in virtual PATH`;
+  } else if (["apt", "apt-get", "apk", "brew"].includes(command)) {
+    const result = runVirtualPackageManager(tokens, installedTools);
+    output = result.content;
+    summary = result.summary;
+  } else if (command === "jq") {
+    const operands = tokens.slice(1);
+    let raw = false;
+    while (operands[0]?.startsWith("-")) {
+      const option = operands.shift();
+      if (option === "-r" || option === "--raw-output") raw = true;
+      else if (option === "-c" || option === "--compact-output" || option === "-M") continue;
+      else throw new Error("The virtual jq helper supports only -r, -c, and a safe dot/property/index selector.");
+    }
+    const selector = operands.shift() || ".";
+    const filename = path || operands.shift();
+    if (operands.length) throw new Error("jq accepts one virtual JSON file.");
+    if (!filename) throw new Error("Use jq '.' <file.json>.");
+    const source = files.get(resolveVirtualPath(filename, files));
+    let selected;
+    try { selected = JSON.parse(source); } catch { throw new Error("jq input is not valid JSON."); }
+    if (!/^(?:\.|(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[\d+\])*)$/.test(selector)) throw new Error("The virtual jq helper supports only safe dot properties and numeric array indexes.");
+    for (const part of selector.matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)|\[(\d+)\]/g)) selected = selected?.[part[1] || Number(part[2])];
+    output = raw && typeof selected === "string" ? selected : JSON.stringify(selected, null, raw ? 0 : 2);
+    if (output === undefined) throw new Error(`jq selector ${selector} did not match a value.`);
+    summary = "Virtual jq query complete";
+  } else if (command === "env") {
+    const filter = tokens[1] || "";
+    const values = [...environment].filter(([name]) => !filter || name === filter).sort(([a], [b]) => a.localeCompare(b));
+    output = values.map(([name, value]) => `${name}=${value}`).join("\n") || "No non-secret virtual environment variables are set.";
+    summary = `${values.length} safe environment variable${values.length === 1 ? "" : "s"}`;
+  } else if (command === "export") {
+    const assignment = tokens.slice(1).join(" ");
+    const match = assignment.match(/^([A-Za-z_][A-Za-z0-9_]{0,60})=(.*)$/s);
+    if (!match) throw new Error("Use export NAME=value. Secret-like variable names and multiline values are blocked.");
+    if (/(?:API.?KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE)/i.test(match[1])) throw new Error("Secret-like environment names are not accepted; do not place API keys or credentials in the browser runtime.");
+    if (match[2].length > 500 || /[\u0000\r\n]/.test(match[2])) throw new Error("Environment values are limited to 500 single-line characters.");
+    environment.set(match[1], match[2]);
+    output = `Exported ${match[1]} for this browser chat only.`;
+    summary = `Environment variable ${match[1]} set`;
+  } else if (["curl", "wget"].includes(command)) {
+    const result = await runCurlOrWget(command, tokens, files, context);
+    output = result.content;
+    summary = result.summary;
+  } else if (command === "git") {
+    if (tokens[1] !== "clone") throw new Error("The browser Git helper supports public GitHub git clone snapshots only; it has no credentials or push/write access.");
+    const result = await cloneGithubSnapshot(tokens, files, context);
+    output = result.content;
+    summary = result.summary;
+  } else if (command === "zip") {
+    const filename = tokens[1] ? safeVirtualPath(tokens[1]) : "virtual-workspace.zip";
+    const sourceFiles = new Map([...files].filter(([, content]) => !content.startsWith("base64:")));
+    const result = await makeZip(sourceFiles, filename, context);
+    artifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
+    const archive = artifacts.find(item => item?.encoding === "base64" && typeof item.content === "string");
+    if (archive) {
+      const data = `base64:${archive.content}`;
+      const total = [...files.values()].reduce((sum, value) => sum + value.length, 0) - (files.get(filename)?.length || 0) + data.length;
+      if (files.has(filename) || files.size < MAX_WORKSPACE_FILES) {
+        if (total <= MAX_WORKSPACE_CHARS) {
+          files.set(filename, data);
+          await saveVirtualWorkspace(files, context);
+          output = `${result.content || "Virtual workspace packaged as a ZIP."} Archive also synced to ${filename} for later unzip.`;
+        } else output = `${result.content || "Virtual workspace packaged as a ZIP."} The archive exceeds the small browser-workspace sync limit, so use the download rather than saving it to workspace.`;
+      } else output = `${result.content || "Virtual workspace packaged as a ZIP."} The workspace file-count limit prevented a synced archive; the download is ready.`;
+    } else output = result.content || "Virtual workspace packaged as a ZIP.";
+    summary = result.summary || "Virtual workspace ZIP ready";
+  } else if (command === "unzip") {
+    const operands = tokens.slice(1);
+    let destination = "";
+    for (let index = 0; index < operands.length; index++) if (operands[index] === "-d") { destination = operands[index + 1] || ""; operands.splice(index, 2); break; }
+    const archivePath = path || operands[0];
+    if (!archivePath) throw new Error("Use unzip <archive.zip> [-d destination].");
+    const archiveName = safeVirtualPath(archivePath);
+    const archive = files.get(archiveName);
+    if (!archive || !archive.startsWith("base64:")) throw new Error(`${archiveName} is not a base64 ZIP created or downloaded inside the virtual workspace.`);
+    const extracted = await context.unzipArchive(archive, { signal: context.signal });
+    const prefix = destination ? `${safeVirtualPath(destination)}/` : "";
+    for (const [relativePath, content] of extracted) {
+      const filename = safeVirtualPath(`${prefix}${relativePath}`);
+      if (files.has(filename)) throw new Error(`unzip would overwrite ${filename}; remove it or choose a different destination.`);
+      files.set(filename, content);
+    }
+    assertWorkspaceMap(files);
+    workspaceDirectorySet(context, files);
+    await saveVirtualWorkspace(files, context);
+    output = `Extracted ${extracted.length} safe UTF-8 text file${extracted.length === 1 ? "" : "s"} into the virtual workspace.`;
+    summary = `${extracted.length} ZIP files extracted`;
+  } else if (["python", "python3", "pip", "pip3"].includes(command)) {
+    const result = await runPythonCommand(tokens, args, files, context);
+    output = result.content;
+    summary = result.summary;
+  } else if (["bash", "sh"].includes(command)) {
+    const result = await runVirtualShellScript(tokens, files, context);
+    output = result.content;
+    summary = result.summary;
+    commandOk = result.ok !== false;
+    commandError = String(result.error || "");
+  } else if (["npm", "npx"].includes(command) || command === "node" && webContainerSupported() && !args.code && !["-e", "--eval"].includes(tokens[1])) {
+    if (!webContainerSupported()) throw new Error(`${command} needs the lazy in-browser WebContainer, which this browser does not support. Use safe in-memory commands and the isolated JavaScript/Python Worker fallbacks where available; no host shell is invoked.`);
+    try {
+      const result = await runWebContainerCommand(command, tokens, args, files, context, environment);
+      output = result.content;
+      summary = result.summary;
+    } catch (error) {
+      if (command !== "node") throw error;
+      const filename = path || tokens[1] || "";
+      const source = filename && !filename.startsWith("-") ? files.get(resolveVirtualPath(filename, files)) : "";
+      if (!source) throw error;
+      const result = await context.runJavaScript(source, { input: { files: mapToObject(files) }, virtualNode: true, signal: context.signal, timeoutMs: 8_000 });
+      output = `WebContainer unavailable; JavaScript Worker fallback output:\n${result}`;
+      summary = "JavaScript Worker fallback completed";
+    }
+  } else if (command === "node" || ["js", "javascript"].includes(command)) {
+    const inline = args.code || (["-e", "--eval"].includes(tokens[1]) ? tokens.slice(2).join(" ") : "");
+    const rawFilename = path || (tokens[1] && !["-e", "--eval"].includes(tokens[1]) ? tokens[1] : "");
+    const filename = rawFilename ? resolveVirtualPath(rawFilename, files) : "";
+    const source = String(inline || (filename ? files.get(filename) : "") || "");
     if (!source) throw new Error("Provide JavaScript in code or name a JavaScript file in the virtual workspace.");
     const result = await context.runJavaScript(source, { input: { files: mapToObject(files) }, virtualNode: true, signal: context.signal, timeoutMs: 8_000 });
-    output = `JavaScript worker output:\n${result}`;
-    summary = "JavaScript virtual-workspace script completed";
+    output = `JavaScript Worker fallback output:\n${result}`;
+    summary = command === "node" ? "JavaScript Worker fallback completed" : "JavaScript Worker completed";
   } else if (command === "lua") {
-    const filename = path || tokens[1] || "";
-    const source = String(args.code || (filename ? files.get(safeVirtualPath(filename)) : "") || "");
+    const rawFilename = path || tokens[1] || "";
+    const filename = rawFilename ? resolveVirtualPath(rawFilename, files) : "";
+    const source = String(args.code || (filename ? files.get(filename) : "") || "");
     if (!source) throw new Error("Provide Lua in code or name a Lua file in the virtual workspace.");
     const result = await context.runLua(source, { input: { files: mapToObject(files) }, signal: context.signal, timeoutMs: 15_000 });
     output = `Lua sandbox output:\n${result}`;
     summary = "Lua virtual-workspace script completed";
-  } else if (command === "zip") {
-    const result = await makeZip(files, tokens[1] || "virtual-workspace.zip", context);
-    output = result.content || "Virtual workspace packaged as a ZIP.";
-    artifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
-    summary = result.summary || "Virtual workspace ZIP ready";
   } else if (command === "help") {
-    output = "Supported browser virtual commands: ls [directory], cat <file>, grep <literal> [file], node <file.js>, lua <file.lua>, and zip [name.zip]. JavaScript has a read-only virtual fs helper. These commands never access your real device, terminal, or files.";
+    output = "Browser virtual CLI supports safe sequential commands with && and ; plus > and >> redirection, all inside this chat's workspace. Instant in-memory tools: ls, cat, grep, find, mkdir, rm, cp, mv, touch, echo, curl, wget, git clone, zip, unzip, jq, env, export, and virtual apt/apk/brew package installs. Node/npm/npx use the lazy WebContainer when isolated cross-origin support is available; Node and bash/sh retain constrained in-browser fallbacks on mobile/Safari, and JavaScript/Python use isolated Workers. No device shell, backend, credentials, or API keys are provided.";
     summary = "Virtual CLI help";
   } else {
-    throw new Error(`Unsupported virtual command ${JSON.stringify(tokens[0])}. Try help; no host shell or operating-system commands are available.`);
+    throw new Error(`Unsupported virtual command ${JSON.stringify(tokens[0])}. Try help; the virtual CLI never accesses the host shell or device files.`);
   }
-  return { content: `Browser virtual workspace · ${tokens[0]}\n\n${displayText(output)}`, summary, query: args.command, artifacts };
+  return { ...(commandOk ? {} : { ok: false, error: commandError || "The safe virtual shell script failed." }), content: `Browser virtual workspace · ${tokens[0]}\n\n${displayText(output)}`, rawOutput: String(output ?? ""), summary, query: args.command, artifacts };
+}
+
+async function runVirtualCli(args, context) {
+  const segments = parseVirtualCommand(args.command);
+  const sharedContext = {
+    ...context,
+    workspaceFiles: [...normalizeVirtualFiles(context.workspaceFiles)].map(([filename, content]) => ({ filename, content })),
+  };
+  const externalSave = context.saveWorkspace;
+  sharedContext.saveWorkspace = async files => {
+    sharedContext.workspaceFiles = files;
+    await externalSave?.(files);
+  };
+  const output = [];
+  const artifacts = [];
+  const failures = [];
+  let previousFailed = false;
+
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index];
+    const commandName = segment.tokens[0];
+    if (index > 0 && segment.connectorBefore === "&&" && previousFailed) {
+      output.push(`Skipped ${commandName} because the previous command failed before &&.`);
+      continue;
+    }
+    if (segment.connectorBefore === ";") previousFailed = false;
+    try {
+      const result = await runVirtualCliCommand({ ...args, command: segment.tokens.join(" "), files: index === 0 ? args.files : {} }, sharedContext, segment.tokens);
+      let redirected = "";
+      if (segment.redirect) {
+        const filename = segment.redirect.path;
+        const files = normalizeVirtualFiles(sharedContext.workspaceFiles);
+        const content = String(result.rawOutput ?? "");
+        const next = segment.redirect.mode === ">>" ? `${files.get(filename) || ""}${content}` : content;
+        files.set(filename, next);
+        assertWorkspaceMap(files);
+        const parts = filename.split("/");
+        const directories = workspaceDirectorySet(sharedContext, files);
+        for (let part = 1; part < parts.length; part++) directories.add(parts.slice(0, part).join("/"));
+        await sharedContext.saveWorkspace([...files].map(([path, text]) => ({ filename: path, content: text })));
+        redirected = `Redirected output to ${filename} (${segment.redirect.mode}).`;
+      }
+      if (Array.isArray(result.artifacts)) artifacts.push(...result.artifacts);
+      output.push(`${index + 1}. ${segment.tokens[0]}${segment.redirect ? ` → ${segment.redirect.path}` : ""}\n${redirected || String(result.rawOutput || result.summary || "Command completed.")}`);
+      if (result.ok === false) {
+        failures.push(String(result.error || `Command ${index + 1} (${commandName}) failed.`));
+        previousFailed = true;
+      } else previousFailed = false;
+    } catch (error) {
+      const message = String(error?.message || "virtual command failed").slice(0, 500);
+      const failure = `Command ${index + 1} (${commandName}) failed: ${message}`;
+      failures.push(failure);
+      output.push(failure);
+      previousFailed = true;
+    }
+  }
+  const content = `Browser virtual workspace · ${segments.length === 1 ? "command" : "command sequence"}\n\n${displayText(output.join("\n\n"))}`;
+  return {
+    ...(failures.length ? { ok: false, error: failures.at(-1), failures } : {}),
+    content,
+    summary: failures.length ? `${failures.length} virtual command${failures.length === 1 ? "" : "s"} failed` : `${segments.length} virtual command${segments.length === 1 ? "" : "s"} completed`,
+    query: args.command,
+    artifacts: artifacts.slice(0, 12),
+  };
 }
 
 async function verifyOutput(args, context) {
@@ -264,13 +1404,16 @@ async function verifyOutput(args, context) {
   let filename = "";
   let text = String(args.content || "");
   if (args.filename) {
-    filename = safeVirtualPath(args.filename);
-    if (!files.has(filename)) throw new Error(`Virtual file not found: ${filename}`);
+    filename = resolveVirtualPath(args.filename, files);
     text = files.get(filename);
   }
   if (!text) throw new Error("Provide output text or name a file in the virtual workspace to verify.");
   const checks = Array.isArray(args.checks) ? args.checks : [];
   if (checks.length > 20) throw new Error("Use no more than 20 output checks.");
+  if (text.startsWith("base64:")) {
+    if (checks.length || args.schema || args.tests) throw new Error(`Found ${filename || "the supplied output"} as a binary workspace artifact, but text/JSON verification checks do not apply to base64 files.`);
+    return { content: `Verification passed for ${filename || "the supplied output"}: the binary artifact exists in the virtual workspace. Text-specific checks were not requested.`, summary: "Binary workspace artifact located", query: filename || "Output verification" };
+  }
   const passed = [];
   const failures = [];
   let parsed;
@@ -335,44 +1478,65 @@ async function runQueuedSteps(args, context) {
   for (let index = 0; index < args.steps.length; index++) {
     if (context.signal?.aborted) throw new Error("The queued steps were cancelled.");
     const step = args.steps[index];
-    const filename = safeVirtualPath(step.filename);
+    let filename = "";
+    let action = "unknown";
     try {
-      if (step.action === "write") {
-        if (typeof step.content !== "string") throw new Error("Write steps need text contents.");
-        files.set(filename, step.content);
+      if (!step || typeof step !== "object" || Array.isArray(step)) throw new Error("Queued step must be an object.");
+      action = normalizeQueuedAction(step.action);
+      filename = safeVirtualPath(step.filename ?? step.file_path ?? step.path);
+      const content = typeof step.content === "string" ? step.content : typeof step.code === "string" ? step.code : ["write", "append"].includes(action) && typeof step.text === "string" ? step.text : undefined;
+      const replacement = step.replacement ?? step.replace_with ?? (action === "replace" ? step.content ?? step.code ?? step.text : "");
+      const expected = step.text ?? step.expected ?? (action.startsWith("assert_") ? step.content : undefined);
+      if (action === "write") {
+        if (typeof content !== "string") throw new Error("Write steps need text contents.");
+        files.set(filename, content);
         assertWorkspaceMap(files);
-        await context.saveWorkspace?.([...files].map(([name, content]) => ({ filename: name, content })));
+        await context.saveWorkspace?.([...files].map(([name, text]) => ({ filename: name, content: text })));
         results.push(`Step ${index + 1}: wrote ${filename}`);
-      } else if (step.action === "append") {
-        if (typeof step.content !== "string") throw new Error("Append steps need text contents.");
-        files.set(filename, `${files.get(filename) || ""}${step.content}`);
+      } else if (action === "append") {
+        if (typeof content !== "string") throw new Error("Append steps need text contents.");
+        files.set(filename, `${files.get(filename) || ""}${content}`);
         assertWorkspaceMap(files);
-        await context.saveWorkspace?.([...files].map(([name, content]) => ({ filename: name, content })));
+        await context.saveWorkspace?.([...files].map(([name, text]) => ({ filename: name, content: text })));
         results.push(`Step ${index + 1}: appended to ${filename}`);
-      } else if (step.action === "replace") {
-        if (!files.has(filename)) throw new Error(`Virtual file not found: ${filename}`);
-        if (typeof step.find !== "string" || !step.find) throw new Error("Replace steps need exact text to find.");
-        const current = files.get(filename);
-        const first = current.indexOf(step.find);
-        if (first < 0) throw new Error(`The exact text was not found in ${filename}.`);
-        if (current.indexOf(step.find, first + step.find.length) >= 0) throw new Error(`The exact text occurs more than once in ${filename}; make the replacement unique first.`);
-        files.set(filename, `${current.slice(0, first)}${String(step.replacement || "")}${current.slice(first + step.find.length)}`);
+      } else if (action === "replace") {
+        const resolved = resolveVirtualPath(filename, files);
+        const find = step.find ?? step.search ?? step.findText;
+        if (typeof find !== "string" || !find) throw new Error("Replace steps need exact text to find.");
+        const current = files.get(resolved);
+        const first = current.indexOf(find);
+        if (first < 0) throw new Error(`The exact text was not found in ${resolved}.`);
+        if (current.indexOf(find, first + find.length) >= 0) throw new Error(`The exact text occurs more than once in ${resolved}; make the replacement unique first.`);
+        files.set(resolved, `${current.slice(0, first)}${String(replacement || "")}${current.slice(first + find.length)}`);
         assertWorkspaceMap(files);
-        await context.saveWorkspace?.([...files].map(([name, content]) => ({ filename: name, content })));
-        results.push(`Step ${index + 1}: replaced text in ${filename}`);
-      } else if (["assert_contains", "assert_not_contains"].includes(step.action)) {
-        if (!files.has(filename)) throw new Error(`Virtual file not found: ${filename}`);
-        if (typeof step.text !== "string" || !step.text) throw new Error("Assertion steps need expected text.");
-        const contains = files.get(filename).includes(step.text);
-        if (step.action === "assert_contains" ? !contains : contains) throw new Error(step.action === "assert_contains" ? `Expected text was not found in ${filename}.` : `Unexpected text was found in ${filename}.`);
-        results.push(`Step ${index + 1}: ${step.action === "assert_contains" ? "confirmed text in" : "confirmed text is absent from"} ${filename}`);
-      } else if (step.action === "lint") {
-        if (!files.has(filename)) throw new Error(`Virtual file not found: ${filename}`);
-        const lintResult = await lintVirtualFile(filename, files.get(filename), context);
-        results.push(`Step ${index + 1}: ${filename} — ${lintResult}`);
+        await context.saveWorkspace?.([...files].map(([name, text]) => ({ filename: name, content: text })));
+        results.push(`Step ${index + 1}: replaced text in ${resolved}`);
+      } else if (["assert_contains", "assert_not_contains"].includes(action)) {
+        const resolved = resolveVirtualPath(filename, files);
+        if (typeof expected !== "string" || !expected) throw new Error("Assertion steps need expected text.");
+        const contains = files.get(resolved).includes(expected);
+        if (action === "assert_contains" ? !contains : contains) throw new Error(action === "assert_contains" ? `Expected text was not found in ${resolved}.` : `Unexpected text was found in ${resolved}.`);
+        results.push(`Step ${index + 1}: ${action === "assert_contains" ? "confirmed text in" : "confirmed text is absent from"} ${resolved}`);
+      } else if (action === "lint") {
+        const resolved = resolveVirtualPath(filename, files);
+        const lintResult = await lintVirtualFile(resolved, files.get(resolved), context);
+        results.push(`Step ${index + 1}: ${resolved} — ${lintResult}`);
       } else throw new Error(`Unsupported queue action: ${String(step.action || "")}`);
     } catch (error) {
-      throw new Error(`Queued step ${index + 1} (${step.action || "unknown"} ${filename}) failed: ${String(error?.message || "step failed").slice(0, 300)}. Earlier successful edits remain saved in the browser virtual workspace; packaging was skipped.`);
+      const detail = String(error?.message || "step failed").slice(0, 300);
+      const failure = `Queued step ${index + 1} (${action} ${filename || "<invalid path>"}) failed: ${detail}. Earlier successful edits remain saved in the browser virtual workspace; later steps and ZIP packaging were skipped.`;
+      return {
+        ok: false,
+        error: failure,
+        failedStep: index + 1,
+        action,
+        filename,
+        completedSteps: results.length,
+        content: `${results.length ? `${results.join("\n")}\n` : ""}${failure}`,
+        summary: `Queued step ${index + 1} failed`,
+        query: "Virtual workspace steps",
+        artifacts: [],
+      };
     }
   }
   let artifacts = [];
@@ -381,7 +1545,7 @@ async function runQueuedSteps(args, context) {
     artifacts = Array.isArray(zipped.artifacts) ? zipped.artifacts : [];
     results.push(`Packaged ${files.size} virtual files into a ZIP.`);
   }
-  return { content: `Queued browser workspace steps completed:\n${results.join("\n")}`, summary: `${args.steps.length} queued step${args.steps.length === 1 ? "" : "s"} completed`, query: "Virtual workspace steps", artifacts };
+  return { ok: true, content: `Queued browser workspace steps completed:\n${results.join("\n")}`, summary: `${args.steps.length} queued step${args.steps.length === 1 ? "" : "s"} completed`, query: "Virtual workspace steps", artifacts };
 }
 
 async function pinFiles(args, context) {
@@ -403,9 +1567,14 @@ async function pinFiles(args, context) {
   if (args.action !== "pin") throw new Error("Choose pin, unpin, or list.");
   if (!fileArguments.size) throw new Error("Name at least one file to pin.");
   for (const [filename, content] of fileArguments) {
-    const resolved = content === undefined ? workspace.get(filename) : content;
+    let resolved = content;
+    let resolvedName = filename;
+    if (resolved === undefined) {
+      try { resolvedName = resolveVirtualPath(filename, workspace); resolved = workspace.get(resolvedName); }
+      catch { resolved = undefined; }
+    }
     if (typeof resolved !== "string") throw new Error(`Cannot pin ${filename}: add it to the virtual workspace or include its text first.`);
-    current.set(filename, resolved);
+    current.set(resolvedName, resolved);
   }
   const combined = [...current].reduce((total, [, content]) => total + content.length, 0);
   if (current.size > 40 || combined > MAX_WORKSPACE_CHARS) throw new Error("Pinned context is limited to 40 text files and 24,000 characters total.");
@@ -417,17 +1586,35 @@ export async function runNishAIClientTool(name, args, options = {}) {
   const context = {
     workspaceFiles: options.workspaceFiles || [],
     pinnedFiles: options.pinnedFiles || [],
+    memoryNotes: options.memoryNotes || [],
+    workspaceId: options.workspaceId || "default",
     signal: options.signal,
+    fetchImpl: options.fetchImpl,
     saveWorkspace: options.saveWorkspace,
     savePinnedFiles: options.savePinnedFiles,
+    saveMemoryNotes: options.saveMemoryNotes,
     runTool: options.runTool || runBrowserTool,
     runJavaScript: options.runJavaScript || runJavaScriptInSandbox,
-    runLua: options.runLua || runLuaInSandbox,
+    runPython: options.runPython || runPythonInSandbox,
+    runWebContainer: options.runWebContainer || runInBrowserWebContainer,
+    unzipArchive: options.unzipArchive || unzipTextArchive,
     lintLua: options.lintLua || lintLuaInSandbox,
+    runLua: options.runLua || runLuaInSandbox,
   };
   if (name === "run_virtual_cli") return runVirtualCli(args || {}, context);
   if (name === "verify_output") return verifyOutput(args || {}, context);
   if (name === "queue_agent_steps") return runQueuedSteps(args || {}, context);
   if (name === "pin_files_to_context") return pinFiles(args || {}, context);
+  if (["patch_virtual_file", "patch_workspace_file"].includes(name)) return patchVirtualFile(args || {}, context);
+  if (["inspect_workspace", "inspect_workspace_tree"].includes(name)) return inspectWorkspace(args || {}, context);
+  if (["export_virtual_file", "generate_downloadable_file"].includes(name)) return name === "generate_downloadable_file" ? generateWorkspaceDownload(args || {}, context) : exportVirtualFile(args || {}, context);
+  if (name === "create_workspace_file") return createWorkspaceFile(args || {}, context);
+  if (name === "read_workspace_file") return readWorkspaceFile(args || {}, context);
+  if (name === "delete_workspace_file") return deleteWorkspacePath(args || {}, context);
+  if (name === "search_workspace_grep") return searchWorkspaceGrep(args || {}, context);
+  if (name === "format_and_lint_code") return formatAndLintCode(args || {}, context);
+  if (name === "regex_tester_and_extractor") return testRegex(args || {}, context);
+  if (name === "json_csv_transformer") return transformJsonCsv(args || {}, context);
+  if (name === "save_chat_memory_note") return saveMemoryNote(args || {}, context);
   throw new Error("This Nish AI Chat tool is not available.");
 }

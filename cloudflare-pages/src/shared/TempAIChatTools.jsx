@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { buildSandboxDocument, runBrowserTool, TEMP_AI_CLIENT_TOOLS } from "./tempaichat-tools.js";
 
 const STARTING_VALUES = {
+  web_search: { query: "latest public technology news" },
+  fetch_url_markdown: { url: "https://example.com" },
+  api_test: { url: "https://api.github.com/repos/octocat/Hello-World", method: "GET", body: "{\n  \"title\": \"Test post\"\n}" },
+  javascript_sandbox: { code: `console.log("Hello from the sandbox");\nreturn { ok: true, total: 2 + 3 };` },
   deep_scrape: { url: "https://example.com" },
   bulk_links: { url: "https://example.com", mode: "links" },
   html_sandbox: { html: `<main class="card"><h1>Hello, world!</h1><p>Edit this component, then refresh the preview.</p><button id="demo">Try it</button></main>`, css: `.card{max-width:420px;margin:24px auto;padding:24px;border-radius:18px;background:#172554;color:#e0e7ff;font-family:system-ui;box-shadow:0 12px 32px #0f172a55}button{padding:10px 14px;border:0;border-radius:9px;background:#818cf8;color:white;cursor:pointer}`, javascript: `document.querySelector('#demo')?.addEventListener('click', () => { document.querySelector('h1').textContent = 'It works!'; });` },
@@ -38,6 +42,7 @@ return values.map(value => value * 2);` },
 };
 
 const TOOL_ICONS = {
+  web_search: "⌕", fetch_url_markdown: "Md", api_test: "API", javascript_sandbox: "JS",
   deep_scrape: "⌕", bulk_links: "↗", html_sandbox: "▣", python_runner: "Py", js_worker: "JS",
   image_generate: "✧", image_ocr: "▧", image_convert: "◈", qr: "▦", chart: "▥", mermaid: "⌘",
   zip: "⬡", pdf: "▤", youtube: "▶", wiki: "W", weather: "☼", currency: "¤", game_lookup: "◉", tts: "◖",
@@ -160,6 +165,10 @@ export default function TempAIChatTools({ onClose, onStart, onComplete, onFailur
     const select = (key, label, options, hint) => <SelectField key={key} label={label} hint={hint} value={form[key]} onChange={value => update(key, value)} options={options} />;
     const upload = (label, key, accept, multiple, hint) => <UploadField key={key} label={label} hint={hint} accept={accept} multiple={multiple} onChange={value => update(key, value)} />;
     switch (selected) {
+      case "web_search": return <>{text("query", "Search query", "One Jina Search request; six-second timeout, no fallback provider.", { placeholder: "Recent browser security news" })}</>;
+      case "fetch_url_markdown": return <>{text("url", "Public HTTPS webpage URL", "Fetched through Jina Reader; response is untrusted Markdown. Six-second timeout.", { type: "url", placeholder: "https://example.com/article" })}</>;
+      case "api_test": return <>{text("url", "Allowlisted HTTPS API URL", "Supported hosts include api.github.com, jsonplaceholder.typicode.com, dummyjson.com, httpbin.org, and postman-echo.com. POST works only on safe demo/echo paths.", { type: "url", placeholder: "https://api.github.com/repos/octocat/Hello-World" })}{select("method", "Method", [["GET", "GET · read only"], ["POST", "POST · safe demo/echo only"]])}{form.method === "POST" && area("body", "JSON body", "JSON object only; 8,000 characters maximum. Secret-like field names are blocked.", { rows: 7, spellCheck: false })}</>;
+      case "javascript_sandbox": return <>{area("code", "JavaScript code", "Network-restricted Web Worker; hard three-second timeout. Use console.log(...) or return a value.", { rows: 9, spellCheck: false })}<p className="temp-ai-tool-warning">Logs and return values are untrusted data. The worker has no network access and is terminated on timeout.</p></>;
       case "deep_scrape": return <>{text("url", "Public webpage URL", "The URL is sent to r.jina.ai for Markdown extraction.", { type: "url", placeholder: "https://example.com/article" })}</>;
       case "bulk_links": return <>{text("url", "Public webpage or sitemap URL", "Pages that block public access or CORS may limit extraction.", { type: "url", placeholder: "https://example.com" })}{select("mode", "Extract", [["links", "Page links"], ["images", "Page images"], ["sitemap", "Sitemap URLs"]])}</>;
       case "html_sandbox": return <><TextArea label="HTML markup" value={form.html} rows={5} onChange={value => update("html", value)} hint="Markup only; place JavaScript in the separate field. External resources are blocked." /><TextArea label="CSS" value={form.css} rows={4} onChange={value => update("css", value)} /><TextArea label="JavaScript" value={form.javascript} rows={5} onChange={value => update("javascript", value)} hint="Runs in a sandboxed iframe with no same-origin or network access." /><div className="temp-ai-tool-preview"><div><b>Live preview</b><button type="button" onClick={() => { setPreviewDoc(buildSandboxDocument(form)); setPreviewVersion(value => value + 1); }}>Refresh preview</button></div><iframe title="Live sandbox preview" sandbox="allow-scripts" srcDoc={previewDoc || buildSandboxDocument(form)} key={previewVersion} /></div></>;
@@ -192,7 +201,7 @@ export default function TempAIChatTools({ onClose, onStart, onComplete, onFailur
   return <div className="temp-ai-tools-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !running) onClose(); }}>
     <section className="temp-ai-tools-dialog" role="dialog" aria-modal="true" aria-label="Nish AI Chat tools">
       <header className="temp-ai-tools-header">
-        <div><small>LOCAL &amp; PUBLIC UTILITIES</small><b>{activeTool?.label || "Toolbox"}</b><p>{activeTool?.description || "19 browser tools for research, building, files, and live public data."}</p></div>
+        <div><small>LOCAL &amp; PUBLIC UTILITIES</small><b>{activeTool?.label || "Toolbox"}</b><p>{activeTool?.description || "23 browser tools for research, building, files, and live public data."}</p></div>
         <button type="button" className="temp-ai-tools-close" aria-label="Close toolbox" onClick={onClose} disabled={running}>×</button>
       </header>
       {!activeTool ? <>
