@@ -6,6 +6,7 @@ import Login from "./shared/Login.jsx";
 import PhoneRoute from "./shared/PhoneRoute.jsx";
 import LegalRoute from "./shared/LegalRoute.jsx";
 import PublicHome from "./shared/PublicHome.jsx";
+import { useLivePresence } from "./shared/useLivePresence.js";
 import UsersChatPage from "./shared/UsersChatPage.jsx";
 import TempAIChatPage from "./shared/TempAIChatPage.jsx";
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
@@ -77,10 +78,11 @@ function DashboardRoute({ initialUserId = null }) {
 }
 
 function App() {
+  const presence = useLivePresence();
   const path = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <RouteRedirect to="/cloudphone/login" text="Moving login into Cloud Phone…" />;
-  if (path === "/home") return <PublicHome />;
+  if (path === "/home") return <PublicHome presence={presence} />;
   if (path === "/nishdevtools" || path.startsWith("/nishdevtools/")) return <Suspense fallback={<Loading text="Loading Nish DevTools…" />}><NishDevToolsPage /></Suspense>;
   if (path === "/chat/login") return <LoginRoute productTitle="Nish Chat" defaultNext="/chat" />;
   if (path === "/chat/signup") return <LoginRoute initialMode="register" productTitle="Nish Chat" defaultNext="/chat" />;
