@@ -418,10 +418,100 @@ function normalizeToolCall(call, index) {
   };
 }
 
+const MAX_PROVIDER_CONTENT_CHARS = 100_000;
+const MAX_PROVIDER_REASONING_CHARS = 100_000;
+const THINK_OPEN_TAG = "<think>";
+const THINK_CLOSE_TAG = "</think>";
+
+function createProviderContentParser(onContent, onReasoning) {
+  let buffer = "";
+  let insideThink = false;
+
+  function holdPartialTag(text, tag) {
+    const maxLength = Math.min(text.length, tag.length - 1);
+    for (let length = maxLength; length > 0; length--) {
+      if (tag.startsWith(text.slice(-length))) return length;
+    }
+    return 0;
+  }
+
+  function push(value) {
+    if (typeof value !== "string" || !value) return;
+    const text = buffer + value;
+    buffer = "";
+    let cursor = 0;
+    while (cursor < text.length) {
+      if (insideThink) {
+        const closeIndex = text.indexOf(THINK_CLOSE_TAG, cursor);
+        if (closeIndex >= 0) {
+          onReasoning(text.slice(cursor, closeIndex));
+          cursor = closeIndex + THINK_CLOSE_TAG.length;
+          insideThink = false;
+          continue;
+        }
+        const remaining = text.slice(cursor);
+        const heldLength = holdPartialTag(remaining, THINK_CLOSE_TAG);
+        const safeEnd = text.length - heldLength;
+        if (safeEnd > cursor) onReasoning(text.slice(cursor, safeEnd));
+        buffer = text.slice(safeEnd);
+        return;
+      }
+
+      const openIndex = text.indexOf(THINK_OPEN_TAG, cursor);
+      if (openIndex >= 0) {
+        if (openIndex > cursor) onContent(text.slice(cursor, openIndex));
+        cursor = openIndex + THINK_OPEN_TAG.length;
+        insideThink = true;
+        continue;
+      }
+      const remaining = text.slice(cursor);
+      const heldLength = holdPartialTag(remaining, THINK_OPEN_TAG);
+      const safeEnd = text.length - heldLength;
+      if (safeEnd > cursor) onContent(text.slice(cursor, safeEnd));
+      buffer = text.slice(safeEnd);
+      return;
+    }
+  }
+
+  function finish() {
+    if (!buffer) return;
+    (insideThink ? onReasoning : onContent)(buffer);
+    buffer = "";
+  }
+
+  return { push, finish };
+}
+
+function providerReasoningValues(source) {
+  return [...new Set([source?.reasoning, source?.reasoning_content].filter(value => typeof value === "string" && value))];
+}
+
 async function consumeCompletion(response, controller, signal, onActivity = () => {}) {
   let finishReason = null;
   let sawContent = false;
+  let sawReasoning = false;
   let completionText = "";
+  let reasoningCharacters = 0;
+  const emitReasoning = text => {
+    if (typeof text !== "string" || !text || reasoningCharacters >= MAX_PROVIDER_REASONING_CHARS) return;
+    const delta = text.slice(0, MAX_PROVIDER_REASONING_CHARS - reasoningCharacters);
+    if (!delta) return;
+    reasoningCharacters += delta.length;
+    if (!sawReasoning) {
+      emit(controller, { type: "status", status: "thinking" });
+      sawReasoning = true;
+    }
+    emit(controller, { type: "reasoning", delta });
+  };
+  const emitContent = text => {
+    if (typeof text !== "string" || !text) return;
+    sawContent = true;
+    const delta = text.slice(0, Math.max(0, MAX_PROVIDER_CONTENT_CHARS - completionText.length));
+    if (!delta) return;
+    completionText += delta;
+    emit(controller, { type: "content", delta });
+  };
+  const contentParser = createProviderContentParser(emitContent, emitReasoning);
   if (!response.body) throw new Error("AI stream was empty.");
   if ((response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
     const payload = JSON.parse(await readLimitedText(response, 1_000_000, signal, onActivity));
@@ -429,19 +519,15 @@ async function consumeCompletion(response, controller, signal, onActivity = () =
     if (payload?.error) throw new Error("AI provider returned an error.");
     const choice = payload?.choices?.[0];
     const message = choice?.message || {};
-    if (message.reasoning_content || message.reasoning) emit(controller, { type: "status", status: "thinking" });
-    if (typeof message.content === "string" && message.content) {
-      sawContent = true;
-      completionText = message.content.slice(0, 100_000);
-      emit(controller, { type: "delta", text: message.content });
-    }
+    for (const reasoning of providerReasoningValues(message)) emitReasoning(reasoning);
+    if (typeof message.content === "string" && message.content) contentParser.push(message.content);
+    contentParser.finish();
     const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls.slice(0, MAX_TOOL_CALLS_PER_RESPONSE).map(normalizeToolCall) : [];
     if (!sawContent && !toolCalls.length) throw new Error("AI provider returned an empty response.");
     return { toolCalls, finishReason: choice?.finish_reason || null, sawDone: true, content: completionText };
   }
 
   const calls = new Map();
-  let sawReasoning = false;
   let sawDone = false;
   for await (const data of parseSse(response.body, signal, onActivity)) {
     if (data === "[DONE]") { sawDone = true; break; }
@@ -450,15 +536,8 @@ async function consumeCompletion(response, controller, signal, onActivity = () =
     if (payload?.error) throw new Error("AI provider returned an error.");
     const choice = payload?.choices?.[0];
     const delta = choice?.delta;
-    if ((delta?.reasoning_content || delta?.reasoning) && !sawReasoning) {
-      emit(controller, { type: "status", status: "thinking" });
-      sawReasoning = true;
-    }
-    if (typeof delta?.content === "string" && delta.content) {
-      sawContent = true;
-      completionText += delta.content.slice(0, Math.max(0, 100_000 - completionText.length));
-      emit(controller, { type: "delta", text: delta.content });
-    }
+    for (const reasoning of providerReasoningValues(delta)) emitReasoning(reasoning);
+    if (typeof delta?.content === "string" && delta.content) contentParser.push(delta.content);
     if (Array.isArray(delta?.tool_calls)) {
       for (const partial of delta.tool_calls) {
         const index = Number.isInteger(partial.index) ? partial.index : calls.size;
@@ -473,6 +552,7 @@ async function consumeCompletion(response, controller, signal, onActivity = () =
     }
     if (choice?.finish_reason) finishReason = choice.finish_reason;
   }
+  contentParser.finish();
   if (signal.aborted) throw signal.reason || new Error("AI provider request was cancelled.");
   const toolCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call], index) => normalizeToolCall(call, index));
   if (!sawDone && !finishReason) throw new Error("AI provider stream ended before completion.");
@@ -1267,6 +1347,8 @@ async function providerRequest(provider, messages, signal, fetchImpl, toolChoice
       tools: AI_PROVIDER_TOOLS,
       tool_choice: toolChoice,
       parallel_tool_calls: false,
+      ...(provider.key === "OPENROUTER_API_KEY" ? { include_reasoning: true } : {}),
+      ...(provider.key === "GROQ_API_KEY" || provider.key === "CEREBRAS_API_KEY" ? { reasoning_format: "parsed" } : {}),
     }),
   });
 }

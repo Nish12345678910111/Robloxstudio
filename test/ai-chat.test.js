@@ -153,7 +153,7 @@ test("assistant browser-tool calls hand off to the client and resume with bounde
   const toolResults = resumedRequest.messages.filter(message => message.role === "tool");
   assert.equal(toolResults.length, 2);
   assert.ok(toolResults.some(message => message.tool_call_id === "call-weather" && JSON.parse(message.content).content.includes("30 °C")));
-  assert.ok(resumedEvents.some(event => event.type === "delta" && event.text.includes("30 °C")));
+  assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("30 °C")));
   assert.equal(resumedEvents.at(-1).type, "done");
 });
 
@@ -245,7 +245,7 @@ test("an unfinished text file forces another chunk and hides premature ready cla
   assert.equal(artifact.filename, "GardenGame.txt");
   assert.equal(artifact.content, "print('start')\nprint('finish')\n");
   const resetIndex = events.findIndex(event => event.type === "reset" && event.scope === "request");
-  const readyDeltaIndex = events.findIndex((event, index) => index > resetIndex && event.type === "delta" && event.text.includes("complete script"));
+  const readyDeltaIndex = events.findIndex((event, index) => index > resetIndex && event.type === "content" && event.delta.includes("complete script"));
   assert.ok(resetIndex >= 0 && readyDeltaIndex > resetIndex);
   assert.equal(events.some(event => event.type === "incomplete" && event.reason === "text_file"), false);
   assert.equal(events.at(-1).type, "done");
@@ -295,7 +295,7 @@ test("long streamed answers continue automatically when a provider hits its toke
   assert.equal(requests[0].max_tokens, 8_192);
   assert.ok(requests[1].messages.some(message => message.role === "assistant" && message.content === "First complete section. "));
   assert.ok(requests[1].messages.some(message => message.role === "user" && /Continue the previous answer/.test(message.content)));
-  assert.equal(events.filter(event => event.type === "delta").map(event => event.text).join(""), "First complete section. The continuation completes the answer.");
+  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "First complete section. The continuation completes the answer.");
   assert.equal(events.some(event => event.type === "incomplete"), false);
   assert.equal(events.at(-1).type, "done");
 });
@@ -690,7 +690,7 @@ test("SVG artifact sanitizer removes scripts, handlers, and external links", () 
   assert.doesNotMatch(clean, /script|onload|onclick|image|bad\.example/);
 });
 
-test("AI completion streams deltas and never returns the server key", async () => {
+test("AI completion streams separate content events and never returns the server key", async () => {
   let captured;
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
@@ -714,6 +714,27 @@ test("AI completion streams deltas and never returns the server key", async () =
   assert.match(output, /Hello from the AI\./);
   assert.match(output, /"type":"done"/);
   assert.doesNotMatch(output, /test-server-only-key/);
+});
+
+test("supported upstream providers receive their reasoning options", async () => {
+  const cases = [
+    { key: "OPENROUTER_API_KEY", url: "https://openrouter.ai/api/v1/chat/completions", option: "include_reasoning", value: true },
+    { key: "GROQ_API_KEY", url: "https://api.groq.com/openai/v1/chat/completions", option: "reasoning_format", value: "parsed" },
+  ];
+  for (const providerCase of cases) {
+    let captured;
+    const response = await createAIStreamResponse({
+      messages: [{ role: "user", content: "Explain briefly." }],
+      env: { [providerCase.key]: "reasoning-test-key" },
+      fetchImpl: async (url, options) => {
+        captured = { url: String(url), body: JSON.parse(options.body) };
+        return upstreamSse([{ choices: [{ delta: { content: "Done." }, finish_reason: "stop" }] }]);
+      },
+    });
+    await response.text();
+    assert.equal(captured.url, providerCase.url);
+    assert.equal(captured.body[providerCase.option], providerCase.value);
+  }
 });
 
 test("the SSE response starts before waiting for the initial provider response", async () => {
@@ -863,11 +884,11 @@ test("a provider response body that stalls mid-stream is cancelled by its timeou
     },
   });
   const events = serverEvents(await response.text());
-  const recovery = events.filter(event => ["delta", "reset", "done"].includes(event.type));
+  const recovery = events.filter(event => ["content", "reset", "done"].includes(event.type));
   assert.equal(requests, 2);
-  assert.deepEqual(recovery.map(event => event.type), ["delta", "reset", "delta", "done"]);
-  assert.equal(recovery[0].text, "Discard this stalled fragment.");
-  assert.equal(recovery[2].text, "The fallback answered.");
+  assert.deepEqual(recovery.map(event => event.type), ["content", "reset", "content", "done"]);
+  assert.equal(recovery[0].delta, "Discard this stalled fragment.");
+  assert.equal(recovery[2].delta, "The fallback answered.");
 });
 
 test("the provider idle timeout resets while a longer answer continues streaming", async () => {
@@ -895,7 +916,7 @@ test("the provider idle timeout resets while a longer answer continues streaming
   const output = await response.text();
   const events = serverEvents(output);
   assert.equal(requests, 1);
-  assert.equal(events.filter(event => event.type === "delta").map(event => event.text).join(""), "The answer starts, keeps streaming, and finishes beyond the original timeout.");
+  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "The answer starts, keeps streaming, and finishes beyond the original timeout.");
   assert.doesNotMatch(output, /Trying another AI service/);
 });
 
@@ -916,10 +937,10 @@ test("a partial failed stream is reset before the next provider response is stre
     },
   });
   const events = serverEvents(await response.text());
-  const recovery = events.filter(event => ["delta", "reset", "done"].includes(event.type));
-  assert.deepEqual(recovery.map(event => event.type), ["delta", "reset", "delta", "done"]);
-  assert.equal(recovery[0].text, "Discard this incomplete fragment.");
-  assert.equal(recovery[2].text, "Complete replacement answer.");
+  const recovery = events.filter(event => ["content", "reset", "done"].includes(event.type));
+  assert.deepEqual(recovery.map(event => event.type), ["content", "reset", "content", "done"]);
+  assert.equal(recovery[0].delta, "Discard this incomplete fragment.");
+  assert.equal(recovery[2].delta, "Complete replacement answer.");
 });
 
 test("provider failures remain private and all configured providers end with one generic error", async () => {
@@ -989,7 +1010,7 @@ test("provider failover after a tool call keeps the existing tool result and cap
   assert.equal(events.at(-1).type, "done");
 });
 
-test("JSON provider replies are parsed without exposing private reasoning_content", async () => {
+test("JSON provider reasoning fields are forwarded separately from answer content", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env: { BAZAARLINK_API_KEY: "test-key" },
@@ -998,32 +1019,40 @@ test("JSON provider replies are parsed without exposing private reasoning_conten
       choices: [{ finish_reason: "stop", message: {
         role: "assistant",
         content: "Hello! I thought about it, and I say hello back.",
-        reasoning_content: "private internal reasoning must not be shown",
+        reasoning_content: "Public reasoning field from the provider.",
       } }],
     }), { headers: { "content-type": "application/json" } }),
   });
-  const output = await response.text();
-  assert.match(output, /Hello! I thought about it, and I say hello back\./);
-  assert.match(output, /"type":"status"/);
-  assert.doesNotMatch(output, /private internal reasoning/);
+  const events = serverEvents(await response.text());
+  assert.deepEqual(events.filter(event => event.type === "reasoning").map(event => event.delta), ["Public reasoning field from the provider."]);
+  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Hello! I thought about it, and I say hello back.");
+  assert.ok(events.some(event => event.type === "status" && event.status === "thinking"));
 });
 
-test("streamed provider reasoning emits only a brief thinking status, never reasoning text", async () => {
+test("streamed reasoning fields and split think tags are emitted separately from answer content", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Explain the answer briefly." }],
     env: { BAZAARLINK_API_KEY: "test-key" },
     userId: "user-1",
     fetchImpl: async () => upstreamSse([
-      { choices: [{ delta: { reasoning_content: "private streamed reasoning must stay hidden" }, finish_reason: null }] },
-      { choices: [{ delta: { content: "The answer is forty-two." }, finish_reason: null }] },
+      { choices: [{ delta: { reasoning: "First step. " }, finish_reason: null }] },
+      { choices: [{ delta: { reasoning_content: "Second step. " }, finish_reason: null }] },
+      { choices: [{ delta: { content: "The answer is ", }, finish_reason: null }] },
+      { choices: [{ delta: { content: "<think>Tagged thought" }, finish_reason: null }] },
+      { choices: [{ delta: { content: " continues</think>forty-two." }, finish_reason: null }] },
+      { choices: [{ delta: { content: " <thi" }, finish_reason: null }] },
+      { choices: [{ delta: { content: "nk>Another thought</thi" }, finish_reason: null }] },
+      { choices: [{ delta: { content: "nk> Done." }, finish_reason: null }] },
       { choices: [{ delta: {}, finish_reason: "stop" }] },
     ]),
   });
   const output = await response.text();
+  const events = serverEvents(output);
   assert.match(output, /"type":"status","status":"thinking"/);
-  assert.ok(serverEvents(output).some(event => event.type === "provider_activity"));
-  assert.match(output, /The answer is forty-two\./);
-  assert.doesNotMatch(output, /private streamed reasoning must stay hidden/);
+  assert.ok(events.some(event => event.type === "provider_activity"));
+  assert.equal(events.filter(event => event.type === "reasoning").map(event => event.delta).join(""), "First step. Second step. Tagged thought continuesAnother thought");
+  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "The answer is forty-two.  Done.");
+  assert.equal(events.some(event => event.type === "delta"), false);
 });
 
 test("JSON function calls execute web search and emit allowlisted tool activity", async () => {
@@ -1039,7 +1068,7 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
       if (providerRequests === 1) return new Response(JSON.stringify({
         choices: [{ finish_reason: "tool_calls", message: {
           role: "assistant",
-          reasoning_content: "private thought about searching",
+          reasoning_content: "Public reasoning for searching.",
           tool_calls: [{ id: "search-1", type: "function", function: {
             name: "search_web", arguments: JSON.stringify({ query: "AI safety news latest" }),
           } }],
@@ -1077,7 +1106,7 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
   assert.match(output, /"name":"search_web","state":"running"/);
   assert.match(output, /"name":"search_web","state":"complete","summary":"Google News · 2 results"/);
   assert.match(output, /I found two recent public reports\./);
-  assert.doesNotMatch(output, /private thought about searching/);
+  assert.ok(serverEvents(output).some(event => event.type === "reasoning" && event.delta === "Public reasoning for searching."));
 });
 
 test("search failures are visible in tool activity without leaking provider errors", async () => {
@@ -1209,7 +1238,7 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
   assert.ok(pdf.includes(`<${Buffer.from("Verify the domain").toString("hex")}> Tj`));
   assert.deepEqual(events.filter(event => event.type === "tool").map(event => event.state), ["running", "complete"]);
   assert.equal(events.filter(event => event.type === "artifact").length, 1);
-  assert.equal(events.filter(event => event.type === "delta").map(event => event.text).join(""), "Approach: I prepared the checklist as a PDF. Your one-page PDF is ready to download.");
+  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Approach: I prepared the checklist as a PDF. Your one-page PDF is ready to download.");
   assert.equal(events.at(-1).type, "done");
 });
 
