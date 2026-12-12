@@ -120,6 +120,23 @@ function MessageContent({ content }) {
     : <p key={`text-${index}`}>{linkedText(block.text)}</p>)}</div>;
 }
 
+function ReasoningDetails({ text, isStreaming, hasContent }) {
+  const detailsRef = useRef(null);
+  const hasContentRef = useRef(hasContent);
+  useEffect(() => {
+    const details = detailsRef.current;
+    const hadContent = hasContentRef.current;
+    if (details && hasContent && !hadContent) details.open = false;
+    else if (details && !hasContent && hadContent && isStreaming) details.open = true;
+    hasContentRef.current = hasContent;
+  }, [hasContent, isStreaming]);
+
+  return <details ref={detailsRef} className="temp-ai-reasoning" defaultOpen={!hasContent}>
+    <summary><span>Thinking Process</span>{isStreaming && !hasContent && <span className="temp-ai-reasoning-live">LIVE</span>}</summary>
+    <div className="temp-ai-reasoning-text" aria-live={isStreaming ? "polite" : undefined}>{text}</div>
+  </details>;
+}
+
 function retryAfterSeconds(value, now = Date.now()) {
   const retryAfter = String(value || "").trim();
   if (!retryAfter) return 0;
@@ -604,8 +621,11 @@ export default function TempAIChatPage() {
     let continuation = [];
     let clientToolResults = [];
     let currentContent = "";
+    let currentReasoningText = "";
     const requestStartContent = currentContent;
+    const requestStartReasoningText = currentReasoningText;
     let checkpointContent = "";
+    let checkpointReasoningText = "";
     const abortForTimeout = message => {
       if (abort.signal.aborted) return;
       timeoutMessage = message;
@@ -637,7 +657,7 @@ export default function TempAIChatPage() {
           method: "POST", cache: "no-store", signal: abort.signal,
           headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
-            messages: history,
+            messages: history.map(message => ({ role: message.role, content: message.content })),
             ...(activeChatRef.current?.memorySummary ? { memorySummary: activeChatRef.current.memorySummary } : {}),
             ...(activeChatRef.current?.pinnedFiles?.length ? { pinnedFiles: activeChatRef.current.pinnedFiles } : {}),
             ...(activeChatRef.current?.workspaceFiles?.length ? { workspaceFiles: activeChatRef.current.workspaceFiles } : {}),
@@ -663,19 +683,27 @@ export default function TempAIChatPage() {
         }
         setActivity("thinking");
         await readEvents(response, event => {
-          if (event.type === "delta" && typeof event.text === "string") {
+          const contentDelta = event.type === "content" && typeof event.delta === "string"
+            ? event.delta
+            : event.type === "delta" && typeof event.text === "string" ? event.text : null;
+          if (event.type === "reasoning" && typeof event.delta === "string") {
+            currentReasoningText += event.delta;
+            updateMessage(assistantMessage.id, message => ({ ...message, reasoningText: currentReasoningText }));
+          } else if (contentDelta !== null) {
             setActivity("writing");
             lastAnswerAtRef.current = Date.now();
-            currentContent += event.text;
+            currentContent += contentDelta;
             updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
           } else if (event.type === "checkpoint") {
             checkpointContent = currentContent;
+            checkpointReasoningText = currentReasoningText;
           } else if (event.type === "reset") {
             setActivity("thinking");
             currentContent = event.scope === "request" ? requestStartContent : checkpointContent;
+            currentReasoningText = event.scope === "request" ? requestStartReasoningText : checkpointReasoningText;
             lastAnswerAtRef.current = currentContent ? Date.now() : 0;
             lastProviderActivityAtRef.current = 0;
-            updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
+            updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent, reasoningText: currentReasoningText }));
           } else if (event.type === "provider_activity") {
             lastProviderActivityAtRef.current = Date.now();
             if (!currentContent) setActivity("thinking");
@@ -853,7 +881,7 @@ export default function TempAIChatPage() {
     if (content.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
     setDraft("");
     const userMessage = { id: makeId(), role: "user", content };
-    const assistantMessage = { id: makeId(), role: "assistant", content: "", artifacts: [] };
+    const assistantMessage = { id: makeId(), role: "assistant", content: "", reasoningText: "", artifacts: [] };
     const historyContext = buildConversationContext([...messagesRef.current, userMessage]);
     const history = historyContext.messages;
     const generateTitle = activeChatRef.current?.titleSource === "default";
@@ -871,7 +899,7 @@ export default function TempAIChatPage() {
       setError("Could not regenerate this answer because its original question is missing.");
       return;
     }
-    const newAnswer = { id: makeId(), role: "assistant", content: "", artifacts: [], regeneratedFrom: messageId };
+    const newAnswer = { id: makeId(), role: "assistant", content: "", reasoningText: "", artifacts: [], regeneratedFrom: messageId };
     setConversation(current => [...current.map(message => message.id === messageId ? { ...message, superseded: true } : message), newAnswer]);
     await requestAssistant(history, newAnswer, "Could not regenerate this answer.");
   }
@@ -879,7 +907,7 @@ export default function TempAIChatPage() {
   async function retryLastRequest() {
     const failed = retryRequest;
     if (!failed || busy || !memoryLoaded || blockDuringCooldown()) return;
-    updateMessage(failed.assistantMessage.id, message => ({ ...message, content: "", interrupted: false, incomplete: false, incompleteReason: "" }));
+    updateMessage(failed.assistantMessage.id, message => ({ ...message, content: "", reasoningText: "", interrupted: false, incomplete: false, incompleteReason: "" }));
     await requestAssistant(failed.history, failed.assistantMessage, failed.failureText, { generateTitle: failed.generateTitle === true });
   }
 
@@ -1180,6 +1208,7 @@ export default function TempAIChatPage() {
                   </section>;
                 })}
               </div>}
+              {message.role === "assistant" && typeof message.reasoningText === "string" && message.reasoningText.length > 0 && <ReasoningDetails text={message.reasoningText} isStreaming={activeAssistantId === message.id && busy} hasContent={Boolean(message.content)} />}
               {message.content && <MessageContent content={message.content} />}
               {message.incomplete && <div className="temp-ai-incomplete" role="status">{message.incompleteReason === "text_file" ? "The text file was not finalized, so no download is available. Ask me to continue writing the file." : "The reply reached its output limit. Ask “continue” and I’ll pick up from here."}</div>}
               {message.role === "assistant" && activeAssistantId === message.id && busy && <div className="temp-ai-inline-thinking" role="status" aria-live="polite" aria-atomic="true">
