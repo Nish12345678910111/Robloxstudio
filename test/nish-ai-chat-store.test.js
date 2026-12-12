@@ -35,9 +35,9 @@ test("browser-saved chats persist through the localStorage fallback and remain i
   const saved = await store.save(chat);
   assert.equal(saved.title, "A deliberately long user-selected title with many words");
   assert.equal(saved.titleSource, "user");
-  assert.equal(saved.messages[1].artifacts[0].expired, true);
-  assert.equal("content" in saved.messages[1].artifacts[0], false);
-  assert.doesNotMatch(JSON.stringify(saved), /temporary file bytes/);
+  assert.equal(saved.messages[1].artifacts[0].expired, undefined);
+  assert.equal(saved.messages[1].artifacts[0].content, "temporary file bytes");
+  assert.match(JSON.stringify(saved), /temporary file bytes/);
 
   const loaded = await store.get("account-a", chat.id);
   assert.equal(loaded.memorySummary, chat.memorySummary);

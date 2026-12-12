@@ -48,7 +48,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.equal((home.match(/featured: true/g) || []).length, 1);
   assert.match(home, /id="deployments"/);
   assert.match(home, /DEPLOYMENT DIRECTORY/);
-  assert.match(home, /<CloudPhonePreview \/>/);
+  assert.match(home, /<CloudPhonePreview projectCount=\{publishedProjectCount\} \/>/);
   assert.match(home, /map\(\(project, index\) => <ProjectCard key=\{project\.name\} project=\{project\} index=\{index\} \/>\)/);
   assert.match(home, /href=\{cloudflareHref\("\/chat\/", deployment\)\}/);
   assert.match(home, /href=\{cloudflareHref\("\/tempaichat\/", deployment\)\}/);
@@ -69,6 +69,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   const aiStore = read("../cloudflare-pages/src/shared/nish-ai-chat-store.js");
   const virtualTools = read("../cloudflare-pages/src/shared/nish-ai-virtual-tools.js");
   const aiHistory = read("../cloudflare-pages/src/shared/tempaichat-history.js");
+  const aiTools = read("../cloudflare-pages/src/shared/tempaichat-tools.js");
   const aiStyles = read("../cloudflare-pages/src/shared/tempaichat.css");
   const aiServer = read("../functions/api/ai-chat.js");
   const aiMetadata = read("../app/tempaichat/page.js");
@@ -92,20 +93,21 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /event\.type === "title"/);
   assert.match(aiPage, /REQUEST_IDLE_TIMEOUT_MS = 45_000/);
   assert.match(aiPage, /REQUEST_TOTAL_TIMEOUT_MS = 270_000/);
-  assert.match(aiPage, /className="temp-ai-inline-thinking" role="status" aria-live="polite" aria-atomic="true"/);
-  assert.match(aiPage, /formatElapsedSeconds\(activityElapsed\)/);
-  assert.match(aiPage, /answerQuietSeconds/);
-  assert.match(aiPage, /providerQuietSeconds/);
-  assert.match(aiPage, /The AI service is actively processing your request/);
-  assert.match(aiPage, /No new update from the AI service/);
-  assert.match(aiPage, /AI service is active/);
-  assert.match(aiPage, /No new answer text for/);
-  assert.match(aiPage, /Trying another AI service/);
+  assert.match(aiPage, /function ReasoningDetails\(/);
+  assert.match(aiPage, /<span>Thinking Process<\/span>/);
+  assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
+  assert.doesNotMatch(aiPage, /Trying another AI service|provider timeout and fallback/);
+  assert.match(aiServer, /AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS = 5_500/);
   assert.match(aiServer, /AI_PROVIDER_IDLE_TIMEOUT_MS = 90_000/);
-  assert.match(aiServer, /Trying another AI service…/);
+  assert.doesNotMatch(aiServer, /Trying another AI service|emitStatus/);
   assert.match(aiServer, /setInterval\(\(\) => \{\s*if \(!abort\.signal\.aborted\) emit\(controller, \{ type: "heartbeat" \}\);\s*\}, 10_000\)/);
-  assert.match(aiStyles, /\.temp-ai-progress-mark/);
-  assert.match(aiStyles, /temp-ai-progress-note/);
+  assert.doesNotMatch(aiStyles, /temp-ai-progress-mark|temp-ai-progress-note/);
+  assert.match(aiServer, /MAX_TOOL_CALLS_PER_RESPONSE = 20/);
+  assert.match(aiPage, /Promise\.all\(calls\.map/);
+  assert.match(aiServer, /explicitly asks to run shell\/terminal commands.*use run_virtual_cli first/);
+  assert.match(aiPage, /mergeArtifactsIntoWorkspace/);
+  assert.match(aiPage, /resolveSavedChatFile/);
+  assert.match(aiServer, /High-level progress:/);
   assert.match(aiPage, /temp-ai-tool-timeline/);
   assert.match(aiPage, /temp-ai-search-results/);
   assert.match(aiPage, /role="dialog" aria-modal="true"/);
@@ -116,12 +118,14 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiStore, /indexedDBImpl = globalThis\.indexedDB/);
   assert.match(aiStore, /localStorage/);
   assert.match(aiStore, /migrateLegacySession/);
-  assert.match(aiStore, /MAX_WORKSPACE_CHARS = 24_000/);
+  assert.match(aiStore, /MAX_WORKSPACE_CHARS = 28_000_000/);
+  assert.match(aiStore, /MAX_PINNED_CHARS = 24_000/);
   assert.match(virtualTools, /async function runVirtualCli/);
   assert.match(virtualTools, /async function verifyOutput/);
   assert.match(virtualTools, /async function runQueuedSteps/);
   assert.match(virtualTools, /async function pinFiles/);
-  assert.match(virtualTools, /read-only virtual fs helper/);
+  assert.match(aiTools, /readOnlyFs/);
+  assert.match(virtualTools, /textFilesForPythonSandbox/);
   assert.match(aiHistory, /function buildConversationContext/);
   assert.match(aiHistory, /message\.superseded \|\|/);
   assert.match(aiHistory, /message\.interrupted/);
@@ -141,7 +145,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
 });
 
 test("home page uses layered motion without burdening mobile or reduced-motion users", () => {
-  assert.match(home, /<CloudPhonePreview \/>/);
+  assert.match(home, /<CloudPhonePreview projectCount=\{publishedProjectCount\} \/>/);
   assert.match(home, /className="np-deploy-preview" aria-hidden="true"/);
   assert.match(homeStyles, /\.np-deploy-window \{[^}]*animation: np-panel-float 6\.8s ease-in-out infinite/);
   assert.match(homeStyles, /animation: np-ring-orbit 30s linear infinite, np-ring-glow 4\.2s/);

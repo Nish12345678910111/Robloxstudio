@@ -6,7 +6,10 @@ const MAX_TITLE_CHARS = 72;
 const MAX_PINNED_FILES = 40;
 const MAX_PINNED_CHARS = 24_000;
 const MAX_WORKSPACE_FILES = 50;
-const MAX_WORKSPACE_CHARS = 24_000;
+const MAX_WORKSPACE_CHARS = 28_000_000;
+const MAX_CHAT_MEMORY_NOTES = 20;
+const MAX_CHAT_MEMORY_NOTE_CHARS = 500;
+const MAX_STORED_ARTIFACT_CHARS = 28_000_000;
 
 const now = () => Date.now();
 const makeId = () => globalThis.crypto?.randomUUID?.() || `chat-${now()}-${Math.random().toString(36).slice(2)}`;
@@ -20,10 +23,26 @@ function cleanText(value, max = 100_000) {
 }
 
 function safeFilePath(value) {
-  const path = String(value || "").trim().replaceAll("\\", "/");
-  if (!path || path.length > 180 || path.startsWith("/") || /^[a-z]:/i.test(path) || /[\u0000-\u001f]/.test(path)) return "";
-  if (path.split("/").some(part => !part || part === "." || part === "..")) return "";
-  return path;
+  const raw = String(value || "").trim().replaceAll("\\", "/");
+  if (!raw || raw.length > 188 || /^[a-z]:/i.test(raw) || /[\u0000-\u001f]/.test(raw)) return "";
+  const parts = raw.split("/");
+  if (parts.includes("..")) return "";
+  const path = parts.filter(part => part && part !== ".").join("/");
+  return path && path.length <= 180 ? path : "";
+}
+
+function normalizeMemoryNotes(value) {
+  if (!Array.isArray(value)) return [];
+  const notes = [];
+  let total = 0;
+  for (const item of value.slice(0, MAX_CHAT_MEMORY_NOTES)) {
+    const note = cleanText(item, MAX_CHAT_MEMORY_NOTE_CHARS).trim();
+    if (!note || notes.includes(note)) continue;
+    if (total + note.length > 10_000) break;
+    notes.push(note);
+    total += note.length;
+  }
+  return notes;
 }
 
 function normalizeFiles(value, maxFiles, maxChars) {
@@ -78,10 +97,23 @@ function safeArtifacts(value) {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 12).flatMap((artifact, index) => {
     if (!artifact || typeof artifact !== "object") return [];
-    const filename = cleanText(artifact.filename, 180).trim();
-    const mediaType = cleanText(artifact.mediaType, 80).trim();
+    const rawFilename = cleanText(artifact.filename, 188).trim();
+    const filename = safeFilePath(rawFilename) || safeFilePath(rawFilename.split(/[\\/]/).filter(Boolean).at(-1));
+    const mediaType = cleanText(artifact.mediaType, 120).trim();
     if (!filename || !mediaType) return [];
-    return [{ id: cleanText(String(artifact.id || `expired-${index}`), 160), filename, mediaType, expired: true }];
+    const stored = { id: cleanText(String(artifact.id || `file-${index}`), 160), filename, mediaType };
+    if (typeof artifact.content === "string" && artifact.content.length <= MAX_STORED_ARTIFACT_CHARS) {
+      stored.content = artifact.content;
+      if (artifact.encoding === "base64") stored.encoding = "base64";
+      const size = Number(artifact.size);
+      if (Number.isFinite(size) && size >= 0) stored.size = Math.min(size, 20_000_000);
+      if (artifact.interactive === true) stored.interactive = true;
+      if (artifact.interactiveChart && typeof artifact.interactiveChart === "object" && JSON.stringify(artifact.interactiveChart).length <= 12_000) {
+        stored.interactiveChart = artifact.interactiveChart;
+      }
+      if (artifact.expired === true) stored.expired = true;
+    } else stored.expired = true;
+    return [stored];
   });
 }
 
@@ -120,6 +152,7 @@ export function createChatRecord(accountId, options = {}) {
     memoryThrough: 0,
     pinnedFiles: [],
     workspaceFiles: [],
+    memoryNotes: [],
   };
 }
 
@@ -166,6 +199,7 @@ export function normalizeChatRecord(chat, accountId = chat?.accountId) {
     memoryThrough: Math.max(0, Math.min(messages.length, Math.floor(Number(chat.memoryThrough) || 0))),
     pinnedFiles,
     workspaceFiles,
+    memoryNotes: normalizeMemoryNotes(chat.memoryNotes),
   };
 }
 
@@ -342,7 +376,14 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
       const messages = JSON.parse(raw);
       if (!Array.isArray(messages) || !messages.length) return null;
       const record = createChatRecord(owner, { title: "Restored chat" });
-      record.messages = messages.map(sanitizeStoredMessage).filter(Boolean);
+      record.messages = messages.map((message, index) => {
+        const stored = sanitizeStoredMessage(message, index);
+        if (stored?.artifacts) stored.artifacts = stored.artifacts.map(artifact => {
+          const { content: _content, ...metadata } = artifact;
+          return { ...metadata, expired: true };
+        });
+        return stored;
+      }).filter(Boolean);
       record.updatedAt = now();
       await save(record);
       sessionStorageImpl.removeItem(key);

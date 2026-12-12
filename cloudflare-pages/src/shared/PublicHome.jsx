@@ -46,6 +46,18 @@ function getFeaturedProjects(deployment) {
       featured: false,
       footLabel: "SAVED LOCALLY · PRIVATE CHAT",
     },
+    ...(deployment !== "vercel" ? [{
+      name: "Nish DevTools",
+      category: "Base64 · Video · 50+ Tools",
+      description: "Convert video FPS, encode Base64, format JSON, edit PDFs/images, and use 50 fast tools locally in your browser.",
+      href: cloudflareHref("/nishdevtools", deployment),
+      action: "Open Nish DevTools",
+      mark: "⌘",
+      tone: "blue",
+      status: "PUBLISHED",
+      featured: false,
+      footLabel: "100% BROWSER-ONLY · ZERO SERVER",
+    }] : []),
   ];
 }
 
@@ -57,7 +69,7 @@ function ArrowIcon({ diagonal = false }) {
   );
 }
 
-function CloudPhonePreview() {
+function CloudPhonePreview({ projectCount = 3 }) {
   return (
     <div className="np-deploy-preview" aria-hidden="true">
       <div className="np-deploy-halo" />
@@ -70,7 +82,7 @@ function CloudPhonePreview() {
         <div className="np-deploy-content">
           <div className="np-deploy-overview">
             <div><p>YOUR DEPLOYMENT CONTROL ROOM</p><h2>Live projects.<br /><em>One click away.</em></h2></div>
-            <span className="np-deploy-total"><b>03</b><small>published<br />projects</small></span>
+            <span className="np-deploy-total"><b>{String(projectCount).padStart(2, "0")}</b><small>published<br />projects</small></span>
           </div>
           <div className="np-deploy-list">
             <div className="np-deploy-row">
@@ -111,6 +123,8 @@ function ProjectCard({ project, index }) {
 
 export default function PublicHome({ deployment = "cloudflare" }) {
   const featuredProjects = getFeaturedProjects(deployment);
+  const publishedProjectCount = featuredProjects.filter(project => project.status === "PUBLISHED").length;
+  const publishedProjectNames = featuredProjects.map(project => project.name).join(", ");
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef(null);
   const drawerRef = useRef(null);
@@ -194,18 +208,18 @@ export default function PublicHome({ deployment = "cloudflare" }) {
               <a className="np-button-secondary" href={cloudflareHref("/chat/", deployment)}>Open Nish Chat <b>↗</b></a>
             </div>
             <div className="np-hero-points" aria-label="Deployment overview">
-              <span><i>✓</i> 3 published projects</span>
+              <span><i>✓</i> {publishedProjectCount} published projects</span>
               <span><i>✓</i> Direct app access</span>
               <span><i>✓</i> Community messaging</span>
             </div>
             <a className="np-scroll-cue" href="#deployments"><span>↓</span> Explore projects</a>
           </div>
-          <CloudPhonePreview />
+          <CloudPhonePreview projectCount={publishedProjectCount} />
           <span className="np-hero-index" aria-hidden="true">01 <i /> 01</span>
         </section>
 
         <section className="np-proof-strip" aria-label="Deployment summary">
-          <div><span className="np-proof-number">03</span><span><b>Published projects</b><small>Cloud Phone, Nish Chat, and Nish AI Chat</small></span></div>
+          <div><span className="np-proof-number">{String(publishedProjectCount).padStart(2, "0")}</span><span><b>Published projects</b><small>{publishedProjectNames}</small></span></div>
           <div><span className="np-proof-number">CHAT</span><span><b>Community messaging</b><small>Members, friend requests, and private messages</small></span></div>
           <div><span className="np-proof-number">AI</span><span><b>Nish AI Chat</b><small>Saved chat history and browser-only workspace tools</small></span></div>
         </section>

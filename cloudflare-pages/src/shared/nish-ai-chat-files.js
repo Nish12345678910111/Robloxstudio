@@ -1,0 +1,58 @@
+import { normalizeVirtualFiles, resolveVirtualPath, safeVirtualPath } from "./nish-ai-virtual-tools.js";
+
+const FILE_MEDIA_TYPES = new Map([
+  [".pdf", "application/pdf"], [".zip", "application/zip"], [".svg", "image/svg+xml"], [".png", "image/png"],
+  [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"], [".webp", "image/webp"], [".gif", "image/gif"], [".avif", "image/avif"],
+  [".html", "text/html"], [".htm", "text/html"], [".css", "text/css"], [".js", "text/javascript"], [".mjs", "text/javascript"],
+  [".json", "application/json"], [".csv", "text/csv;charset=utf-8"], [".md", "text/markdown"], [".txt", "text/plain"],
+  [".lua", "text/plain"], [".luau", "text/plain"], [".xml", "application/xml"], [".yaml", "text/yaml"], [".yml", "text/yaml"],
+  [".toml", "application/toml"], [".py", "text/x-python"], [".sh", "text/x-shellscript"], [".sql", "application/sql"],
+  [".ts", "text/x-typescript"], [".tsx", "text/plain"], [".jsx", "text/plain"],
+]);
+
+export function normalizeChatFileLink(value) {
+  const raw = String(value || "").trim().replace(/^sandbox:\/{1,2}/i, "").split(/[?#]/, 1)[0];
+  if (!raw) return "";
+  let decoded = raw;
+  try { decoded = decodeURIComponent(raw); } catch {}
+  try { return safeVirtualPath(decoded); } catch { return ""; }
+}
+
+function safeArtifactPath(artifact) {
+  try { return safeVirtualPath(artifact?.filename); } catch { return ""; }
+}
+
+function resolveArtifact(artifacts, requested) {
+  const usable = artifacts.filter(artifact => artifact && !artifact.expired && typeof artifact.content === "string");
+  return usable.find(artifact => safeArtifactPath(artifact) === requested)
+    || usable.find(artifact => safeArtifactPath(artifact).split("/").at(-1) === requested.split("/").at(-1));
+}
+
+function artifactFromWorkspaceFile(filename, content) {
+  const extension = filename.match(/\.[^.]+$/)?.[0]?.toLowerCase() || "";
+  const binary = content.startsWith("base64:");
+  return {
+    id: `workspace-${encodeURIComponent(filename)}`,
+    filename,
+    mediaType: FILE_MEDIA_TYPES.get(extension) || "application/octet-stream",
+    content: binary ? content.slice("base64:".length) : content,
+    ...(binary ? { encoding: "base64" } : {}),
+  };
+}
+
+/** Resolve a sandbox:/ or relative file link to durable content from this chat. */
+export function resolveSavedChatFile(value, { messages = [], workspaceFiles = [], messageId = "" } = {}) {
+  const requested = normalizeChatFileLink(value);
+  if (!requested) throw new Error("That file link does not point to a safe path in this browser chat.");
+  const currentMessage = messages.find(message => message.id === messageId);
+  const candidates = [
+    ...(currentMessage?.artifacts || []).slice().reverse(),
+    ...messages.slice().reverse().filter(message => message.id !== messageId).flatMap(message => (message.artifacts || []).slice().reverse()),
+  ];
+  const artifact = resolveArtifact(candidates, requested);
+  if (artifact) return artifact;
+
+  const files = normalizeVirtualFiles(workspaceFiles);
+  const filename = resolveVirtualPath(requested, files);
+  return artifactFromWorkspaceFile(filename, files.get(filename));
+}
