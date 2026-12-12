@@ -35,16 +35,16 @@ function getFeaturedProjects(deployment) {
       footLabel: "PRIVATE MESSAGES · FRIENDS",
     },
     {
-      name: "Temporary AI Chat",
+      name: "Nish AI Chat",
       category: "AI · Web search · Files",
-      description: "Chat with AI, search public web results, and create temporary downloadable files.",
+      description: "Chat with AI, search the public web, create files, and use browser-saved history and a virtual workspace.",
       href: cloudflareHref("/tempaichat/", deployment),
-      action: "Open Temporary AI Chat",
+      action: "Open Nish AI Chat",
       mark: "✧",
       tone: "blue",
       status: "PUBLISHED",
       featured: false,
-      footLabel: "TEMPORARY · PRIVATE SESSION",
+      footLabel: "SAVED LOCALLY · PRIVATE CHAT",
     },
   ];
 }
@@ -153,8 +153,8 @@ export default function PublicHome({ deployment = "cloudflare" }) {
           <a href="/home" onClick={closeMenu}><span>01</span> Home <b>↗</b></a>
           <a href="#deployments" onClick={closeMenu}><span>02</span> Projects <b>↗</b></a>
           <a href={cloudflareHref("/chat/", deployment)} onClick={closeMenu}><span>03</span> Nish Chat <b>↗</b></a>
-          <a href={cloudflareHref("/tempaichat/", deployment)} onClick={closeMenu}><span>04</span> Temporary AI Chat <b>↗</b></a>
-          <a className="np-drawer-start" href={cloudflareHref("/tempaichat/", deployment)} onClick={closeMenu}>Open Temporary AI Chat <ArrowIcon /></a>
+          <a href={cloudflareHref("/tempaichat/", deployment)} onClick={closeMenu}><span>04</span> Nish AI Chat <b>↗</b></a>
+          <a className="np-drawer-start" href={cloudflareHref("/tempaichat/", deployment)} onClick={closeMenu}>Open Nish AI Chat <ArrowIcon /></a>
         </nav>
         <div className="np-drawer-divider" />
         <p className="np-drawer-kicker">GOOD TO KNOW</p>
@@ -188,7 +188,7 @@ export default function PublicHome({ deployment = "cloudflare" }) {
           <div className="np-hero-copy">
             <p className="np-eyebrow"><span className="np-eyebrow-dot" /> NISH PRODUCTIONS <i /> PROJECTS</p>
             <h1 id="np-hero-title">Your projects.<br /><em>One click away.</em></h1>
-            <p className="np-hero-lede">Explore projects, start a cloud Android session, chat with the community, or open a temporary AI workspace.</p>
+            <p className="np-hero-lede">Explore projects, start a cloud Android session, chat with the community, or open Nish AI Chat.</p>
             <div className="np-hero-actions">
               <a className="np-button-primary" href="#deployments">Explore projects <ArrowIcon /></a>
               <a className="np-button-secondary" href={cloudflareHref("/chat/", deployment)}>Open Nish Chat <b>↗</b></a>
@@ -205,9 +205,9 @@ export default function PublicHome({ deployment = "cloudflare" }) {
         </section>
 
         <section className="np-proof-strip" aria-label="Deployment summary">
-          <div><span className="np-proof-number">03</span><span><b>Published projects</b><small>Cloud Phone, Nish Chat, and Temporary AI Chat</small></span></div>
+          <div><span className="np-proof-number">03</span><span><b>Published projects</b><small>Cloud Phone, Nish Chat, and Nish AI Chat</small></span></div>
           <div><span className="np-proof-number">CHAT</span><span><b>Community messaging</b><small>Members, friend requests, and private messages</small></span></div>
-          <div><span className="np-proof-number">AI</span><span><b>Temporary AI workspace</b><small>Web search and downloads, cleared when the tab closes</small></span></div>
+          <div><span className="np-proof-number">AI</span><span><b>Nish AI Chat</b><small>Saved chat history and browser-only workspace tools</small></span></div>
         </section>
 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">

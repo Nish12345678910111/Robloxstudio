@@ -2,20 +2,34 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import AccountMenu from "./AccountMenu.jsx";
-import TempAIChatTools from "./TempAIChatTools.jsx";
-import { runBrowserTool, TEMP_AI_CLIENT_TOOLS } from "./tempaichat-tools.js";
+import { runBrowserTool } from "./tempaichat-tools.js";
+import { AI_CLIENT_TOOL_IDS } from "../../../functions/_lib/ai-client-tools.js";
+import { runNishAIClientTool } from "./nish-ai-virtual-tools.js";
 import { parseFencedBlocks } from "./tempaichat-markdown.js";
-import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "./tempaichat-history.js";
+import { buildConversationContext, buildConversationHistory } from "./tempaichat-history.js";
+import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const chatUpdatedLabel = timestamp => {
+  const date = new Date(Number(timestamp) || Date.now());
+  const today = new Date();
+  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
+  return sameDay ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString([], { month: "short", day: "numeric" });
+};
+const cleanAIChatTitle = value => {
+  const words = String(value || "").replace(/[<>\r\n\t]/g, " ").replace(/\s+/g, " ").trim().split(" ").filter(Boolean).slice(0, 6);
+  if (words.length === 1) words.push("Chat");
+  return (words.join(" ").slice(0, 48).trim() || "New chat");
+};
 const REQUEST_IDLE_TIMEOUT_MS = 45_000;
 const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
 const activityLabels = {
-  sending: "Sending your message…",
-  thinking: "Thinking…",
-  writing: "Writing your answer…",
+  sending: "Connecting to the AI service…",
+  remembering: "Updating saved chat memory…",
+  thinking: "Working through your request…",
+  writing: "Writing your answer live…",
   searching: "Searching the web…",
 };
 const toolLabels = {
@@ -28,6 +42,7 @@ const toolLabels = {
   create_json_file: "Creating a JSON file",
   create_csv_file: "Creating a CSV file",
   create_svg_image: "Creating an SVG image",
+  set_chat_title: "Naming this chat",
   deep_scrape: "Scraping a webpage",
   bulk_links: "Extracting links and images",
   html_sandbox: "Rendering an HTML sandbox",
@@ -47,6 +62,10 @@ const toolLabels = {
   currency: "Converting currencies",
   game_lookup: "Checking a public game profile",
   tts: "Reading text aloud",
+  run_virtual_cli: "Running the virtual workspace",
+  verify_output: "Verifying output",
+  queue_agent_steps: "Running queued project steps",
+  pin_files_to_context: "Updating pinned context",
 };
 
 function linkedText(text) {
@@ -116,6 +135,37 @@ function responseRequestIds(response) {
     response.headers.get("x-vercel-id") && `Vercel ${response.headers.get("x-vercel-id")}`,
     response.headers.get("cf-ray") && `Cloudflare ${response.headers.get("cf-ray")}`,
   ].filter(Boolean).join("; ");
+}
+
+function formatElapsedSeconds(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  const minutes = Math.floor(value / 60);
+  const remainder = String(value % 60).padStart(2, "0");
+  return minutes ? `${minutes}:${remainder}` : `${value}s`;
+}
+
+function activityHint(activity, elapsedSeconds, quietSeconds, hasPartialAnswer = false, answerQuietSeconds = 0, providerQuietSeconds = null) {
+  if (activity === "sending") return "Connecting to the AI service. Your message stays in this browser until it is sent for a response.";
+  if (activity === "thinking") {
+    if (quietSeconds >= 15) return `No progress event has arrived for ${quietSeconds} seconds. The request will stop automatically if the connection goes silent.`;
+    if (hasPartialAnswer && answerQuietSeconds >= 15) return `No new answer text for ${answerQuietSeconds} seconds. The request is still processing; provider timeout and fallback are handled automatically.`;
+    if (!hasPartialAnswer && providerQuietSeconds !== null) return providerQuietSeconds < 10
+      ? "The AI service is actively processing your request. Answer text will stream here as soon as it is ready."
+      : `No new update from the AI service for ${providerQuietSeconds} seconds. The request is still live; if this provider stays idle, another will be tried automatically.`;
+    if (elapsedSeconds >= 30) return hasPartialAnswer
+      ? `Still working after ${formatElapsedSeconds(elapsedSeconds)}. Text already received stays visible; stop anytime to cancel.`
+      : `Still waiting for the first answer text after ${formatElapsedSeconds(elapsedSeconds)}. Stop anytime if you would rather retry.`;
+    return "The model is working on your request. New answer text will stream into this chat as soon as it is available.";
+  }
+  if (activity === "writing") {
+    if (answerQuietSeconds >= 15) return `No new answer text for ${answerQuietSeconds} seconds. The request is still active; provider timeout and fallback are handled automatically.`;
+    return "Your answer is streaming here in real time.";
+  }
+  if (activity === "searching") return "Searching public sources before continuing with your answer.";
+  if (activity === "remembering") return "Updating the compact memory saved with this browser chat.";
+  if (activity.startsWith("Trying another AI service")) return "The first response stalled. Your request is preserved while another configured service is tried.";
+  if (elapsedSeconds >= 30) return `This step is taking longer than usual (${formatElapsedSeconds(elapsedSeconds)}). Stop to cancel and retry.`;
+  return activity ? "The requested tool is running. Its result will appear here when ready." : "Live progress updates will appear here.";
 }
 
 function safeSearchResults(results) {
@@ -222,27 +272,44 @@ export default function TempAIChatPage() {
   const [checkingAccount, setCheckingAccount] = useState(true);
   const [accountError, setAccountError] = useState("");
   const [messages, setMessages] = useState([]);
+  const [chats, setChats] = useState([]);
+  const [activeChatId, setActiveChatId] = useState("");
   const [memoryLoaded, setMemoryLoaded] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [activity, setActivity] = useState("");
+  const [requestStartedAt, setRequestStartedAt] = useState(0);
+  const [activityElapsed, setActivityElapsed] = useState(0);
   const [activeAssistantId, setActiveAssistantId] = useState(null);
   const [retryRequest, setRetryRequest] = useState(null);
   const [retryNotBefore, setRetryNotBefore] = useState(0);
   const [retryCountdown, setRetryCountdown] = useState(0);
   const [previewArtifact, setPreviewArtifact] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
-  const [toolboxOpen, setToolboxOpen] = useState(false);
-  const [toolBusy, setToolBusy] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [chatMenuId, setChatMenuId] = useState("");
+  const [chatDialog, setChatDialog] = useState(null);
+  const [chatTitleDraft, setChatTitleDraft] = useState("");
+  const [storageError, setStorageError] = useState("");
+  const [memoryWarning, setMemoryWarning] = useState("");
   const [speakingMessageId, setSpeakingMessageId] = useState(null);
   const [error, setError] = useState("");
+  const storeRef = useRef(null);
+  const activeChatRef = useRef(null);
+  const chatsRef = useRef([]);
+  const persistTimerRef = useRef(null);
+  const summaryInFlightRef = useRef(new Set());
   const abortRef = useRef(null);
   const activeRequestRef = useRef(null);
   const messagesRef = useRef([]);
-  const memoryKeyRef = useRef("");
+  const lastActivityAtRef = useRef(0);
+  const lastAnswerAtRef = useRef(0);
+  const lastProviderActivityAtRef = useRef(0);
   const speechRef = useRef(null);
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);
+  const chatMenuRef = useRef(null);
+  if (!storeRef.current) storeRef.current = createBrowserChatStore();
 
   const setConversation = useCallback(updater => {
     setMessages(current => {
@@ -252,15 +319,57 @@ export default function TempAIChatPage() {
     });
   }, []);
 
-  function saveConversationNow(interruptedAssistantId = "") {
-    const key = memoryKeyRef.current;
-    if (!key) return;
-    try {
-      const saved = serializeTemporaryConversation(messagesRef.current, { interruptedAssistantId });
-      if (saved === "[]") window.sessionStorage.removeItem(key);
-      else window.sessionStorage.setItem(key, saved);
-    } catch {}
+  function schedulePersistChat(record = activeChatRef.current) {
+    if (!record || !storeRef.current) return;
+    window.clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = window.setTimeout(() => {
+      storeRef.current?.save(record).then(() => setStorageError("")).catch(reason => setStorageError(reason?.message || "Could not save this chat in browser storage."));
+    }, 220);
   }
+
+  function replaceActiveChat(patch) {
+    const current = activeChatRef.current;
+    if (!current) return null;
+    const changes = typeof patch === "function" ? patch(current) : patch;
+    const next = { ...current, ...changes, updatedAt: Date.now() };
+    activeChatRef.current = next;
+    chatsRef.current = chatsRef.current.map(chat => chat.id === next.id ? next : chat).sort((a, b) => b.updatedAt - a.updatedAt);
+    setChats(chatsRef.current);
+    schedulePersistChat(next);
+    return next;
+  }
+
+  async function persistActiveChat(patch) {
+    const next = replaceActiveChat(patch);
+    if (!next) return null;
+    window.clearTimeout(persistTimerRef.current);
+    try {
+      const saved = await storeRef.current.save(next);
+      if (activeChatRef.current?.id === saved.id) activeChatRef.current = saved;
+      chatsRef.current = chatsRef.current.map(chat => chat.id === saved.id ? saved : chat).sort((a, b) => b.updatedAt - a.updatedAt);
+      setChats(chatsRef.current);
+      setStorageError("");
+      return saved;
+    } catch (reason) {
+      const message = reason?.message || "Could not save this chat in browser storage.";
+      setStorageError(message);
+      throw new Error(message);
+    }
+  }
+
+  useEffect(() => {
+    if (!busy || !requestStartedAt) { setActivityElapsed(0); return undefined; }
+    const updateElapsed = () => setActivityElapsed(Math.max(0, Math.floor((Date.now() - requestStartedAt) / 1000)));
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 1000);
+    return () => window.clearInterval(timer);
+  }, [busy, requestStartedAt]);
+
+  useEffect(() => {
+    const previousTitle = document.title;
+    document.title = "Nish AI Chat | Nish Productions";
+    return () => { document.title = previousTitle; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -281,36 +390,69 @@ export default function TempAIChatPage() {
   }, []);
 
   useEffect(() => {
-    if (!account) return;
-    const key = getTemporarySessionKey(account);
-    memoryKeyRef.current = key;
+    if (!account) return undefined;
+    let live = true;
+    const owner = String(account.id ?? account.username ?? "");
     setMemoryLoaded(false);
-    let restored = [];
-    try {
-      if (key) restored = restoreTemporaryConversation(window.sessionStorage.getItem(key));
-    } catch {}
-    messagesRef.current = restored;
-    setMessages(restored);
-    let interruptedIndex = -1;
-    for (let index = restored.length - 1; index >= 0; index--) {
-      if (restored[index].role === "assistant" && restored[index].interrupted) { interruptedIndex = index; break; }
-    }
-    if (interruptedIndex >= 0) {
-      const assistantMessage = restored[interruptedIndex];
-      const history = buildConversationHistory(restored.slice(0, interruptedIndex));
-      if (history.length && history.at(-1)?.role === "user") {
-        setRetryRequest({ history, assistantMessage, failureText: "The previous reply was interrupted. Please retry." });
-        setError("A previous reply was interrupted. You can retry it or continue the conversation.");
+    setStorageError("");
+    (async () => {
+      let records = await storeRef.current.list(owner);
+      if (!records.length) {
+        const migrated = await storeRef.current.migrateLegacySession(owner).catch(() => null);
+        if (migrated) records = [migrated];
       }
-    }
-    setMemoryLoaded(true);
+      if (!records.length) {
+        const firstChat = createChatRecord(owner);
+        try { await storeRef.current.save(firstChat); } catch (reason) { if (live) setStorageError(reason?.message || "Browser chat storage is unavailable."); }
+        records = [firstChat];
+      }
+      if (!live) return;
+      records = records.sort((a, b) => b.updatedAt - a.updatedAt);
+      const savedActiveId = storeRef.current.getActiveChatId(owner);
+      const active = records.find(chat => chat.id === savedActiveId) || records[0];
+      storeRef.current.setActiveChatId(owner, active.id);
+      activeChatRef.current = active;
+      chatsRef.current = records;
+      messagesRef.current = active.messages;
+      setChats(records);
+      setActiveChatId(active.id);
+      setMessages(active.messages);
+      let interruptedIndex = -1;
+      for (let index = active.messages.length - 1; index >= 0; index--) {
+        if (active.messages[index].role === "assistant" && active.messages[index].interrupted) { interruptedIndex = index; break; }
+      }
+      if (interruptedIndex >= 0) {
+        const assistantMessage = active.messages[interruptedIndex];
+        const history = buildConversationHistory(active.messages.slice(0, interruptedIndex));
+        if (history.length && history.at(-1)?.role === "user") {
+          setRetryRequest({ history, assistantMessage, conversationSnapshot: active.messages.slice(0, interruptedIndex) });
+          setError("A previous reply was interrupted. You can retry it or continue the conversation.");
+        }
+      }
+      setMemoryLoaded(true);
+    })().catch(reason => {
+      if (!live) return;
+      setStorageError(reason?.message || "Could not open chats saved in this browser.");
+      const fallback = createChatRecord(owner);
+      activeChatRef.current = fallback;
+      chatsRef.current = [fallback];
+      messagesRef.current = [];
+      setChats([fallback]);
+      setActiveChatId(fallback.id);
+      setMessages([]);
+      setMemoryLoaded(true);
+    });
+    return () => { live = false; };
   }, [account?.id, account?.username]);
 
   useEffect(() => {
-    if (!memoryLoaded || !memoryKeyRef.current) return;
-    const timeout = window.setTimeout(() => saveConversationNow(), 180);
-    return () => window.clearTimeout(timeout);
-  }, [messages, memoryLoaded]);
+    if (!memoryLoaded || !activeChatRef.current || activeChatRef.current.id !== activeChatId) return;
+    const updated = { ...activeChatRef.current, messages, updatedAt: Date.now() };
+    activeChatRef.current = updated;
+    chatsRef.current = chatsRef.current.map(chat => chat.id === updated.id ? updated : chat).sort((a, b) => b.updatedAt - a.updatedAt);
+    setChats(chatsRef.current);
+    schedulePersistChat(updated);
+  }, [messages, memoryLoaded, activeChatId]);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, busy]);
   useEffect(() => {
@@ -329,16 +471,23 @@ export default function TempAIChatPage() {
   useEffect(() => {
     const endTemporaryPage = () => {
       const active = activeRequestRef.current;
+      let record = activeChatRef.current;
       if (active) {
         const interrupted = messagesRef.current.map(message => message.id === active.assistantMessage.id
           ? { ...message, interrupted: true, toolUsage: (message.toolUsage || []).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool) }
           : message);
         messagesRef.current = interrupted;
         setMessages(interrupted);
-        setRetryRequest({ history: active.history, assistantMessage: active.assistantMessage, failureText: active.failureText });
+        if (record) {
+          record = { ...record, messages: interrupted, updatedAt: Date.now() };
+          activeChatRef.current = record;
+          chatsRef.current = chatsRef.current.map(chat => chat.id === record.id ? record : chat);
+          setChats(chatsRef.current);
+        }
+        setRetryRequest({ history: active.history, assistantMessage: active.assistantMessage, failureText: active.failureText, generateTitle: active.generateTitle });
         setError("A previous reply was interrupted. You can retry it or continue the conversation.");
       }
-      saveConversationNow(active?.assistantMessage?.id || "");
+      if (record) storeRef.current?.save(record).catch(() => {});
       active?.abort.abort();
       abortRef.current = null;
       activeRequestRef.current = null;
@@ -346,17 +495,30 @@ export default function TempAIChatPage() {
       speechRef.current = null;
       setSpeakingMessageId(null);
       setBusy(false);
+      setRequestStartedAt(0);
+      lastActivityAtRef.current = 0;
+      lastAnswerAtRef.current = 0;
+      lastProviderActivityAtRef.current = 0;
       setActiveAssistantId(null);
       setActivity("");
     };
     window.addEventListener("pagehide", endTemporaryPage);
-    return () => { window.removeEventListener("pagehide", endTemporaryPage); abortRef.current?.abort(); };
+    return () => { window.removeEventListener("pagehide", endTemporaryPage); window.clearTimeout(persistTimerRef.current); abortRef.current?.abort(); };
   }, []);
   useEffect(() => {
-    const clearForLogout = () => clearSavedConversation();
-    window.addEventListener("nish-account-logout", clearForLogout);
-    return () => window.removeEventListener("nish-account-logout", clearForLogout);
-  }, []);
+    if (!chatMenuId) return undefined;
+    const closeMenu = event => { if (!chatMenuRef.current?.contains(event.target)) setChatMenuId(""); };
+    const closeOnEscape = event => { if (event.key === "Escape") setChatMenuId(""); };
+    document.addEventListener("pointerdown", closeMenu);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => { document.removeEventListener("pointerdown", closeMenu); window.removeEventListener("keydown", closeOnEscape); };
+  }, [chatMenuId]);
+  useEffect(() => {
+    if (!chatDialog) return undefined;
+    const closeOnEscape = event => { if (event.key === "Escape") setChatDialog(null); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [chatDialog]);
   useEffect(() => {
     if (!retryNotBefore) { setRetryCountdown(0); return; }
     const interval = window.setInterval(() => {
@@ -386,10 +548,14 @@ export default function TempAIChatPage() {
     if (abortRef.current === active.abort) abortRef.current = null;
     activeRequestRef.current = null;
     setBusy(false);
+    setRequestStartedAt(0);
+    lastActivityAtRef.current = 0;
+    lastAnswerAtRef.current = 0;
+    lastProviderActivityAtRef.current = 0;
     setActivity("");
     setActiveAssistantId(null);
     settleRunningTools(active.assistantMessage.id, "Stopped");
-    setRetryRequest({ history: active.history, assistantMessage: active.assistantMessage, failureText: active.failureText });
+    setRetryRequest({ history: active.history, assistantMessage: active.assistantMessage, failureText: active.failureText, generateTitle: active.generateTitle });
     setError("Response stopped. You can retry it.");
     textareaRef.current?.focus();
   }, [setConversation]);
@@ -417,65 +583,18 @@ export default function TempAIChatPage() {
     setConversation(current => current.map(message => message.id === id ? updater(message) : message));
   }
 
-  function toolRequestLabel(tool, input = {}) {
-    const candidate = input.url || input.prompt || input.city || input.term || input.query || input.text || input.filename || input.definition || "";
-    const detail = String(candidate || "").trim().slice(0, 420);
-    const fileNames = input.file?.name || (Array.isArray(input.files) ? input.files.map(file => file?.name).filter(Boolean).join(", ") : "");
-    return `Run ${tool?.label || toolLabels[tool?.id] || "browser tool"}${detail ? `: ${detail}` : fileNames ? `: ${fileNames.slice(0, 240)}` : ""}.`;
-  }
-
-  function startBrowserTool({ tool, input, assistantId }) {
-    if (!tool || !assistantId) return;
-    const userMessage = { id: makeId(), role: "user", content: toolRequestLabel(tool, input) };
-    const assistantMessage = {
-      id: assistantId,
-      role: "assistant",
-      content: "",
-      clientToolResult: true,
-      artifacts: [],
-      toolUsage: [{ key: `client-${assistantId}`, name: tool.id, state: "running", summary: "Working in your browser", query: String(input?.url || input?.prompt || input?.term || input?.city || input?.query || "").slice(0, 240) }],
-    };
-    setConversation(current => [...current, userMessage, assistantMessage]);
-    setError("");
-  }
-
-  function completeBrowserTool({ tool, result, assistantId }) {
-    updateMessage(assistantId, message => ({
-      ...message,
-      content: result?.content || `${tool?.label || "Browser tool"} finished.`,
-      toolUsage: (message.toolUsage || []).map(item => item.key === `client-${assistantId}`
-        ? { ...item, state: "complete", summary: String(result?.summary || "Complete").slice(0, 120), ...(result?.query ? { query: String(result.query).slice(0, 240) } : {}) }
-        : item),
-      artifacts: Array.isArray(result?.artifacts) ? result.artifacts : [],
-    }));
-    setError("");
-    if (result?.openPreview && Array.isArray(result.artifacts) && result.artifacts.length) setPreviewArtifact(result.artifacts[0]);
-  }
-
-  function failBrowserTool({ tool, error: toolError, assistantId }) {
-    const summary = String(toolError || "Could not complete").trim().slice(0, 120) || "Could not complete";
-    updateMessage(assistantId, message => ({
-      ...message,
-      content: `${tool?.label || "Browser tool"} could not complete: ${summary}`,
-      toolUsage: (message.toolUsage || []).map(item => item.key === `client-${assistantId}` ? { ...item, state: "failed", summary } : item),
-    }));
-  }
-
-  function clearSavedConversation() {
-    messagesRef.current = [];
-    setConversation([]);
-    setToolboxOpen(false);
-    setToolBusy(false);
-    const key = memoryKeyRef.current;
-    if (key) { try { window.sessionStorage.removeItem(key); } catch {} }
-  }
-
-  async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.") {
+  async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.", options = {}) {
     if (blockDuringCooldown()) return false;
+    const generateTitle = options.generateTitle === true;
     const abort = new AbortController();
     const attemptId = makeId();
+    const startedAt = Date.now();
     abortRef.current = abort;
-    activeRequestRef.current = { abort, history, assistantMessage, failureText };
+    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle };
+    lastActivityAtRef.current = startedAt;
+    lastAnswerAtRef.current = 0;
+    lastProviderActivityAtRef.current = 0;
+    setRequestStartedAt(startedAt);
     setError(""); setActivity("sending"); setRetryRequest(null); setBusy(true); setActiveAssistantId(assistantMessage.id);
     let streamError = "";
     let completed = false;
@@ -519,11 +638,16 @@ export default function TempAIChatPage() {
           headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
             messages: history,
+            ...(activeChatRef.current?.memorySummary ? { memorySummary: activeChatRef.current.memorySummary } : {}),
+            ...(activeChatRef.current?.pinnedFiles?.length ? { pinnedFiles: activeChatRef.current.pinnedFiles } : {}),
+            ...(activeChatRef.current?.workspaceFiles?.length ? { workspaceFiles: activeChatRef.current.workspaceFiles } : {}),
+            ...(generateTitle && activeChatRef.current?.titleSource === "default" ? { generateTitle: true } : {}),
             ...(continuation.length ? { continuation } : {}),
             ...(clientToolResults.length ? { clientToolResults } : {}),
           }),
         });
         resetIdleTimer();
+        lastActivityAtRef.current = Date.now();
         if (response.status === 401) {
           location.replace("/tempaichat/login?next=%2Ftempaichat");
           return false;
@@ -541,6 +665,7 @@ export default function TempAIChatPage() {
         await readEvents(response, event => {
           if (event.type === "delta" && typeof event.text === "string") {
             setActivity("writing");
+            lastAnswerAtRef.current = Date.now();
             currentContent += event.text;
             updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
           } else if (event.type === "checkpoint") {
@@ -548,9 +673,18 @@ export default function TempAIChatPage() {
           } else if (event.type === "reset") {
             setActivity("thinking");
             currentContent = event.scope === "request" ? requestStartContent : checkpointContent;
+            lastAnswerAtRef.current = currentContent ? Date.now() : 0;
+            lastProviderActivityAtRef.current = 0;
             updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
+          } else if (event.type === "provider_activity") {
+            lastProviderActivityAtRef.current = Date.now();
+            if (!currentContent) setActivity("thinking");
           } else if (event.type === "status") {
             setActivity(String(event.status || "thinking").slice(0, 60));
+          } else if (event.type === "title") {
+            if (generateTitle && activeChatRef.current?.titleSource !== "user") {
+              replaceActiveChat({ title: cleanAIChatTitle(event.title), titleSource: "ai" });
+            }
           } else if (event.type === "tool") {
             const name = event.name;
             const id = Number(event.id);
@@ -597,7 +731,10 @@ export default function TempAIChatPage() {
             completed = true;
             setActivity("");
           }
-        }, resetIdleTimer);
+        }, () => {
+          resetIdleTimer();
+          lastActivityAtRef.current = Date.now();
+        });
         if (streamError) throw new Error(streamError);
         if (handoffEvent) {
           const calls = handoffEvent.calls;
@@ -607,20 +744,34 @@ export default function TempAIChatPage() {
           const results = [];
           for (const call of calls) {
             if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
-            const tool = TEMP_AI_CLIENT_TOOLS.find(item => item.id === call?.name);
+            const toolName = String(call?.name || "");
             const callId = String(call?.callId || "");
-            if (!tool || !/^[A-Za-z0-9_-]{1,120}$/.test(callId) || !Number.isSafeInteger(Number(call.id)) || !call.args || typeof call.args !== "object" || Array.isArray(call.args)) {
-              throw new Error("The requested browser tool is not available. Please retry.");
+            if (!AI_CLIENT_TOOL_IDS.includes(toolName) || !/^[A-Za-z0-9_-]{1,120}$/.test(callId) || !Number.isSafeInteger(Number(call.id)) || !call.args || typeof call.args !== "object" || Array.isArray(call.args)) {
+              throw new Error("The requested Nish AI Chat tool is not available. Please retry.");
             }
-            const query = String(call.args.url || call.args.prompt || call.args.city || call.args.term || call.args.query || call.args.text || call.args.filename || call.args.definition || "").slice(0, 240);
-            setActivity(toolLabels[tool.id] || "Working in your browser…");
+            const query = String(call.args.command || call.args.url || call.args.prompt || call.args.city || call.args.term || call.args.query || call.args.text || call.args.filename || call.args.definition || call.args.steps?.map(step => step.filename).join(", ") || "").slice(0, 240);
+            setActivity(toolLabels[toolName] || "Working in your browser…");
             updateAIClientTool(call, "running", "Working in your browser", query);
-            const progressTimer = window.setInterval(resetIdleTimer, 10_000);
+            const progressTimer = window.setInterval(() => {
+              resetIdleTimer();
+              lastActivityAtRef.current = Date.now();
+            }, 10_000);
             try {
-              const result = await runBrowserTool(tool.id, call.args, {
-                signal: abort.signal,
-                onSpeak: (text, voice, rate) => readAloud(text, assistantMessage.id, voice, rate),
-              });
+              let result;
+              if (["run_virtual_cli", "verify_output", "queue_agent_steps", "pin_files_to_context"].includes(toolName)) {
+                result = await runNishAIClientTool(toolName, call.args, {
+                  signal: abort.signal,
+                  workspaceFiles: activeChatRef.current?.workspaceFiles || [],
+                  pinnedFiles: activeChatRef.current?.pinnedFiles || [],
+                  saveWorkspace: files => persistActiveChat({ workspaceFiles: files }),
+                  savePinnedFiles: files => persistActiveChat({ pinnedFiles: files }),
+                });
+              } else {
+                result = await runBrowserTool(toolName, call.args, {
+                  signal: abort.signal,
+                  onSpeak: (text, voice, rate) => readAloud(text, assistantMessage.id, voice, rate),
+                });
+              }
               if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
               const artifacts = Array.isArray(result?.artifacts) ? result.artifacts.slice(0, 12) : [];
               updateAIClientTool(call, "complete", result?.summary || "Complete", result?.query || query);
@@ -632,9 +783,9 @@ export default function TempAIChatPage() {
               if (result?.openPreview && artifacts.length) setPreviewArtifact(artifacts[0]);
               results.push({
                 id: callId,
-                name: tool.id,
+                name: toolName,
                 ok: true,
-                content: String(result?.content || `${tool.label} completed.`).slice(0, 7_500),
+                content: String(result?.content || `${toolLabels[toolName] || "Browser tool"} completed.`).slice(0, 7_500),
                 summary: String(result?.summary || "Complete").slice(0, 120),
                 artifacts: artifacts.map(artifact => ({ filename: artifact.filename, mediaType: artifact.mediaType, ...(Number.isFinite(Number(artifact.size)) ? { size: Number(artifact.size) } : {}) })),
               });
@@ -642,7 +793,7 @@ export default function TempAIChatPage() {
               if (abort.signal.aborted || reason?.name === "AbortError") throw new DOMException("Request stopped.", "AbortError");
               const message = String(reason?.message || "The browser tool could not complete.").slice(0, 1_000);
               updateAIClientTool(call, "failed", message, query);
-              results.push({ id: callId, name: tool.id, ok: false, error: message });
+              results.push({ id: callId, name: toolName, ok: false, error: message });
             } finally {
               window.clearInterval(progressTimer);
             }
@@ -653,20 +804,26 @@ export default function TempAIChatPage() {
           continue;
         }
         if (!completed) throw new Error("The response ended before it was complete. Please retry.");
+        if (generateTitle && activeChatRef.current?.titleSource === "default") {
+          const firstUserMessage = history.find(message => message.role === "user");
+          if (firstUserMessage) replaceActiveChat({ title: suggestedChatTitle(firstUserMessage.content, "New chat"), titleSource: "ai" });
+        }
+        const savedChatId = activeChatRef.current?.id;
+        if (savedChatId) window.setTimeout(() => { void maybeSummarizeChat(savedChatId); }, 600);
         return true;
       }
       return false;
     } catch (reason) {
       if (timeoutMessage) {
         setError(timeoutMessage);
-        setRetryRequest({ history, assistantMessage, failureText });
+        setRetryRequest({ history, assistantMessage, failureText, generateTitle });
         settleRunningTools(assistantMessage.id, "Request stopped");
       } else if (reason?.name !== "AbortError") {
         const message = typeof reason?.message === "string" && reason.message.trim()
           ? reason.message
           : `${failureText} Please retry.`;
         setError(message);
-        setRetryRequest({ history, assistantMessage, failureText });
+        setRetryRequest({ history, assistantMessage, failureText, generateTitle });
         settleRunningTools(assistantMessage.id, "Could not complete");
       }
       return false;
@@ -677,6 +834,10 @@ export default function TempAIChatPage() {
         abortRef.current = null;
         if (activeRequestRef.current?.abort === abort) activeRequestRef.current = null;
         setBusy(false);
+        setRequestStartedAt(0);
+        lastActivityAtRef.current = 0;
+        lastAnswerAtRef.current = 0;
+        lastProviderActivityAtRef.current = 0;
         setActiveAssistantId(null);
         setActivity("");
         textareaRef.current?.focus();
@@ -687,19 +848,21 @@ export default function TempAIChatPage() {
   async function sendMessage(event) {
     event?.preventDefault?.();
     const content = draft.trim();
-    if (!content || busy || toolBusy || !account || !memoryLoaded) return;
+    if (!content || busy || !account || !memoryLoaded) return;
     if (blockDuringCooldown()) return;
     if (content.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
     setDraft("");
     const userMessage = { id: makeId(), role: "user", content };
     const assistantMessage = { id: makeId(), role: "assistant", content: "", artifacts: [] };
-    const history = buildConversationHistory([...messagesRef.current, userMessage]);
+    const historyContext = buildConversationContext([...messagesRef.current, userMessage]);
+    const history = historyContext.messages;
+    const generateTitle = activeChatRef.current?.titleSource === "default";
     setConversation(current => [...current, userMessage, assistantMessage]);
-    await requestAssistant(history, assistantMessage, "Could not send your message.");
+    await requestAssistant(history, assistantMessage, "Could not send your message.", { generateTitle });
   }
 
   async function regenerateMessage(messageId) {
-    if (busy || toolBusy || !account || !memoryLoaded || blockDuringCooldown()) return;
+    if (busy || !account || !memoryLoaded || blockDuringCooldown()) return;
     const index = messages.findIndex(message => message.id === messageId);
     const oldAnswer = messages[index];
     if (index < 0 || oldAnswer?.role !== "assistant" || oldAnswer.superseded || !String(oldAnswer.content || "").trim()) return;
@@ -715,29 +878,182 @@ export default function TempAIChatPage() {
 
   async function retryLastRequest() {
     const failed = retryRequest;
-    if (!failed || busy || toolBusy || !memoryLoaded || blockDuringCooldown()) return;
+    if (!failed || busy || !memoryLoaded || blockDuringCooldown()) return;
     updateMessage(failed.assistantMessage.id, message => ({ ...message, content: "", interrupted: false, incomplete: false, incompleteReason: "" }));
-    await requestAssistant(failed.history, failed.assistantMessage, failed.failureText);
+    await requestAssistant(failed.history, failed.assistantMessage, failed.failureText, { generateTitle: failed.generateTitle === true });
   }
 
-  function newTemporaryChat() {
-    if (toolBusy) return;
-    if (busy) stop();
-    window.speechSynthesis?.cancel();
-    speechRef.current = null; setSpeakingMessageId(null); setPreviewArtifact(null);
-    clearSavedConversation();
-    setError(""); setDraft(""); setActivity(""); setActiveAssistantId(null); setRetryRequest(null);
+  function clearChatView(chat) {
+    const selected = chat || createChatRecord(String(account?.id ?? account?.username ?? ""));
+    activeChatRef.current = selected;
+    messagesRef.current = selected.messages || [];
+    setActiveChatId(selected.id);
+    storeRef.current.setActiveChatId(selected.accountId, selected.id);
+    setMessages(selected.messages || []);
+    setRetryRequest(null);
+    setError("");
+    let interruptedIndex = -1;
+    for (let index = (selected.messages || []).length - 1; index >= 0; index--) {
+      if (selected.messages[index].role === "assistant" && selected.messages[index].interrupted) { interruptedIndex = index; break; }
+    }
+    if (interruptedIndex >= 0) {
+      const assistantMessage = selected.messages[interruptedIndex];
+      const history = buildConversationHistory(selected.messages.slice(0, interruptedIndex));
+      if (history.length && history.at(-1)?.role === "user") {
+        setRetryRequest({ history, assistantMessage, failureText: "The previous reply was interrupted. Please retry.", generateTitle: selected.titleSource === "default" });
+        setError("A previous reply was interrupted. You can retry it or continue the conversation.");
+      }
+    }
+    setMemoryWarning("");
+    setDraft("");
+    setActivity("");
+    setActiveAssistantId(null);
+    setPreviewArtifact(null);
+    setSidebarOpen(false);
+    setChatMenuId("");
+  }
+
+  async function openChat(chatId) {
+    if (busy || !account || chatId === activeChatRef.current?.id) { setSidebarOpen(false); return; }
+    const owner = String(account.id ?? account.username ?? "");
+    const current = activeChatRef.current;
+    if (current) {
+      try { await storeRef.current.save({ ...current, messages: messagesRef.current, updatedAt: Date.now() }); }
+      catch (reason) { setStorageError(reason?.message || "Could not save the current chat."); }
+    }
+    const selected = await storeRef.current.get(owner, chatId);
+    if (!selected) { setStorageError("That saved chat could not be opened from this browser."); return; }
+    clearChatView(selected);
+    setStorageError("");
+  }
+
+  async function createNewChat() {
+    if (busy || !account || !memoryLoaded) return;
+    const owner = String(account.id ?? account.username ?? "");
+    const record = createChatRecord(owner);
+    try { await storeRef.current.save(record); setStorageError(""); }
+    catch (reason) { setStorageError(reason?.message || "Could not create a browser-saved chat."); }
+    const next = [record, ...chatsRef.current.filter(chat => chat.id !== record.id)].sort((a, b) => b.updatedAt - a.updatedAt);
+    chatsRef.current = next;
+    setChats(next);
+    clearChatView(record);
     textareaRef.current?.focus();
   }
 
+  function beginRenameChat(chat) {
+    setChatTitleDraft(chat.title || "");
+    setChatDialog({ type: "rename", id: chat.id });
+    setChatMenuId("");
+  }
+
+  async function renameChat() {
+    const target = chatsRef.current.find(chat => chat.id === chatDialog?.id);
+    const title = cleanChatTitle(chatTitleDraft, "");
+    if (!target || !title) return;
+    const updated = { ...target, title, titleSource: "user", updatedAt: Date.now() };
+    try {
+      if (activeChatRef.current?.id === target.id) await persistActiveChat({ title: updated.title, titleSource: "user" });
+      else {
+        const saved = await storeRef.current.save(updated);
+        chatsRef.current = chatsRef.current.map(chat => chat.id === saved.id ? saved : chat).sort((a, b) => b.updatedAt - a.updatedAt);
+        setChats(chatsRef.current);
+      }
+      setStorageError("");
+      setChatDialog(null);
+    } catch (reason) { setStorageError(reason?.message || "Could not rename this saved chat."); }
+  }
+
+  function askDeleteChat(chat) {
+    setChatDialog({ type: "delete", id: chat.id, title: chat.title });
+    setChatMenuId("");
+  }
+
+  async function deleteChat() {
+    const targetId = chatDialog?.id;
+    if (!targetId || !account) return;
+    const owner = String(account.id ?? account.username ?? "");
+    const wasActive = activeChatRef.current?.id === targetId;
+    await storeRef.current.remove(owner, targetId);
+    let next = chatsRef.current.filter(chat => chat.id !== targetId);
+    if (wasActive && !next.length) {
+      const fresh = createChatRecord(owner);
+      try { await storeRef.current.save(fresh); } catch (reason) { setStorageError(reason?.message || "Could not create a replacement chat."); }
+      next = [fresh];
+    }
+    chatsRef.current = next.sort((a, b) => b.updatedAt - a.updatedAt);
+    setChats(chatsRef.current);
+    setChatDialog(null);
+    if (wasActive) {
+      const replacement = chatsRef.current[0];
+      if (replacement) clearChatView(replacement);
+    }
+  }
+
+  function exportChat(chat) {
+    const lines = [`# ${chat.title}`, ""];
+    for (const message of chat.messages || []) {
+      if (message.superseded || !String(message.content || "").trim()) continue;
+      lines.push(`${message.role === "user" ? "You" : "Nish AI"}:`, String(message.content), "");
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${String(chat.title || "nish-ai-chat").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "nish-ai-chat"}.txt`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    setChatMenuId("");
+  }
+
   function closeChat() {
-    if (toolBusy) return;
-    if (busy) stop();
     window.speechSynthesis?.cancel();
-    speechRef.current = null; setSpeakingMessageId(null); setPreviewArtifact(null);
-    clearSavedConversation();
-    setActivity(""); setActiveAssistantId(null); setRetryRequest(null);
+    speechRef.current = null;
+    setSpeakingMessageId(null);
+    setPreviewArtifact(null);
     location.assign("/home");
+  }
+
+  async function maybeSummarizeChat(chatId) {
+    if (!chatId || summaryInFlightRef.current.has(chatId)) return;
+    let record = activeChatRef.current?.id === chatId ? activeChatRef.current : await storeRef.current.get(String(account?.id ?? account?.username ?? ""), chatId);
+    if (!record) return;
+    const start = Math.max(0, Math.min(record.messages.length, Number(record.memoryThrough) || 0));
+    const pending = record.messages.slice(start).filter(message => !message.superseded && ["user", "assistant"].includes(message.role) && String(message.content || "").trim());
+    const pendingChars = pending.reduce((total, message) => total + String(message.content || "").length, 0);
+    if (pending.length < 24 && pendingChars < 36_000) return;
+    const batch = [];
+    let end = start;
+    let batchChars = 0;
+    for (let index = start; index < record.messages.length && batch.length < 40; index++) {
+      const message = record.messages[index];
+      end = index + 1;
+      if (!message || message.superseded || !["user", "assistant"].includes(message.role) || !String(message.content || "").trim()) continue;
+      const content = String(message.content).slice(0, 20_000);
+      if (batch.length && batchChars + content.length > 150_000) { end = index; break; }
+      batch.push({ role: message.role, content });
+      batchChars += content.length;
+    }
+    if (!batch.length || end <= start) return;
+    const owner = record.accountId;
+    summaryInFlightRef.current.add(chatId);
+    try {
+      const response = await fetch("/api/ai-chat", {
+        method: "POST", cache: "no-store", headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ action: "summarize", previousSummary: record.memorySummary || "", messages: batch }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || typeof data.summary !== "string") throw new Error(data.error || "Saved chat memory could not be updated.");
+      const latest = activeChatRef.current?.id === chatId ? activeChatRef.current : await storeRef.current.get(owner, chatId);
+      if (!latest) return;
+      const updated = { ...latest, memorySummary: data.summary.slice(0, 12_000), memoryThrough: Math.max(latest.memoryThrough || 0, end), updatedAt: Date.now() };
+      const saved = await storeRef.current.save(updated);
+      if (activeChatRef.current?.id === chatId) activeChatRef.current = saved;
+      chatsRef.current = chatsRef.current.map(chat => chat.id === chatId ? saved : chat).sort((a, b) => b.updatedAt - a.updatedAt);
+      setChats(chatsRef.current);
+      setMemoryWarning("");
+    } catch (reason) {
+      setMemoryWarning(reason?.message || "Older chat context could not be summarized. Recent messages are still available.");
+    } finally { summaryInFlightRef.current.delete(chatId); }
   }
 
   function readAloud(text, messageId, voiceURI = "", rate = 1) {
@@ -770,38 +1086,70 @@ export default function TempAIChatPage() {
     return true;
   }
 
-  if (checkingAccount) return <main className="temp-ai-check"><span className="temp-ai-spinner" />Opening your temporary AI chat…</main>;
-  if (!account) return <main className="temp-ai-check temp-ai-check-error"><section><b>Sign in to use Temporary AI Chat</b><p>{accountError || "Use your Nish Productions account to continue."}</p>
+  if (checkingAccount) return <main className="temp-ai-check"><span className="temp-ai-spinner" />Opening Nish AI Chat…</main>;
+  if (!account) return <main className="temp-ai-check temp-ai-check-error"><section><b>Sign in to use Nish AI Chat</b><p>{accountError || "Use your Nish Productions account to continue."}</p>
     <a href="/tempaichat/login?next=%2Ftempaichat">Continue to sign in</a></section></main>;
 
-  const activityText = activityLabels[activity] || (activity ? activity.slice(0, 80) : "Thinking…");
+  const quietSeconds = busy && lastActivityAtRef.current ? Math.max(0, Math.floor((Date.now() - lastActivityAtRef.current) / 1000)) : 0;
+  const answerQuietSeconds = busy && lastAnswerAtRef.current ? Math.max(0, Math.floor((Date.now() - lastAnswerAtRef.current) / 1000)) : 0;
+  const providerQuietSeconds = busy && lastProviderActivityAtRef.current ? Math.max(0, Math.floor((Date.now() - lastProviderActivityAtRef.current) / 1000)) : null;
+  const activeAssistantMessage = activeAssistantId ? messages.find(message => message.id === activeAssistantId) : null;
+  const hasPartialAnswer = Boolean(activeAssistantMessage?.content);
+  const activityText = activity === "thinking" && !hasPartialAnswer && providerQuietSeconds !== null && providerQuietSeconds < 10
+    ? "AI service is active…"
+    : activityLabels[activity] || (activity ? activity.slice(0, 80) : "Working on your response…");
+  const activityDescription = activityHint(activity, activityElapsed, quietSeconds, hasPartialAnswer, answerQuietSeconds, providerQuietSeconds);
   const retrySeconds = retryWaitSeconds();
+  const activeChat = chats.find(chat => chat.id === activeChatId) || activeChatRef.current || { title: "New chat", pinnedFiles: [], workspaceFiles: [] };
+  const pinnedCount = activeChat.pinnedFiles?.length || 0;
+  const workspaceCount = activeChat.workspaceFiles?.length || 0;
   return <main className="temp-ai-page">
     <header className="temp-ai-header">
-      <a className="temp-ai-brand" href="/home"><span>✧</span><div><b>Temporary AI Chat</b><small>NISH PRODUCTIONS</small></div></a>
-      <div className="temp-ai-header-center"><span className="temp-ai-model">MODEL <b>Auto</b></span><span className="temp-ai-ephemeral">Temporary · this tab only</span></div>
+      <button type="button" className="temp-ai-sidebar-toggle" aria-expanded={sidebarOpen} aria-controls="temp-ai-sidebar" onClick={() => setSidebarOpen(true)}><span aria-hidden="true">☰</span><span>Chats</span></button>
+      <a className="temp-ai-brand" href="/home"><span>✧</span><div><b>Nish AI Chat</b><small>NISH PRODUCTIONS</small></div></a>
+      <div className="temp-ai-header-center"><span className="temp-ai-model">MODEL <b>Auto</b></span><span className="temp-ai-ephemeral">Saved on this browser</span><span className="temp-ai-current-title" title={activeChat.title}>{activeChat.title}</span></div>
       <div className="temp-ai-header-actions">
         <a className="temp-ai-app-link" href={CLOUDFLARE_CHAT}>Nish Chat</a>
-        <button className="temp-ai-close" type="button" aria-label="Close and clear temporary chat" title="Close and clear temporary chat" onClick={closeChat} disabled={toolBusy}>×</button>
-        <AccountMenu user={account} currentProduct="Temporary AI Chat" />
+        <button className="temp-ai-close" type="button" aria-label="Return to home" title="Return to home" onClick={closeChat}>×</button>
+        <AccountMenu user={account} currentProduct="Nish AI Chat" />
       </div>
     </header>
     <div className="temp-ai-layout">
-      <aside className="temp-ai-sidebar">
-        <button type="button" className="temp-ai-new" disabled={!memoryLoaded || toolBusy} onClick={newTemporaryChat}>＋ New temporary chat</button>
-        <button type="button" className="temp-ai-tools-open" disabled={!memoryLoaded || busy || toolBusy} onClick={() => setToolboxOpen(true)}><span aria-hidden="true">⌘</span><b>Open Browser Toolbox</b><small>{TEMP_AI_CLIENT_TOOLS.length} extra tools</small></button>
-        <section className="temp-ai-sidebar-card"><small>SESSION MEMORY</small><b>Saved in this tab</b><p>Your conversation stays in this browser tab, including after a refresh, and is sent as context when you chat. Up to 63 recent messages fit in each request; very long chats can exceed the AI's context limit. It is not saved to our database. Use New chat or Close to clear it; closing the tab normally clears its session storage.</p></section>
-        <section className="temp-ai-sidebar-card"><small>BUILT-IN TOOLS</small><ul>
-          <li><span>⌕</span> Public web search</li><li><span>∑</span> Calculator &amp; unit conversion</li><li><span>◷</span> Current date &amp; time by timezone</li><li><span>▤</span> Text, Markdown, JSON, CSV, HTML, XML &amp; code</li><li><span>▧</span> Downloadable PDFs with browser preview</li><li><span>◈</span> Safe downloadable SVG images</li><li><span>◖</span> Read aloud &amp; regenerate controls</li>
+      {sidebarOpen && <button type="button" className="temp-ai-sidebar-scrim" aria-label="Close chat history" onClick={() => setSidebarOpen(false)} />}
+      <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} aria-label="Chat history">
+        <div className="temp-ai-sidebar-heading"><div><b>Chat history</b><small>Saved in this browser</small></div><button type="button" className="temp-ai-sidebar-dismiss" aria-label="Close chat history" onClick={() => setSidebarOpen(false)}>×</button></div>
+        <button type="button" className="temp-ai-new" disabled={!memoryLoaded || busy} onClick={createNewChat}><span aria-hidden="true">＋</span> New chat</button>
+        <div className="temp-ai-chat-list" aria-label="Saved chats">
+          <h2>Recent</h2>
+          {chats.length === 0 ? <p className="temp-ai-history-empty">No saved chats yet.</p> : chats.map(chat => {
+            const userTurns = (chat.messages || []).filter(message => message.role === "user" && !message.superseded).length;
+            return <div className={`temp-ai-history-item${chat.id === activeChatId ? " is-active" : ""}`} key={chat.id}>
+              <button type="button" className="temp-ai-history-open" aria-current={chat.id === activeChatId ? "page" : undefined} onClick={() => openChat(chat.id)} disabled={busy}>
+                <span className="temp-ai-history-glyph" aria-hidden="true">✧</span><span className="temp-ai-history-copy"><b className="temp-ai-history-title">{chat.title || "New chat"}</b><small>{userTurns} {userTurns === 1 ? "message" : "messages"} · {chatUpdatedLabel(chat.updatedAt)}</small></span>
+              </button>
+              <div className="temp-ai-chat-menu-anchor" ref={chatMenuId === chat.id ? chatMenuRef : null}>
+                <button type="button" className="temp-ai-history-menu-button" aria-label={`Options for ${chat.title || "chat"}`} aria-haspopup="menu" aria-expanded={chatMenuId === chat.id} disabled={busy} onClick={() => setChatMenuId(current => current === chat.id ? "" : chat.id)}><span aria-hidden="true">•••</span></button>
+                {chatMenuId === chat.id && <div className="temp-ai-history-menu" role="menu">
+                  <button type="button" role="menuitem" onClick={() => beginRenameChat(chat)}>Rename</button>
+                  <button type="button" role="menuitem" onClick={() => exportChat(chat)}>Export transcript</button>
+                  <button type="button" role="menuitem" className="is-danger" onClick={() => askDeleteChat(chat)}>Delete chat</button>
+                </div>}
+              </div>
+            </div>;
+          })}
+        </div>
+        <section className="temp-ai-sidebar-card"><small>LOCAL CHAT STORAGE</small><b>Private to this browser</b><p>Chats, virtual workspace files, and pinned context are stored in your browser—not in a server-side transcript database. Clearing browser data removes them.</p><div className="temp-ai-context-stats"><span>{pinnedCount} pinned</span><span>{workspaceCount} workspace {workspaceCount === 1 ? "file" : "files"}</span></div></section>
+        <section className="temp-ai-sidebar-card"><small>BUILT-IN CAPABILITIES</small><ul>
+          <li><span>⌕</span> Web research, calculations &amp; current time</li><li><span>▤</span> Create text files, PDFs, JSON, CSV &amp; SVG</li><li><span>⌘</span> Safe virtual CLI, output checks &amp; queued edits</li><li><span>⌑</span> Pin project files to future context</li><li><span>◈</span> Browser utilities, charts, diagrams &amp; downloads</li>
         </ul></section>
-        <section className="temp-ai-privacy"><b>Privacy note</b><p>Your transcript, text results, and tool activity stay in this tab's session storage; uploaded files and generated binary files are not retained after refresh. Library-backed Python, JavaScript, OCR, PDF, QR, chart, diagram, and ZIP tools run in opaque-origin frames or workers with no access to the chat page; pinned libraries and OCR language data may download from public CDNs. Image conversion and speech use browser APIs; the selected browser or operating-system speech voice may use an online service. The 19-tool Browser Toolbox can be run manually; when relevant, the assistant may also invoke 16 browser-compatible tools automatically. Public-service tools send the URL, prompt, city, video ID, or query needed for the request to the named provider. Local-file OCR, image conversion, and PDF merge/split remain toolbox-only and require a file you select. AI conversation context may be sent to external AI providers, with silent server-side failover. Use New chat or Close to clear local history; clearing it cannot retract information already sent externally. Do not include passwords or confidential data.</p></section>
+        <section className="temp-ai-privacy"><b>Privacy note</b><p>Only the active conversation context is sent to the configured AI provider. Assistant-invoked public-service tools send the request-specific URL, prompt, city, video ID, or query to the named service. Virtual CLI commands and scripts run against browser-stored text files only; they never access your real device or invoke a host shell. Browser code runs in restricted workers or sandboxed frames. Generated downloads are temporary and may expire after refresh. Do not include passwords or confidential data.</p></section>
       </aside>
-      <section className="temp-ai-chat" aria-label="Temporary AI conversation">
+      <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">
         {messages.length === 0 ? <div className="temp-ai-welcome">
-          <div className="temp-ai-orbit" aria-hidden="true">✧</div><p className="temp-ai-eyebrow">YOUR PRIVATE SESSION</p>
+          <div className="temp-ai-orbit" aria-hidden="true">✧</div><p className="temp-ai-eyebrow">NISH AI CHAT</p>
           <h1>What can I help<br /><em>you make today?</em></h1>
-          <p className="temp-ai-welcome-copy">Ask a question, search the web, create files, or open the browser toolbox for 19 more tools—from Python and OCR to charts, diagrams, weather, and currency.</p>
-          <div className="temp-ai-suggestions"><button onClick={() => setToolboxOpen(true)}>⌘ Open browser toolbox</button><button onClick={() => setDraft("Search the web for the latest news about AI safety.")}>⌕ Search the web</button><button onClick={() => setDraft("Create a short Markdown checklist for planning a project.")}>▤ Make a file</button><button onClick={() => setDraft("Create a one-page PDF checklist for planning a project.")}>▧ Make a PDF</button><button onClick={() => setDraft("Convert 25 kilometers to miles and explain the result.")}>∑ Calculate</button></div>
+          <p className="temp-ai-welcome-copy">Ask a question, research the web, create files, or work with a browser-only virtual workspace. Your chat history stays saved on this browser.</p>
+          <div className="temp-ai-suggestions"><button type="button" onClick={() => setDraft("Search the web for the latest news about AI safety.")}>⌕ Search the web</button><button type="button" onClick={() => setDraft("Create a short Markdown checklist for planning a project.")}>▤ Make a file</button><button type="button" onClick={() => setDraft("Create a one-page PDF checklist for planning a project.")}>▧ Make a PDF</button><button type="button" onClick={() => setDraft("Create a small JavaScript project in the virtual workspace, run it, and verify the output.")}>⌘ Build and verify</button><button type="button" onClick={() => setDraft("Pin the project files we create to this chat so you can refer to them later.")}>⌑ Pin chat context</button></div>
         </div> : <div className="temp-ai-messages">
           {messages.map(message => <article key={message.id} className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
             <div className="temp-ai-message-avatar">{message.role === "user" ? String(account.name || account.username).slice(0, 1).toUpperCase() : "✧"}</div>
@@ -834,8 +1182,10 @@ export default function TempAIChatPage() {
               </div>}
               {message.content && <MessageContent content={message.content} />}
               {message.incomplete && <div className="temp-ai-incomplete" role="status">{message.incompleteReason === "text_file" ? "The text file was not finalized, so no download is available. Ask me to continue writing the file." : "The reply reached its output limit. Ask “continue” and I’ll pick up from here."}</div>}
-              {message.role === "assistant" && activeAssistantId === message.id && busy && <div className="temp-ai-inline-thinking" role="status" aria-live="polite">
-                <span className="temp-ai-dots"><i /><i /><i /></span><span>{activityText}</span><button type="button" onClick={stop}>Stop</button>
+              {message.role === "assistant" && activeAssistantId === message.id && busy && <div className="temp-ai-inline-thinking" role="status" aria-live="polite" aria-atomic="true">
+                <span className="temp-ai-progress-mark" aria-hidden="true"><i /></span>
+                <div className="temp-ai-progress-copy"><div className="temp-ai-progress-heading"><b>{activityText}</b><span>LIVE</span><time>{formatElapsedSeconds(activityElapsed)}</time></div><p>{activityDescription}</p>{activity === "thinking" && !activeAssistantMessage?.content && activityElapsed >= 30 && <p className="temp-ai-progress-note">The request is still active; provider timeouts and fallback are handled automatically.</p>}</div>
+                <button type="button" onClick={stop}>Stop</button>
               </div>}
               {message.role === "assistant" && message.interrupted && activeAssistantId !== message.id && <div className="temp-ai-interrupted" role="status">
                 <span>{retryRequest?.assistantMessage?.id === message.id ? "This reply was interrupted. Retry to continue it." : "This reply did not finish."}</span>
@@ -849,26 +1199,28 @@ export default function TempAIChatPage() {
                 <button type="button" className="temp-ai-icon-button" aria-label={speakingMessageId === message.id ? "Stop read aloud" : "Read aloud"} title={speakingMessageId === message.id ? "Stop read aloud" : "Read aloud"} aria-pressed={speakingMessageId === message.id} onClick={() => readAloud(message.content, message.id)}>
                   {speakingMessageId === message.id ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h8v10H8z" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /></svg>}
                 </button>
-                {messages.at(-1)?.id === message.id && !message.superseded && !message.clientToolResult && <button type="button" className="temp-ai-icon-button" aria-label="Regenerate response" title="Regenerate response" disabled={busy || toolBusy} onClick={() => regenerateMessage(message.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.8 9A7 7 0 0 1 18 7l2 5M4 12l2 5a7 7 0 0 0 12.2-2" /></svg></button>}
+                {messages.at(-1)?.id === message.id && !message.superseded && !message.clientToolResult && <button type="button" className="temp-ai-icon-button" aria-label="Regenerate response" title="Regenerate response" disabled={busy} onClick={() => regenerateMessage(message.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.8 9A7 7 0 0 1 18 7l2 5M4 12l2 5a7 7 0 0 0 12.2-2" /></svg></button>}
               </div>}
             </div>
           </article>)}
           <div ref={bottomRef} />
         </div>}
+        {storageError && <div className="temp-ai-storage-warning temp-ai-storage-warning-main" role="alert">{storageError}</div>}
+        {memoryWarning && <div className="temp-ai-memory-warning" role="status">{memoryWarning}</div>}
         {error && <div className="temp-ai-error" role="alert">
           <span>{error}</span>
           {retryRequest && <button type="button" onClick={retryLastRequest} disabled={busy || retrySeconds > 0}>{retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}</button>}
           <button type="button" onClick={() => { setError(""); setRetryRequest(null); }}>Dismiss</button>
         </div>}
         <form className="temp-ai-composer" onSubmit={sendMessage}>
-          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || toolBusy || retrySeconds > 0} placeholder={!memoryLoaded ? "Restoring this tab's conversation…" : toolBusy ? "Browser tool running…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Temporary AI Chat…"}
+          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(event); } }} />
           <div className="temp-ai-composer-footer"><span>Enter to send · Shift+Enter for a new line</span><span>{draft.length.toLocaleString()} / 8,000</span>
-            <button type="submit" disabled={!draft.trim() || !memoryLoaded || busy || toolBusy || retrySeconds > 0}>Send <b>↑</b></button>
+            <button type="submit" disabled={!draft.trim() || !memoryLoaded || busy || retrySeconds > 0}>Send <b>↑</b></button>
           </div>
         </form>
-        <p className="temp-ai-disclaimer">Temporary session · powered by AI · verify important information.</p>
+        <p className="temp-ai-disclaimer">Chats are saved in this browser · powered by AI · verify important information.</p>
       </section>
     </div>
     {previewArtifact && <div className="temp-ai-preview-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setPreviewArtifact(null); }}>
@@ -885,13 +1237,17 @@ export default function TempAIChatPage() {
         <footer><button type="button" onClick={() => downloadArtifact(previewArtifact)}>Download file</button><button type="button" onClick={() => setPreviewArtifact(null)}>Close</button></footer>
       </section>
     </div>}
-    {toolboxOpen && <TempAIChatTools
-      onClose={() => setToolboxOpen(false)}
-      onStart={startBrowserTool}
-      onComplete={completeBrowserTool}
-      onFailure={failBrowserTool}
-      onSpeak={(text, voice, rate, id) => readAloud(text, id, voice, rate)}
-      onBusyChange={setToolBusy}
-    />}
+    {chatDialog && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setChatDialog(null); }}>
+      <section className="temp-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-dialog-title">
+        <header><div><small>{chatDialog.type === "rename" ? "CHAT SETTINGS" : "DELETE CHAT"}</small><h2 id="temp-ai-dialog-title">{chatDialog.type === "rename" ? "Rename conversation" : "Delete this chat?"}</h2></div><button type="button" aria-label="Close dialog" onClick={() => setChatDialog(null)}>×</button></header>
+        {chatDialog.type === "rename" ? <form onSubmit={event => { event.preventDefault(); void renameChat(); }}>
+          <label htmlFor="temp-ai-chat-title">Chat name</label><input id="temp-ai-chat-title" autoFocus maxLength={72} value={chatTitleDraft} onChange={event => setChatTitleDraft(event.target.value)} placeholder="Give this chat a name" />
+          <footer><button type="button" className="temp-ai-dialog-secondary" onClick={() => setChatDialog(null)}>Cancel</button><button type="submit" disabled={busy || !chatTitleDraft.trim()}>Save name</button></footer>
+        </form> : <>
+          <p><b>{chatDialog.title || "This chat"}</b> will be removed from this browser. This cannot be undone.</p>
+          <footer><button type="button" className="temp-ai-dialog-secondary" onClick={() => setChatDialog(null)}>Keep chat</button><button type="button" className="is-danger" disabled={busy} onClick={() => void deleteChat()}>Delete chat</button></footer>
+        </>}
+      </section>
+    </div>}
   </main>;
 }

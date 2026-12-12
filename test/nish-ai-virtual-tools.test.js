@@ -1,0 +1,138 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { runNishAIClientTool, safeVirtualPath, validateJsonSchemaSubset } from "../cloudflare-pages/src/shared/nish-ai-virtual-tools.js";
+
+const mapFiles = files => Object.fromEntries(files.map(file => [file.filename, file.content]));
+
+test("virtual CLI adds and lists browser files, and reads only named workspace paths", async () => {
+  let savedFiles = [];
+  const added = await runNishAIClientTool("run_virtual_cli", {
+    command: "ls",
+    files: JSON.stringify({ "src/main.lua": "print('hello')", "README.md": "A browser-only project." }),
+  }, { saveWorkspace: async files => { savedFiles = files; } });
+  assert.match(added.content, /README\.md/);
+  assert.match(added.content, /src\//);
+  assert.equal(savedFiles.length, 2);
+
+  const read = await runNishAIClientTool("run_virtual_cli", { command: "cat", path: "src/main.lua" }, { workspaceFiles: savedFiles });
+  assert.match(read.content, /print\('hello'\)/);
+  const grep = await runNishAIClientTool("run_virtual_cli", { command: "grep hello", query: "hello" }, { workspaceFiles: savedFiles });
+  assert.match(grep.content, /src\/main\.lua:1:print\('hello'\)/);
+  await assert.rejects(runNishAIClientTool("run_virtual_cli", { command: "cat", path: "missing.txt" }, { workspaceFiles: savedFiles }), /not found/);
+  await assert.rejects(runNishAIClientTool("run_virtual_cli", { command: "ls; cat README.md" }), /shell chaining/);
+});
+
+test("JavaScript CLI execution receives only a read-only virtual file map", async () => {
+  let execution;
+  const result = await runNishAIClientTool("run_virtual_cli", {
+    command: "node src/main.js",
+  }, {
+    workspaceFiles: [{ filename: "src/main.js", content: "console.log(require('fs').readFileSync('data.txt'))" }, { filename: "data.txt", content: "workspace data" }],
+    runJavaScript: async (source, options) => {
+      execution = { source, options };
+      return "workspace data";
+    },
+  });
+  assert.match(result.content, /workspace data/);
+  assert.equal(execution.options.virtualNode, true);
+  assert.equal(execution.options.input.files["data.txt"], "workspace data");
+  assert.match(execution.source, /readFileSync/);
+});
+
+test("output checks validate text, JSON schemas, and bounded isolated assertions", async () => {
+  const content = JSON.stringify({ name: "Garden", beds: 3 });
+  let assertionInput;
+  const passed = await runNishAIClientTool("verify_output", {
+    content,
+    checks: [{ kind: "valid_json" }, { kind: "contains", value: "Garden" }],
+    schema: JSON.stringify({
+      type: "object",
+      required: ["name", "beds"],
+      properties: { name: { type: "string", minLength: 1 }, beds: { type: "integer", minimum: 1, maximum: 8 } },
+      additionalProperties: false,
+    }),
+    tests: "assert.equal(input.parsedJson.beds, 3); assert.ok(input.text.includes('Garden'));",
+  }, {
+    runJavaScript: async (_source, options) => { assertionInput = options.input; return "assertions complete"; },
+  });
+  assert.match(passed.content, /Verification passed/);
+  assert.match(passed.content, /JSON Schema/);
+  assert.equal(assertionInput.parsedJson.name, "Garden");
+  assert.match(validateJsonSchemaSubset({ count: -1 }, { type: "object", properties: { count: { type: "integer", minimum: 0 } } })[0], /less than 0/);
+  await assert.rejects(runNishAIClientTool("verify_output", {
+    content: "{\"count\":-1}",
+    schema: JSON.stringify({ type: "object", properties: { count: { type: "integer", minimum: 0 } } }),
+  }), /Verification failed.*less than 0/);
+});
+
+test("queued workspace steps persist edits in order and package only after all checks pass", async () => {
+  const snapshots = [];
+  let zipArgs;
+  const result = await runNishAIClientTool("queue_agent_steps", {
+    steps: [
+      { action: "write", filename: "src/main.js", content: "console.log('before')" },
+      { action: "replace", filename: "src/main.js", find: "before", replacement: "after" },
+      { action: "assert_contains", filename: "src/main.js", text: "after" },
+      { action: "lint", filename: "src/main.js" },
+    ],
+    zip: true,
+    zipFilename: "garden-project.zip",
+  }, {
+    saveWorkspace: async files => snapshots.push(structuredClone(files)),
+    runJavaScript: async source => {
+      assert.match(source, /new Function/);
+      return "JavaScript syntax check passed.";
+    },
+    runTool: async (name, args) => {
+      assert.equal(name, "zip");
+      zipArgs = args;
+      return { content: "ZIP packaged", artifacts: [{ id: "zip-1", filename: "garden-project.zip", mediaType: "application/zip" }] };
+    },
+  });
+  assert.match(result.content, /Step 4:/);
+  assert.match(result.content, /Packaged 1 virtual files/);
+  assert.equal(snapshots.length, 2);
+  assert.equal(snapshots.at(-1)[0].content, "console.log('after')");
+  assert.equal(zipArgs.filename, "garden-project.zip");
+  assert.equal(JSON.parse(zipArgs.files)["src/main.js"], "console.log('after')");
+});
+
+test("a failed queued assertion leaves earlier edits saved and skips ZIP packaging", async () => {
+  let savedFiles = [];
+  let zipCalled = false;
+  await assert.rejects(runNishAIClientTool("queue_agent_steps", {
+    steps: [
+      { action: "write", filename: "notes.txt", content: "first edit" },
+      { action: "assert_contains", filename: "notes.txt", text: "missing" },
+    ],
+    zip: true,
+  }, {
+    saveWorkspace: async files => { savedFiles = files; },
+    runTool: async () => { zipCalled = true; return {}; },
+  }), /Earlier successful edits remain saved.*packaging was skipped/);
+  assert.equal(savedFiles[0].content, "first edit");
+  assert.equal(zipCalled, false);
+});
+
+test("pinned files resolve from the virtual workspace and can be listed or unpinned", async () => {
+  const workspaceFiles = [{ filename: "src/main.lua", content: "print('safe')" }];
+  let pinnedFiles = [];
+  const options = { workspaceFiles, pinnedFiles, savePinnedFiles: async files => { pinnedFiles = files; options.pinnedFiles = files; } };
+  const pinned = await runNishAIClientTool("pin_files_to_context", {
+    action: "pin", files: JSON.stringify([{ filename: "src/main.lua" }]),
+  }, options);
+  assert.match(pinned.content, /Pinned src\/main\.lua/);
+  assert.deepEqual(mapFiles(pinnedFiles), { "src/main.lua": "print('safe')" });
+  const listed = await runNishAIClientTool("pin_files_to_context", { action: "list" }, options);
+  assert.match(listed.content, /src\/main\.lua/);
+  await runNishAIClientTool("pin_files_to_context", { action: "unpin", filename: "src/main.lua" }, options);
+  assert.deepEqual(pinnedFiles, []);
+  await assert.rejects(runNishAIClientTool("pin_files_to_context", { action: "pin", files: JSON.stringify([{ filename: "missing.txt" }]) }, options), /Cannot pin/);
+});
+
+test("virtual workspace paths reject traversal and host-shell commands", () => {
+  assert.equal(safeVirtualPath("assets\\icons\\logo.svg"), "assets/icons/logo.svg");
+  for (const path of ["../secret.txt", "/etc/passwd", "C:\\users\\private.txt", "src//main.js", "./main.js"]) assert.throws(() => safeVirtualPath(path));
+  assert.deepEqual(validateJsonSchemaSubset({ ok: true }, { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } }, additionalProperties: false }), []);
+  assert.throws(() => validateJsonSchemaSubset({ ok: true }, { type: "object", allOf: [] }), /unsupported keyword/);
+});

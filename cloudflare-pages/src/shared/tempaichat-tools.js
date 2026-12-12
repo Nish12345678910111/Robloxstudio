@@ -497,7 +497,7 @@ function dataUrlToBlob(dataUrl) {
   return new Blob([decodeURIComponent(payload)], { type });
 }
 
-function runWorker(source, { timeoutMs = 8_000, pyodide = false, signal, isolatedRunner = runIsolatedTool } = {}) {
+function runWorker(source, { timeoutMs = 8_000, pyodide = false, input, virtualNode = false, signal, isolatedRunner = runIsolatedTool } = {}) {
   const code = String(source || "");
   if (code.length > 10_000) throw new Error("Code must contain at most 10,000 characters.");
   const token = randomId();
@@ -566,8 +566,32 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, signal, isolate
         };
         const safeConsole = Object.freeze({ log: write, info: write, warn: write, error: write });
         try {
-          const execute = new AsyncFunctionCtor("console", "input", "'use strict';" + String.fromCharCode(10) + String(event.data?.code || ""));
-          const result = await execute(safeConsole, undefined);
+          const input = event.data?.input;
+          const virtualFiles = input?.files && typeof input.files === "object" ? input.files : Object.create(null);
+          const readOnlyFs = Object.freeze({
+            readFileSync: (path, encoding = "utf8") => {
+              if (!["utf8", "utf-8"].includes(String(encoding).toLowerCase())) throw new Error("The virtual fs only supports UTF-8 text files.");
+              const key = String(path || "");
+              if (!Object.hasOwn(virtualFiles, key) || typeof virtualFiles[key] !== "string") throw new Error("Virtual file not found: " + key);
+              return virtualFiles[key];
+            },
+            existsSync: path => Object.hasOwn(virtualFiles, String(path || "")),
+            readdirSync: path => {
+              const normalized = String(path || "").split(String.fromCharCode(92)).join("/");
+              const trimmed = normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+              const prefix = path && path !== "." ? trimmed + "/" : "";
+              return [...new Set(Object.keys(virtualFiles).filter(name => name.startsWith(prefix)).map(name => name.slice(prefix.length).split("/")[0]).filter(Boolean))].sort();
+            },
+          });
+          const safeRequire = name => {
+            if (name === "fs") return readOnlyFs;
+            throw new Error("Module not available in the browser virtual CLI: " + String(name).slice(0, 80));
+          };
+          const nodeMode = event.data?.virtualNode === true;
+          const execute = nodeMode
+            ? new AsyncFunctionCtor("console", "input", "require", "'use strict';" + String.fromCharCode(10) + String(event.data?.code || ""))
+            : new AsyncFunctionCtor("console", "input", "'use strict';" + String.fromCharCode(10) + String(event.data?.code || ""));
+          const result = nodeMode ? await execute(safeConsole, input, safeRequire) : await execute(safeConsole, input);
           sendResult({ __toolToken: resultToken, ok: true, output: lines.join(String.fromCharCode(10)), returned: result === undefined ? "" : printable(result) });
         } catch (error) {
           sendResult({ __toolToken: resultToken, ok: false, error: String(error?.message || error).slice(0, 1_200), output: lines.join(String.fromCharCode(10)) });
@@ -575,14 +599,14 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, signal, isolate
       };
     })();
   `;
-  const operation = async ({ code: snippet, sourceText, resultToken, python }) => {
+  const operation = async ({ code: snippet, sourceText, resultToken, python, input: workerInput, virtualNode: nodeMode }) => {
     const objectUrl = URL.createObjectURL(new Blob([sourceText], { type: "text/javascript" }));
     return new Promise((resolve, reject) => {
       let worker;
       let finished = false;
       const cleanup = () => { worker?.terminate(); URL.revokeObjectURL(objectUrl); };
       const finish = (callback, value) => { if (finished) return; finished = true; cleanup(); callback(value); };
-      try { worker = new Worker(objectUrl, { name: python ? "Temporary AI Chat Python runner" : "Temporary AI Chat JavaScript runner" }); }
+      try { worker = new Worker(objectUrl, { name: python ? "Nish AI Chat Python runner" : "Nish AI Chat JavaScript runner" }); }
       catch (error) { cleanup(); reject(new Error(`This browser could not start an isolated worker: ${error?.message || "blocked by policy"}.`)); return; }
       worker.onmessage = event => {
         const data = event.data || {};
@@ -592,14 +616,64 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, signal, isolate
         finish(resolve, output || "Code finished without printed output.");
       };
       worker.onerror = event => finish(reject, new Error(event.message || "The isolated worker failed."));
-      worker.postMessage({ code: snippet });
+      worker.postMessage({ code: snippet, input: workerInput, virtualNode: nodeMode === true });
     });
   };
-  return isolatedRunner(operation, { code, sourceText: workerSource, resultToken: token, python: pyodide }, {
+  return isolatedRunner(operation, { code, sourceText: workerSource, resultToken: token, python: pyodide, input, virtualNode }, {
     timeoutMs,
     scriptSources: pyodide ? ["https://cdn.jsdelivr.net"] : [],
     connectSources: pyodide ? ["https://cdn.jsdelivr.net"] : [],
     workerSources: ["blob:"],
+    signal,
+  });
+}
+
+export function runJavaScriptInSandbox(source, { input, timeoutMs = 8_000, signal, isolatedRunner = runIsolatedTool } = {}) {
+  return runWorker(source, { input, virtualNode: true, timeoutMs, signal, isolatedRunner });
+}
+
+export function runLuaInSandbox(source, { input = {}, timeoutMs = 15_000, signal, isolatedRunner = runIsolatedTool } = {}) {
+  const code = String(source || "");
+  if (code.length > 10_000) throw new Error("Lua code must contain at most 10,000 characters.");
+  const operation = ({ sourceText, context, filename }) => {
+    const runtime = globalThis.fengari;
+    if (!runtime || typeof runtime.load !== "function") throw new Error("The Lua sandbox did not initialize.");
+    const literal = value => {
+      if (value === null || value === undefined) return "nil";
+      if (typeof value === "boolean") return value ? "true" : "false";
+      if (typeof value === "number") return Number.isFinite(value) ? String(value) : "nil";
+      if (typeof value === "string") {
+        const bytes = new TextEncoder().encode(value);
+        const escaped = Array.from(bytes, byte => String.fromCharCode(92) + String(byte).padStart(3, "0")).join("");
+        return `"${escaped}"`;
+      }
+      if (Array.isArray(value)) return `{${value.map((item, index) => `[${index + 1}]=${literal(item)}`).join(",")}}`;
+      if (typeof value === "object") return `{${Object.entries(value).map(([key, item]) => `[${literal(key)}]=${literal(item)}`).join(",")}}`;
+      return "nil";
+    };
+    const wrapped = `local input=${literal(context || {})}\nlocal workspace=input.files or {}\n_G.os=nil; _G.io=nil; _G.package=nil; _G.debug=nil; _G.require=nil; _G.dofile=nil; _G.loadfile=nil; _G.js=nil\nlocal __nish_output={}\nlocal function __nish_print(...)\n  if #__nish_output >= 200 then return end\n  local __parts={}\n  for __i=1,select(\"#\",...) do __parts[#__parts+1]=tostring(select(__i,...)) end\n  local __line=table.concat(__parts,\"\\t\")\n  if #__line > 20000 then __line=__line:sub(1,20000) end\n  __nish_output[#__nish_output+1]=__line\nend\n_G.print=__nish_print\nlocal __nish_result=(function()\n${sourceText}\nend)()\nif __nish_result ~= nil then __nish_print(__nish_result) end\nreturn table.concat(__nish_output,\"\\n\"):sub(1,20000)`;
+    const result = runtime.load(wrapped, filename || "nish-virtual-script")();
+    return typeof result === "string" ? result : result === undefined || result === null ? "Lua finished without printed output." : String(result);
+  };
+  return isolatedRunner(operation, { sourceText: code, context: input, filename: "virtual-workspace.lua" }, {
+    scripts: ["https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js"],
+    timeoutMs,
+    signal,
+  });
+}
+
+export function lintLuaInSandbox(source, { timeoutMs = 15_000, signal, isolatedRunner = runIsolatedTool } = {}) {
+  const code = String(source || "");
+  if (code.length > 10_000) throw new Error("Lua code must contain at most 10,000 characters.");
+  const operation = ({ sourceText, filename }) => {
+    const runtime = globalThis.fengari;
+    if (!runtime || typeof runtime.load !== "function") throw new Error("The Lua syntax checker did not initialize.");
+    runtime.load(sourceText, filename || "virtual-workspace.lua");
+    return "Lua syntax check passed.";
+  };
+  return isolatedRunner(operation, { sourceText: code, filename: "virtual-workspace.lua" }, {
+    scripts: ["https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js"],
+    timeoutMs,
     signal,
   });
 }

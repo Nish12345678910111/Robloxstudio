@@ -190,7 +190,7 @@ export default function TempAIChatTools({ onClose, onStart, onComplete, onFailur
   }
 
   return <div className="temp-ai-tools-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !running) onClose(); }}>
-    <section className="temp-ai-tools-dialog" role="dialog" aria-modal="true" aria-label="Temporary AI Chat tools">
+    <section className="temp-ai-tools-dialog" role="dialog" aria-modal="true" aria-label="Nish AI Chat tools">
       <header className="temp-ai-tools-header">
         <div><small>LOCAL &amp; PUBLIC UTILITIES</small><b>{activeTool?.label || "Toolbox"}</b><p>{activeTool?.description || "19 browser tools for research, building, files, and live public data."}</p></div>
         <button type="button" className="temp-ai-tools-close" aria-label="Close toolbox" onClick={onClose} disabled={running}>×</button>

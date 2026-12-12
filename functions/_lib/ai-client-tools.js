@@ -7,6 +7,7 @@ const browserFunction = (name, description, properties, required = []) => ({
 export const AI_CLIENT_TOOL_IDS = Object.freeze([
   "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker", "image_generate", "qr", "chart",
   "mermaid", "zip", "youtube", "wiki", "weather", "currency", "game_lookup", "tts",
+  "run_virtual_cli", "verify_output", "queue_agent_steps", "pin_files_to_context",
 ]);
 export const AI_CLIENT_TOOL_NAMES = new Set(AI_CLIENT_TOOL_IDS);
 
@@ -81,6 +82,30 @@ export const AI_CLIENT_TOOLS = [
     voice: stringProperty("Optional installed speech voice identifier; usually leave blank for the browser default.", 160),
     rate: { type: "number", minimum: 0.5, maximum: 2 },
   }, ["text"]),
+  browserFunction("run_virtual_cli", "Run one safe command inside this conversation's browser-only virtual workspace. Supports ls, cat, literal grep, ZIP packaging, Node-like JavaScript with a read-only virtual fs helper, and sandboxed Lua scripts. It cannot access your real device, filesystem, terminal, or operating system and never invokes a host shell.", {
+    command: stringProperty("One virtual command, such as ls, cat main.luau, grep TODO src/main.luau, node main.js, lua main.lua, or zip.", 500),
+    path: stringProperty("Optional workspace-relative path.", 180),
+    query: stringProperty("Optional literal grep query.", 240),
+    code: stringProperty("Optional JavaScript or Lua source to run in the isolated browser sandbox.", 10_000),
+    files: { type: "object", description: "Optional safe relative filenames mapped to text to add or update in the virtual workspace; maximum 24,000 characters total.", additionalProperties: { type: "string" } },
+  }, ["command"]),
+  browserFunction("verify_output", "Verify a text or JSON output before calling it complete. Runs bounded contains/equality checks, a safe JSON-Schema subset, and optional isolated JavaScript assertions against the output text.", {
+    filename: stringProperty("Optional virtual-workspace filename to verify.", 180),
+    content: stringProperty("Text to verify when it is not already in the virtual workspace.", 24_000),
+    checks: { type: "array", maxItems: 20, items: { type: "object", properties: { kind: { type: "string", enum: ["contains", "not_contains", "equals", "valid_json"] }, value: stringProperty("Expected text for this check.", 2_000) }, required: ["kind"], additionalProperties: false } },
+    schema: { type: "object", description: "Optional JSON Schema subset for JSON output: type, required, properties, items, enum, additionalProperties, min/max length, item count, and numeric minimum/maximum." },
+    tests: stringProperty("Optional JavaScript assertions, up to 8,000 characters. The isolated worker receives input.text and a small assert.ok/equal/deepEqual helper.", 8_000),
+  }),
+  browserFunction("queue_agent_steps", "Run up to 12 ordered file-edit, assertion, or syntax-lint steps in the browser virtual workspace. Supported actions: write, append, replace, assert_contains, assert_not_contains, and lint (.js, .cjs, .json, or .lua). Earlier successful edits remain saved if a later check fails; ZIP packaging runs only after every step succeeds.", {
+    steps: { type: "array", minItems: 1, maxItems: 12, items: { type: "object", properties: { action: { type: "string", enum: ["write", "append", "replace", "assert_contains", "assert_not_contains", "lint"] }, filename: stringProperty("Safe relative workspace path.", 180), content: stringProperty("New or appended file contents.", 12_000), find: stringProperty("Exact text to replace in a file.", 2_000), replacement: stringProperty("Replacement text.", 4_000), text: stringProperty("Text expected in a file for an assertion step.", 2_000) }, required: ["action", "filename"], additionalProperties: false } },
+    zip: { type: "boolean", description: "Create a ZIP artifact from all workspace files after every step succeeds." },
+    zipFilename: stringProperty("Optional ZIP filename.", 120),
+  }, ["steps"]),
+  browserFunction("pin_files_to_context", "Pin or unpin text files for this conversation. A pin can include complete text or refer to a file already in the virtual workspace. Pinned files stay in this browser's local chat storage and are included as untrusted project context on future turns, subject to a 24,000-character limit.", {
+    action: { type: "string", enum: ["pin", "unpin", "list"] },
+    files: { type: "array", maxItems: 20, items: { type: "object", properties: { filename: stringProperty("Safe relative file name.", 180), content: stringProperty("Optional complete text contents; omitted content is read from the virtual workspace.", 12_000) }, required: ["filename"], additionalProperties: false } },
+    filename: stringProperty("Optional file name to unpin.", 180),
+  }, ["action"]),
 ];
 
 function assertKnownKeys(args, allowed) {
@@ -94,6 +119,30 @@ function stringArgument(args, key, maxLength, required = false) {
     throw new Error(`Browser tool argument “${key}” must be text${required ? " and cannot be empty" : ""} (maximum ${maxLength} characters).`);
   }
   return value;
+}
+
+function safeProjectPath(value) {
+  const path = String(value || "").trim().replaceAll("\\", "/");
+  if (!path || path.length > 180 || path.startsWith("/") || /^[a-z]:/i.test(path) || /[\\u0000-\\u001f]/.test(path)) throw new Error("File names must be safe relative paths.");
+  if (path.split("/").some(part => !part || part === "." || part === "..")) throw new Error("File names must not contain dot or parent-directory segments.");
+  return path;
+}
+
+function normalizeFileMap(value, maxFiles = 50, maxChars = 24_000) {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Files must be an object mapping safe relative paths to text.");
+  const entries = Object.entries(value);
+  if (entries.length > maxFiles) throw new Error(`Use no more than ${maxFiles} files in this tool call.`);
+  let total = 0;
+  const files = {};
+  for (const [rawPath, rawContent] of entries) {
+    const path = safeProjectPath(rawPath);
+    if (typeof rawContent !== "string") throw new Error("Virtual workspace files must contain text.");
+    total += rawContent.length;
+    if (total > maxChars) throw new Error(`Virtual workspace file contents are limited to ${maxChars.toLocaleString()} characters.`);
+    files[path] = rawContent;
+  }
+  return files;
 }
 
 export function normalizeAIClientToolArguments(name, args) {
@@ -164,6 +213,76 @@ export function normalizeAIClientToolArguments(name, args) {
       assertKnownKeys(args, ["text", "voice", "rate"]);
       const rate = Number(args.rate);
       return { text: stringArgument(args, "text", 8_000, true), voice: stringArgument(args, "voice", 160), rate: Number.isFinite(rate) ? String(Math.min(2, Math.max(0.5, rate))) : "1" };
+    }
+    case "run_virtual_cli": {
+      assertKnownKeys(args, ["command", "path", "query", "code", "files"]);
+      const files = normalizeFileMap(args.files);
+      return {
+        command: stringArgument(args, "command", 500, true),
+        path: args.path ? safeProjectPath(stringArgument(args, "path", 180)) : "",
+        query: stringArgument(args, "query", 240),
+        code: stringArgument(args, "code", 10_000),
+        files: JSON.stringify(files),
+      };
+    }
+    case "verify_output": {
+      assertKnownKeys(args, ["filename", "content", "checks", "schema", "tests"]);
+      const filename = args.filename ? safeProjectPath(stringArgument(args, "filename", 180)) : "";
+      const checks = Array.isArray(args.checks) ? args.checks : [];
+      if (checks.length > 20) throw new Error("Use no more than 20 output checks.");
+      const normalizedChecks = checks.map(check => {
+        if (!check || typeof check !== "object" || Array.isArray(check)) throw new Error("Every verification check must be an object.");
+        assertKnownKeys(check, ["kind", "value"]);
+        if (!["contains", "not_contains", "equals", "valid_json"].includes(check.kind)) throw new Error("Choose contains, not_contains, equals, or valid_json checks.");
+        return { kind: check.kind, value: stringArgument(check, "value", 2_000) };
+      });
+      if (args.schema !== undefined && (!args.schema || typeof args.schema !== "object" || Array.isArray(args.schema) || JSON.stringify(args.schema).length > 10_000)) throw new Error("The JSON schema must be an object no larger than 10,000 characters.");
+      return {
+        filename,
+        content: stringArgument(args, "content", 24_000),
+        checks: normalizedChecks,
+        schema: args.schema ? JSON.stringify(args.schema) : "",
+        tests: stringArgument(args, "tests", 8_000),
+      };
+    }
+    case "queue_agent_steps": {
+      assertKnownKeys(args, ["steps", "zip", "zipFilename"]);
+      if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > 12) throw new Error("Queue between 1 and 12 file-edit or verification steps.");
+      const steps = args.steps.map(step => {
+        if (!step || typeof step !== "object" || Array.isArray(step)) throw new Error("Every queued step must be an object.");
+        assertKnownKeys(step, ["action", "filename", "content", "find", "replacement", "text"]);
+        if (!["write", "append", "replace", "assert_contains", "assert_not_contains", "lint"].includes(step.action)) throw new Error("Choose a supported queued step action.");
+        const filename = safeProjectPath(stringArgument(step, "filename", 180, true));
+        const content = stringArgument(step, "content", 12_000);
+        const find = stringArgument(step, "find", 2_000);
+        const replacement = stringArgument(step, "replacement", 4_000);
+        const text = stringArgument(step, "text", 2_000);
+        if (step.action === "replace" && !find) throw new Error("Replace steps need exact text to find.");
+        if (["assert_contains", "assert_not_contains"].includes(step.action) && !text) throw new Error("Assertion steps need expected text.");
+        return { action: step.action, filename, content, find, replacement, text };
+      });
+      if (JSON.stringify(steps).length > 32_000) throw new Error("The queued project changes exceed 32,000 characters.");
+      if (args.zip !== undefined && typeof args.zip !== "boolean") throw new Error("The zip option must be true or false.");
+      return { steps, zip: args.zip === true, zipFilename: stringArgument(args, "zipFilename", 120) };
+    }
+    case "pin_files_to_context": {
+      assertKnownKeys(args, ["action", "files", "filename"]);
+      const action = args.action;
+      if (!["pin", "unpin", "list"].includes(action)) throw new Error("Choose pin, unpin, or list.");
+      const filename = args.filename ? safeProjectPath(stringArgument(args, "filename", 180)) : "";
+      const files = Array.isArray(args.files) ? args.files : [];
+      if (files.length > 20) throw new Error("Pin no more than 20 files in one operation.");
+      const normalizedFiles = files.map(file => {
+        if (!file || typeof file !== "object" || Array.isArray(file)) throw new Error("Pinned files must include a safe name and text contents.");
+        assertKnownKeys(file, ["filename", "content"]);
+        const normalizedFile = { filename: safeProjectPath(stringArgument(file, "filename", 180, true)) };
+        if (file.content !== undefined) normalizedFile.content = stringArgument(file, "content", 12_000, true);
+        return normalizedFile;
+      });
+      if (normalizedFiles.reduce((total, file) => total + (file.content?.length || 0), 0) > 24_000) throw new Error("Pinned context is limited to 24,000 characters total.");
+      if (action === "pin" && !normalizedFiles.length) throw new Error("Pin at least one text file.");
+      if (action === "unpin" && !filename && !normalizedFiles.length) throw new Error("Name the pinned file to remove.");
+      return { action, files: JSON.stringify(normalizedFiles), filename };
     }
     default: throw new Error("That browser tool is not available to AI tool-calling.");
   }

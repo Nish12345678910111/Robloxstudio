@@ -119,7 +119,7 @@ test("production Pages forwards only configured server-side AI keys on the AI ch
 });
 
 test("production Pages proxy preserves a local AI rate-limit response and Retry-After", async () => {
-  globalThis.fetch = async () => new Response(JSON.stringify({ error: "Temporary AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" }), {
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: "Nish AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" }), {
     status: 429,
     headers: { "content-type": "application/json", "retry-after": "23" },
   });
@@ -136,7 +136,7 @@ test("production Pages proxy preserves a local AI rate-limit response and Retry-
     });
     assert.equal(response.status, 429);
     assert.equal(response.headers.get("retry-after"), "23");
-    assert.deepEqual(await response.json(), { error: "Temporary AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" });
+    assert.deepEqual(await response.json(), { error: "Nish AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" });
   } finally {
     globalThis.fetch = realFetch;
   }

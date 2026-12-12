@@ -45,24 +45,30 @@ test("account menu is available across all authenticated production areas", () =
   assert.match(dashboard, /<AccountMenu user=\{user\} currentProduct="Cloud Phone"/);
   assert.match(phone, /<AccountMenu user=\{state\.user\}/);
   assert.match(chat, /<AccountMenu user=\{account\} currentProduct="Nish Chat"/);
-  assert.match(ai, /<AccountMenu user=\{account\} currentProduct="Temporary AI Chat"/);
+  assert.match(ai, /<AccountMenu user=\{account\} currentProduct="Nish AI Chat"/);
   assert.match(chat, /href=\{VERCEL_CLOUD_PHONE\}/);
   assert.match(ai, /CLOUDFLARE_CHAT = "https:\/\/nishproductions\.pages\.dev\/chat\/"/);
   assert.match(ai, /href=\{CLOUDFLARE_CHAT\}/);
-  assert.match(login, /productTitle === "Temporary AI Chat" \? "\/tempaichat"/);
+  assert.match(login, /productTitle === "Nish AI Chat" \? "\/tempaichat"/);
   assert.match(login, /href=\{`\$\{authBase\}\/login\$\{nextQuery\}`\}/);
   assert.match(login, /href=\{`\$\{authBase\}\/signup\$\{nextQuery\}`\}/);
 });
 
-test("Temporary AI Chat restores this tab's session context and clears it when requested", () => {
+test("Nish AI Chat saves per-account conversations locally and keeps server transcripts disabled", () => {
   const ai = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
   const history = read("../cloudflare-pages/src/shared/tempaichat-history.js");
+  const store = read("../cloudflare-pages/src/shared/nish-ai-chat-store.js");
   const api = read("../functions/api/ai-chat.js");
-  assert.match(ai, /window\.sessionStorage\.getItem\(key\)/);
-  assert.match(ai, /serializeTemporaryConversation/);
+  assert.match(ai, /createBrowserChatStore/);
+  assert.match(ai, /storeRef\.current\.list\(owner\)/);
+  assert.match(ai, /storeRef\.current\.migrateLegacySession\(owner\)/);
   assert.match(ai, /window\.addEventListener\("pagehide", endTemporaryPage\)/);
-  assert.match(ai, /window\.sessionStorage\.removeItem\(key\)/);
-  assert.doesNotMatch(ai, /localStorage|indexedDB/);
+  assert.match(ai, /buildConversationContext/);
+  assert.doesNotMatch(ai, /window\.sessionStorage\.getItem|serializeTemporaryConversation/);
+  assert.match(store, /indexedDBImpl = globalThis\.indexedDB/);
+  assert.match(store, /localStorage/);
+  assert.match(store, /migrateLegacySession/);
+  assert.match(store, /MAX_PINNED_CHARS = 24_000/);
   assert.match(history, /MAX_HISTORY_MESSAGES = 64/);
   assert.match(history, /message\.interrupted/);
   assert.doesNotMatch(api, /chat_messages_cloudphone|INSERT INTO|UPDATE .*messages/i);

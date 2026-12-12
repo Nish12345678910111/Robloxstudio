@@ -76,7 +76,7 @@ function mockPdfRuntime() {
   };
 }
 
-test("Browser Toolbox exposes all 19 requested tools with descriptions and categories", () => {
+test("Browser utility registry exposes 19 tools with descriptions and categories", () => {
   assert.deepEqual(TEMP_AI_CLIENT_TOOLS.map(tool => tool.id), TOOL_IDS);
   assert.ok(TEMP_AI_CLIENT_TOOLS.every(tool => tool.label && tool.description && tool.category));
 });
