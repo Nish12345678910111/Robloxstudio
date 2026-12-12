@@ -71,7 +71,11 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
   const documentSeo = read("../cloudflare-pages/src/shared/document-seo.js");
   const viteConfig = read("../cloudflare-pages/vite.config.mjs");
   const sitemap = read("../cloudflare-pages/public/sitemap.xml");
+  const googleVerificationFile = read("../cloudflare-pages/public/google2cedf746eaf48156.html").trim();
+  const googleVerificationCleanUrl = read("../cloudflare-pages/public/google2cedf746eaf48156").trim();
 
+  assert.equal(googleVerificationFile, "google-site-verification: google2cedf746eaf48156.html");
+  assert.equal(googleVerificationCleanUrl, googleVerificationFile);
   assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & 115 Free Browser Tools");
   assert.ok(seo.title.length <= 65);
   assert.ok(seo.description.length <= 160);
