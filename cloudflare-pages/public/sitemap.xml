@@ -1,12 +1,32 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://nishproductions.pages.dev/home</loc>
+    <loc>https://nishproductions.pages.dev/</loc>
     <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://nishproductions.pages.dev/home</loc>
+    <priority>0.9</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/</loc>
     <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://nishproductions.pages.dev/chat</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://nishproductions.pages.dev/tempaichat</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://nishproductions.pages.dev/terms</loc>
+    <priority>0.3</priority>
+  </url>
+  <url>
+    <loc>https://nishproductions.pages.dev/privacy</loc>
+    <priority>0.3</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/base64</loc>
