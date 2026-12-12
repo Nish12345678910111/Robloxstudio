@@ -66,6 +66,8 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
 
 test("Temporary AI Chat is discoverable, private, and uses its own shared-account sign-in route", () => {
   const aiPage = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const aiTools = read("../cloudflare-pages/src/shared/TempAIChatTools.jsx");
+  const clientTools = read("../cloudflare-pages/src/shared/tempaichat-tools.js");
   const aiHistory = read("../cloudflare-pages/src/shared/tempaichat-history.js");
   const aiStyles = read("../cloudflare-pages/src/shared/tempaichat.css");
   const aiLogin = read("../app/tempaichat/login/page.js");
@@ -76,7 +78,7 @@ test("Temporary AI Chat is discoverable, private, and uses its own shared-accoun
   assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat/login") return <LoginRoute productTitle="Temporary AI Chat" defaultNext="/tempaichat" />;'));
   assert.match(aiPage, /fetch\("\/api\/ai-chat"/);
   assert.match(aiPage, /Saved in this tab/);
-  assert.match(aiPage, /survive a refresh/);
+  assert.match(aiPage, /including after a refresh/);
   assert.match(aiPage, /activityLabels = \{[\s\S]*sending: "Sending your message/);
   assert.match(aiPage, /REQUEST_IDLE_TIMEOUT_MS = 45_000/);
   assert.match(aiPage, /REQUEST_TOTAL_TIMEOUT_MS = 270_000/);
@@ -93,11 +95,21 @@ test("Temporary AI Chat is discoverable, private, and uses its own shared-accoun
   assert.match(aiPage, /setRetryRequest\(\{ history, assistantMessage, failureText \}\)/);
   assert.match(aiPage, /onClick=\{retryLastRequest\}/);
   assert.match(aiPage, /role="dialog" aria-modal="true"/);
-  assert.match(aiPage, /automatically tries another if a service cannot complete the request/);
+  assert.match(aiPage, /AI conversation context may be sent to external AI providers, with silent server-side failover/);
   assert.doesNotMatch(aiPage, /fallbackRequest|fallbackEligible|BAZAARLINK|auto:free|GEMINI_API_KEY|GROQ_API_KEY|OPENROUTER_API_KEY/i);
   assert.match(aiPage, /Current date &amp; time by timezone/);
   assert.match(aiPage, /aria-label="Tools used for this response"/);
-  assert.match(aiPage, /setActivity\("writing"\);\s*updateMessage\(assistantMessage\.id/);
+  assert.match(aiPage, /setActivity\("writing"\);\s*currentContent \+= event\.text;\s*updateMessage\(assistantMessage\.id/);
+  assert.match(aiPage, /event\.type === "handoff"/);
+  assert.match(aiPage, /await runBrowserTool\(tool\.id, call\.args/);
+  assert.match(aiPage, /message\.incompleteReason === "text_file"/);
+  assert.match(aiPage, /const requestStartContent = currentContent;[\s\S]*while \(!abort\.signal\.aborted\)/);
+  assert.match(aiPage, /event\.scope === "request" \? requestStartContent : checkpointContent/);
+  assert.match(aiPage, /The text file was not finalized, so no download is available/);
+  assert.match(aiPage, /function CodeBlock\(\{ language, code \}\)/);
+  assert.match(aiPage, /navigator\.clipboard\?\.writeText/);
+  assert.match(aiPage, /parseFencedBlocks\(content\)/);
+  assert.match(aiStyles, /\.temp-ai-code-block>header button/);
   assert.match(aiPage, /import \{ buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation \} from ".\/tempaichat-history\.js"/);
   assert.match(aiHistory, /if \(message\.superseded\) continue/);
   assert.match(aiPage, /async function regenerateMessage/);
@@ -105,7 +117,22 @@ test("Temporary AI Chat is discoverable, private, and uses its own shared-accoun
   assert.match(aiPage, /aria-label=\"Regenerate response\"/);
   assert.match(aiPage, /aria-label=\{speakingMessageId === message\.id \? \"Stop read aloud\" : \"Read aloud\"\}/);
   assert.match(aiPage, /create_pdf_file: \"Creating a PDF\"/);
-  assert.match(aiPage, /sandbox=\"\" srcDoc=\{isolatedHtmlPreview/);
+  assert.match(aiPage, /import TempAIChatTools from ".\/TempAIChatTools\.jsx"/);
+  assert.match(aiPage, /Open Browser Toolbox/);
+  assert.match(aiPage, /onFailure=\{failBrowserTool\}/);
+  assert.match(aiTools, /const controller = new AbortController\(\)/);
+  assert.match(aiTools, /signal: controller\.signal/);
+  assert.match(aiTools, /function cancelRun\(\)/);
+  assert.match(aiTools, /onClick=\{cancelRun\}/);
+  assert.match(aiTools, /window\.addEventListener\("pagehide", abortTool\)/);
+  assert.match(aiPage, /function interactiveChartPreview/);
+  assert.match(aiPage, /sandbox="allow-scripts" srcDoc=\{interactiveChartPreview\(previewArtifact\.interactiveChart\)\}/);
+  assert.match(aiPage, /sandbox=\{previewArtifact\.interactive \? "allow-scripts" : ""\} srcDoc=\{previewArtifact\.interactive \? previewArtifact\.content : isolatedHtmlPreview\(previewArtifact\.content\)\}/);
+  assert.match(clientTools, /function runIsolatedTool/);
+  assert.match(clientTools, /frame\.setAttribute\("sandbox", "allow-scripts"\)/);
+  assert.match(clientTools, /connect-src \$\{connectionOrigins/);
+  assert.doesNotMatch(clientTools, /function loadGlobalScript/);
+  assert.match(aiTools, /zip: "⬡"/);
   assert.match(aiPage, /application\/pdf.*iframe/s);
   assert.match(aiPage, /Temporary AI Chat/);
   assert.match(aiStyles, /\.temp-ai-tool-timeline/);

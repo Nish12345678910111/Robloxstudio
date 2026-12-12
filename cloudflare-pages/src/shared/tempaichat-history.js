@@ -8,11 +8,15 @@ const SESSION_STORAGE_PREFIX = "nish-tempaichat-session-v1";
 const TOOL_NAMES = new Set([
   "search_web", "calculate", "convert_units", "get_current_time", "create_text_file",
   "create_pdf_file", "create_json_file", "create_csv_file", "create_svg_image",
+  "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker", "image_generate",
+  "image_ocr", "image_convert", "qr", "chart", "mermaid", "zip", "pdf", "youtube", "wiki",
+  "weather", "currency", "game_lookup", "tts",
 ]);
 const STORED_ARTIFACT_TYPES = new Set([
   "application/pdf", "image/svg+xml", "text/plain", "text/markdown", "application/json", "text/html", "text/csv;charset=utf-8",
   "text/css", "text/javascript", "text/x-typescript", "text/jsx", "text/tsx", "application/xml", "text/yaml", "application/toml",
   "text/x-python", "text/x-java", "application/sql", "text/x-shellscript", "text/x-go", "text/x-rust", "text/x-c", "text/x-c++src",
+  "image/png", "image/jpeg", "image/webp", "application/zip",
 ]);
 
 function safeSearchResults(value) {
@@ -85,14 +89,16 @@ export function serializeTemporaryConversation(conversation, { interruptedAssist
     const id = String(message.id || `restored-${index}`).slice(0, 160);
     const interrupted = Boolean(message.interrupted || id === String(interruptedAssistantId));
     if (interrupted) toolUsage = toolUsage.map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool);
-    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !interrupted) return [];
+    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !interrupted && message.incomplete !== true) return [];
     return [{
       id,
       role: message.role,
       content,
       ...(message.superseded ? { superseded: true } : {}),
+      ...(message.clientToolResult === true ? { clientToolResult: true } : {}),
       ...(typeof message.regeneratedFrom === "string" ? { regeneratedFrom: message.regeneratedFrom.slice(0, 160) } : {}),
       ...(interrupted ? { interrupted: true } : {}),
+      ...(message.incomplete === true ? { incomplete: true, incompleteReason: message.incompleteReason === "text_file" ? "text_file" : "output_limit" } : {}),
       ...(toolUsage.length ? { toolUsage } : {}),
       ...(artifacts.length ? { artifacts } : {}),
     }];
@@ -116,14 +122,16 @@ export function restoreTemporaryConversation(serialized) {
       ? safeToolUsage(message.toolUsage).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool)
       : [];
     const artifacts = message.role === "assistant" ? safeStoredArtifacts(message.artifacts, true) : [];
-    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && message.interrupted !== true) return [];
+    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && message.interrupted !== true && message.incomplete !== true) return [];
     return [{
       id: String(message.id || `restored-${index}`).slice(0, 160),
       role: message.role,
       content,
       ...(message.superseded === true ? { superseded: true } : {}),
+      ...(message.clientToolResult === true ? { clientToolResult: true } : {}),
       ...(typeof message.regeneratedFrom === "string" ? { regeneratedFrom: message.regeneratedFrom.slice(0, 160) } : {}),
       ...(message.interrupted === true ? { interrupted: true } : {}),
+      ...(message.incomplete === true ? { incomplete: true, incompleteReason: message.incompleteReason === "text_file" ? "text_file" : "output_limit" } : {}),
       ...(toolUsage.length ? { toolUsage } : {}),
       ...(artifacts.length ? { artifacts } : {}),
     }];
