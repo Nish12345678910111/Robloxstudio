@@ -12,6 +12,7 @@ import { onRequestGet as chatGet, onRequestPost as chatPost, onRequestPatch as c
 import { onRequestGet as friendsGet, onRequestPost as friendsPost, onRequestPatch as friendsPatch, onRequestDelete as friendsDelete } from "../../../functions/api/friends.js";
 import { onRequestGet as messageRequestsGet, onRequestPost as messageRequestsPost } from "../../../functions/api/message-requests.js";
 import { onRequestGet as pushGet, onRequestPost as pushPost, onRequestDelete as pushDelete } from "../../../functions/api/push.js";
+import { onRequestGet as youtubeCaptionsGet } from "../../../functions/api/youtube-captions.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 
@@ -50,6 +51,9 @@ async function dispatch(request, context, method) {
     if (method === "GET") return pushGet({ request, env });
     if (method === "POST") return pushPost({ request, env });
     if (method === "DELETE") return pushDelete({ request, env });
+  }
+  if (parts.length === 1 && parts[0] === "youtube-captions" && method === "GET") {
+    return youtubeCaptionsGet({ request, env });
   }
   if (parts.length === 1 && parts[0] === "friends") {
     if (method === "GET") return friendsGet({ request, env });

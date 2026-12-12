@@ -10,6 +10,7 @@
     "dev": "npm run start",
     "build": "vite build --config cloudflare-pages/vite.config.mjs",
     "test": "node --test",
+    "test:tempaichat-tools": "node --test test/tempaichat-tools.test.js test/youtube-captions.test.js",
     "vercel:build": "next build",
     "start": "npm run build && wrangler pages dev cloudflare-pages-dist --ip 0.0.0.0 --compatibility-date=2026-11-07 --compatibility-flag=nodejs_compat",
     "pages:build": "npm run build",

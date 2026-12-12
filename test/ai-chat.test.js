@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AI_MODEL, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, createAIStreamResponse, hasConfiguredAIProvider, sanitizeSvg, searchPublicWeb, validateHistory } from "../functions/api/ai-chat.js";
+import { AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, createAIStreamResponse, hasConfiguredAIProvider, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateHistory } from "../functions/api/ai-chat.js";
+import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
@@ -54,6 +55,11 @@ async function runToolCall(name, args) {
 
 test("Temporary AI Chat fixes the server-side model and exposes only bounded, safe tools", () => {
   assert.equal(AI_MODEL, "auto:free");
+  assert.equal(AI_MAX_COMPLETION_TOKENS, 8_192);
+  assert.equal(AI_PROVIDER_TOOLS.length, AI_TOOLS.length + 16);
+  assert.deepEqual(AI_CLIENT_TOOLS.map(item => item.function.name), AI_CLIENT_TOOL_IDS);
+  assert.deepEqual(AI_PROVIDER_TOOLS.map(item => item.function.name), [...AI_TOOLS.map(item => item.function.name), ...AI_CLIENT_TOOL_IDS]);
+  assert.doesNotMatch(AI_CLIENT_TOOL_IDS.join(","), /image_ocr|image_convert|pdf/);
   const tools = AI_TOOLS.map(item => item.function.name);
   assert.deepEqual(tools, ["search_web", "calculate", "convert_units", "get_current_time", "create_text_file", "create_pdf_file", "create_json_file", "create_csv_file", "create_svg_image"]);
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
@@ -63,6 +69,230 @@ test("Temporary AI Chat fixes the server-side model and exposes only bounded, sa
   assert.match(AI_SYSTEM_PROMPT, /private chain-of-thought/);
   assert.match(AI_SYSTEM_PROMPT, /user-facing 'Approach:'/);
   assert.match(AI_SYSTEM_PROMPT, /user requests a PDF deliverable.*MUST call create_pdf_file/);
+  assert.match(AI_SYSTEM_PROMPT, /fenced Markdown code blocks with a language label/);
+  assert.match(AI_SYSTEM_PROMPT, /For a large file, create the first chunk/);
+  assert.throws(() => normalizeAIClientToolArguments("not_a_tool", {}), /Invalid browser-tool request/);
+  assert.throws(() => normalizeAIClientToolArguments("weather", { city: "Delhi", extra: "not allowed" }), /unsupported field/);
+});
+
+test("every assistant-callable browser tool has bounded argument normalization", () => {
+  const samples = {
+    deep_scrape: { url: "https://example.com/article" },
+    bulk_links: { url: "https://example.com", mode: "sitemap" },
+    html_sandbox: { html: "<main>Hi</main>", css: "", javascript: "" },
+    python_runner: { code: "print(1 + 1)" },
+    js_worker: { code: "console.log(1 + 1)" },
+    image_generate: { prompt: "A peaceful garden" },
+    qr: { text: "https://example.com" },
+    chart: { chartData: { labels: ["A"], datasets: [{ data: [1] }] } },
+    mermaid: { definition: "flowchart TD\\nA --> B" },
+    zip: { files: { "index.html": "<h1>Hello</h1>" } },
+    youtube: { url: "https://youtu.be/dQw4w9WgXcQ" },
+    wiki: { term: "Delhi" },
+    weather: { city: "Delhi" },
+    currency: { amount: 10, from: "USD", to: "INR" },
+    game_lookup: { query: "Builderman" },
+    tts: { text: "Hello" },
+  };
+  assert.deepEqual(Object.keys(samples), AI_CLIENT_TOOL_IDS);
+  for (const [name, args] of Object.entries(samples)) {
+    assert.doesNotThrow(() => normalizeAIClientToolArguments(name, args), name);
+    assert.throws(() => normalizeAIClientToolArguments(name, { ...args, unexpected: true }), /unsupported field/, name);
+  }
+});
+
+test("assistant browser-tool calls hand off to the client and resume with bounded untrusted results", async () => {
+  let providerRequest;
+  let providerCalls = 0;
+  const messages = [{ role: "user", content: "Search for Delhi weather and check the forecast." }];
+  const first = await createAIStreamResponse({
+    messages,
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      providerCalls++;
+      providerRequest = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [
+        { id: "call-search", type: "function", function: { name: "search_web", arguments: JSON.stringify({ query: "Delhi current weather" }) } },
+        { id: "call-weather", type: "function", function: { name: "weather", arguments: JSON.stringify({ city: "Delhi" }) } },
+      ] } }] }), { headers: { "content-type": "application/json" } });
+    },
+    searchImpl: async () => [{ title: "Delhi forecast", url: "https://weather.example.test/delhi", snippet: "Public forecast source." }],
+  });
+  const firstEvents = serverEvents(await first.text());
+  const handoff = firstEvents.find(event => event.type === "handoff");
+  assert.ok(handoff);
+  assert.equal(providerCalls, 1);
+  assert.ok(providerRequest.tools.some(tool => tool.function.name === "weather"));
+  assert.deepEqual(handoff.calls.map(call => [call.id, call.callId, call.name]), [[2, "call-weather", "weather"]]);
+  assert.deepEqual(handoff.calls[0].args, { city: "Delhi" });
+  assert.ok(handoff.continuation.some(message => message.role === "tool" && message.tool_call_id === "call-search"));
+  assert.equal(handoff.continuation.some(message => message.role === "tool" && message.tool_call_id === "call-weather"), false);
+  assert.throws(() => validateClientToolContinuation(handoff.continuation, []), /did not match/);
+  assert.throws(() => validateClientToolContinuation(handoff.continuation, [{ id: "wrong-call", name: "weather", content: "fake" }]), /did not match/);
+
+  let resumedRequest;
+  const resumed = await createAIStreamResponse({
+    messages,
+    continuation: handoff.continuation,
+    clientToolResults: [{ id: "call-weather", name: "weather", ok: true, content: "Weather in Delhi: 30 °C.", summary: "Forecast for Delhi" }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      resumedRequest = JSON.parse(options.body);
+      return upstreamSse([
+        { choices: [{ delta: { content: "Delhi is currently 30 °C." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const resumedEvents = serverEvents(await resumed.text());
+  const toolResults = resumedRequest.messages.filter(message => message.role === "tool");
+  assert.equal(toolResults.length, 2);
+  assert.ok(toolResults.some(message => message.tool_call_id === "call-weather" && JSON.parse(message.content).content.includes("30 °C")));
+  assert.ok(resumedEvents.some(event => event.type === "delta" && event.text.includes("30 °C")));
+  assert.equal(resumedEvents.at(-1).type, "done");
+});
+
+test("long text files are assembled from validated chunks and emit only one complete TXT artifact", async () => {
+  const firstChunk = `-- GardenGame.lua --\n${"A".repeat(10_800)}\n`;
+  const lastChunk = `-- final section --\n${"B".repeat(8_100)}\n`;
+  assert.ok(firstChunk.length <= 12_000);
+  const requests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create the complete script as a txt file." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      if (requests.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{ id: "file-chunk-1", type: "function", function: { name: "create_text_file", arguments: JSON.stringify({ filename: "GardenGame.txt", mediaType: "text/plain", content: firstChunk, append: false, final: false }) } }] } }] }), { headers: { "content-type": "application/json" } });
+      if (requests.length === 2) {
+        const firstResult = request.messages.find(message => message.role === "tool" && message.tool_call_id === "file-chunk-1");
+        assert.equal(JSON.parse(firstResult.content).pending, true);
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{ id: "file-chunk-2", type: "function", function: { name: "create_text_file", arguments: JSON.stringify({ filename: "GardenGame.txt", mediaType: "text/plain", content: lastChunk, append: true, final: true }) } }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      return upstreamSse([
+        { choices: [{ delta: { content: "The complete GardenGame.txt file is ready." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const artifacts = events.filter(event => event.type === "artifact").map(event => event.artifact);
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every(request => request.max_tokens === AI_MAX_COMPLETION_TOKENS));
+  assert.equal(artifacts.length, 1);
+  assert.equal(artifacts[0].filename, "GardenGame.txt");
+  assert.equal(artifacts[0].mediaType, "text/plain");
+  assert.equal(artifacts[0].content, firstChunk + lastChunk);
+  assert.deepEqual(events.filter(event => event.type === "tool" && event.state === "complete").map(event => event.summary), ["File chunk saved", "Temporary download ready"]);
+});
+
+test("the text-file tool assembles its full 120,000-character limit across ten chunks", async () => {
+  const chunks = Array.from({ length: 10 }, (_, index) => String(index).repeat(12_000));
+  const requests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create the complete long Luau script as a .luau file." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      const chunkIndex = requests.length - 1;
+      if (chunkIndex < chunks.length) {
+        const previousChunk = chunkIndex > 0 ? request.messages.find(message => message.role === "tool" && message.tool_call_id === `max-chunk-${chunkIndex}`) : null;
+        if (previousChunk) assert.equal(JSON.parse(previousChunk.content).pending, true);
+        const chunk = chunks[chunkIndex];
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{ id: `max-chunk-${chunkIndex + 1}`, type: "function", function: { name: "create_text_file", arguments: JSON.stringify({ filename: "Complete.luau", mediaType: "text/plain", content: chunk, append: chunkIndex > 0, final: chunkIndex === chunks.length - 1 }) } }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      return upstreamSse([{ choices: [{ delta: { content: "The complete file is ready." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const artifacts = events.filter(event => event.type === "artifact").map(event => event.artifact);
+  assert.equal(requests.length, 11);
+  assert.equal(artifacts.length, 1);
+  assert.equal(artifacts[0].filename, "Complete.luau");
+  assert.equal(artifacts[0].content.length, 120_000);
+  assert.equal(artifacts[0].content, chunks.join(""));
+  assert.equal(events.filter(event => event.type === "tool" && event.state === "complete").length, 10);
+  assert.equal(events.some(event => event.type === "incomplete"), false);
+});
+
+test("an unfinished text file forces another chunk and hides premature ready claims", async () => {
+  const requests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create this complete Luau script as a txt file." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      if (requests.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{ id: "pending-file", type: "function", function: { name: "create_text_file", arguments: JSON.stringify({ filename: "GardenGame.txt", mediaType: "text/plain", content: "print('start')\n", append: false, final: false }) } }] } }] }), { headers: { "content-type": "application/json" } });
+      if (requests.length === 2) return upstreamSse([{ choices: [{ delta: { content: "GardenGame.txt is complete." }, finish_reason: "stop" }] }]);
+      if (requests.length === 3) {
+        assert.deepEqual(request.tool_choice, { type: "function", function: { name: "create_text_file" } });
+        assert.ok(request.messages.some(message => message.role === "user" && /not downloadable yet/.test(message.content)));
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{ id: "final-file", type: "function", function: { name: "create_text_file", arguments: JSON.stringify({ filename: "GardenGame.txt", mediaType: "text/plain", content: "print('finish')\n", append: true, final: true }) } }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      return upstreamSse([{ choices: [{ delta: { content: "The complete script is ready." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const artifact = events.find(event => event.type === "artifact")?.artifact;
+  assert.equal(requests.length, 4);
+  assert.equal(artifact.filename, "GardenGame.txt");
+  assert.equal(artifact.content, "print('start')\nprint('finish')\n");
+  const resetIndex = events.findIndex(event => event.type === "reset" && event.scope === "request");
+  const readyDeltaIndex = events.findIndex((event, index) => index > resetIndex && event.type === "delta" && event.text.includes("complete script"));
+  assert.ok(resetIndex >= 0 && readyDeltaIndex > resetIndex);
+  assert.equal(events.some(event => event.type === "incomplete" && event.reason === "text_file"), false);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("a repeated first chunk cannot overwrite an unfinished code file", async () => {
+  const requests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create a complete Luau file." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      const textCall = (id, content, append, final) => ({ id, type: "function", function: { name: "create_text_file", arguments: JSON.stringify({ filename: "game.luau", mediaType: "text/plain", content, append, final }) } });
+      if (requests.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [textCall("first-chunk", "print('first')\n", false, false)] } }] }), { headers: { "content-type": "application/json" } });
+      if (requests.length === 2) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [textCall("overwrite-attempt", "print('replacement')\n", false, true)] } }] }), { headers: { "content-type": "application/json" } });
+      if (requests.length === 3) return upstreamSse([{ choices: [{ delta: { content: "The file is ready." }, finish_reason: "stop" }] }]);
+      if (requests.length === 4) {
+        assert.deepEqual(request.tool_choice, { type: "function", function: { name: "create_text_file" } });
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [textCall("last-chunk", "print('second')\n", true, true)] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      return upstreamSse([{ choices: [{ delta: { content: "The complete file is ready." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const artifact = events.find(event => event.type === "artifact")?.artifact;
+  assert.equal(requests.length, 5);
+  assert.equal(artifact.filename, "game.luau");
+  assert.equal(artifact.content, "print('first')\nprint('second')\n");
+  assert.equal(events.some(event => event.type === "tool" && event.state === "failed"), true);
+});
+
+test("long streamed answers continue automatically when a provider hits its token limit", async () => {
+  const requests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Write a long, complete answer." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return requests.length === 1
+        ? upstreamSse([{ choices: [{ delta: { content: "First complete section. " }, finish_reason: "length" }] }])
+        : upstreamSse([{ choices: [{ delta: { content: "The continuation completes the answer." }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].max_tokens, 8_192);
+  assert.ok(requests[1].messages.some(message => message.role === "assistant" && message.content === "First complete section. "));
+  assert.ok(requests[1].messages.some(message => message.role === "user" && /Continue the previous answer/.test(message.content)));
+  assert.equal(events.filter(event => event.type === "delta").map(event => event.text).join(""), "First complete section. The continuation completes the answer.");
+  assert.equal(events.some(event => event.type === "incomplete"), false);
+  assert.equal(events.at(-1).type, "done");
 });
 
 test("the app limiter returns an exact retry window and does not count blocked retries", () => {
@@ -163,6 +393,18 @@ test("interrupted session tool activity is restored as stopped instead of appear
   assert.equal(restored[1].interrupted, true);
   assert.equal(restored[1].toolUsage[0].state, "failed");
   assert.equal(restored[1].toolUsage[0].summary, "Response interrupted");
+});
+
+test("incomplete-output notices survive tab refresh without storing artifact bytes", () => {
+  const serialized = serializeTemporaryConversation([
+    { id: "user-1", role: "user", content: "Create a large Luau script." },
+    { id: "assistant-1", role: "assistant", content: "Partial output", incomplete: true, incompleteReason: "text_file", artifacts: [{ filename: "script.txt", mediaType: "text/plain", content: "full file content is not persisted" }] },
+  ]);
+  assert.doesNotMatch(serialized, /full file content is not persisted/);
+  const restored = restoreTemporaryConversation(serialized);
+  assert.equal(restored[1].incomplete, true);
+  assert.equal(restored[1].incompleteReason, "text_file");
+  assert.equal(restored[1].artifacts[0].expired, true);
 });
 
 test("regenerated assistant answers stay visible but are omitted from the next valid API history", () => {
