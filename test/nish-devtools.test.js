@@ -31,9 +31,9 @@ test("Nish DevTools publishes all fifty unique tools in the six requested catego
   }
 
   const catalog = read("../cloudflare-pages/src/shared/nish-devtools-catalog.js");
-  assert.match(catalog, /increases data size by ~33%/);
-  assert.match(catalog, /File-to-Base64 creates a \.txt download/);
-  assert.match(catalog, /decoding a Base64 \.txt restores the original bytes locally/);
+  assert.match(catalog, /increases file size by about 33%/);
+  assert.match(catalog, /Download the result as a \.txt file/);
+  assert.match(catalog, /upload that Base64 \.txt later to restore the original file on your device/);
 });
 
 test("Cloudflare DevTools routes, titles, local controls, and cross-origin isolation headers are wired", () => {
@@ -51,16 +51,23 @@ test("Cloudflare DevTools routes, titles, local controls, and cross-origin isola
   assert.match(page, /meta\.content = description/);
   assert.match(page, /type="file"/);
   assert.match(page, /onDrop=/);
-  assert.match(page, /Copy Output/);
-  assert.match(page, /Download/);
-  assert.match(page, /Swap Input \/ Output/);
+  assert.match(page, /Search 50 tools \(e\.g\. Base64, Video FPS, JSON, PDF\)/);
+  assert.match(page, /TOOL_FILTERS = \["All", "Popular", "Video & Audio", "Images & PDF", "Text & Code", "Converters"\]/);
+  assert.match(page, /Copy Result/);
+  assert.match(page, /Upload File/);
+  assert.match(page, />Download</);
+  assert.match(page, />Swap</);
   assert.match(page, />Clear</);
-  assert.match(page, /formatBytes\(currentInputBytes\)/);
-  assert.match(page, /sizeDelta\(currentInputBytes, currentOutputBytes\)/);
+  assert.match(page, /Step 1/);
+  assert.match(page, /Step 2/);
+  assert.match(page, /Original: \$\{formatBytes\(currentInputBytes\)\} → Result:/);
   assert.match(page, /tool\.notes/);
   assert.match(page, /setCategory/);
-  assert.match(styles, /@media\(max-width:820px\)/);
+  assert.match(page, /aria-controls="nd-tool-drawer"/);
+  assert.match(page, /document\.title = title/);
+  assert.match(styles, /@media \(max-width: 820px\)/);
   assert.match(styles, /\.nd-sidebar\.is-open/);
+  assert.match(styles, /min-height: 48px/);
   assert.match(headers, /\/nishdevtools\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless/);
   assert.match(headers, /\/nishdevtools\/\*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless/);
 

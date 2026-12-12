@@ -1,10 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "./nish-devtools-catalog.js";
+import { NISH_DEVTOOLS, NISH_DEVTOOL_BY_SLUG } from "./nish-devtools-catalog.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
 import "./nishdevtools.css";
 
 const ROOT_PATH = "/nishdevtools";
 const textFileExtensions = new Set(["txt", "md", "markdown", "json", "csv", "js", "mjs", "cjs", "css", "html", "svg", "xml", "yaml", "yml", "toml", "sql", "sh", "lua", "luau", "py", "diff", "b64", "jwt"]);
+const TOOL_FILTERS = ["All", "Popular", "Video & Audio", "Images & PDF", "Text & Code", "Converters"];
+const POPULAR_TOOLS = new Set(["base64", "json-formatter", "video-fps", "image-compressor", "pdf-merger", "qr-generator", "uuid-generator", "unit-converter"]);
+
+function matchesToolFilter(item, filter) {
+  if (!filter || filter === "All") return true;
+  if (filter === "Popular") return POPULAR_TOOLS.has(item.slug);
+  if (filter === "Video & Audio") return /^(?:video-|audio-|screen-recorder|voice-recorder)/.test(item.slug);
+  if (filter === "Images & PDF") return /^(?:image-|svg-optimizer|favicon-generator|exif-remover|color-palette|pdf-|images-to-pdf)/.test(item.slug);
+  if (filter === "Text & Code") return ["Encoding & Crypto", "JSON & Data", "Web & Security"].includes(item.category);
+  if (filter === "Converters") return item.category === "Generators & Converters" || /(?:encoder|converter|json-csv|yaml-json|hex-ascii)/.test(item.slug);
+  return true;
+}
 
 function currentSlug() {
   const pathname = String(window.location.pathname || "").replace(/\/+$/, "");
@@ -54,7 +66,7 @@ function ToolIcon({ slug }) {
 function OutputPreview({ result, previewUrl }) {
   if (!result) return <div className="nd-preview-empty"><span>◈</span><b>Output preview</b><small>Run the tool to see a local result.</small></div>;
   if (result.previewHtml) return <iframe className="nd-preview-frame" title="Sanitized local preview" sandbox="" srcDoc={result.previewHtml} />;
-  if (!previewUrl) return <div className="nd-preview-empty"><span>✓</span><b>Output is ready</b><small>Use Download or Copy Output to save it locally.</small></div>;
+  if (!previewUrl) return <div className="nd-preview-empty"><span>✓</span><b>Output is ready</b><small>Use Download or Copy Result to save it locally.</small></div>;
   if (result.previewType === "image" || result.mediaType?.startsWith("image/")) return <img className="nd-preview-image" src={previewUrl} alt={`Preview of ${result.filename}`} />;
   if (result.previewType === "video" || result.mediaType?.startsWith("video/")) return <video className="nd-preview-media" src={previewUrl} controls playsInline />;
   if (result.previewType === "audio" || result.mediaType?.startsWith("audio/")) return <audio className="nd-preview-audio" src={previewUrl} controls />;
@@ -73,7 +85,7 @@ export default function NishDevToolsPage() {
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
   const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("All categories");
+  const [category, setCategory] = useState("All");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -88,9 +100,8 @@ export default function NishDevToolsPage() {
   const tool = NISH_DEVTOOL_BY_SLUG.get(slug) || null;
 
   const visibleTools = useMemo(() => NISH_DEVTOOLS.filter(item => {
-    const matchesCategory = category === "All categories" || item.category === category;
     const terms = `${item.title} ${item.slug} ${item.category} ${item.description}`.toLowerCase();
-    return matchesCategory && terms.includes(search.trim().toLowerCase());
+    return matchesToolFilter(item, category) && terms.includes(search.trim().toLowerCase());
   }), [category, search]);
 
   useEffect(() => {
@@ -101,7 +112,7 @@ export default function NishDevToolsPage() {
 
   useEffect(() => {
     const title = tool ? `${tool.title} | Nish DevTools` : "Nish DevTools | Browser-only Developer Tools";
-    const description = tool ? `${tool.description} ${tool.notes}`.slice(0, 300) : "50 fast developer tools that run entirely in your browser. Convert files, format data, inspect media, and create downloads locally.";
+    const description = tool ? `${tool.description} ${tool.notes}`.slice(0, 300) : "50 simple tools that run in your browser. Convert files, format data, inspect media, and create downloads right on your device.";
     const previousTitle = document.title;
     const meta = document.querySelector('meta[name="description"]');
     const previousDescription = meta?.content || "";
@@ -301,89 +312,86 @@ export default function NishDevToolsPage() {
   const currentOutputBytes = result?.blob?.size ?? (result ? byteLength(result.text || "") : 0);
   const delta = result ? sizeDelta(currentInputBytes, currentOutputBytes) : "";
 
+  const sizeComparison = result
+    ? currentInputBytes
+      ? `Original: ${formatBytes(currentInputBytes)} → Result: ${formatBytes(currentOutputBytes)}${delta === "Same size" ? " (same size)" : delta.includes("smaller") ? ` (${delta})` : delta ? ` (+${delta.replace(" overhead", "")})` : ""}`
+      : `Result size: ${formatBytes(currentOutputBytes)}`
+    : "Your result will appear here after you run the tool.";
+
   return <div className="nish-devtools">
-    <div className={`nd-scrim${drawerOpen ? " is-open" : ""}`} aria-hidden="true" onClick={() => setDrawerOpen(false)} />
-    <aside className={`nd-sidebar${drawerOpen ? " is-open" : ""}`} aria-label="Nish DevTools tool navigation">
-      <a className="nd-brand" href="/home" onClick={event => { event.preventDefault(); window.location.href = "/home"; }}>
-        <span className="nd-brand-mark">n</span><span><b>Nish</b> DevTools<small>LOCAL CONTROL ROOM</small></span>
-      </a>
-      <button className="nd-back-home" type="button" onClick={() => window.location.href = "/home"}>← <span>Back to Nish Productions</span></button>
-      <div className="nd-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input aria-label="Search tools" placeholder="Find a tool..." value={search} onChange={event => setSearch(event.target.value)} /><kbd>/</kbd></div>
-      <label className="nd-filter"><span>TOOL CATEGORY</span><select value={category} onChange={event => setCategory(event.target.value)}><option>All categories</option>{NISH_DEVTOOLS_CATEGORIES.map(item => <option key={item}>{item}</option>)}</select></label>
-      <div className="nd-sidebar-heading"><span>ALL TOOLS</span><b>{visibleTools.length.toString().padStart(2, "0")}</b></div>
+    <button className={`nd-scrim${drawerOpen ? " is-open" : ""}`} type="button" aria-label="Close tool list" onClick={() => setDrawerOpen(false)} />
+    <aside id="nd-tool-drawer" className={`nd-sidebar${drawerOpen ? " is-open" : ""}`} aria-label="All Nish DevTools">
+      <div className="nd-drawer-head"><div><b>All 50 tools</b><small>Choose one to get started</small></div><button type="button" aria-label="Close tool list" onClick={() => setDrawerOpen(false)}>×</button></div>
+      <label className="nd-search"><span aria-hidden="true">⌕</span><input aria-label="Search all tools" placeholder="Search tools…" value={search} onChange={event => setSearch(event.target.value)} /></label>
       <nav className="nd-tool-nav" aria-label="All browser tools">
-        <a className={`nd-tool-nav-item${!slug ? " is-active" : ""}`} href={ROOT_PATH} onClick={event => { event.preventDefault(); navigate(""); }}>Overview <span>⌂</span></a>
         {visibleTools.map(item => <a className={`nd-tool-nav-item${item.slug === slug ? " is-active" : ""}`} key={item.slug} href={toolHref(item.slug)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
-          <span className="nd-nav-tool-name"><ToolIcon slug={item.slug} />{item.title}</span><span className="nd-nav-arrow">↗</span>
+          <ToolIcon slug={item.slug} /><span><b>{item.title}</b><small>{item.description}</small></span>
         </a>)}
-        {!visibleTools.length && <p className="nd-no-results">No tools match this search.</p>}
+        {!visibleTools.length && <p className="nd-no-results">No tools match that search. Try a shorter word.</p>}
       </nav>
-      <div className="nd-sidebar-foot"><span className="nd-online-dot" /> 50 tools · runs in this browser</div>
+      <p className="nd-drawer-note">Your files stay in this browser.</p>
     </aside>
 
     <main className="nd-main">
       <header className="nd-topbar">
-        <button className="nd-menu-button" type="button" aria-label="Open tool navigation" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}>☰</button>
-        <div className="nd-breadcrumb"><a href={ROOT_PATH} onClick={event => { event.preventDefault(); navigate(""); }}>Nish DevTools</a><span>/</span><b>{tool?.title || "Directory"}</b></div>
-        <div className="nd-topbar-meta"><span className="nd-browser-dot" /> 100% CLIENT-SIDE <i /> ZERO SERVER</div>
+        <a className="nd-brand" href="/home"><span className="nd-brand-mark">N</span><b>Nish DevTools</b></a>
+        <div className="nd-breadcrumb">{tool ? <><button type="button" onClick={() => navigate("")}>← All Tools</button><span>/</span><b>{tool.title}</b></> : <b>All tools</b>}</div>
+        <button className="nd-menu-button" type="button" aria-controls="nd-tool-drawer" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>{drawerOpen ? "Close list" : "Browse tools"}</button>
       </header>
 
       {!tool ? <section className="nd-directory">
-        <div className="nd-hero">
-          <div className="nd-hero-copy"><p className="nd-eyebrow"><span /> NISH PRODUCTIONS <i /> LOCAL TOOLKIT</p><h1>One browser.<br /><em>50 useful tools.</em></h1><p>Format, convert, inspect, and create files without sending them to a server. Everything runs locally in this browser tab.</p>
-            <div className="nd-hero-pills"><span>◈ Private by design</span><span>↗ Works offline after load</span><span>▣ Instant local downloads</span></div>
-          </div>
-          <div className="nd-hero-orbit" aria-hidden="true"><div className="nd-orbit-core">N</div><span>BASE64</span><span>JSON</span><span>MEDIA</span><span>PDF</span></div>
-        </div>
-        <div className="nd-directory-head"><div><p className="nd-eyebrow">DEPLOYMENT DIRECTORY</p><h2>Pick a tool to get started.</h2><p>{visibleTools.length} of 50 tools · all processing stays on this device.</p></div><label className="nd-directory-select"><span>FILTER CATEGORY</span><select value={category} onChange={event => setCategory(event.target.value)}><option>All categories</option>{NISH_DEVTOOLS_CATEGORIES.map(item => <option key={item}>{item}</option>)}</select></label></div>
+        <div className="nd-directory-heading"><p className="nd-eyebrow">NISH DEVTOOLS</p><h1>50 simple tools.<br /><em>Right in your browser.</em></h1><p>Choose a tool to convert, format, or create files. Your files stay on this device.</p></div>
+        <label className="nd-directory-search"><span aria-hidden="true">⌕</span><input aria-label="Search 50 tools" placeholder="Search 50 tools (e.g. Base64, Video FPS, JSON, PDF)…" value={search} onChange={event => setSearch(event.target.value)} /></label>
+        <div className="nd-category-pills" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
+        <div className="nd-directory-summary"><span>{visibleTools.length} {visibleTools.length === 1 ? "tool" : "tools"}</span><span className="nd-browser-note"><i /> Runs in your browser</span></div>
         <div className="nd-tool-cards">{visibleTools.map(item => <a className="nd-tool-card" key={item.slug} href={toolHref(item.slug)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
-          <div className="nd-tool-card-top"><ToolIcon slug={item.slug} /><span className="nd-tool-category">{item.category}</span></div><h3>{item.title}</h3><p>{item.description}</p><span className="nd-card-open">Open tool <ArrowIcon /></span>
+          <div className="nd-tool-card-top"><ToolIcon slug={item.slug} /><span className="nd-tool-category">{item.category}</span></div><h2>{item.title}</h2><p>{item.description}</p><span className="nd-card-open">Open tool <ArrowIcon /></span>
         </a>)}</div>
+        {!visibleTools.length && <p className="nd-empty-search">No tools match your search. Try “Base64”, “video”, or “PDF”.</p>}
       </section> : <section className="nd-workspace">
-        <div className="nd-workspace-heading"><div className="nd-title-group"><ToolIcon slug={tool.slug} /><div><p className="nd-eyebrow">{tool.category.toUpperCase()}</p><h1>{tool.title}</h1></div></div><span className="nd-local-badge"><i /> LOCAL ONLY</span></div>
+        <div className="nd-workspace-heading"><div className="nd-title-group"><ToolIcon slug={tool.slug} /><div><p className="nd-eyebrow">{tool.category}</p><h1>{tool.title}</h1></div></div><button className="nd-drawer-trigger" type="button" onClick={() => setDrawerOpen(true)}>Browse 50 tools</button></div>
         <p className="nd-tool-description">{tool.description}</p>
         <div className="nd-workspace-grid">
-          <div className="nd-input-column">
-            <section className="nd-panel nd-input-panel">
-              <div className="nd-panel-head"><div><span className="nd-panel-index">01</span><h2>Input</h2></div><span className="nd-size">{formatBytes(currentInputBytes)}</span></div>
+          <section className="nd-panel nd-input-panel">
+            <div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.capture ? "Choose what to record" : "Add your input"}</h2></div>{!tool.capture && <span className="nd-size">{formatBytes(currentInputBytes)}</span>}</div>
+            {tool.capture ? <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Press Start recording, then choose a screen, window, or browser tab." : "Press Start recording to allow microphone access and record your voice."}</p>{tool.capture === "microphone" && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div> : <>
               <div className={`nd-dropzone${dropping ? " is-dragging" : ""}`} onDragEnter={event => { event.preventDefault(); setDropping(true); }} onDragOver={event => { event.preventDefault(); setDropping(true); }} onDragLeave={event => { if (event.currentTarget === event.target) setDropping(false); }} onDrop={event => { event.preventDefault(); setDropping(false); void acceptFiles(event.dataTransfer.files); }}>
-                <input ref={fileInputRef} className="nd-file-input" type="file" accept={tool.accept} multiple={tool.multiple} onChange={event => { void acceptFiles(event.target.files); }} aria-label={`Choose file for ${tool.title}`} />
-                <button type="button" className="nd-upload-button" onClick={() => fileInputRef.current?.click()}><span>↑</span><span>Drop a file here or <b>browse</b></span></button>
-                <small>{tool.multiple ? "Select multiple files in the desired order." : "Files are read locally and never uploaded."}</small>
+                <input ref={fileInputRef} className="nd-file-input" type="file" accept={tool.accept} multiple={tool.multiple} onChange={event => { void acceptFiles(event.target.files); }} aria-label={`Choose a file for ${tool.title}`} />
+                <button type="button" className="nd-upload-button" onClick={() => fileInputRef.current?.click()}><span aria-hidden="true">↑</span><b>Upload File</b></button>
+                <small>or drop it here · files stay on this device</small>
                 {files.length > 0 && <div className="nd-file-list">{files.map((file, index) => <span key={`${file.name}-${index}`}>▤ {file.name} <small>{formatBytes(file.size)}</small><button type="button" aria-label={`Remove ${file.name}`} onClick={() => { setFiles(current => current.filter((_, fileIndex) => fileIndex !== index)); if (fileInputRef.current) fileInputRef.current.value = ""; }}>×</button></span>)}</div>}
               </div>
-              <label className="nd-editor-label" htmlFor="nd-input"><span>TEXT / DATA</span><span>{formatBytes(byteLength(input))}</span></label>
-              <textarea id="nd-input" className="nd-editor" value={input} onChange={event => { setInput(event.target.value); setResult(null); setError(""); }} placeholder={files.length && !input ? `Local file ready: ${files.length === 1 ? files[0].name : `${files.length} files`}. Drop another file or paste text here.` : tool.placeholder} spellCheck="false" />
-              {tool.controls.length > 0 && <div className="nd-controls-grid">{tool.controls.map(control => <InputControl key={control.key} control={control} value={options[control.key] ?? control.initial} onChange={value => setOption(control.key, value)} />)}</div>}
-              {tool.capture === "microphone" && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}
-              <div className="nd-action-row">
-                {recording ? <button type="button" className="nd-run-button is-recording" onClick={stopCapture}><span>■</span> Stop & save <small>{formatElapsed(recordingStartedAt || clock)}</small></button>
-                  : <button type="button" className="nd-run-button" onClick={() => void run()} disabled={working}><span>{working ? "◌" : tool.capture ? "●" : "▶"}</span>{working ? "Processing locally…" : tool.capture ? "Start recording" : "Run tool"}<ArrowIcon /></button>}
-                <button type="button" className="nd-quiet-button" onClick={clear} disabled={working || recording}>Clear</button>
-              </div>
-              {working && <p className="nd-progress-note"><span className="nd-spinner" /> Processing locally in this browser. Keep this tab open.</p>}
-              {error && <div className="nd-alert is-error" role="alert">{error}</div>}
-              {notice && !error && <div className="nd-alert is-success" role="status">{notice}</div>}
-            </section>
-            <section className="nd-notes-card"><div className="nd-notes-icon">i</div><div><p className="nd-eyebrow">TOOL NOTES</p><h3>Before you run it</h3><p>{tool.notes}</p></div></section>
-          </div>
+              <label className="nd-editor-label" htmlFor="nd-input"><span>Type or paste text</span><span>{formatBytes(byteLength(input))}</span></label>
+              <textarea id="nd-input" className="nd-editor" value={input} onChange={event => { setInput(event.target.value); setResult(null); setError(""); }} placeholder={files.length && !input ? `Ready: ${files.length === 1 ? files[0].name : `${files.length} files`}. You can also paste text here.` : tool.placeholder} spellCheck="false" />
+            </>}
+            {tool.controls.length > 0 && <div className="nd-controls-grid">{tool.controls.map(control => <InputControl key={control.key} control={control} value={options[control.key] ?? control.initial} onChange={value => setOption(control.key, value)} />)}</div>}
+            <div className="nd-action-row">
+              {recording ? <button type="button" className="nd-run-button is-recording" onClick={stopCapture}><span>■</span> Stop &amp; save <small>{formatElapsed(recordingStartedAt || clock)}</small></button>
+                : <button type="button" className="nd-run-button" onClick={() => void run()} disabled={working}><span>{working ? "◌" : tool.capture ? "●" : "▶"}</span>{working ? "Working…" : tool.capture ? "Start recording" : "Run tool"}<ArrowIcon /></button>}
+              <button type="button" className="nd-quiet-button" onClick={clear} disabled={working || recording}>Clear</button>
+            </div>
+            {working && <p className="nd-progress-note"><span className="nd-spinner" /> Working in your browser…</p>}
+            {error && <p className="nd-inline-message is-error" role="alert">{error}</p>}
+            {notice && !error && <p className="nd-inline-message is-success" role="status">{notice}</p>}
+            <div className="nd-tip" role="note"><b>Tip</b><p>{tool.notes}</p></div>
+          </section>
 
           <section className="nd-panel nd-output-panel">
-            <div className="nd-panel-head"><div><span className="nd-panel-index">02</span><h2>Output / Preview</h2></div><span className="nd-size">{formatBytes(currentOutputBytes)}</span></div>
-            <div className="nd-output-meta"><span>{result?.filename || "No output yet"}</span>{delta && <b className={delta.includes("smaller") ? "is-positive" : ""}>{delta}</b>}</div>
+            <div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>Result &amp; Download</h2></div>{result && <span className="nd-size">{formatBytes(currentOutputBytes)}</span>}</div>
+            <p className="nd-size-comparison">{sizeComparison}</p>
             <div className="nd-preview-wrap"><OutputPreview result={result} previewUrl={previewUrl} /></div>
-            <label className="nd-editor-label" htmlFor="nd-output"><span>OUTPUT TEXT</span><span>{result?.text ? formatBytes(byteLength(result.text)) : "—"}</span></label>
-            <textarea id="nd-output" className="nd-editor nd-output-editor" readOnly value={result?.text || ""} placeholder="Output appears here after processing." spellCheck="false" />
+            <label className="nd-editor-label" htmlFor="nd-output"><span>Result text</span><span>{result?.text ? formatBytes(byteLength(result.text)) : ""}</span></label>
+            <textarea id="nd-output" className="nd-editor nd-output-editor" readOnly value={result?.text || ""} placeholder="Your result will appear here." spellCheck="false" />
             <div className="nd-output-actions">
-              <button type="button" onClick={() => void copyOutput()} disabled={!result?.text}>Copy Output</button>
+              <button type="button" onClick={() => void copyOutput()} disabled={!result?.text}>Copy Result</button>
               <button type="button" onClick={downloadOutput} disabled={!result?.blob}>Download</button>
-              <button type="button" onClick={swap} disabled={!result}>Swap Input / Output</button>
+              <button type="button" onClick={swap} disabled={!result}>Swap</button>
             </div>
           </section>
         </div>
       </section>}
 
-      <footer className="nd-footer"><span>© {new Date().getFullYear()} NISH PRODUCTIONS</span><span>All tools run locally in your browser · No server uploads</span><a href="/home">Back to project directory <ArrowIcon /></a></footer>
+      <footer className="nd-footer"><span>Your files stay in this browser. Nothing is uploaded.</span><a href="/home">← Back to projects</a></footer>
     </main>
   </div>;
 }

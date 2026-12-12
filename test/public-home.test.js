@@ -104,16 +104,24 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.doesNotMatch(aiStyles, /temp-ai-progress-mark|temp-ai-progress-note/);
   assert.match(aiServer, /MAX_TOOL_CALLS_PER_RESPONSE = 20/);
   assert.match(aiPage, /Promise\.all\(calls\.map/);
-  assert.match(aiServer, /explicitly asks to run shell\/terminal commands.*use run_virtual_cli first/);
+  assert.match(aiServer, /built-in, safe, isolated in-browser Linux\/Ubuntu virtual workspace \(run_virtual_cli\)/);
+  assert.match(aiServer, /Whenever the user asks to run shell commands.*never refuse.*immediately use run_virtual_cli/);
+  assert.match(aiServer, /simulated apt, apt-get, apk, and brew installs make requested commands available in this chat's virtual PATH/);
   assert.match(aiPage, /mergeArtifactsIntoWorkspace/);
   assert.match(aiPage, /resolveSavedChatFile/);
   assert.match(aiServer, /High-level progress:/);
-  assert.match(aiPage, /temp-ai-tool-timeline/);
-  assert.match(aiPage, /temp-ai-search-results/);
+  assert.match(aiPage, /temp-ai-status-pill/);
+  assert.match(aiPage, /friendlyWorkingStatus\(message\)/);
+  assert.doesNotMatch(aiPage, /temp-ai-tool-timeline|temp-ai-search-results/);
+  assert.match(aiPage, /Search today's news/);
+  assert.match(aiPage, /Create a script/);
+  assert.match(aiPage, /Analyze a file/);
+  assert.match(aiPage, /Make a PDF/);
   assert.match(aiPage, /role="dialog" aria-modal="true"/);
   assert.match(aiPage, /aria-label="Chat history"/);
   assert.match(aiPage, /currentProduct="Nish AI Chat"/);
-  assert.match(aiPage, /Chats, virtual workspace files, and pinned context are stored in your browser/);
+  assert.match(aiPage, /Your conversations and created files stay with each chat/);
+  assert.doesNotMatch(aiPage, /Generated downloads are temporary|may expire after refresh/);
   assert.doesNotMatch(aiPage, /TempAIChatTools|Open Browser Toolbox|sessionStorage\.getItem/);
   assert.match(aiStore, /indexedDBImpl = globalThis\.indexedDB/);
   assert.match(aiStore, /localStorage/);
@@ -233,4 +241,19 @@ test("public home is indexable while Cloud Phone pages stay out of search result
   assert.match(rootLayout, /robots: \{ index: true, follow: true \}/);
   assert.match(cloudphoneLayout, /index: false, follow: false/);
   assert.match(vercelRobots, /disallow: \["\/api", "\/cloudphone"/);
+});
+
+test("Cloudflare Deployment Directory lists Nish DevTools as the fourth published project", () => {
+  assert.match(home, /name: "Nish DevTools"/);
+  assert.match(home, /category: "Base64 · Video · 50\+ Tools"/);
+  assert.match(home, /<h3>\{project\.name\}<\/h3>/);
+  assert.match(home, /Convert video FPS, encode Base64, format JSON, edit PDFs\/images, and use 50 simple tools right in your browser\./);
+  assert.match(home, /footLabel: "100% BROWSER-ONLY · ZERO SERVER"/);
+  assert.match(home, /action: "Open Nish DevTools"/);
+  assert.match(home, /href: cloudflareHref\("\/nishdevtools", deployment\)/);
+  assert.match(home, /deployment !== "vercel"/);
+  assert.equal((home.match(/status: "PUBLISHED"/g) || []).length, 4);
+  assert.match(home, /featuredProjects\.filter\(project => project\.status === "PUBLISHED"\)\.length/);
+  assert.match(home, /String\(publishedProjectCount\)\.padStart\(2, "0"\)/);
+  assert.match(home, /\{publishedProjectCount\} published projects/);
 });
