@@ -65,7 +65,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.doesNotMatch(legalPage, /GitHub|Cloudflare|Vercel|pages\.dev/i);
 });
 
-test("Cloudflare homepage has unique searchable metadata, canonical URL, and static HTML output", () => {
+test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Google verification tag", () => {
   const seo = CLOUDFLARE_HOME_SEO;
   const seoModule = read("../cloudflare-pages/src/shared/public-home-seo.js");
   const documentSeo = read("../cloudflare-pages/src/shared/document-seo.js");
@@ -81,6 +81,8 @@ test("Cloudflare homepage has unique searchable metadata, canonical URL, and sta
   assert.ok(seo.keywords.includes("Nish DevTools"));
   assert.equal(seo.canonical, "https://nishproductions.pages.dev/home");
   assert.equal(seo.siteName, "Nish Productions");
+  assert.match(cloudflareShell, /<meta name="google-site-verification" content="2ae4f92b461bf443bbde40c054f7126c9bc6ae8d" \/>/);
+  assert.doesNotMatch(cloudflareShell, /<meta name="2ae4f92b461bf443bbde40c054f7126c9bc6ae8d"/);
   assert.match(home, /if \(deployment !== "cloudflare"\) return undefined/);
   assert.match(home, /applyDocumentSeo\(CLOUDFLARE_HOME_SEO\)/);
   assert.match(documentSeo, /og:title/);
