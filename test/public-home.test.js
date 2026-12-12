@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { CLOUDFLARE_HOME_SEO } from "../cloudflare-pages/src/shared/public-home-seo.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const home = read("../cloudflare-pages/src/shared/PublicHome.jsx");
@@ -62,6 +63,34 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(readmeLead, /project directory lives at `\/home`/);
   assert.match(readmeLead, /Cloud Phone opens from the Vercel site root/);
   assert.doesNotMatch(legalPage, /GitHub|Cloudflare|Vercel|pages\.dev/i);
+});
+
+test("Cloudflare homepage has unique searchable metadata, canonical URL, and static HTML output", () => {
+  const seo = CLOUDFLARE_HOME_SEO;
+  const seoModule = read("../cloudflare-pages/src/shared/public-home-seo.js");
+  const documentSeo = read("../cloudflare-pages/src/shared/document-seo.js");
+  const viteConfig = read("../cloudflare-pages/vite.config.mjs");
+  const sitemap = read("../cloudflare-pages/public/sitemap.xml");
+
+  assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & 115 Free Browser Tools");
+  assert.ok(seo.title.length <= 65);
+  assert.ok(seo.description.length <= 160);
+  assert.ok(seo.description.includes("Nish Chat"));
+  assert.ok(seo.description.includes("Nish AI Chat"));
+  assert.ok(seo.description.includes("Nish DevTools"));
+  assert.ok(seo.keywords.includes("Nish DevTools"));
+  assert.equal(seo.canonical, "https://nishproductions.pages.dev/home");
+  assert.equal(seo.siteName, "Nish Productions");
+  assert.match(home, /if \(deployment !== "cloudflare"\) return undefined/);
+  assert.match(home, /applyDocumentSeo\(CLOUDFLARE_HOME_SEO\)/);
+  assert.match(documentSeo, /og:title/);
+  assert.match(documentSeo, /og:description/);
+  assert.match(documentSeo, /twitter:description/);
+  assert.match(viteConfig, /CLOUDFLARE_HOME_SEO/);
+  assert.match(viteConfig, /"home\.html"/);
+  assert.ok(sitemap.includes("https://nishproductions.pages.dev/home"));
+  assert.ok(!sitemap.includes("https://nishproductions.pages.dev/</loc>"));
+  assert.match(cloudflareRedirects, /^\/ \/home 301/m);
 });
 
 test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-in", () => {

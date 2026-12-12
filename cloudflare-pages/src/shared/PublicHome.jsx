@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { applyDocumentSeo } from "./document-seo.js";
+import { CLOUDFLARE_HOME_SEO } from "./public-home-seo.js";
 
 const VERCEL_CLOUD_PHONE = "https://nishcloudphone.vercel.app";
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
@@ -128,6 +130,11 @@ export default function PublicHome({ deployment = "cloudflare" }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef(null);
   const drawerRef = useRef(null);
+
+  useEffect(() => {
+    if (deployment !== "cloudflare") return undefined;
+    return applyDocumentSeo(CLOUDFLARE_HOME_SEO);
+  }, [deployment]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
