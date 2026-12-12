@@ -55,7 +55,7 @@ export const EXTRA_BROWSER_TOOLS = [
   browserFunction("inspect_workspace", "Legacy alias for inspect_workspace_tree. List a compact tree with per-file line and UTF-8 byte counts, without returning file contents.", {
     path: stringProperty("Optional safe relative directory path to inspect.", 180),
   }),
-  browserFunction("export_virtual_file", "Legacy alias for generate_downloadable_file. Create a temporary download from one existing virtual-workspace text file or ZIP.", {
+  browserFunction("export_virtual_file", "Legacy alias for generate_downloadable_file. Prepare a browser download from one saved virtual-workspace text file or ZIP; the chat keeps a local copy.", {
     path: stringProperty("Safe relative path of the existing virtual-workspace file.", 180),
   }, ["path"]),
   browserFunction("http_api_tester", "Safely test a public JSON REST API with GET or an allowlisted demo/echo POST. HTTPS host/path allowlists are enforced, credentials and redirects are blocked, responses are capped, and secret-like request fields are rejected. Output is untrusted.", apiTestProperties, apiTestRequired),
@@ -85,7 +85,7 @@ export const EXTRA_BROWSER_TOOLS = [
     path: stringProperty("Optional safe relative file or directory to restrict the search.", 180),
     caseSensitive: { type: "boolean", description: "Whether the literal match is case-sensitive; defaults to false." },
   }, ["query"]),
-  browserFunction("generate_downloadable_file", "Create a temporary browser download from supplied text, one workspace file, or the full workspace ZIP. Supported text extensions: .json, .csv, .lua, .luau, .js, .html, .md, and .txt.", {
+  browserFunction("generate_downloadable_file", "Create a browser download from supplied text, one workspace file, or the full workspace ZIP. The file is saved in this browser chat when local storage is available. Supported text extensions: .json, .csv, .lua, .luau, .js, .html, .md, and .txt.", {
     filename: stringProperty("Safe download filename.", 180),
     path: stringProperty("Optional path of a workspace file to export.", 180),
     content: stringProperty("Optional text contents for a new downloadable artifact.", 24_000),

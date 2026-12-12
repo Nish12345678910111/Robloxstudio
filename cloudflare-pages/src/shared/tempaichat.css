@@ -206,3 +206,26 @@
 .temp-ai-stop-button:hover{border-color:rgba(255,174,190,.52)!important;background:rgba(130,43,65,.5)!important}
 @media(max-width:560px){.temp-ai-reasoning{margin:7px 0 9px}.temp-ai-reasoning>summary{min-height:34px;padding:7px 9px;font-size:9px}.temp-ai-reasoning-text{max-height:300px;padding:9px 10px 10px;font-size:9px}}
 @media(prefers-reduced-motion:reduce){.temp-ai-reasoning>summary::before{transition:none}}
+
+.temp-ai-sidebar-note{margin-top:auto;padding:12px 3px 4px;border-top:1px solid var(--ai-border);color:#99a8c6}
+.temp-ai-sidebar-note b{display:block;color:#dce5f8;font-size:10px}
+.temp-ai-sidebar-note p{margin:5px 0 0;font-size:9px;line-height:1.55}
+.temp-ai-status-pill{display:inline-flex;align-items:center;gap:8px;width:max-content;max-width:100%;min-height:30px;margin:3px 0 8px;padding:5px 10px;border:1px solid rgba(140,160,230,.22);border-radius:999px;background:rgba(32,47,83,.44);color:#c8d6f4;font-size:10px;font-weight:750}
+.temp-ai-status-pill>span{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#9cb8ff;box-shadow:0 0 12px rgba(130,164,255,.68);animation:temp-ai-status-pulse 1.25s ease-in-out infinite alternate}
+@keyframes temp-ai-status-pulse{to{opacity:.45;transform:scale(.78)}}
+.temp-ai-reasoning{margin:3px 0 11px;border:0;border-radius:0;background:transparent;box-shadow:none}
+.temp-ai-reasoning>summary{min-height:32px;padding:5px 0;color:#aebce0;font-size:10px}
+.temp-ai-reasoning>summary::before{font-size:15px}
+.temp-ai-reasoning-text{max-height:240px;padding:8px 0 5px;border-top:1px solid rgba(129,140,206,.12);color:#98a7c4;font-size:9px}
+.temp-ai-notice{width:min(calc(100% - 44px),800px);display:flex;align-items:center;gap:10px;margin:0 auto 8px;padding:9px 11px;border:1px solid rgba(143,157,218,.2);border-radius:10px;background:rgba(18,29,53,.72);color:#c5d3ee;font-size:10px;line-height:1.5}
+.temp-ai-notice>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.temp-ai-notice button{min-height:36px;padding:6px 9px;border:0;border-radius:8px;background:transparent;color:#d6e0fa;font-size:9px;font-weight:750;white-space:nowrap;cursor:pointer}
+.temp-ai-notice button:hover{background:rgba(135,156,221,.12)}
+.temp-ai-notice.is-error{border-color:rgba(255,125,142,.27);background:rgba(94,30,46,.22);color:#ffc2ca}
+.temp-ai-notice.is-warning{border-color:rgba(247,183,107,.23);color:#f1d39d}
+.temp-ai-notice.is-info{border-color:rgba(144,160,226,.18);color:#b9c8e8}
+.temp-ai-suggestions button{min-height:42px;padding:9px 14px;font-size:11px}
+.temp-ai-composer-footer button{min-height:42px}
+@media(max-width:840px){.temp-ai-sidebar-note{margin-top:8px}.temp-ai-suggestions{max-width:560px}}
+@media(max-width:560px){.temp-ai-notice{width:calc(100% - 20px);align-items:flex-start;padding:8px}.temp-ai-notice button{min-height:40px}.temp-ai-status-pill{min-height:34px;font-size:10px}.temp-ai-suggestions{gap:7px;margin-top:19px}.temp-ai-suggestions button{flex:1 1 calc(50% - 7px);min-height:44px;font-size:10px}.temp-ai-composer-footer button{min-width:68px;min-height:44px}.temp-ai-reasoning-text{font-size:9px}}
+@media(prefers-reduced-motion:reduce){.temp-ai-status-pill>span{animation:none}}

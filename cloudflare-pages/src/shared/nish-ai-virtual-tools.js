@@ -799,7 +799,7 @@ async function generateWorkspaceDownload(args, context) {
   const mediaType = String(args.mediaType || expectedType);
   if (mediaType.toLowerCase().split(";")[0] !== expectedType.toLowerCase().split(";")[0]) throw new Error("Choose a media type that matches the download filename extension.");
   const artifact = textToArtifact(content, filename, mediaType);
-  return { content: `Prepared ${filename} as a temporary browser download.`, summary: `${filename} ready`, query: filename, artifacts: [artifact] };
+  return { content: `Prepared ${filename} for download and saved a local copy in this browser chat.`, summary: `${filename} ready`, query: filename, artifacts: [artifact] };
 }
 
 async function saveMemoryNote(args, context) {

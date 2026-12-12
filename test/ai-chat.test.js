@@ -511,7 +511,7 @@ test("long text files are assembled from validated chunks and emit only one comp
   assert.equal(artifacts[0].filename, "GardenGame.txt");
   assert.equal(artifacts[0].mediaType, "text/plain");
   assert.equal(artifacts[0].content, firstChunk + lastChunk);
-  assert.deepEqual(events.filter(event => event.type === "tool" && event.state === "complete").map(event => event.summary), ["File chunk saved", "Temporary download ready"]);
+  assert.deepEqual(events.filter(event => event.type === "tool" && event.state === "complete").map(event => event.summary), ["File chunk saved", "Saved in this chat"]);
 });
 
 test("the text-file tool assembles its full 120,000-character limit across ten chunks", async () => {
@@ -1646,7 +1646,7 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
     ok: true,
     filename: "website-checklist.pdf",
     mediaType: "application/pdf",
-    note: "The artifact was delivered to the user as a temporary download. It is not stored on the server.",
+    note: "The artifact was sent with this chat response and is saved in the browser chat when browser storage is available; it is not stored on the server.",
   });
   const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
   assert.ok(pdf.startsWith("%PDF-1.4"));

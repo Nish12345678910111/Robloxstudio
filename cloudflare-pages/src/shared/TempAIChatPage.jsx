@@ -41,62 +41,24 @@ const cleanAIChatTitle = value => {
 };
 const REQUEST_IDLE_TIMEOUT_MS = 45_000;
 const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
-const toolLabels = {
-  search_web: "Let me search the web",
-  calculate: "Calculating",
-  convert_units: "Converting units",
-  get_current_time: "Checking the current time",
-  create_text_file: "Creating a file",
-  create_pdf_file: "Creating a PDF",
-  create_json_file: "Creating a JSON file",
-  create_csv_file: "Creating a CSV file",
-  create_svg_image: "Creating an SVG image",
-  set_chat_title: "Naming this chat",
-  deep_scrape: "Scraping a webpage",
-  bulk_links: "Extracting links and images",
-  html_sandbox: "Rendering an HTML sandbox",
-  python_runner: "Running Python in WebAssembly",
-  js_worker: "Running a JavaScript Web Worker",
-  image_generate: "Generating an image",
-  image_ocr: "Reading screenshot text",
-  image_convert: "Converting an image",
-  qr: "Generating a QR code",
-  chart: "Rendering a chart",
-  mermaid: "Rendering a Mermaid diagram",
-  zip: "Bundling project files",
-  pdf: "Processing PDFs",
-  youtube: "Looking up a YouTube video",
-  wiki: "Looking up a public reference",
-  weather: "Checking the forecast",
-  currency: "Converting currencies",
-  game_lookup: "Checking a public game profile",
-  tts: "Reading text aloud",
-  run_virtual_cli: "Running the virtual workspace",
-  verify_output: "Verifying output",
-  queue_agent_steps: "Running queued project steps",
-  pin_files_to_context: "Updating pinned context",
-  web_search: "Searching public web results",
-  fetch_url_markdown: "Fetching a webpage as Markdown",
-  api_test: "Testing a public JSON API",
-  javascript_sandbox: "Running isolated JavaScript",
-  patch_virtual_file: "Patching one virtual-workspace file",
-  inspect_workspace: "Inspecting the virtual workspace",
-  export_virtual_file: "Preparing a virtual-file download",
-  http_api_tester: "Testing a safe public JSON API",
-  run_js_sandbox: "Running isolated JavaScript",
-  create_workspace_file: "Creating a workspace file",
-  patch_workspace_file: "Patching one workspace file",
-  read_workspace_file: "Reading a workspace file",
-  delete_workspace_file: "Deleting a workspace path",
-  inspect_workspace_tree: "Inspecting the workspace tree",
-  search_workspace_grep: "Searching workspace files",
-  generate_downloadable_file: "Preparing a browser download",
-  format_and_lint_code: "Formatting and checking code",
-  regex_tester_and_extractor: "Testing a regular expression",
-  json_csv_transformer: "Transforming a local dataset",
-  save_chat_memory_note: "Saving a chat note",
-  get_current_datetime_tz: "Checking local date and time",
-};
+const FRIENDLY_TOOL_STATUS = Object.freeze({
+  search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
+  http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
+  run_virtual_cli: "Running command…", create_workspace_file: "Creating file…", create_text_file: "Creating file…",
+  create_pdf_file: "Creating PDF…", create_json_file: "Creating file…", create_csv_file: "Creating file…", create_svg_image: "Creating image…",
+  patch_workspace_file: "Updating file…", patch_virtual_file: "Updating file…", read_workspace_file: "Opening file…",
+  inspect_workspace_tree: "Checking project files…", inspect_workspace: "Checking project files…", search_workspace_grep: "Searching project files…",
+  delete_workspace_file: "Removing file…", generate_downloadable_file: "Preparing download…", export_virtual_file: "Preparing download…",
+  verify_output: "Checking the result…", queue_agent_steps: "Updating project…", pin_files_to_context: "Saving chat notes…",
+  format_and_lint_code: "Checking code…", regex_tester_and_extractor: "Checking text…", json_csv_transformer: "Updating data…",
+  save_chat_memory_note: "Saving chat notes…", get_current_datetime_tz: "Checking the time…",
+});
+
+function friendlyWorkingStatus(message) {
+  const running = [...(message?.toolUsage || [])].reverse().find(item => item.state === "running");
+  if (running) return FRIENDLY_TOOL_STATUS[running.name] || "Working…";
+  return String(message?.content || "").trim() ? "Writing your answer…" : "Thinking…";
+}
 
 const FILE_LINK_EXTENSIONS = "(?:js|jsx|ts|tsx|mjs|cjs|lua|luau|json|csv|txt|md|pdf|zip|svg|png|jpe?g|webp|gif|avif|html|css|xml|yaml|yml|toml|py|sh|sql)";
 function modelWorkspaceContext(value) {
@@ -202,7 +164,7 @@ function ReasoningDetails({ text, isStreaming, hasContent }) {
   }, [hasContent, isStreaming]);
 
   return <details ref={detailsRef} className="temp-ai-reasoning" defaultOpen={!hasContent}>
-    <summary><span>Thinking Process</span>{isStreaming && !hasContent && <span className="temp-ai-reasoning-live">LIVE</span>}</summary>
+    <summary><span>Thinking Process</span></summary>
     <div className="temp-ai-reasoning-text" aria-live={isStreaming ? "polite" : undefined}>{text}</div>
   </details>;
 }
@@ -1157,14 +1119,14 @@ export default function TempAIChatPage() {
     <a href="/tempaichat/login?next=%2Ftempaichat">Continue to sign in</a></section></main>;
 
   const retrySeconds = retryWaitSeconds();
+  const visibleNotice = error || storageError || memoryWarning;
+  const visibleNoticeType = error ? "error" : storageError ? "warning" : "info";
   const activeChat = chats.find(chat => chat.id === activeChatId) || activeChatRef.current || { title: "New chat", pinnedFiles: [], workspaceFiles: [] };
-  const pinnedCount = activeChat.pinnedFiles?.length || 0;
-  const workspaceCount = activeChat.workspaceFiles?.length || 0;
   return <main className="temp-ai-page">
     <header className="temp-ai-header">
       <button type="button" className="temp-ai-sidebar-toggle" aria-expanded={sidebarOpen} aria-controls="temp-ai-sidebar" onClick={() => setSidebarOpen(true)}><span aria-hidden="true">☰</span><span>Chats</span></button>
       <a className="temp-ai-brand" href="/home"><span>✧</span><div><b>Nish AI Chat</b><small>NISH PRODUCTIONS</small></div></a>
-      <div className="temp-ai-header-center"><span className="temp-ai-model">MODEL <b>Auto</b></span><span className="temp-ai-ephemeral">Saved on this browser</span><span className="temp-ai-current-title" title={activeChat.title}>{activeChat.title}</span></div>
+      <div className="temp-ai-header-center"><span className="temp-ai-current-title" title={activeChat.title}>{activeChat.title}</span><span className="temp-ai-ephemeral">Saved on this browser</span></div>
       <div className="temp-ai-header-actions">
         <a className="temp-ai-app-link" href={CLOUDFLARE_CHAT}>Nish Chat</a>
         <button className="temp-ai-close" type="button" aria-label="Return to home" title="Return to home" onClick={closeChat}>×</button>
@@ -1195,48 +1157,20 @@ export default function TempAIChatPage() {
             </div>;
           })}
         </div>
-        <section className="temp-ai-sidebar-card"><small>LOCAL CHAT STORAGE</small><b>Private to this browser</b><p>Chats, virtual workspace files, and pinned context are stored in your browser—not in a server-side transcript database. Clearing browser data removes them.</p><div className="temp-ai-context-stats"><span>{pinnedCount} pinned</span><span>{workspaceCount} workspace {workspaceCount === 1 ? "file" : "files"}</span></div></section>
-        <section className="temp-ai-sidebar-card"><small>BUILT-IN CAPABILITIES</small><ul>
-          <li><span>⌕</span> Web research, calculations &amp; current time</li><li><span>▤</span> Create text files, PDFs, JSON, CSV &amp; SVG</li><li><span>⌘</span> Safe virtual CLI, output checks &amp; queued edits</li><li><span>⌑</span> Pin project files to future context</li><li><span>◈</span> Browser utilities, charts, diagrams &amp; downloads</li>
-        </ul></section>
-        <section className="temp-ai-privacy"><b>Privacy note</b><p>Only the active conversation context is sent to the configured AI provider. Assistant-invoked public-service tools send the request-specific URL, prompt, city, video ID, or query to the named service. Virtual CLI commands and scripts run against browser-stored text files only; they never access your real device or invoke a host shell. Browser code runs in restricted workers or sandboxed frames. Generated downloads are temporary and may expire after refresh. Do not include passwords or confidential data.</p></section>
+        <section className="temp-ai-sidebar-note"><b>Saved on this browser</b><p>Your conversations and created files stay with each chat. Clearing browser data removes them.</p></section>
       </aside>
       <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">
         {messages.length === 0 ? <div className="temp-ai-welcome">
           <div className="temp-ai-orbit" aria-hidden="true">✧</div><p className="temp-ai-eyebrow">NISH AI CHAT</p>
           <h1>What can I help<br /><em>you make today?</em></h1>
           <p className="temp-ai-welcome-copy">Ask a question, research the web, create files, or work with a browser-only virtual workspace. Your chat history stays saved on this browser.</p>
-          <div className="temp-ai-suggestions"><button type="button" onClick={() => setDraft("Search the web for the latest news about AI safety.")}>⌕ Search the web</button><button type="button" onClick={() => setDraft("Create a short Markdown checklist for planning a project.")}>▤ Make a file</button><button type="button" onClick={() => setDraft("Create a one-page PDF checklist for planning a project.")}>▧ Make a PDF</button><button type="button" onClick={() => setDraft("Create a small JavaScript project in the virtual workspace, run it, and verify the output.")}>⌘ Build and verify</button><button type="button" onClick={() => setDraft("Pin the project files we create to this chat so you can refer to them later.")}>⌑ Pin chat context</button></div>
+          <div className="temp-ai-suggestions"><button type="button" onClick={() => setDraft("Search today's top news headlines and include links to the sources.")}>Search today's news</button><button type="button" onClick={() => setDraft("Create a small JavaScript script in this chat's browser workspace and explain how to run it.")}>Create a script</button><button type="button" onClick={() => setDraft("Read the file I name from this chat's browser workspace and summarize it in plain English.")}>Analyze a file</button><button type="button" onClick={() => setDraft("Create a one-page PDF checklist for planning a project.")}>Make a PDF</button></div>
         </div> : <div className="temp-ai-messages">
           {messages.map(message => <article key={message.id} className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
             <div className="temp-ai-message-avatar">{message.role === "user" ? String(account.name || account.username).slice(0, 1).toUpperCase() : "✧"}</div>
             <div className="temp-ai-message-content">
               <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
-              {message.role === "assistant" && message.toolUsage?.length > 0 && <div className="temp-ai-tool-timeline" aria-label="Tools used for this response">
-                {message.toolUsage.map(tool => {
-                  const results = Array.isArray(tool.results) ? tool.results.slice(0, 6) : [];
-                  const toolSummary = tool.name === "search_web" && tool.state === "complete"
-                    ? `Search the web (${results.length} result${results.length === 1 ? "" : "s"})`
-                    : tool.summary || (tool.state === "running" ? "Working…" : tool.state === "complete" ? "Complete" : "Could not complete");
-                  return <section className={`temp-ai-tool-item is-${tool.state}`} key={tool.key || tool.id}>
-                    <div className="temp-ai-tool-row">
-                      <span className="temp-ai-tool-icon" aria-hidden="true">{tool.name === "search_web" ? "⌕" : tool.name.startsWith("create_") ? "▤" : "∑"}</span>
-                      <div className="temp-ai-tool-copy"><b>{toolLabels[tool.name] || "Using a tool"}</b><small>{toolSummary}</small>
-                        {tool.query && <small className="temp-ai-tool-query">Query: {tool.query}</small>}
-                      </div>
-                      <span className={`temp-ai-tool-state is-${tool.state}`}>{tool.state === "running" ? "Working" : tool.state === "complete" ? "Done" : tool.summary || "Stopped"}</span>
-                    </div>
-                    {tool.name === "search_web" && results.length > 0 && <div className="temp-ai-search-results" aria-label={`Search results (${results.length})`}>
-                      {results.map((result, index) => <a className="temp-ai-search-result" href={result.url} target="_blank" rel="noopener noreferrer" key={`${tool.key || tool.id}-${index}`}>
-                        <b>{result.title}</b>
-                        {(result.source || result.provider || result.publishedAt) && <small>{[result.source, result.provider, result.publishedAt].filter(Boolean).join(" · ")}</small>}
-                        {result.snippet && <p>{result.snippet}</p>}
-                        <small className="temp-ai-search-url">{result.url}</small>
-                      </a>)}
-                    </div>}
-                  </section>;
-                })}
-              </div>}
+              {message.role === "assistant" && activeAssistantId === message.id && busy && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
               {message.role === "assistant" && typeof message.reasoningText === "string" && message.reasoningText.length > 0 && <ReasoningDetails text={message.reasoningText} isStreaming={activeAssistantId === message.id && busy} hasContent={Boolean(message.content)} />}
               {message.content && <MessageContent content={message.content} onOpenFileLink={path => openSavedFile(path, message.id)} />}
               {message.incomplete && <div className="temp-ai-incomplete" role="status">{message.incompleteReason === "text_file" ? "The text file was not finalized, so no download is available. Ask me to continue writing the file." : "The reply reached its output limit. Ask “continue” and I’ll pick up from here."}</div>}
@@ -1258,12 +1192,10 @@ export default function TempAIChatPage() {
           </article>)}
           <div ref={bottomRef} />
         </div>}
-        {storageError && <div className="temp-ai-storage-warning temp-ai-storage-warning-main" role="alert">{storageError}</div>}
-        {memoryWarning && <div className="temp-ai-memory-warning" role="status">{memoryWarning}</div>}
-        {error && <div className="temp-ai-error" role="alert">
-          <span>{error}</span>
-          {retryRequest && <button type="button" onClick={retryLastRequest} disabled={busy || retrySeconds > 0}>{retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}</button>}
-          <button type="button" onClick={() => { setError(""); setRetryRequest(null); }}>Dismiss</button>
+        {visibleNotice && <div className={`temp-ai-notice is-${visibleNoticeType}`} role={error ? "alert" : "status"}>
+          <span>{visibleNotice}</span>
+          {error && retryRequest && <button type="button" onClick={retryLastRequest} disabled={busy || retrySeconds > 0}>{retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}</button>}
+          <button type="button" onClick={() => { setError(""); setRetryRequest(null); setStorageError(""); setMemoryWarning(""); }}>Dismiss</button>
         </div>}
         <form className="temp-ai-composer" onSubmit={sendMessage}>
           <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
