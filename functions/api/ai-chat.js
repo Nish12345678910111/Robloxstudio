@@ -3,7 +3,7 @@ import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import { VPN_MSG, vpnBlocked } from "../_lib/netguard.js";
 
 export const AI_MODEL = "auto:free";
-export const MAX_HISTORY_MESSAGES = 48;
+export const MAX_HISTORY_MESSAGES = 64;
 const AI_PROVIDERS = [
   { key: "BAZAARLINK_API_KEY", url: "https://api.bazaarlink.ai/v1/chat/completions", model: AI_MODEL },
   { key: "GEMINI_API_KEY", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-flash-latest" },
@@ -1025,6 +1025,15 @@ export async function createAIStreamResponse({ messages, env, userId, requestSig
               if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Tool arguments must be an object.");
               toolResult = await executeTool(name, args, { emitArtifact, searchImpl, signal: abort.signal });
               failed = Boolean(toolResult?.error);
+              if (name === "search_web" && !failed) {
+                emit(controller, {
+                  type: "tool_result",
+                  id,
+                  name,
+                  query: typeof toolResult?.query === "string" ? toolResult.query.slice(0, 240) : "",
+                  results: Array.isArray(toolResult?.results) ? toolResult.results.slice(0, 6) : [],
+                });
+              }
               resultText = JSON.stringify(toolResult ?? { error: "Tool returned no result." });
             } catch (error) {
               if (abort.signal.aborted) throw error;

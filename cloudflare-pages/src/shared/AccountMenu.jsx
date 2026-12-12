@@ -41,6 +41,7 @@ export default function AccountMenu({ user, currentProduct = "Cloud Phone" }) {
       setBusy(false);
       return;
     }
+    window.dispatchEvent(new Event("nish-account-logout"));
     const next = location.pathname + location.search;
     const loginPath = currentProduct === "Nish Chat" ? "/chat/login" : currentProduct === "Temporary AI Chat" ? "/tempaichat/login" : "/cloudphone/login";
     location.replace(loginPath + "?next=" + encodeURIComponent(next));
