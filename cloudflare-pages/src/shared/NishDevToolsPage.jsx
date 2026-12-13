@@ -3,10 +3,13 @@ import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from ".
 import { NISH_DEVTOOL_DOCUMENT_BY_SLUG } from "./nish-devtools-documents.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
 import { getNishDevToolSeo } from "./nish-devtools-seo.js";
+import { getNishDevToolSample } from "./nish-devtools-samples.js";
 import { usePageMeta } from "./usePageMeta.js";
 import { CodeOutput, CodeWorkspace, DocumentWorkspace, MediaWorkspace, QrWorkspace, StyleGallery, VisualWorkspace } from "./NishDevToolsWorkspaces.jsx";
 import NishDevToolsExpandedWorkspace from "./NishDevToolsExpandedWorkspaces.jsx";
+import NishDevToolsToolGuide from "./NishDevToolsToolGuide.jsx";
 import NishDevToolsReplacementWorkspace from "./NishDevToolsReplacementWorkspace.jsx";
+import ToolSelectPopup from "./ToolSelectPopup.jsx";
 import { REPLACEMENT_TOOL_SLUGS } from "./nish-devtools-replacement-processor.js";
 import "./nishdevtools.css";
 
@@ -66,7 +69,7 @@ function InputControl({ control, value, onChange }) {
   if (control.type === "checkbox") return <label className="nd-control nd-checkbox" htmlFor={id}>
     <span>{control.label}</span><input id={id} type="checkbox" checked={Boolean(value)} onChange={event => onChange(event.target.checked)} /><i aria-hidden="true" />
   </label>;
-  if (control.type === "select") return <label className="nd-control" htmlFor={id}><span>{control.label}</span><select id={id} value={String(value ?? control.initial ?? "")} onChange={event => onChange(event.target.value)}>{control.values.map(item => <option value={item} key={item}>{item}</option>)}</select></label>;
+  if (control.type === "select") return <div className="nd-control"><span>{control.label}</span><ToolSelectPopup id={id} ariaLabel={control.label} value={String(value ?? control.initial ?? "")} options={control.values} onChange={onChange} /></div>;
   if (control.type === "textarea") return <label className="nd-control nd-control-wide" htmlFor={id}><span>{control.label}</span><textarea id={id} value={String(value ?? "")} onChange={event => onChange(event.target.value)} rows={5} spellCheck="false" /></label>;
   return <label className="nd-control" htmlFor={id}><span>{control.label}</span><input id={id} type={control.type === "number" ? "number" : "text"} value={String(value ?? "")} min={control.min} max={control.max} step={control.step} onChange={event => onChange(control.type === "number" ? Number(event.target.value) : event.target.value)} /></label>;
 }
@@ -425,7 +428,7 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
     {kind === "speech" && <>
       <label className="nd-editor-label" htmlFor="nd-input"><span>Text to read aloud</span><span>{formatBytes(byteLength(input))}</span></label>
       <textarea id="nd-input" className="nd-editor" value={input} onChange={event => onInputChange(event.target.value)} placeholder="Type or paste a short sentence to hear it spoken." spellCheck="false" />
-      {voices.length > 0 && <label className="nd-control nd-voice-control"><span>Browser voice</span><select aria-label="Browser voice" value={selectedVoice} onChange={event => setSelectedVoice(event.target.value)}><option value="">Default voice</option>{voices.map(voice => <option key={`${voice.name}-${voice.lang}`} value={voice.name}>{voice.name} · {voice.lang}</option>)}</select></label>}
+      {voices.length > 0 && <div className="nd-control nd-voice-control"><span>Browser voice</span><ToolSelectPopup id="nish-browser-voice" ariaLabel="Browser voice" value={selectedVoice} options={[{ value: "", label: "Default voice" }, ...voices.map(voice => ({ value: voice.name, label: `${voice.name} · ${voice.lang}`, searchText: `${voice.name} ${voice.lang}` }))]} onChange={setSelectedVoice} /></div>}
       <div className="nd-interactive-actions"><button type="button" className="nd-run-button" onClick={speak}>Speak text</button><button type="button" className="nd-quiet-button" onClick={() => { globalThis.speechSynthesis?.pause?.(); setStatus("Speech paused."); }}>Pause</button><button type="button" className="nd-quiet-button" onClick={() => { globalThis.speechSynthesis?.resume?.(); setStatus("Speech resumed."); }}>Resume</button><button type="button" className="nd-quiet-button" onClick={() => { globalThis.speechSynthesis?.cancel?.(); setStatus("Speech stopped."); }}>Stop</button></div>
     </>}
     {kind === "metronome" && <>
@@ -509,6 +512,7 @@ export default function NishDevToolsPage() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [sampleNote, setSampleNote] = useState("");
   const [working, setWorking] = useState(false);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All");
@@ -554,7 +558,7 @@ export default function NishDevToolsPage() {
   usePageMeta(pageMetadata);
 
   useEffect(() => {
-    setInput(""); setFiles([]); setOptions(makeOptions(tool)); setResult(null); setError(""); setNotice(""); setWorking(false);
+    setInput(""); setFiles([]); setOptions(makeOptions(tool)); setResult(null); setError(""); setNotice(""); setSampleNote(""); setWorking(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }, [slug]);
 
@@ -780,8 +784,22 @@ export default function NishDevToolsPage() {
   };
 
   const clear = () => {
-    setInput(""); setFiles([]); setOptions(makeOptions(tool)); setResult(null); setError(""); setNotice(""); setInteractionReset(value => value + 1);
+    setInput(""); setFiles([]); setOptions(makeOptions(tool)); setResult(null); setError(""); setNotice(""); setSampleNote(""); setInteractionReset(value => value + 1);
     if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const loadSample = () => {
+    if (!tool || working) return;
+    const sample = getNishDevToolSample(tool);
+    const sampleFiles = (sample.sampleFiles || []).map(file => new File([file.text], file.name, { type: file.type, lastModified: 0 }));
+    const preserveLocalFiles = !sampleFiles.length && Boolean(tool.accept && files.length);
+    setInput(sample.input);
+    if (sampleFiles.length) setFiles(sampleFiles);
+    else if (!preserveLocalFiles) setFiles([]);
+    setOptions(sample.options);
+    setResult(null); setError(""); setNotice(""); setSampleNote(sample.note);
+    setInteractionReset(value => value + 1);
+    if (fileInputRef.current && !preserveLocalFiles) fileInputRef.current.value = "";
   };
 
   useEffect(() => () => {
@@ -801,7 +819,7 @@ export default function NishDevToolsPage() {
     : "Your result will appear here after you run the tool.";
 
   const controls = (tool?.controls || []).length > 0 ? <div className="nd-controls-grid">{tool.controls.map(control => <InputControl key={control.key} control={control} value={options[control.key] ?? control.initial} onChange={value => setOption(control.key, value)} />)}</div> : null;
-  const outputPanel = <ResultPanel result={result} previewUrl={previewUrl} sizeComparison={sizeComparison} currentOutputBytes={currentOutputBytes} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} onClear={clear} />;
+  const outputPanel = tool?.category === "Games & Fun" ? null : <ResultPanel result={result} previewUrl={previewUrl} sizeComparison={sizeComparison} currentOutputBytes={currentOutputBytes} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} onClear={clear} />;
   const updateInput = value => { setInput(value); setError(""); setResult(null); };
   const onFrameCapture = ({ blob, time }) => {
     const filename = `video-frame-${Math.max(0, Number(time) || 0).toFixed(2)}s.png`;
@@ -861,6 +879,7 @@ export default function NishDevToolsPage() {
       </section> : <section className="nd-workspace">
         <p className="nd-tool-description">{tool.description}</p>
         <div className="nd-tool-document-link"><span>Tool #{toolDocument?.number || toolNumber} · {tool.category}</span><a href={documentHref(tool.slug)}>Open Tool Document <ArrowIcon /></a></div>
+        <NishDevToolsToolGuide tool={tool} onLoadSample={loadSample} sampleNote={sampleNote} disabled={working || recording} />
         {tool.capture ? <div className="nd-workspace-grid nd-capture-workspace">
           <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.capture === "screen" ? "Screen & tab recorder" : tool.capture === "camera" ? "Webcam recorder" : "Microphone recorder"}</h2></div><span className={`nd-live-indicator${recording ? " is-live" : ""}`}>{recording ? "Recording" : "Ready"}</span></div>
             <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Start recording, then choose a screen, window, or browser tab. The file is kept in this browser." : tool.capture === "camera" ? "Start to grant camera and microphone access. Preview and recording stay in this browser; stop when you are done." : "Start recording to allow microphone access. A live waveform appears while you speak."}</p>{tool.capture === "camera" && <video ref={cameraPreviewRef} className="nd-camera-preview" autoPlay muted playsInline aria-label="Local webcam preview" />}{["microphone", "camera"].includes(tool.capture) && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div>

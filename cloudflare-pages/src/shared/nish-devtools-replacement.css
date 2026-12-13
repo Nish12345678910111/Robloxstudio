@@ -13,11 +13,11 @@
 .nr-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .nr-control { display: flex; min-width: 0; flex-direction: column; gap: 6px; color: #c9d5e8; font-size: 11px; font-weight: 700; }
 .nr-control > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.nr-control input:not([type="checkbox"]), .nr-control select, .nr-control textarea, .nr-source-field textarea, .nr-source-field input { width: 100%; min-width: 0; min-height: 42px; padding: 10px 11px; border: 1px solid rgba(151, 169, 203, .22); border-radius: 9px; background: rgba(4, 9, 19, .7); color: #eef3fc; font: inherit; font-size: 12px; outline: none; }
+.nr-control input:not([type="checkbox"]), .nr-control textarea, .nr-source-field textarea, .nr-source-field input { width: 100%; min-width: 0; min-height: 42px; padding: 10px 11px; border: 1px solid rgba(151, 169, 203, .22); border-radius: 9px; background: rgba(4, 9, 19, .7); color: #eef3fc; font: inherit; font-size: 12px; outline: none; }
 .nr-control input[type="range"] { min-height: auto; padding: 0; accent-color: #7aa1ff; }
 .nr-control input[type="color"] { width: 100%; height: 42px; padding: 3px; }
 .nr-control textarea, .nr-source-field textarea { min-height: 100px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 500; line-height: 1.55; }
-.nr-control input:focus, .nr-control select:focus, .nr-control textarea:focus, .nr-source-field textarea:focus, .nr-source-field input:focus { border-color: #819eff; box-shadow: 0 0 0 3px rgba(107, 143, 244, .14); }
+.nr-control .nd-select-popup-trigger:focus-visible, .nr-control input:focus, .nr-control textarea:focus, .nr-source-field textarea:focus, .nr-source-field input:focus { border-color: #819eff; box-shadow: 0 0 0 3px rgba(107, 143, 244, .14); }
 .nr-control-wide { grid-column: 1 / -1; }
 .nr-range output { color: #a9c1ff; font-variant-numeric: tabular-nums; }
 .nr-checkbox { position: relative; min-height: 42px; flex-direction: row; align-items: center; justify-content: space-between; padding: 9px 11px; border: 1px solid rgba(151, 169, 203, .19); border-radius: 9px; background: rgba(255,255,255,.025); }

@@ -23,7 +23,7 @@ export const EXTRA_BROWSER_TOOL_IDS = Object.freeze([
   "patch_virtual_file", "inspect_workspace", "export_virtual_file",
   // Canonical names for the twenty-tool agent set.
   "http_api_tester", "run_js_sandbox", "create_workspace_file", "patch_workspace_file",
-  "read_workspace_file", "delete_workspace_file", "inspect_workspace_tree", "search_workspace_grep",
+  "read_workspace_file", "delete_workspace_file", "clear_workspace_files", "inspect_workspace_tree", "search_workspace_grep",
   "generate_downloadable_file", "format_and_lint_code", "regex_tester_and_extractor",
   "json_csv_transformer", "save_chat_memory_note", "get_current_datetime_tz",
   "run_curl", "dns_lookup", "inspect_ssl_headers", "extract_webpage_links", "json_transform_query",
@@ -82,6 +82,7 @@ export const EXTRA_BROWSER_TOOLS = [
     path: stringProperty("Safe relative file or directory path.", 180),
     recursive: { type: "boolean", description: "Required for deleting a directory containing files." },
   }, ["path"]),
+  browserFunction("clear_workspace_files", "Clear every file and directory from this conversation's browser-only virtual workspace. This is destructive; use only when the user clearly asks to clear or reset the entire workspace. Does not affect other chats, pinned context, or files on the device.", {}),
   browserFunction("inspect_workspace_tree", "Return a compact browser virtual-workspace tree with per-file line counts and UTF-8 byte sizes; never returns file contents.", {
     path: stringProperty("Optional safe relative directory path.", 180),
   }),

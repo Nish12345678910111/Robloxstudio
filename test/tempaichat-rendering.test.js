@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { parseFencedBlocks } from "../cloudflare-pages/src/shared/tempaichat-markdown.js";
+
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 
 test("fenced code is split into copyable language-labelled blocks without losing surrounding prose", () => {
   assert.deepEqual(parseFencedBlocks("Here is the script:\n```lua\nprint('hello')\n```\nThat is all."), [
@@ -17,4 +20,43 @@ test("open streaming code fences and tildes remain visible as code until the res
   assert.deepEqual(parseFencedBlocks("~~~python\nprint(2)\n~~~"), [
     { type: "code", language: "python", text: "print(2)" },
   ]);
+});
+
+test("assistant timelines append chronologically and group plain answers with collapsible tool and CLI activity", () => {
+  const page = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const styles = read("../cloudflare-pages/src/shared/tempaichat.css");
+  assert.doesNotMatch(page, /Answer \$\{phase\}|<span>Answer<\/span>/);
+  assert.match(page, /const appendBlock = block => \{/);
+  assert.match(page, /appendBlock\(\{ id: makeId\(\), attemptId, type, text: "" \}\)/);
+  assert.match(page, /className=\{`temp-ai-tool-group\$\{running \? " is-running" : " is-settled"\}`\}/);
+  assert.match(page, /Ran \$\{tools\.length\} tools/);
+  assert.match(page, /Cmds ran/);
+  assert.match(page, /<summary className="temp-ai-tool-group-summary">/);
+  assert.match(page, /<CommandSlide tool=\{\{ \.\.\.tool, command, state \}\}/);
+  assert.match(page, /stdout<\/h4>/);
+  assert.match(page, /stderr \/ error<\/h4>/);
+  assert.match(page, /TOOL_PROGRESS_BANNERS\.has\(addition\.trim\(\)\)/);
+  assert.match(styles, /\.temp-ai-answer-block\{[^}]*border:0/);
+  assert.match(styles, /\.temp-ai-tool-group-summary::after\{content:"↓"/);
+  assert.match(styles, /\.temp-ai-tool-group\[open\]>.temp-ai-tool-group-summary::after\{content:"↑"/);
+  assert.match(styles, /\.temp-ai-command-output\{min-height:min\(360px,50vh\);max-height:75vh;overflow:auto/);
+  assert.match(styles, /\.temp-ai-command-output pre\.temp-ai-command-line\{max-height:150px;white-space:pre/);
+});
+
+test("PDF artifacts open in the universal file viewer and retain styled preview metadata", () => {
+  const page = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const viewer = read("../cloudflare-pages/src/shared/WorkspaceFileViewerModal.jsx");
+  assert.match(page, /if \(event\.artifact\.mediaType === "application\/pdf"\) setPreviewArtifact\(event\.artifact\)/);
+  assert.match(page, /<WorkspaceFileViewerModal artifact=\{previewArtifact\}/);
+  assert.match(viewer, /previewSpec\?\.kind\?\.startsWith\("nish-pdf"\)/);
+  assert.match(viewer, /Page \{page\} of \{pageCount\}/);
+});
+
+test("the chat exposes a confirmed active-workspace clear action without deleting chats or pins", () => {
+  const page = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const virtualTools = read("../cloudflare-pages/src/shared/nish-ai-virtual-tools.js");
+  assert.match(page, /Clear Active Workspace/);
+  assert.match(page, /Clear this chat's workspace\?/);
+  assert.match(page, /Other chats, pinned files, and files on your device are not affected/);
+  assert.match(virtualTools, /if \(name === "clear_workspace_files"\) return clearWorkspaceFiles\(context\)/);
 });

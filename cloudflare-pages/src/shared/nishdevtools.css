@@ -17,7 +17,7 @@
 }
 
 .nish-devtools * { box-sizing: border-box; }
-.nish-devtools button, .nish-devtools input, .nish-devtools select, .nish-devtools textarea { font: inherit; }
+.nish-devtools button, .nish-devtools input, .nish-devtools textarea { font: inherit; }
 .nish-devtools button { color: inherit; }
 .nd-main { width: min(100%, 1440px); min-width: 0; margin: 0 auto; padding: 0 clamp(16px, 3vw, 42px) 28px; }
 .nd-topbar { display: flex; min-height: 72px; align-items: center; gap: 18px; border-bottom: 1px solid var(--nd-line); }
@@ -108,14 +108,14 @@
 .nd-editor-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0 7px; color: #bdc9dd; font-size: 12px; font-weight: 730; }
 .nd-editor-label span:last-child { color: var(--nd-soft); font-size: 10px; font-weight: 500; }
 .nd-editor { display: block; width: 100%; min-height: 180px; resize: vertical; padding: 13px; border: 1px solid var(--nd-line); border-radius: 11px; outline: 0; background: #080e1a; color: #dce6fa; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.6; tab-size: 2; }
-.nd-editor:focus, .nd-control input:focus, .nd-control select:focus, .nd-control textarea:focus { border-color: rgba(145, 176, 255, .65); box-shadow: 0 0 0 3px rgba(104, 146, 242, .12); }
+.nd-editor:focus, .nd-control input:focus, .nd-control .nd-select-popup-trigger:focus-visible, .nd-control textarea:focus { border-color: rgba(145, 176, 255, .65); box-shadow: 0 0 0 3px rgba(104, 146, 242, .12); }
 .nd-editor::placeholder { color: #71809c; }
 .nd-editor:read-only { color: #c4d1e8; }
 .nd-output-editor { min-height: 132px; }
 .nd-controls-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 13px; }
 .nd-control { display: grid; min-width: 0; gap: 6px; color: #acbad2; font-size: 11px; font-weight: 700; }
 .nd-control>span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nd-control input:not([type="checkbox"]), .nd-control select, .nd-control textarea { width: 100%; min-width: 0; min-height: 42px; padding: 8px 10px; border: 1px solid var(--nd-line); border-radius: 9px; outline: 0; background: #080e1a; color: #e0e9f9; font-size: 12px; }
+.nd-control input:not([type="checkbox"]), .nd-control textarea { width: 100%; min-width: 0; min-height: 42px; padding: 8px 10px; border: 1px solid var(--nd-line); border-radius: 9px; outline: 0; background: #080e1a; color: #e0e9f9; font-size: 12px; }
 .nd-control textarea { resize: vertical; }
 .nd-control input[type="number"] { font-variant-numeric: tabular-nums; }
 .nd-control-wide { grid-column: 1 / -1; }
@@ -245,7 +245,7 @@
   .nd-dropzone { min-height: 105px; }
   .nd-editor { min-height: 150px; padding: 11px; font-size: 16px; }
   .nd-output-editor { min-height: 120px; }
-  .nd-control input:not([type="checkbox"]), .nd-control select, .nd-control textarea { min-height: 42px; font-size: 16px; }
+  .nd-control input:not([type="checkbox"]), .nd-control textarea, .nd-control .nd-select-popup-trigger { min-height: 42px; font-size: 16px; }
   .nd-controls-grid { gap: 8px; }
   .nd-control { font-size: 10px; }
   .nd-action-row { gap: 7px; }
@@ -503,6 +503,7 @@
 /* Browser-only expanded tool workspaces */
 .ndx-workspace-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(260px,.85fr);align-items:start;gap:16px;margin:14px 0 0}
 .ndx-panel{min-width:0;overflow:hidden}
+.nish-devtools .nd-panel:has(.nd-select-popup-trigger[aria-expanded="true"]),.nish-devtools .ndx-panel:has(.nd-select-popup-trigger[aria-expanded="true"]),.nish-devtools .nr-panel:has(.nd-select-popup-trigger[aria-expanded="true"]){position:relative;z-index:120;overflow:visible}
 .ndx-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding:0 0 12px;border-bottom:1px solid var(--nd-line)}
 .ndx-heading>span{display:flex;min-width:0;align-items:center;gap:9px}
 .ndx-heading i{display:inline-flex;min-height:25px;align-items:center;padding:4px 8px;border-radius:8px;background:rgba(102,133,211,.16);color:#bfd0ff;font-size:9px;font-style:normal;font-weight:850;white-space:nowrap}
@@ -513,11 +514,11 @@
 .ndx-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:13px 0}
 .ndx-control{display:grid;min-width:0;gap:6px;color:#acbad2;font-size:10px;font-weight:720}
 .ndx-control>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ndx-control input:not([type=checkbox]),.ndx-control select,.ndx-control textarea{width:100%;min-width:0;min-height:40px;padding:8px 10px;border:1px solid var(--nd-line);border-radius:9px;outline:0;background:#080e1a;color:#e0e9f9;font-size:12px}
+.ndx-control input:not([type=checkbox]),.ndx-control textarea{width:100%;min-width:0;min-height:40px;padding:8px 10px;border:1px solid var(--nd-line);border-radius:9px;outline:0;background:#080e1a;color:#e0e9f9;font-size:12px}
 .ndx-control input[type=color]{height:42px;padding:4px;cursor:pointer}
 .ndx-control input[type=checkbox]{width:18px;height:18px;accent-color:#6d8de8}
 .ndx-control textarea{resize:vertical;line-height:1.5}
-.ndx-control select:focus,.ndx-control input:focus,.ndx-control textarea:focus,.ndx-document-input textarea:focus,.ndx-document-input input:focus{border-color:rgba(145,176,255,.7);box-shadow:0 0 0 3px rgba(104,146,242,.12)}
+.ndx-control .nd-select-popup-trigger:focus-visible,.ndx-control input:focus,.ndx-control textarea:focus,.ndx-document-input textarea:focus,.ndx-document-input input:focus{border-color:rgba(145,176,255,.7);box-shadow:0 0 0 3px rgba(104,146,242,.12)}
 .ndx-control-wide{grid-column:1/-1}
 .ndx-checkbox{display:flex;min-height:40px;align-items:center;justify-content:space-between;padding:6px 10px;border:1px solid var(--nd-line);border-radius:9px;background:#080e1a}
 .ndx-checkbox>span{white-space:normal}
@@ -565,3 +566,89 @@
 .ndx-world-clock-list+ .ndx-clock-tools{margin-top:16px}
 @media(max-width:820px){.ndx-workspace-grid{grid-template-columns:minmax(0,1fr)}.ndx-secondary{order:2}}
 @media(max-width:560px){.ndx-workspace-grid{gap:10px}.ndx-controls{grid-template-columns:minmax(0,1fr)}.ndx-clock-tools{grid-template-columns:minmax(0,1fr)}.ndx-heading b{font-size:12px}.ndx-world-clock-list>div{align-items:flex-start;flex-direction:column}.ndx-world-clock-list span{text-align:left}}
+
+.nish-devtools .nd-select-popup{position:relative;display:block;width:100%;min-width:0}
+.nish-devtools .nd-select-popup-trigger{display:flex;width:100%;min-width:0;min-height:42px;align-items:center;justify-content:space-between;gap:9px;padding:8px 10px;border:1px solid var(--nd-line);border-radius:9px;outline:0;background:#080e1a;color:#e0e9f9;font-size:12px;text-align:left;cursor:pointer}
+.nish-devtools .nd-select-popup-trigger>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nish-devtools .nd-select-popup-trigger>i{flex:none;color:#9eb6ed;font-size:16px;font-style:normal;line-height:1}
+.nish-devtools .nd-select-popup-trigger:hover:not(:disabled),.nish-devtools .nd-select-popup-trigger[aria-expanded=true]{border-color:rgba(145,176,255,.58);background:#0c1730}
+.nish-devtools .nd-select-popup-trigger:focus-visible{border-color:#a9c0ff;box-shadow:0 0 0 3px rgba(104,146,242,.16)}
+.nish-devtools .nd-select-popup-trigger:disabled{opacity:.5;cursor:not-allowed}
+.nish-devtools .nd-select-popup-panel{position:absolute;top:calc(100% + 6px);right:0;left:0;z-index:1400;display:grid;gap:7px;max-height:min(360px,58dvh);padding:8px;border:1px solid rgba(145,160,220,.28);border-radius:12px;background:linear-gradient(155deg,#111c34,#081225);box-shadow:0 18px 48px rgba(0,0,0,.56)}
+.nish-devtools .nd-select-popup-search{display:flex;min-height:40px;align-items:center;gap:8px;padding:0 10px;border:1px solid rgba(145,160,220,.24);border-radius:8px;background:#070d1a;color:#aebde0}
+.nish-devtools .nd-select-popup-search>span{font-size:19px;line-height:1}
+.nish-devtools .nd-select-popup-search input{width:100%;min-width:0;min-height:0;padding:0;border:0;border-radius:0;outline:0;background:transparent;color:#eef3ff;font-size:12px;box-shadow:none}
+.nish-devtools .nd-select-popup-search input:focus{border:0;box-shadow:none}
+.nish-devtools .nd-select-popup-search input::-webkit-search-cancel-button{cursor:pointer}
+.nish-devtools .nd-select-popup-options{display:grid;max-height:280px;gap:2px;overflow:auto;overscroll-behavior:contain;outline:0;scrollbar-width:thin;scrollbar-color:rgba(141,157,220,.38) transparent}
+.nish-devtools .nd-select-popup-option{width:100%;min-height:36px;padding:7px 9px;border:0;border-radius:7px;background:transparent;color:#c8d4ec;font-size:11px;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.nish-devtools .nd-select-popup-option:hover,.nish-devtools .nd-select-popup-option.is-active{background:rgba(92,121,203,.23);color:#fff}
+.nish-devtools .nd-select-popup-option.is-selected{color:#a9e4d1}
+.nish-devtools .nd-select-popup-option.is-selected::after{content:"✓";float:right;margin-left:10px;color:#92dfbd}
+.nish-devtools .nd-select-popup-empty{margin:0;padding:12px 9px;color:#94a4c2;font-size:11px}
+.nish-devtools .nd-control .nd-select-popup-trigger,.nish-devtools .ndx-control .nd-select-popup-trigger,.nish-devtools .nr-control .nd-select-popup-trigger{font-family:inherit}
+@media(max-width:560px){.nish-devtools .nd-select-popup-panel{max-height:48dvh}.nish-devtools .nd-select-popup-options{max-height:calc(48dvh - 64px)}.nish-devtools .nd-select-popup-search input{font-size:16px}.nish-devtools .nd-select-popup-option{min-height:42px;font-size:12px}}
+
+.nish-devtools .ndx-tool-guide{display:grid;gap:8px;margin:12px 0 15px;padding:11px;border:1px solid rgba(145,160,220,.2);border-radius:11px;background:linear-gradient(145deg,rgba(24,35,62,.72),rgba(8,14,26,.84))}
+.nish-devtools .ndx-tool-guide-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.nish-devtools .ndx-tool-guide-head>div{min-width:0}
+.nish-devtools .ndx-tool-guide-kicker{display:block;margin-bottom:3px;color:#829ac8;font-size:8px;font-weight:850;letter-spacing:.14em}
+.nish-devtools .ndx-tool-guide-head h3{margin:0;color:#e5edfb;font-size:13px;line-height:1.35}
+.nish-devtools .ndx-load-sample{flex:none;min-height:34px;padding:7px 10px;border-color:rgba(125,155,239,.3);font-size:10px}
+.nish-devtools .ndx-tool-guide-details{border-top:1px solid rgba(145,160,220,.14)}
+.nish-devtools .ndx-tool-guide-details>summary{display:flex;min-height:34px;align-items:center;justify-content:space-between;gap:8px;padding:4px 1px 0;color:#bdcbe3;font-size:10px;font-weight:760;cursor:pointer;list-style:none}
+.nish-devtools .ndx-tool-guide-details>summary::-webkit-details-marker{display:none}
+.nish-devtools .ndx-tool-guide-details>summary::after{content:"＋";margin-left:auto;color:#8ea8e8;font-size:13px}
+.nish-devtools .ndx-tool-guide-details[open]>summary::after{content:"−"}
+.nish-devtools .ndx-tool-guide-details>summary small{color:#8293b1;font-size:9px;font-weight:550}
+.nish-devtools .ndx-tool-guide-details ol,.nish-devtools .ndx-tool-guide-use-cases ul{display:grid;gap:7px;margin:9px 0;padding-left:21px;color:#aebbd2;font-size:10px;line-height:1.55}
+.nish-devtools .ndx-tool-guide-details li::marker{color:#8ba6ef;font-weight:800}
+.nish-devtools .ndx-tool-guide-use-cases{margin-top:10px;padding:9px;border:1px solid rgba(145,160,220,.12);border-radius:8px;background:rgba(6,12,24,.55)}
+.nish-devtools .ndx-tool-guide-use-cases>b{color:#c5d2e8;font-size:9px}
+.nish-devtools .ndx-tool-guide-use-cases ul{margin:6px 0 0;padding-left:17px}
+.nish-devtools .ndx-tool-guide-note{margin:9px 0 0;color:#93a4c1;font-size:9px;line-height:1.5}
+.nish-devtools .ndx-tool-guide-status{margin:0;padding:8px 9px;border:1px solid rgba(80,196,147,.2);border-radius:8px;background:rgba(22,111,82,.11);color:#a8e3c8;font-size:10px;line-height:1.5}
+.nish-devtools .ndx-tool-guide button:focus-visible,.nish-devtools .ndx-tool-guide summary:focus-visible{outline:2px solid #a9c0ff;outline-offset:2px}
+@media(max-width:560px){.nish-devtools .ndx-tool-guide{padding:10px}.nish-devtools .ndx-tool-guide-head h3{font-size:12px}.nish-devtools .ndx-tool-guide-details ol,.nish-devtools .ndx-tool-guide-use-cases ul{font-size:11px}}
+
+/* The four added tool families use deliberately different workspaces. */
+.nish-devtools .ndx-user-workspace .ndx-user-input{min-width:0}
+.nish-devtools .ndx-user-workspace .ndx-user-input>span{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.nish-devtools .ndx-user-workspace .ndx-user-input>span small{color:#7f91ae;font-size:8px;font-weight:500;white-space:nowrap}
+.nish-devtools .ndx-user-workspace .ndx-user-input textarea{min-width:0}
+.nish-devtools .ndx-user-workspace .ndx-user-code-editor{font:11px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
+.nish-devtools .ndx-user-settings-card{display:grid;gap:10px;min-width:0;padding:12px;border:1px solid rgba(145,160,220,.16);border-radius:11px;background:rgba(7,13,25,.62)}
+.nish-devtools .ndx-user-settings-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.nish-devtools .ndx-user-settings-heading b{color:#dfe8f8;font-size:10px}
+.nish-devtools .ndx-user-settings-heading small{color:#8798b4;font-size:8px;text-align:right}
+.nish-devtools .ndx-user-video-layout{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(260px,.9fr);align-items:start;gap:12px;min-width:0}
+.nish-devtools .ndx-user-video-source,.nish-devtools .ndx-user-video-settings{display:grid;gap:11px;min-width:0}
+.nish-devtools .ndx-user-media-preview{display:grid;gap:8px;min-width:0;padding:10px;border:1px solid rgba(145,160,220,.17);border-radius:11px;background:linear-gradient(150deg,#0e172a,#070d19)}
+.nish-devtools .ndx-user-preview-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.nish-devtools .ndx-user-preview-heading b{color:#cbd8ee;font-size:9px}
+.nish-devtools .ndx-user-preview-heading small{min-width:0;overflow:hidden;color:#8194b5;font-size:8px;text-overflow:ellipsis;white-space:nowrap}
+.nish-devtools .ndx-user-media-preview video{display:block;width:100%;max-height:320px;border-radius:7px;background:#02050b}
+.nish-devtools .ndx-user-media-preview audio{display:block;width:100%;min-height:42px}
+.nish-devtools .ndx-user-preview-empty{display:grid;min-height:150px;place-content:center;justify-items:center;gap:7px;padding:15px;text-align:center}
+.nish-devtools .ndx-user-preview-empty>span{color:#9cb1ef;font-size:25px}
+.nish-devtools .ndx-user-preview-empty b{color:#dfe8f8;font-size:10px}
+.nish-devtools .ndx-user-preview-empty small{max-width:38ch;color:#91a2be;font-size:9px;line-height:1.5}
+.nish-devtools .ndx-user-design-layout{display:grid;grid-template-columns:minmax(0,.95fr) minmax(260px,1.05fr);align-items:start;gap:12px;min-width:0}
+.nish-devtools .ndx-user-design-inputs,.nish-devtools .ndx-user-design-controls{display:grid;gap:11px;min-width:0}
+.nish-devtools .ndx-user-design-stage{display:grid;min-height:240px;place-items:center;gap:8px;padding:14px;border:1px solid rgba(145,160,220,.18);border-radius:12px;background-color:#090f1c;background-image:linear-gradient(45deg,rgba(145,160,220,.06) 25%,transparent 25%),linear-gradient(-45deg,rgba(145,160,220,.06) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,rgba(145,160,220,.06) 75%),linear-gradient(-45deg,transparent 75%,rgba(145,160,220,.06) 75%);background-position:0 0,0 10px,10px -10px,-10px 0;background-size:20px 20px;overflow:hidden}
+.nish-devtools .ndx-user-design-stage img{display:block;max-width:100%;max-height:360px;object-fit:contain;filter:drop-shadow(0 8px 18px rgba(0,0,0,.25))}
+.nish-devtools .ndx-user-design-stage>small{max-width:100%;overflow:hidden;color:#94a5c1;font-size:8px;text-overflow:ellipsis;white-space:nowrap}
+.nish-devtools .ndx-user-everyday-layout{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(240px,.9fr);align-items:start;gap:12px;min-width:0}
+.nish-devtools .ndx-user-everyday-editor{display:grid;gap:10px;min-width:0}
+.nish-devtools .ndx-user-input-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.nish-devtools .ndx-user-input-metrics>span{display:grid;justify-items:center;gap:3px;padding:8px;border:1px solid rgba(145,160,220,.14);border-radius:8px;background:rgba(7,13,25,.48)}
+.nish-devtools .ndx-user-input-metrics b{color:#dce7fc;font-size:13px;font-variant-numeric:tabular-nums}
+.nish-devtools .ndx-user-input-metrics small{color:#899bb8;font-size:8px}
+.nish-devtools .ndx-user-developer-layout{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(230px,.75fr);align-items:start;gap:12px;min-width:0}
+.nish-devtools .ndx-user-developer-editor{display:grid;gap:8px;min-width:0;padding:10px;border:1px solid rgba(145,160,220,.18);border-radius:11px;background:#080e1a}
+.nish-devtools .ndx-user-editor-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 2px 8px;border-bottom:1px solid rgba(145,160,220,.13);color:#a9bbdb;font:9px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.nish-devtools .ndx-user-editor-bar small{color:#7e92b4;font:8px system-ui,sans-serif}
+.nish-devtools .ndx-user-developer-editor .ndx-user-input textarea{min-height:240px;border-color:rgba(145,160,220,.12);background:#060b15}
+.nish-devtools .ndx-game-workspace .ndx-output-panel{display:none!important}
+@media(max-width:820px){.nish-devtools .ndx-user-video-layout,.nish-devtools .ndx-user-design-layout,.nish-devtools .ndx-user-everyday-layout,.nish-devtools .ndx-user-developer-layout{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){.nish-devtools .ndx-user-settings-card{padding:10px}.nish-devtools .ndx-user-media-preview video{max-height:230px}.nish-devtools .ndx-user-design-stage{min-height:190px}.nish-devtools .ndx-user-developer-editor .ndx-user-input textarea{min-height:190px}.nish-devtools .ndx-user-preview-heading{align-items:flex-start;flex-direction:column}.nish-devtools .ndx-user-preview-heading small{max-width:100%}}

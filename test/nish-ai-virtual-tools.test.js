@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runNishAIClientTool, safeVirtualPath, validateJsonSchemaSubset } from "../cloudflare-pages/src/shared/nish-ai-virtual-tools.js";
+import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 
 const mapFiles = files => Object.fromEntries(files.map(file => [file.filename, file.content]));
 
@@ -173,4 +174,54 @@ test("virtual workspace paths normalize common roots while rejecting traversal a
   for (const path of ["../secret.txt", "src/../../secret.txt", "C:\\users\\private.txt"]) assert.throws(() => safeVirtualPath(path));
   assert.deepEqual(validateJsonSchemaSubset({ ok: true }, { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } }, additionalProperties: false }), []);
   assert.throws(() => validateJsonSchemaSubset({ ok: true }, { type: "object", allOf: [] }), /unsupported keyword/);
+});
+
+test("virtual CLI command failures preserve a bounded diagnostic and nonzero exit status", async () => {
+  const result = await runNishAIClientTool("run_virtual_cli", { command: "cat missing.txt" }, { workspaceId: "virtual-cli-structured-error-test" });
+  assert.equal(result.ok, false);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.error, /not found/i);
+  assert.match(result.stderr, /not found/i);
+  assert.match(result.content, /stderr:/i);
+});
+
+test("Python virtual CLI failures preserve the NameError traceback and partial stdout for recovery", async () => {
+  const traceback = ["Traceback (most recent call last):", "  File <string>, line 1", "NameError: name 'u' is not defined"].join("\n");
+  const runPython = async () => {
+    const error = new Error("Python execution failed");
+    error.stdout = "started before the error";
+    error.stderr = traceback;
+    throw error;
+  };
+  const result = await runNishAIClientTool("run_virtual_cli", { command: "python3 -c 'print(u)'" }, {
+    workspaceId: "virtual-cli-python-diagnostic-test", runPython,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.stdout, "started before the error");
+  assert.match(result.stderr, /Traceback/);
+  assert.match(result.error, /name 'u' is not defined/);
+  assert.match(result.content, /stdout:\nstarted before the error/);
+  assert.match(result.content, /NameError: name 'u' is not defined/);
+});
+
+test("clear_workspace_files is an explicit extra browser tool and resets the active virtual workspace", async () => {
+  assert.ok(EXTRA_BROWSER_TOOL_IDS.includes("clear_workspace_files"));
+  const definition = EXTRA_BROWSER_TOOLS.find(tool => tool.function.name === "clear_workspace_files");
+  assert.match(definition.function.description, /only when the user clearly asks/i);
+  assert.deepEqual(Object.keys(sanitizeClientToolArguments("clear_workspace_files", {}, EXTRA_BROWSER_TOOLS)), []);
+
+  const workspaceId = "clear-workspace-virtual-tools-test";
+  let savedFiles = [{ filename: "src/main.js", content: "console.log('safe')" }, { filename: "README.md", content: "Example project" }];
+  const options = { workspaceId, get workspaceFiles() { return savedFiles; }, saveWorkspace: async files => { savedFiles = structuredClone(files); } };
+  const changedDirectory = await runNishAIClientTool("run_virtual_cli", { command: "cd src" }, options);
+  assert.match(changedDirectory.content, /\/src/);
+  const before = await runNishAIClientTool("run_virtual_cli", { command: "pwd" }, options);
+  assert.match(before.content, /\/src/);
+
+  const cleared = await runNishAIClientTool("clear_workspace_files", {}, options);
+  assert.match(cleared.content, /Cleared 2 files/);
+  assert.deepEqual(savedFiles, []);
+  const after = await runNishAIClientTool("run_virtual_cli", { command: "pwd" }, options);
+  assert.match(after.content, /\n\/\s*$/);
 });

@@ -93,7 +93,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.equal(AI_PROVIDER_TOOLS.length, AI_TOOLS.length + AI_EXTENDED_CLIENT_TOOL_IDS.length);
   assert.deepEqual(AI_CLIENT_TOOLS.map(item => item.function.name), AI_CLIENT_TOOL_IDS);
   assert.deepEqual(EXTRA_BROWSER_TOOLS.map(item => item.function.name), EXTRA_BROWSER_TOOL_IDS);
-  const newlyRequiredTools = ["run_curl", "dns_lookup", "inspect_ssl_headers", "extract_webpage_links", "json_transform_query", "csv_analyze_convert", "regex_test_extract", "jwt_decode_inspect", "hash_encode_decode", "generate_uuid_password", "generate_qr_svg", "generate_chart_svg", "generate_mermaid_diagram", "create_zip_bundle", "diff_compare_texts", "markdown_to_html_doc", "cron_schedule_explain", "ip_subnet_calculate", "color_palette_contrast", "summarize_readability_stats", "search_workspace_files", "github_repo_info", "npm_pypi_package_lookup"];
+  const newlyRequiredTools = ["run_curl", "dns_lookup", "inspect_ssl_headers", "extract_webpage_links", "json_transform_query", "csv_analyze_convert", "regex_test_extract", "jwt_decode_inspect", "hash_encode_decode", "generate_uuid_password", "generate_qr_svg", "generate_chart_svg", "generate_mermaid_diagram", "create_zip_bundle", "diff_compare_texts", "markdown_to_html_doc", "cron_schedule_explain", "ip_subnet_calculate", "color_palette_contrast", "summarize_readability_stats", "search_workspace_files", "clear_workspace_files", "github_repo_info", "npm_pypi_package_lookup"];
   assert.ok(newlyRequiredTools.every(name => EXTRA_BROWSER_TOOL_IDS.includes(name)));
   assert.ok(EXTRA_BROWSER_TOOL_IDS.includes("patch_workspace_file"));
   assert.ok(EXTRA_BROWSER_TOOL_IDS.includes("delete_workspace_file"));
@@ -147,7 +147,7 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /is-streaming.*is-settled/);
   assert.match(styles, /thinking-accordion\.is-streaming/);
   assert.match(styles, /prefers-reduced-motion:reduce\)\{\.thinking-accordion\.is-streaming/);
-  assert.match(page, /function ToolUsageCards\(/);
+  assert.match(page, /function ToolActivityGroup\(/);
   assert.match(page, /message\.reasoningText/);
   assert.match(page, /event\.type === "reasoning"/);
   assert.match(page, /stripToolMarkupForDisplay\(content\)/);
@@ -157,7 +157,7 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /const appendTimelineTool = toolKey =>/);
   assert.match(page, /TOOL_PROGRESS_BANNERS\.has\(addition\.trim\(\)\)/);
   assert.match(page, /block\.type === "tool"/);
-  assert.match(page, /<ToolUsageCard tool=\{tool\} \/>/);
+  assert.match(page, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} \/>/);
   assert.match(page, /persistActiveChat\(\{ title, titleSource: "ai" \}\)/);
   assert.match(page, /temp-ai-current-title" title=\{activeChat\.title\}/);
   assert.match(page, /temp-ai-history-title">\{chat\.title/);
@@ -182,9 +182,10 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.ok(messageMarkup.indexOf("<AssistantTimeline") < messageMarkup.indexOf("<MessageContent"), "assistant content is rendered through the unified chronological timeline");
   assert.doesNotMatch(messageMarkup, /<ToolUsageCards/, "tool activity is no longer front-loaded outside the timeline");
   const timelineMarkup = page.slice(page.indexOf("function AssistantTimeline("), page.indexOf("function CommandSlide("));
-  assert.match(timelineMarkup, /legacyTools\.length > 0 && <ToolUsageCards/);
-  assert.match(timelineMarkup, /<ToolUsageCard tool=\{tool\} \/>/);
-  assert.match(timelineMarkup, /lastInterruptedAnswer\.get\(attemptKey\) === block\.id/);
+  assert.match(timelineMarkup, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} \/>/);
+  assert.match(timelineMarkup, /item\.type === "tool-group"/);
+  assert.match(timelineMarkup, /return <ToolActivityGroup key=\{item\.id\} tools=\{item\.tools\} \/>/);
+  assert.match(timelineMarkup, /lastInterruptedAnswer\.get\(attemptKey\) === item\.id/);
   assert.match(page, /markTimelineInterrupted\(message\.timeline, activeAttemptId\)/);
   assert.match(page, /timeline: currentTimeline/);
   const retryStart = page.indexOf("async function retryLastRequest()");
@@ -238,8 +239,8 @@ test("assistant timeline persists each thinking and answer phase across tool fai
   assert.doesNotMatch(retry, /timeline: \[\]|toolUsage: \[\]|artifacts: \[\]/);
   assert.match(page, /markTimelineAfter\(requestStartTimelineIds\)/, "a failed attempt is retained and labeled interrupted before the next attempt is appended");
   assert.match(page, /const currentTimeline =|let currentTimeline =/);
-  assert.match(page, /key=\{block\.id \|\| `thinking-\$\{index\}`\}/);
-  assert.match(page, /key=\{block\.id \|\| `answer-\$\{index\}`\}/);
+  assert.match(page, /key=\{item\.id \|\| `thinking-\$\{index\}`\}/);
+  assert.match(page, /key=\{item\.id \|\| `answer-\$\{index\}`\}/);
 });
 
 test("virtual CLI details preserve exact command, stdout, stderr, exit status, and collapse after completion", async () => {
@@ -253,15 +254,16 @@ test("virtual CLI details preserve exact command, stdout, stderr, exit status, a
   assert.equal(result.exitCode, 1);
   assert.equal(result.ok, false);
 
-  const commandBlock = page.slice(page.indexOf("function CommandSlide("), page.indexOf("function ToolUsageCards("));
+  const commandBlock = page.slice(page.indexOf("function CommandSlide("), page.indexOf("function ToolActivityGroup("));
   assert.match(page, /tool\.name === "run_virtual_cli" && <CommandSlide/);
   assert.match(commandBlock, /const \[expanded, setExpanded\] = useState\(running\)/);
   assert.match(commandBlock, /if \(running\) setExpanded\(true\)/);
   assert.match(commandBlock, /else if \(wasRunningRef\.current\) setExpanded\(false\)/);
-  assert.match(commandBlock, /onToggle=\{event => setExpanded\(running \? true : event\.currentTarget\.open\)\}/);
+  assert.match(commandBlock, /onToggle=\{event => setExpanded\(event\.currentTarget\.open\)\}/);
   assert.match(commandBlock, /Exact command/);
   assert.match(commandBlock, /tool\.stdout/);
   assert.match(commandBlock, /tool\.stderr \|\| tool\.error/);
+  assert.match(commandBlock, /if \(expanded && outputRef\.current\) outputRef\.current\.scrollTop = outputRef\.current\.scrollHeight/);
   assert.match(commandBlock, /Exit status/);
   assert.match(page, /stdout: String\(result\?\.stdout \?\? result\?\.rawOutput/);
   assert.match(page, /stderr: String\(result\?\.stderr \|\| result\?\.error/);

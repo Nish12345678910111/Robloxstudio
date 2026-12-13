@@ -652,6 +652,22 @@ async function deleteWorkspacePath(args, context) {
   return { content: `Deleted ${filename}/ and ${children.length} nested file${children.length === 1 ? "" : "s"} from the browser virtual workspace.`, summary: `Deleted ${filename}/`, query: filename };
 }
 
+async function clearWorkspaceFiles(context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const count = files.size;
+  await saveVirtualWorkspace(new Map(), context);
+  const key = virtualWorkspaceKey(context);
+  VIRTUAL_DIRECTORIES.delete(key);
+  VIRTUAL_CWD.delete(key);
+  VIRTUAL_ENVIRONMENT.delete(key);
+  VIRTUAL_INSTALLED_TOOLS.delete(key);
+  return {
+    content: count ? `Cleared ${count} file${count === 1 ? "" : "s"} and all virtual directories from this chat's browser workspace.` : "The virtual workspace was already empty; its temporary directory and command state were reset.",
+    summary: count ? `Cleared ${count} workspace file${count === 1 ? "" : "s"}` : "Workspace already empty",
+    query: "Entire virtual workspace",
+  };
+}
+
 async function searchWorkspaceGrep(args, context) {
   const files = normalizeVirtualFiles(context.workspaceFiles);
   const query = safeTextValue(args.query, 240, "Search text");
@@ -1104,13 +1120,30 @@ async function runPythonCommand(tokens, args, files, context) {
   try {
     execution = await context.runPython(source, { input: { files: pythonInputFiles }, workspaceMode: true, signal: context.signal, timeoutMs: 90_000 });
   } catch (error) {
-    const stdout = String(error?.stdout || "").slice(0, 20_000);
-    const stderr = String(error?.stderr || error?.message || "Python execution failed without a diagnostic.").slice(0, 20_000);
-    const diagnostic = String(error?.message || stderr).slice(0, 1_000);
+    const stdout = String(error?.stdout || "").slice(-20_000);
+    const diagnosticParts = [];
+    for (const part of [String(error?.message || "").trim(), String(error?.stderr || "").trim()]) {
+      if (!part || diagnosticParts.some(existing => existing === part || existing.includes(part))) continue;
+      for (let index = diagnosticParts.length - 1; index >= 0; index--) {
+        if (part.includes(diagnosticParts[index])) diagnosticParts.splice(index, 1);
+      }
+      diagnosticParts.push(part);
+    }
+    const stderr = (diagnosticParts.join("\n") || "Python execution failed without a diagnostic.").slice(-20_000);
+    const diagnosticSource = diagnosticParts.join("\n") || stderr;
+    const diagnostic = diagnosticSource.length > 1_000
+      ? `${diagnosticSource.slice(0, 220)} … ${diagnosticSource.slice(-760)}`
+      : diagnosticSource;
+    const displayDiagnostic = value => {
+      const text = String(value || "");
+      if (text.length <= MAX_TOOL_OUTPUT) return text;
+      const head = Math.floor(MAX_TOOL_OUTPUT / 3);
+      return `${text.slice(0, head)}\n[…middle of diagnostic omitted…]\n${text.slice(-(MAX_TOOL_OUTPUT - head - 34))}`;
+    };
     return {
       ok: false, error: diagnostic,
-      content: `Python (Pyodide) failed in the isolated browser Worker.${stdout ? `\n\nstdout:\n${displayText(stdout)}` : ""}${stderr ? `\n\nstderr:\n${displayText(stderr)}` : ""}`,
-      rawOutput: stdout, stderr, exitCode: 1, summary: "Python virtual-workspace script failed", query: path || "Python command",
+      content: `Python (Pyodide) failed in the isolated browser Worker.${stdout ? `\n\nstdout:\n${displayDiagnostic(stdout)}` : ""}${stderr ? `\n\nstderr:\n${displayDiagnostic(stderr)}` : ""}`,
+      rawOutput: stdout, stdout, stderr, exitCode: 1, summary: "Python virtual-workspace script failed", query: path || "Python command",
     };
   }
   const output = typeof execution === "string" ? execution : String(execution?.output || "");
@@ -2019,6 +2052,7 @@ export async function runNishAIClientTool(name, args, options = {}) {
   if (name === "create_workspace_file") return createWorkspaceFile(args || {}, context);
   if (name === "read_workspace_file") return readWorkspaceFile(args || {}, context);
   if (name === "delete_workspace_file") return deleteWorkspacePath(args || {}, context);
+  if (name === "clear_workspace_files") return clearWorkspaceFiles(context);
   if (name === "search_workspace_grep") return searchWorkspaceGrep(args || {}, context);
   if (name === "format_and_lint_code") return formatAndLintCode(args || {}, context);
   if (name === "regex_tester_and_extractor") return testRegex(args || {}, context);

@@ -2,8 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { REQUESTED_USER_DEVTOOLS, REQUESTED_USER_DEVTOOL_GROUPS } from "../cloudflare-pages/src/shared/nish-devtools-user-catalog.js";
+import { NISH_DEVTOOLS } from "../cloudflare-pages/src/shared/nish-devtools-catalog.js";
 import { EXPANDED_NISH_DEVTOOL_BY_SLUG } from "../cloudflare-pages/src/shared/nish-devtools-expanded-catalog.js";
 import { runExpandedNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-expanded-processor.js";
+import { NISH_DEVTOOL_DOCUMENT_BY_SLUG } from "../cloudflare-pages/src/shared/nish-devtools-documents.js";
+import { getNishDevToolSample } from "../cloudflare-pages/src/shared/nish-devtools-samples.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const nodeBrowserOnly = new Set(["countdown-slate-generator", "qr-code-generator", "svg-to-raster-converter"]);
@@ -224,4 +227,84 @@ test("added interactive timers, recorders, and required-file actions are wired i
   assert.match(workspaces, /tool\.filesRequired && !files\.length/);
   assert.match(catalog, /Selection weighting/);
   assert.match(workspaces, /Run public DNS lookup/);
+});
+
+test("every user-added tool has a per-tool quick guide and safe, loadable sample defaults", () => {
+  for (const tool of REQUESTED_USER_DEVTOOLS) {
+    const guide = NISH_DEVTOOL_DOCUMENT_BY_SLUG.get(tool.slug);
+    const sample = getNishDevToolSample(tool);
+    assert.ok(guide?.steps?.length, `${tool.slug} has usage steps`);
+    assert.equal(typeof sample.input, "string", `${tool.slug} sample input is text`);
+    assert.deepEqual(Object.keys(sample.options).sort(), tool.controls.map(control => control.key).sort(), `${tool.slug} sample sets every control`);
+    assert.ok(sample.note.length > 0, `${tool.slug} explains its loaded sample`);
+    if (tool.filesRequired && tool.userToolGroup === "design") {
+      assert.equal(sample.sampleFiles.length, tool.multiple ? 2 : 1, `${tool.slug} receives the right sample file count`);
+      for (const file of sample.sampleFiles) {
+        assert.equal(file.type, "image/svg+xml");
+        assert.match(file.text, /^<svg /);
+        assert.doesNotMatch(file.text, /<script\b|<foreignObject\b|javascript:/i);
+      }
+    }
+  }
+});
+
+test("every DevTools route has its own documented sample and a shared How to use / Load sample guide", () => {
+  const page = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
+  assert.match(page, /<NishDevToolsToolGuide tool=\{tool\} onLoadSample=\{loadSample\}/);
+  assert.match(page, /if \(!tool \|\| working\) return/);
+  assert.match(page, /const preserveLocalFiles = !sampleFiles\.length && Boolean\(tool\.accept && files\.length\)/);
+  assert.match(page, /else if \(!preserveLocalFiles\) setFiles\(\[\]\)/);
+  assert.doesNotMatch(page, /!tool\?\.userToolGroup/);
+  for (const tool of NISH_DEVTOOLS) {
+    assert.ok(NISH_DEVTOOL_DOCUMENT_BY_SLUG.has(tool.slug), `${tool.slug} has a routed usage guide`);
+    const sample = getNishDevToolSample(tool);
+    assert.equal(typeof sample.input, "string", `${tool.slug} sample input is text`);
+    assert.deepEqual(Object.keys(sample.options).sort(), (tool.controls || []).map(control => control.key).sort(), `${tool.slug} sample sets every control`);
+    assert.ok(sample.note.length > 0, `${tool.slug} sample explains what was loaded`);
+  }
+});
+
+test("the 200 added tools use distinct category workspaces, modern media previews, and game-only result surfaces", () => {
+  const workspaces = read("../cloudflare-pages/src/shared/NishDevToolsExpandedWorkspaces.jsx");
+  const page = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
+  const styles = read("../cloudflare-pages/src/shared/nishdevtools.css");
+  for (const category of ["video", "design", "everyday", "developer"]) assert.match(workspaces, new RegExp(`case "${category}": return <[A-Za-z]+UserToolWorkspace`));
+  assert.match(workspaces, /className="ndx-workspace-grid[^"]*ndx-user-video-workspace"/);
+  assert.match(workspaces, /className="ndx-workspace-grid[^"]*ndx-user-design-workspace"/);
+  assert.match(workspaces, /className="ndx-workspace-grid[^"]*ndx-user-everyday-workspace"/);
+  assert.match(workspaces, /className="ndx-workspace-grid[^"]*ndx-user-developer-workspace"/);
+  assert.match(workspaces, /<video src=\{url\} controls playsInline preload="metadata"/);
+  assert.match(workspaces, /<audio src=\{url\} controls preload="metadata"/);
+  assert.match(workspaces, /<FileDropzone files=\{files\} accept=\{tool\.accept\}/);
+  assert.match(page, /const outputPanel = tool\?\.category === "Games & Fun" \? null : <ResultPanel/);
+  const gameStart = workspaces.indexOf("function GameWorkspace(");
+  const gameEnd = workspaces.indexOf("function WorldClockWorkspace(", gameStart);
+  assert.ok(gameStart >= 0 && gameEnd > gameStart);
+  assert.doesNotMatch(workspaces.slice(gameStart, gameEnd), /outputPanel|OutputRegion|ResultPanel/);
+  assert.match(styles, /\.ndx-user-video-layout/);
+  assert.match(styles, /\.ndx-user-design-layout/);
+  assert.match(styles, /\.ndx-user-everyday-layout/);
+  assert.match(styles, /\.ndx-user-developer-layout/);
+});
+
+test("DevTools workspace selectors use the searchable custom popup rather than native select elements", () => {
+  const sources = [
+    read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx"),
+    read("../cloudflare-pages/src/shared/NishDevToolsExpandedWorkspaces.jsx"),
+    read("../cloudflare-pages/src/shared/NishDevToolsReplacementWorkspace.jsx"),
+  ];
+  for (const source of sources) {
+    assert.doesNotMatch(source, /<select\b/i);
+    assert.match(source, /ToolSelectPopup/);
+  }
+  const popup = read("../cloudflare-pages/src/shared/ToolSelectPopup.jsx");
+  const styles = read("../cloudflare-pages/src/shared/nishdevtools.css");
+  assert.match(popup, /role="listbox"/);
+  assert.match(popup, /type="search"/);
+  assert.match(popup, /event\.key === "ArrowDown"/);
+  assert.match(popup, /event\.key === "ArrowUp"/);
+  assert.match(popup, /event\.key === "Escape"/);
+  assert.match(popup, /openingDirectionRef\.current < 0/);
+  assert.match(popup, /aria-activedescendant/);
+  assert.match(styles, /:has\(\.nd-select-popup-trigger\[aria-expanded="true"\]\)/);
 });
