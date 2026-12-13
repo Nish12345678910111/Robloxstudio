@@ -16,6 +16,18 @@ const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const CLIENT_TOOL_IDS = new Set([...AI_CLIENT_TOOL_IDS, ...EXTRA_BROWSER_TOOL_IDS]);
 const CLIENT_TOOL_DEFINITIONS = [...BASE_AI_CLIENT_TOOL_DEFINITIONS, ...EXTRA_BROWSER_TOOLS];
+const SERVER_TOOL_LABELS = Object.freeze({
+  search_web: "Search the web", calculate: "Calculate", convert_units: "Convert units",
+  get_current_time: "Check the time", set_chat_title: "Name this chat", create_text_file: "Create a text file",
+  create_pdf_file: "Create a PDF", create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file",
+  create_svg_image: "Create an SVG image",
+});
+const humanizeToolName = name => String(name || "tool").replace(/_/g, " ");
+const toolLabels = Object.freeze({
+  ...SERVER_TOOL_LABELS,
+  ...Object.fromEntries(CLIENT_TOOL_DEFINITIONS.map(tool => [tool.function.name, humanizeToolName(tool.function.name)])),
+});
+const toolLabel = name => toolLabels?.[name] || String(name || "tool").replace(/_/g, " ");
 const WORKSPACE_CLIENT_TOOL_IDS = new Set([
   "run_virtual_cli", "verify_output", "queue_agent_steps", "pin_files_to_context",
   "patch_virtual_file", "inspect_workspace", "export_virtual_file",
@@ -56,7 +68,7 @@ const FRIENDLY_TOOL_STATUS = Object.freeze({
 
 function friendlyWorkingStatus(message) {
   const running = [...(message?.toolUsage || [])].reverse().find(item => item.state === "running");
-  if (running) return FRIENDLY_TOOL_STATUS[running.name] || "Working…";
+  if (running) return FRIENDLY_TOOL_STATUS[running.name] || `${toolLabel(running.name)}…`;
   return String(message?.content || "").trim() ? "Writing your answer…" : "Thinking…";
 }
 
@@ -152,20 +164,19 @@ function MessageContent({ content, onOpenFileLink }) {
     : <p key={`text-${index}`}>{linkedText(block.text, onOpenFileLink)}</p>)}</div>;
 }
 
-function ReasoningDetails({ text, isStreaming, hasContent }) {
-  const detailsRef = useRef(null);
-  const hasContentRef = useRef(hasContent);
-  useEffect(() => {
-    const details = detailsRef.current;
-    const hadContent = hasContentRef.current;
-    if (details && hasContent && !hadContent) details.open = false;
-    else if (details && !hasContent && hadContent && isStreaming) details.open = true;
-    hasContentRef.current = hasContent;
-  }, [hasContent, isStreaming]);
-
-  return <details ref={detailsRef} className="temp-ai-reasoning" defaultOpen={!hasContent}>
-    <summary><span>Thinking Process</span></summary>
-    <div className="temp-ai-reasoning-text" aria-live={isStreaming ? "polite" : undefined}>{text}</div>
+function ActivityDetails({ tools = [] }) {
+  if (!Array.isArray(tools) || !tools.length) return null;
+  const completed = tools.filter(tool => tool.state === "complete").length;
+  return <details className="temp-ai-reasoning">
+    <summary><span>Thinking Process</span><small>{completed} of {tools.length} tools complete</small></summary>
+    <div className="temp-ai-reasoning-text">
+      <p className="temp-ai-activity-note">This view shows user-facing tool activity only; private model reasoning is not displayed.</p>
+      <ol className="temp-ai-activity-list">{tools.map((tool, index) => <li key={tool.key || `${tool.name}-${index}`}>
+        <span className={`temp-ai-activity-mark is-${["running", "complete", "failed"].includes(tool.state) ? tool.state : "complete"}`} aria-hidden="true">{tool.state === "running" ? "◌" : tool.state === "failed" ? "!" : "✓"}</span>
+        <span className="temp-ai-activity-copy"><b>{toolLabel(tool.name)}</b>{(tool.summary || tool.query) && <small>{tool.summary || tool.query}</small>}</span>
+        <span className="temp-ai-activity-state">{tool.state === "running" ? "In progress" : tool.state === "failed" ? "Not completed" : "Done"}</span>
+      </li>)}</ol>
+    </div>
   </details>;
 }
 
@@ -594,11 +605,8 @@ export default function TempAIChatPage() {
     let continuation = [];
     let clientToolResults = [];
     let currentContent = "";
-    let currentReasoningText = "";
     const requestStartContent = currentContent;
-    const requestStartReasoningText = currentReasoningText;
     let checkpointContent = "";
-    let checkpointReasoningText = "";
     const abortForTimeout = message => {
       if (abort.signal.aborted) return;
       timeoutMessage = message;
@@ -684,19 +692,14 @@ export default function TempAIChatPage() {
           const contentDelta = event.type === "content" && typeof event.delta === "string"
             ? event.delta
             : event.type === "delta" && typeof event.text === "string" ? event.text : null;
-          if (event.type === "reasoning" && typeof event.delta === "string") {
-            currentReasoningText += event.delta;
-            updateMessage(assistantMessage.id, message => ({ ...message, reasoningText: currentReasoningText }));
-          } else if (contentDelta !== null) {
+          if (contentDelta !== null) {
             currentContent += contentDelta;
             updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
           } else if (event.type === "checkpoint") {
             checkpointContent = currentContent;
-            checkpointReasoningText = currentReasoningText;
           } else if (event.type === "reset") {
             currentContent = event.scope === "request" ? requestStartContent : checkpointContent;
-            currentReasoningText = event.scope === "request" ? requestStartReasoningText : checkpointReasoningText;
-            updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent, reasoningText: currentReasoningText }));
+            updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
           } else if (event.type === "title") {
             if (generateTitle && activeChatRef.current?.titleSource !== "user") {
               replaceActiveChat({ title: cleanAIChatTitle(event.title), titleSource: "ai" });
@@ -704,7 +707,7 @@ export default function TempAIChatPage() {
           } else if (event.type === "tool") {
             const name = event.name;
             const id = Number(event.id);
-            if (!toolLabels[name] || !Number.isSafeInteger(id)) return;
+            if (!Number.isSafeInteger(id)) return;
             const state = ["running", "complete", "failed"].includes(event.state) ? event.state : "running";
             const summary = typeof event.summary === "string" ? event.summary.slice(0, 120) : "";
             const key = `${attemptId}-${id}`;
@@ -783,7 +786,7 @@ export default function TempAIChatPage() {
               updateAIClientTool(call, toolSucceeded ? "complete" : "failed", summary, result?.query || query);
               await queueArtifactPersistence(assistantMessage.id, artifacts);
               if (result?.openPreview && artifacts.length) setPreviewArtifact(artifacts[0]);
-              const content = String(result?.content || `${toolLabels[toolName] || "Browser tool"} completed.`).slice(0, 7_500);
+              const content = String(result?.content || `${toolLabel(toolName)} completed.`).slice(0, 7_500);
               return {
                 id: callId,
                 name: toolName,
@@ -860,7 +863,7 @@ export default function TempAIChatPage() {
     if (content.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
     setDraft("");
     const userMessage = { id: makeId(), role: "user", content };
-    const assistantMessage = { id: makeId(), role: "assistant", content: "", reasoningText: "", artifacts: [] };
+    const assistantMessage = { id: makeId(), role: "assistant", content: "", artifacts: [] };
     const historyContext = buildConversationContext([...messagesRef.current, userMessage]);
     const history = historyContext.messages;
     const generateTitle = activeChatRef.current?.titleSource === "default";
@@ -878,7 +881,7 @@ export default function TempAIChatPage() {
       setError("Could not regenerate this answer because its original question is missing.");
       return;
     }
-    const newAnswer = { id: makeId(), role: "assistant", content: "", reasoningText: "", artifacts: [], regeneratedFrom: messageId };
+    const newAnswer = { id: makeId(), role: "assistant", content: "", artifacts: [], regeneratedFrom: messageId };
     setConversation(current => [...current.map(message => message.id === messageId ? { ...message, superseded: true } : message), newAnswer]);
     await requestAssistant(history, newAnswer, "Could not regenerate this answer.");
   }
@@ -886,7 +889,7 @@ export default function TempAIChatPage() {
   async function retryLastRequest() {
     const failed = retryRequest;
     if (!failed || busy || !memoryLoaded || blockDuringCooldown()) return;
-    updateMessage(failed.assistantMessage.id, message => ({ ...message, content: "", reasoningText: "", interrupted: false, incomplete: false, incompleteReason: "" }));
+    updateMessage(failed.assistantMessage.id, message => ({ ...message, content: "", interrupted: false, incomplete: false, incompleteReason: "" }));
     await requestAssistant(failed.history, failed.assistantMessage, failed.failureText, { generateTitle: failed.generateTitle === true });
   }
 
@@ -1163,7 +1166,7 @@ export default function TempAIChatPage() {
             <div className="temp-ai-message-content">
               <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
               {message.role === "assistant" && activeAssistantId === message.id && busy && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
-              {message.role === "assistant" && typeof message.reasoningText === "string" && message.reasoningText.length > 0 && <ReasoningDetails text={message.reasoningText} isStreaming={activeAssistantId === message.id && busy} hasContent={Boolean(message.content)} />}
+              {message.role === "assistant" && <ActivityDetails tools={message.toolUsage} />}
               {message.content && <MessageContent content={message.content} onOpenFileLink={path => openSavedFile(path, message.id)} />}
               {message.incomplete && <div className="temp-ai-incomplete" role="status">{message.incompleteReason === "text_file" ? "The text file was not finalized, so no download is available. Ask me to continue writing the file." : "The reply reached its output limit. Ask “continue” and I’ll pick up from here."}</div>}
               {message.role === "assistant" && message.interrupted && activeAssistantId !== message.id && <div className="temp-ai-interrupted" role="status">

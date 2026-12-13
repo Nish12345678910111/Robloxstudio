@@ -84,7 +84,7 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
 
   assert.equal(googleVerificationFile, "google-site-verification: google2cedf746eaf48156.html");
   assert.equal(googleVerificationCleanUrl, googleVerificationFile);
-  assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & 115 Free Browser Tools");
+  assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & 565+ Free Browser Tools");
   assert.ok(seo.title.length <= 65);
   assert.ok(seo.description.length <= 160);
   assert.ok(seo.description.includes("Nish Chat"));
@@ -103,7 +103,7 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
   assert.match(viteConfig, /CLOUDFLARE_HOME_SEO/);
   assert.match(viteConfig, /"home\.html"/);
   assert.ok(sitemap.includes("https://nishproductions.pages.dev/home"));
-  assert.ok(!sitemap.includes("https://nishproductions.pages.dev/</loc>"));
+  assert.ok(sitemap.includes("https://nishproductions.pages.dev/</loc>"));
   assert.match(cloudflareRedirects, /^\/ \/home 301/m);
 });
 
@@ -136,8 +136,10 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /event\.type === "title"/);
   assert.match(aiPage, /REQUEST_IDLE_TIMEOUT_MS = 45_000/);
   assert.match(aiPage, /REQUEST_TOTAL_TIMEOUT_MS = 270_000/);
-  assert.match(aiPage, /function ReasoningDetails\(/);
+  assert.match(aiPage, /function ActivityDetails\(/);
   assert.match(aiPage, /<span>Thinking Process<\/span>/);
+  assert.match(aiPage, /private model reasoning is not displayed/);
+  assert.doesNotMatch(aiPage, /reasoningText/);
   assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
   assert.doesNotMatch(aiPage, /Trying another AI service|provider timeout and fallback/);
   assert.match(aiServer, /AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS = 5_500/);
@@ -152,7 +154,8 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiServer, /simulated apt, apt-get, apk, and brew installs make requested commands available in this chat's virtual PATH/);
   assert.match(aiPage, /mergeArtifactsIntoWorkspace/);
   assert.match(aiPage, /resolveSavedChatFile/);
-  assert.match(aiServer, /High-level progress:/);
+  assert.doesNotMatch(aiServer, /High-level progress:|Reviewing your request and preparing a direct response/);
+  assert.match(aiServer, /Provider reasoning and <think> payloads are deliberately discarded/);
   assert.match(aiPage, /temp-ai-status-pill/);
   assert.match(aiPage, /friendlyWorkingStatus\(message\)/);
   assert.doesNotMatch(aiPage, /temp-ai-tool-timeline|temp-ai-search-results/);
@@ -288,9 +291,9 @@ test("public home is indexable while Cloud Phone pages stay out of search result
 
 test("Cloudflare Deployment Directory lists Nish DevTools as the fourth published project", () => {
   assert.match(home, /name: "Nish DevTools"/);
-  assert.match(home, /category: "Base64 · Video · 115\+ Tools"/);
+  assert.match(home, /category: "Captions · Video · Fonts · 565\+ Tools"/);
   assert.match(home, /<h3>\{project\.name\}<\/h3>/);
-  assert.match(home, /Convert video FPS, encode Base64, format JSON, edit PDFs\/images, and use 115 simple tools right in your browser\./);
+  assert.match(home, /Create captions, edit video, style text, format code, and use 565\+ browser-based tools with files kept on your device\./);
   assert.match(home, /footLabel: "100% BROWSER-ONLY · ZERO SERVER"/);
   assert.match(home, /action: "Open Nish DevTools"/);
   assert.match(home, /href: cloudflareHref\("\/nishdevtools\/", deployment\)/);

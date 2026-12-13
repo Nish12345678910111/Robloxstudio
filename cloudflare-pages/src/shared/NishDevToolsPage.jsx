@@ -2,12 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "./nish-devtools-catalog.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
 import { getNishDevToolSeo } from "./nish-devtools-seo.js";
+import { CodeOutput, CodeWorkspace, DocumentWorkspace, MediaWorkspace, QrWorkspace, StyleGallery, VisualWorkspace } from "./NishDevToolsWorkspaces.jsx";
+import NishDevToolsExpandedWorkspace from "./NishDevToolsExpandedWorkspaces.jsx";
 import "./nishdevtools.css";
 
 const ROOT_PATH = "/nishdevtools";
 const textFileExtensions = new Set(["txt", "md", "markdown", "json", "csv", "js", "mjs", "cjs", "css", "html", "svg", "xml", "yaml", "yml", "toml", "sql", "sh", "lua", "luau", "py", "diff", "b64", "jwt"]);
 const TOOL_FILTERS = ["All", ...NISH_DEVTOOLS_CATEGORIES];
-const TOOL_SEARCH_PLACEHOLDER = "Search 115 tools (e.g. Base64, Gothic Fonts, Video FPS, JSON, PDF)...";
+const TOOL_SEARCH_PLACEHOLDER = `Search ${NISH_DEVTOOLS.length} tools (e.g. Base64, Gothic Fonts, Video FPS, JSON, PDF)...`;
+const STYLE_TOOL_SLUGS = new Set(["fancy-font-generator", "gothic-fraktur-text", "cursive-script-text", "outline-bubble-text", "small-caps-generator", "zalgo-glitch-text", "upside-down-text", "aesthetic-vaporwave-text", "strikethrough-underline-text"]);
+const VISUAL_TOOL_SLUGS = new Set(["svg-optimizer", "favicon-generator", "exif-remover", "color-palette", "image-compressor", "image-resizer", "image-converter", "thumbnail-previewer", "image-blur-censor", "image-watermark", "meme-generator", "sprite-sheet-cutter", "color-blindness-sim", "ascii-image-art", "image-collage"]);
+const DOCUMENT_TOOL_SLUGS = new Set(["pdf-merger", "pdf-splitter", "images-to-pdf", "pdf-rotator-reorder", "pdf-text-extractor", "pdf-watermark", "csv-table-editor", "invoice-pdf-maker", "zip-manager"]);
+const MEDIA_TOOL_SLUGS = new Set(["video-fps", "video-compressor", "video-to-audio", "video-trimmer", "video-to-gif", "audio-converter", "audio-trimmer", "video-speed", "video-reverser", "video-rotate-flip", "video-mute", "video-frame-grabber", "video-shorts-padder", "video-merger", "audio-speed-pitch", "audio-volume-booster", "audio-effects", "audio-merger", "audio-channel-splitter"]);
+const WIDGET_TOOL_SLUGS = new Set(["color-converter", "css-gradient-glass", "chmod-calculator", "wheel-spinner", "totp-authenticator", "date-diff-calc", "video-bitrate-calc", "dpi-print-calc", "unit-converter", "cidr-subnet", "timezone-planner", "tone-generator"]);
+const LIVE_TEXT_TOOL_SLUGS = new Set(["base64", "url-encoder", "json-formatter", "jwt-decoder", "hash-generator", "regex-tester", "timestamp-converter", "html-entities", "hex-ascii", "json-csv", "yaml-json", "text-diff", "image-base64", "markdown-preview", "css-minifier", "sql-formatter", "cron-parser", "case-converter", "word-counter", "number-base", "user-agent-parser", "rot13-cipher", "subtitle-converter", "text-cleaner-normalizer", "find-replace-batch", "line-sorter-deduper", "text-prefix-suffix", "morse-braille-translator", "lua-json-converter", "password-strength", "ssl-cert-decoder", "data-uri-inspector", "utm-link-builder"]);
 
 function matchesToolFilter(item, filter) {
   return !filter || filter === "All" || item.category === filter;
@@ -21,7 +29,9 @@ function currentSlug() {
 }
 
 function makeOptions(tool) {
-  return Object.fromEntries((tool?.controls || []).map(control => [control.key, control.initial]));
+  const options = Object.fromEntries((tool?.controls || []).map(control => [control.key, control.initial]));
+  if (tool?.slug === "invoice-pdf-maker") options.items = [{ description: options.item || "Service", quantity: options.quantity || 1, unitPrice: options.unitPrice ?? 50 }];
+  return options;
 }
 
 function toolHref(slug) {
@@ -66,6 +76,14 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
   const [screenColorIndex, setScreenColorIndex] = useState(0);
   const [voices, setVoices] = useState([]);
   const [selectedVoice, setSelectedVoice] = useState("");
+  const [laps, setLaps] = useState([]);
+  const [liveToolText, setLiveToolText] = useState("");
+  const [liveToolError, setLiveToolError] = useState("");
+  const [totpCode, setTotpCode] = useState("");
+  const [totpSeconds, setTotpSeconds] = useState(0);
+  const [wheelRotation, setWheelRotation] = useState(0);
+  const [wheelWinner, setWheelWinner] = useState("");
+  const [wheelSpinning, setWheelSpinning] = useState(false);
   const audioContextRef = useRef(null);
   const streamRef = useRef(null);
   const sourceRef = useRef(null);
@@ -79,6 +97,7 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
   const screenOverlayRef = useRef(null);
   const finishedRef = useRef(false);
   const colors = ["#05070c", "#ffffff", "#ff2222", "#12d45b", "#174bff", "#00e5ff", "#fa31c8", "#ffe51c"];
+  const kind = tool.interactive || ({ "wheel-spinner": "wheel", "totp-authenticator": "totp", "color-converter": "color", "css-gradient-glass": "glass", "chmod-calculator": "chmod", "tone-generator": "tone", "date-diff-calc": "calculator", "video-bitrate-calc": "calculator", "dpi-print-calc": "calculator", "unit-converter": "calculator", "cidr-subnet": "calculator", "timezone-planner": "calculator" })[tool.slug] || "";
 
   const saveReport = (text, filename = "interactive-tool-result.txt") => {
     const value = String(text);
@@ -116,6 +135,38 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
   }, [tool.interactive]);
 
   useEffect(() => {
+    if (kind !== "totp") { setTotpCode(""); setTotpSeconds(0); return undefined; }
+    let active = true;
+    let timer = 0;
+    const refresh = async () => {
+      if (!input.trim()) { setTotpCode(""); setTotpSeconds(0); setLiveToolError(""); return; }
+      try {
+        const output = await runNishDevTool(tool.slug, input, [], options);
+        if (!active) return;
+        setTotpCode(output.text.match(/Current code: (\d+)/)?.[1] || "");
+        setTotpSeconds(Number(output.text.match(/Changes in: (\d+)/)?.[1] || 0));
+        setLiveToolError("");
+      } catch (reason) { if (active) { setTotpCode(""); setLiveToolError(String(reason?.message || "Check the authenticator secret.")); } }
+      if (active) timer = window.setTimeout(refresh, 1_000);
+    };
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [kind, input, options.digits, options.period, tool.slug]);
+
+  useEffect(() => {
+    if (kind !== "color" && kind !== "chmod" && kind !== "calculator") { setLiveToolText(""); setLiveToolError(""); return undefined; }
+    if ((tool.slug === "cidr-subnet" || tool.slug === "unit-converter" || kind === "color" || kind === "chmod") && !input.trim()) { setLiveToolText(""); setLiveToolError(""); return undefined; }
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const output = await runNishDevTool(tool.slug, input, [], options);
+        if (active) { setLiveToolText(output.text || ""); setLiveToolError(""); }
+      } catch (reason) { if (active) { setLiveToolText(""); setLiveToolError(String(reason?.message || "Enter valid values to see the result.")); } }
+    }, 100);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [kind, tool.slug, input, options]);
+
+  useEffect(() => {
     if (screenTestOpen) screenOverlayRef.current?.focus();
   }, [screenTestOpen]);
   useEffect(() => {
@@ -129,7 +180,7 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
     const context = audioContextRef.current; audioContextRef.current = null;
     if (context && context.state !== "closed") void context.close().catch(() => {});
     globalThis.speechSynthesis?.cancel?.();
-    setRunning(false); setLevel(0); setSecondsLeft(0); setClickCount(0); setTapCount(0); setPressedKeys([]); setDetectedKey(""); setScreenTestOpen(false); setStatus("Ready when you are.");
+    setRunning(false); setLevel(0); setSecondsLeft(0); setClickCount(0); setTapCount(0); setPressedKeys([]); setDetectedKey(""); setScreenTestOpen(false); setStatus("Ready when you are."); setLaps([]); setWheelWinner(""); setWheelRotation(0); setWheelSpinning(false); setLiveToolText(""); setLiveToolError(""); setTotpCode(""); setTotpSeconds(0);
   }, [resetKey]);
 
   const startMicrophone = async () => {
@@ -198,6 +249,18 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
       if (intervals.length) { const bpm = Math.round(60_000 / (intervals.reduce((sum, value) => sum + value, 0) / intervals.length)); setStatus(`Tap tempo: about ${bpm} BPM.`); saveReport(`Tapped tempo: about ${bpm} BPM\nTaps counted: ${recent.length}.`); }
     } else setStatus("Keep tapping steadily to estimate the tempo.");
   };
+  const spinWheel = () => {
+    const choices = input.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+    if (choices.length < 2) { setStatus("Add at least two choices, one on each line."); return; }
+    const winner = choices[Math.floor(Math.random() * choices.length)];
+    setWheelWinner(""); setWheelSpinning(true); setWheelRotation(value => value + 1800 + Math.floor(Math.random() * 720)); setStatus("Spinning the wheel…");
+    window.setTimeout(() => { setWheelSpinning(false); setWheelWinner(winner); setStatus(`The wheel picked ${winner}.`); saveReport(`Wheel result: ${winner}\nChoices: ${choices.length}.`, "wheel-result.txt"); }, 1_800);
+  };
+  const generateTone = async () => {
+    setStatus("Generating a local audio tone…");
+    try { const output = await runNishDevTool(tool.slug, "", [], options); onResult(output); setStatus("Tone generated. Play the audio preview or download the WAV."); }
+    catch (reason) { setStatus(String(reason?.message || "Could not generate this tone.")); }
+  };
 
   const startMouseTest = () => {
     if (running) return;
@@ -216,7 +279,7 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
   const startTimer = () => {
     if (running) return;
     const mode = String(options.timerMode || "Focus"); const duration = mode === "Stopwatch" ? 0 : Math.max(1, Math.min(180, Number(options.minutes || 25))) * 60;
-    setSecondsLeft(duration); setRunning(true); startTimeRef.current = Date.now(); setStatus(mode === "Stopwatch" ? "Stopwatch is running." : "Focus timer is running.");
+    setSecondsLeft(duration); setLaps([]); setRunning(true); startTimeRef.current = Date.now(); setStatus(mode === "Stopwatch" ? "Stopwatch is running." : "Focus timer is running.");
     let elapsed = 0;
     intervalRef.current = window.setInterval(() => {
       elapsed++; setSecondsLeft(mode === "Stopwatch" ? elapsed : Math.max(0, duration - elapsed));
@@ -229,6 +292,7 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
     if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = 0; }
     setRunning(false); setStatus("Timer stopped.");
   };
+  const recordLap = () => { const lap = formatClock(secondsLeft); setLaps(current => [...current, lap]); setStatus(`Lap ${laps.length + 1} recorded at ${lap}.`); };
 
   const speak = () => {
     if (!input.trim()) { setStatus("Type a sentence above first."); return; }
@@ -249,8 +313,48 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
   const finishScreenTest = event => { if (event.key === "Escape") { event.preventDefault(); setScreenTestOpen(false); setStatus("Screen color check closed."); } else if (event.key === "ArrowRight" || event.key === " ") setScreenColorIndex(index => (index + 1) % colors.length); else if (event.key === "ArrowLeft") setScreenColorIndex(index => (index + colors.length - 1) % colors.length); };
 
   const formatClock = value => `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
-  const kind = tool.interactive;
+  const wheelChoices = input.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  const wheelColors = ["#5979e8", "#985fea", "#e67b6e", "#21a78c", "#d29a39", "#477fc9", "#d05c9f", "#56a463"];
+  const wheelGradient = wheelChoices.length ? `conic-gradient(${wheelChoices.map((_, index) => `${wheelColors[index % wheelColors.length]} ${index / wheelChoices.length * 100}% ${(index + 1) / wheelChoices.length * 100}%`).join(",")})` : "conic-gradient(#5979e8 0 50%, #985fea 50% 100%)";
+  const liveColorHex = liveToolText.match(/HEX: (#[0-9a-f]{6})/i)?.[1] || "#5b7cfa";
+  const glassColorA = /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(String(options.startColor || "")) ? options.startColor : "#5b7cfa";
+  const glassColorB = /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(String(options.endColor || "")) ? options.endColor : "#8a52d4";
   return <div className="nd-interactive-panel">
+    {kind === "tone" && <>
+      <div className="nd-audio-widget-card"><span className="nd-audio-widget-icon">♫</span><div><b>Local tone generator</b><small>{options.waveform || "Sine"} wave · {options.frequency || 440} Hz · {options.duration || 2}s</small></div><div className="nd-tone-wave" aria-hidden="true">{Array.from({ length: 42 }, (_, index) => <i key={index} style={{ height: `${18 + Math.abs(Math.sin(index * .64)) * (Number(options.volume || 20) + 18)}%` }} />)}</div></div>
+      <div className="nd-interactive-actions"><button type="button" className="nd-run-button" onClick={() => void generateTone()}>Generate &amp; preview tone</button></div>
+    </>}
+    {kind === "color" && <>
+      <label className="nd-editor-label" htmlFor="nd-input"><span>Color to convert</span><span>HEX · RGB · HSL</span></label><div className="nd-color-input-row"><input aria-label="Choose a color" type="color" value={liveColorHex} onChange={event => onInputChange(event.target.value)} /><input id="nd-input" type="text" value={input} onChange={event => onInputChange(event.target.value)} placeholder="#5b7cfa or rgb(91, 124, 250)" /></div>
+      <div className="nd-contrast-card"><div className="nd-color-swatch" style={{ background: liveColorHex }} /><div><b>Contrast check</b><small>Contrast values update while you type.</small></div></div>
+      {liveToolText ? <pre className="nd-live-calculation">{liveToolText}</pre> : <p className="nd-meter-copy">Enter a color to see its HEX, RGB and HSL values with black/white WCAG contrast ratios.</p>}
+      {liveToolError && <p className="nd-inline-message is-error" role="alert">{liveToolError}</p>}
+    </>}
+    {kind === "glass" && <>
+      <div className="nd-glass-stage"><div className="nd-glass-demo" style={{ background: `linear-gradient(${Number(options.angle || 135)}deg, ${glassColorA}, ${glassColorB})`, backdropFilter: `blur(${Math.max(0, Math.min(48, Number(options.blur || 0)))}px)`, WebkitBackdropFilter: `blur(${Math.max(0, Math.min(48, Number(options.blur || 0)))}px)` }}><span>Glass preview</span><small>{options.angle || 135}° gradient · {options.blur || 16}px blur</small></div></div>
+      <p className="nd-meter-copy">Preview updates with the colors and blur settings. Export a reusable CSS snippet with Run tool.</p>
+    </>}
+    {kind === "chmod" && <>
+      <label className="nd-editor-label" htmlFor="nd-input"><span>Permissions</span><span>Octal or symbolic</span></label><input id="nd-input" className="nd-permission-input" value={input} onChange={event => onInputChange(event.target.value)} placeholder="755 or rwxr-xr-x" />
+      {liveToolText ? <><pre className="nd-live-calculation">{liveToolText}</pre><div className="nd-permission-groups">{["Owner", "Group", "Others"].map((group, index) => { const bits = liveToolText.match(/Octal: (\d+)/)?.[1] || "000"; const value = parseInt(bits, 8); const groupBits = [value >> 6, value >> 3, value][index] & 7; return <div key={group}><b>{group}</b><span>{["Read", "Write", "Execute"].map((permission, bit) => <i className={groupBits & (4 >> bit) ? "is-on" : ""} key={permission}>{permission[0]}</i>)}</span></div>; })}</div></> : <p className="nd-meter-copy">Type a mode to see its octal value, symbolic permissions and chmod command.</p>}
+      {liveToolError && <p className="nd-inline-message is-error" role="alert">{liveToolError}</p>}
+    </>}
+    {kind === "calculator" && <>
+      {["cidr-subnet", "unit-converter"].includes(tool.slug) && <label className="nd-editor-label" htmlFor="nd-input"><span>{tool.slug === "cidr-subnet" ? "IPv4 address / CIDR" : "Value to convert"}</span><input id="nd-input" type="text" value={input} onChange={event => onInputChange(event.target.value)} placeholder={tool.slug === "cidr-subnet" ? "192.168.1.42/24" : "1024"} /></label>}
+      {liveToolText ? <><pre className="nd-live-calculation">{liveToolText}</pre><div className="nd-interactive-actions"><button type="button" className="nd-quiet-button" onClick={() => saveReport(liveToolText, `${tool.slug}-result.txt`)}>Save calculation</button></div></> : <div className="nd-interactive-readout"><b>Live calculator</b><span>Adjust the values below to see the result here.</span></div>}
+      {liveToolError && <p className="nd-inline-message is-error" role="alert">{liveToolError}</p>}
+    </>}
+    {kind === "totp" && <>
+      <label className="nd-editor-label" htmlFor="nd-input"><span>Authenticator secret</span><span>Base32</span></label><input id="nd-input" type="password" value={input} onChange={event => onInputChange(event.target.value)} placeholder="Paste your local TOTP secret" autoComplete="off" />
+      {totpCode ? <div className="nd-totp-card"><b aria-live="polite">{totpCode}</b><div className="nd-meter-track"><i style={{ width: `${Math.max(0, totpSeconds / Math.max(1, Number(options.period || 30)) * 100)}%` }} /></div><span>Changes in {totpSeconds}s · code stays on this device</span><button type="button" className="nd-quiet-button" onClick={() => void navigator.clipboard?.writeText(totpCode)}>Copy code</button></div> : <div className="nd-interactive-readout"><b>••••••</b><span>{input ? "Creating local one-time code…" : "Enter a secret to start the countdown."}</span></div>}
+      {liveToolError && <p className="nd-inline-message is-error" role="alert">{liveToolError}</p>}
+    </>}
+    {kind === "wheel" && <>
+      <label className="nd-editor-label" htmlFor="nd-input"><span>Choices · one per line</span><span>{wheelChoices.length} entries</span></label><textarea id="nd-input" className="nd-editor nd-wheel-input" value={input} onChange={event => { onInputChange(event.target.value); setWheelWinner(""); }} placeholder={"Pizza\nSushi\nTacos\nSurprise me"} />
+      <div className="nd-wheel-wrap"><span className="nd-wheel-pointer" aria-hidden="true">▼</span><div className={`nd-wheel${wheelSpinning ? " is-spinning" : ""}`} style={{ background: wheelGradient, transform: `rotate(${wheelRotation}deg)` }}><span>{wheelChoices.length ? `${wheelChoices.length} choices` : "Add choices"}</span></div></div>
+      <button type="button" className="nd-run-button" onClick={spinWheel} disabled={wheelSpinning || wheelChoices.length < 2}>{wheelSpinning ? "Spinning…" : "Spin the wheel"}</button>
+      {wheelWinner && <div className="nd-wheel-winner"><small>THE PICK IS</small><b>{wheelWinner}</b></div>}
+    </>}
     {kind === "speech" && <>
       <label className="nd-editor-label" htmlFor="nd-input"><span>Text to read aloud</span><span>{formatBytes(byteLength(input))}</span></label>
       <textarea id="nd-input" className="nd-editor" value={input} onChange={event => onInputChange(event.target.value)} placeholder="Type or paste a short sentence to hear it spoken." spellCheck="false" />
@@ -276,7 +380,8 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
     </>}
     {kind === "pomodoro" && <>
       <div className="nd-timer-readout" aria-live="polite">{formatClock(secondsLeft)}</div>
-      <div className="nd-interactive-actions">{running ? <button type="button" className="nd-run-button is-recording" onClick={stopTimer}>Pause timer</button> : <button type="button" className="nd-run-button" onClick={startTimer}>{options.timerMode === "Stopwatch" ? "Start stopwatch" : "Start focus timer"}</button>}<button type="button" className="nd-quiet-button" onClick={() => { stopTimer(); const mode = String(options.timerMode || "Focus"); setSecondsLeft(mode === "Stopwatch" ? 0 : Math.max(1, Number(options.minutes || 25)) * 60); setStatus("Timer reset."); }}>Reset</button></div>
+      <div className="nd-interactive-actions">{running ? <button type="button" className="nd-run-button is-recording" onClick={stopTimer}>Pause timer</button> : <button type="button" className="nd-run-button" onClick={startTimer}>{options.timerMode === "Stopwatch" ? "Start stopwatch" : "Start focus timer"}</button>}{running && options.timerMode === "Stopwatch" && <button type="button" className="nd-quiet-button" onClick={recordLap}>＋ Lap</button>}<button type="button" className="nd-quiet-button" onClick={() => { stopTimer(); const mode = String(options.timerMode || "Focus"); setSecondsLeft(mode === "Stopwatch" ? 0 : Math.max(1, Number(options.minutes || 25)) * 60); setLaps([]); setStatus("Timer reset."); }}>Reset</button></div>
+      {laps.length > 0 && <ol className="nd-lap-list" aria-label="Stopwatch laps">{laps.map((lap, index) => <li key={`${lap}-${index}`}><span>Lap {index + 1}</span><b>{lap}</b></li>)}</ol>}
     </>}
     {kind === "dead-pixel" && <>
       <p className="nd-meter-copy">Look for bright or dark pixels while checking each full-screen color.</p>
@@ -313,6 +418,10 @@ function OutputPreview({ result, previewUrl, onCopy }) {
   if (result.previewType === "pdf" || result.mediaType === "application/pdf") return <object className="nd-preview-pdf" data={previewUrl} type="application/pdf"><p>PDF is ready. Use Download to save it.</p></object>;
   if (result.mediaType === "application/zip" || result.previewType === "text") return <div className="nd-preview-empty"><span>{result.mediaType === "application/zip" ? "▣" : "✓"}</span><b>{result.filename}</b><small>{result.text || "Local file created."}</small></div>;
   return <div className="nd-preview-empty"><span>✓</span><b>{result.filename}</b><small>{result.text || "Output is ready to download."}</small></div>;
+}
+
+function ResultPanel({ result, previewUrl, sizeComparison, currentOutputBytes, onCopy, onDownload, onSwap, onClear, title = "Result & Download", allowSwap = false }) {
+  return <section className="nd-panel nd-output-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>{title}</h2></div>{result && <span className="nd-size">{formatBytes(currentOutputBytes)}</span>}</div><p className="nd-size-comparison">{sizeComparison}</p><div className="nd-preview-wrap"><OutputPreview result={result} previewUrl={previewUrl} onCopy={onCopy} /></div><div className="nd-output-actions"><button type="button" onClick={onCopy} disabled={!result?.text}>Copy Result</button><button type="button" onClick={onDownload} disabled={!result?.blob}>Download</button>{allowSwap && <button type="button" onClick={onSwap} disabled={!result}>Swap</button>}<button type="button" onClick={onClear}>Clear</button></div></section>;
 }
 
 export default function NishDevToolsPage() {
@@ -407,6 +516,23 @@ export default function NishDevToolsPage() {
   }, [slug]);
 
   useEffect(() => {
+    if (!tool || (!STYLE_TOOL_SLUGS.has(tool.slug) && !LIVE_TEXT_TOOL_SLUGS.has(tool.slug))) return undefined;
+    const hasFileSource = files.length > 0;
+    const hasInputSource = Boolean(input.trim());
+    const allowEmptyInput = tool.slug === "user-agent-parser";
+    if (!hasFileSource && !hasInputSource && !allowEmptyInput) { setResult(null); setError(""); return undefined; }
+    if (tool.slug === "image-base64" && files[0]?.size > 8_000_000) { setResult(null); setError("For large images, use Run tool to start Base64 conversion when ready."); return undefined; }
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const output = await runNishDevTool(tool.slug, input, files, options);
+        if (active) { setResult(output); setError(""); }
+      } catch (reason) { if (active) { setResult(null); setError(String(reason?.message || "Enter valid input to see a live result.")); } }
+    }, 160);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [tool?.slug, input, files, options]);
+
+  useEffect(() => {
     if (!result?.blob) { setPreviewUrl(""); return undefined; }
     const url = URL.createObjectURL(result.blob);
     setPreviewUrl(url);
@@ -458,19 +584,26 @@ export default function NishDevToolsPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
-  const setOption = (key, value) => setOptions(current => {
-    const next = { ...current, [key]: value };
-    if (key === "unitFamily") {
-      const defaults = value === "Storage (binary)" ? ["MiB", "GiB"] : value === "Storage (decimal)" ? ["MB", "GB"] : value === "CSS length" ? ["px", "rem"] : value === "Time" ? ["sec", "min"] : ["Mbps", "MB/s"];
-      next.fromUnit = defaults[0]; next.toUnit = defaults[1];
-    }
-    return next;
-  });
+  const setOption = (key, value) => {
+    setOptions(current => {
+      const next = { ...current, [key]: value };
+      if (key === "unitFamily") {
+        const defaults = value === "Storage (binary)" ? ["MiB", "GiB"] : value === "Storage (decimal)" ? ["MB", "GB"] : value === "CSS length" ? ["px", "rem"] : value === "Time" ? ["sec", "min"] : ["Mbps", "MB/s"];
+        next.fromUnit = defaults[0]; next.toUnit = defaults[1];
+      }
+      return next;
+    });
+    setResult(null); setError(""); setNotice("");
+  };
 
-  const acceptFiles = async fileList => {
-    const selected = [...(fileList || [])].filter(Boolean).slice(0, tool?.multiple ? 30 : 1);
+  const acceptFiles = async (fileList, append = false) => {
+    const selected = [...(fileList || [])].filter(Boolean).slice(0, append || tool?.multiple ? 30 : 1);
     if (!selected.length) return;
-    setFiles(selected); setResult(null); setError(""); setNotice("");
+    setFiles(current => {
+      if (!append) return selected;
+      const unique = [...current, ...selected].filter((file, index, list) => list.findIndex(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified) === index);
+      return unique.slice(0, 30);
+    }); setResult(null); setError(""); setNotice("");
     const file = selected[0];
     const extension = file.name.split(".").at(-1)?.toLowerCase() || "";
     const isText = file.type.startsWith("text/") || file.type === "application/json" || textFileExtensions.has(extension);
@@ -478,6 +611,20 @@ export default function NishDevToolsPage() {
       try { setInput(await file.text()); }
       catch { setInput(""); }
     } else setInput("");
+  };
+
+  const removeFile = index => {
+    setFiles(current => current.filter((_, fileIndex) => fileIndex !== index));
+    setResult(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+  const moveFile = (index, direction) => {
+    setFiles(current => {
+      const destination = index + direction;
+      if (destination < 0 || destination >= current.length) return current;
+      const next = [...current]; [next[index], next[destination]] = [next[destination], next[index]]; return next;
+    });
+    setResult(null);
   };
 
   const run = async () => {
@@ -577,7 +724,7 @@ export default function NishDevToolsPage() {
   };
 
   const clear = () => {
-    setInput(""); setFiles([]); setResult(null); setError(""); setNotice(""); setInteractionReset(value => value + 1);
+    setInput(""); setFiles([]); setOptions(makeOptions(tool)); setResult(null); setError(""); setNotice(""); setInteractionReset(value => value + 1);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
@@ -597,11 +744,27 @@ export default function NishDevToolsPage() {
       : `Result size: ${formatBytes(currentOutputBytes)}`
     : "Your result will appear here after you run the tool.";
 
+  const controls = (tool?.controls || []).length > 0 ? <div className="nd-controls-grid">{tool.controls.map(control => <InputControl key={control.key} control={control} value={options[control.key] ?? control.initial} onChange={value => setOption(control.key, value)} />)}</div> : null;
+  const outputPanel = <ResultPanel result={result} previewUrl={previewUrl} sizeComparison={sizeComparison} currentOutputBytes={currentOutputBytes} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} onClear={clear} />;
+  const updateInput = value => { setInput(value); setError(""); setResult(null); };
+  const onFrameCapture = ({ blob, time }) => {
+    const filename = `video-frame-${Math.max(0, Number(time) || 0).toFixed(2)}s.png`;
+    const output = { blob, filename, mediaType: "image/png", previewType: "image", text: `Captured at ${Number(time || 0).toFixed(2)} seconds.` };
+    setResult(output); setNotice(`${filename} created from the local video preview.`);
+  };
+  const detailRoute = Boolean(tool);
+  const isStyleTool = tool && STYLE_TOOL_SLUGS.has(tool.slug);
+  const isVisualTool = tool && VISUAL_TOOL_SLUGS.has(tool.slug);
+  const isDocumentTool = tool && DOCUMENT_TOOL_SLUGS.has(tool.slug);
+  const isMediaTool = tool && MEDIA_TOOL_SLUGS.has(tool.slug);
+  const isWidgetTool = tool && (Boolean(tool.interactive) || WIDGET_TOOL_SLUGS.has(tool.slug));
+
   return <div className="nish-devtools">
     <button className={`nd-scrim${drawerOpen ? " is-open" : ""}`} type="button" aria-label="Close tool list" onClick={() => setDrawerOpen(false)} />
     <aside id="nd-tool-drawer" className={`nd-sidebar${drawerOpen ? " is-open" : ""}`} aria-label="All Nish DevTools">
-      <div className="nd-drawer-head"><div><b>All 115 tools</b><small>Choose one to get started</small></div><button type="button" aria-label="Close tool list" onClick={() => setDrawerOpen(false)}>×</button></div>
+      <div className="nd-drawer-head"><div><b>All {NISH_DEVTOOLS.length} tools</b><small>Search or filter the complete directory</small></div><button type="button" aria-label="Close tool list" onClick={() => setDrawerOpen(false)}>×</button></div>
       <label className="nd-search"><span aria-hidden="true">⌕</span><input aria-label="Search all tools" placeholder="Search tools…" value={search} onChange={event => setSearch(event.target.value)} /></label>
+      <div className="nd-category-pills nd-drawer-categories" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
       <nav className="nd-tool-nav" aria-label="All browser tools">
         {visibleTools.map(item => <a className={`nd-tool-nav-item${item.slug === slug ? " is-active" : ""}`} key={item.slug} href={toolHref(item.slug)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
           <ToolIcon slug={item.slug} /><span><b>{item.title}</b><small>{item.description}</small></span>
@@ -612,15 +775,23 @@ export default function NishDevToolsPage() {
     </aside>
 
     <main className="nd-main">
-      <header className="nd-topbar">
-        <a className="nd-brand" href="/home"><span className="nd-brand-mark">N</span><b>Nish DevTools</b></a>
-        <div className="nd-breadcrumb">{tool ? <><button type="button" onClick={() => navigate("")}>← Back to All Tools</button><span>/</span><b>{tool.title}</b></> : <b>All tools</b>}</div>
-        <button className="nd-menu-button" type="button" aria-controls="nd-tool-drawer" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>{drawerOpen ? "Close list" : "Browse tools"}</button>
+      <header className={`nd-topbar${detailRoute ? " is-tool-route" : " is-directory-route"}`}>
+        {tool ? <>
+          <button type="button" className="nd-all-tools-link" aria-label="← Back to All Tools" onClick={() => navigate("")}>← All Tools</button>
+          <span className="nd-topbar-divider" aria-hidden="true">|</span>
+          <b className="nd-route-title">{tool.title}</b>
+          <span className="nd-topbar-divider nd-route-divider" aria-hidden="true">|</span>
+          <button className="nd-menu-button" type="button" aria-controls="nd-tool-drawer" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>{drawerOpen ? "Close tools" : "Browse Tools"}</button>
+        </> : <>
+          <a className="nd-brand" href="/home"><span className="nd-brand-mark">N</span><b>Nish DevTools</b></a>
+          <div className="nd-breadcrumb"><b>All {NISH_DEVTOOLS.length} tools</b></div>
+          <button className="nd-menu-button" type="button" aria-controls="nd-tool-drawer" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>{drawerOpen ? "Close list" : "Browse tools"}</button>
+        </>}
       </header>
 
       {!tool ? <section className="nd-directory">
-        <div className="nd-directory-heading"><p className="nd-eyebrow">NISH DEVTOOLS</p><h1>115 simple tools.<br /><em>Right in your browser.</em></h1><p>Choose a tool to convert, format, or create files. Your files stay on this device.</p></div>
-        <label className="nd-directory-search"><span aria-hidden="true">⌕</span><input aria-label="Search 115 tools" placeholder={TOOL_SEARCH_PLACEHOLDER} value={search} onChange={event => setSearch(event.target.value)} /></label>
+        <div className="nd-directory-heading"><p className="nd-eyebrow">NISH DEVTOOLS</p><h1>{NISH_DEVTOOLS.length} tools.<br /><em>Right in your browser.</em></h1><p>Choose a tool to convert, format, or create files. Your files stay on this device.</p></div>
+        <label className="nd-directory-search"><span aria-hidden="true">⌕</span><input aria-label={`Search ${NISH_DEVTOOLS.length} tools`} placeholder={TOOL_SEARCH_PLACEHOLDER} value={search} onChange={event => setSearch(event.target.value)} /></label>
         <div className="nd-category-pills" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
         <div className="nd-directory-summary"><span>{visibleTools.length} {visibleTools.length === 1 ? "tool" : "tools"}</span><span className="nd-browser-note"><i /> Runs in your browser</span></div>
         <div className="nd-tool-cards">{visibleTools.map(item => <a className="nd-tool-card" key={item.slug} href={toolHref(item.slug)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
@@ -628,52 +799,30 @@ export default function NishDevToolsPage() {
         </a>)}</div>
         {!visibleTools.length && <p className="nd-empty-search">No tools match your search. Try “Base64”, “video”, or “PDF”.</p>}
       </section> : <section className="nd-workspace">
-        <div className="nd-workspace-heading"><div className="nd-title-group"><ToolIcon slug={tool.slug} /><div><p className="nd-eyebrow">{tool.category}</p><h1>{tool.title}</h1></div></div><button className="nd-drawer-trigger" type="button" onClick={() => setDrawerOpen(true)}>Browse all tools</button></div>
         <p className="nd-tool-description">{tool.description}</p>
-        <div className="nd-workspace-browser" aria-label="Search and filter all Nish DevTools">
-          <label className="nd-directory-search"><span aria-hidden="true">⌕</span><input aria-label="Search 115 tools" placeholder={TOOL_SEARCH_PLACEHOLDER} value={search} onChange={event => setSearch(event.target.value)} /></label>
-          <div className="nd-category-pills" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
-          {(search.trim() || category !== "All") && <div className="nd-inline-tool-matches"><p>{visibleTools.length} matching {visibleTools.length === 1 ? "tool" : "tools"}</p><div className="nd-tool-cards nd-inline-tool-results">{visibleTools.map(item => <a className="nd-tool-card" key={item.slug} href={toolHref(item.slug)} onClick={event => { event.preventDefault(); navigate(item.slug); }}><div className="nd-tool-card-top"><ToolIcon slug={item.slug} /><span className="nd-tool-category">{item.category}</span></div><h2>{item.title}</h2><p>{item.description}</p><span className="nd-card-open">Open tool <ArrowIcon /></span></a>)}</div>{!visibleTools.length && <p className="nd-empty-search">No tools match that search. Try a shorter word.</p>}</div>}
-        </div>
-        <div className="nd-workspace-grid">
-          <section className="nd-panel nd-input-panel">
-            <div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.capture ? "Choose what to record" : tool.interactive ? "Use this tool" : "Add your input"}</h2></div>{!tool.capture && <span className="nd-size">{formatBytes(currentInputBytes)}</span>}</div>
-            {tool.capture ? <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Press Start recording, then choose a screen, window, or browser tab." : "Press Start recording to allow microphone access and record your voice."}</p>{tool.capture === "microphone" && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div> : tool.interactive ? <InteractiveToolPanel tool={tool} input={input} onInputChange={value => { setInput(value); setResult(null); }} options={options} onResult={output => { setResult(output); setNotice(`${output.filename} created locally · ${formatBytes(output.blob.size)}`); }} resetKey={interactionReset} /> : <>
-              <div className={`nd-dropzone${dropping ? " is-dragging" : ""}`} onDragEnter={event => { event.preventDefault(); setDropping(true); }} onDragOver={event => { event.preventDefault(); setDropping(true); }} onDragLeave={event => { if (event.currentTarget === event.target) setDropping(false); }} onDrop={event => { event.preventDefault(); setDropping(false); void acceptFiles(event.dataTransfer.files); }}>
-                <input ref={fileInputRef} className="nd-file-input" type="file" accept={tool.accept} multiple={tool.multiple} onChange={event => { void acceptFiles(event.target.files); }} aria-label={`Choose a file for ${tool.title}`} />
-                <button type="button" className="nd-upload-button" onClick={() => fileInputRef.current?.click()}><span aria-hidden="true">↑</span><b>Upload File</b></button>
-                <small>or drop it here · files stay on this device</small>
-                {files.length > 0 && <div className="nd-file-list">{files.map((file, index) => <span key={`${file.name}-${index}`}>▤ {file.name} <small>{formatBytes(file.size)}</small><button type="button" aria-label={`Remove ${file.name}`} onClick={() => { setFiles(current => current.filter((_, fileIndex) => fileIndex !== index)); if (fileInputRef.current) fileInputRef.current.value = ""; }}>×</button></span>)}</div>}
-              </div>
-              <label className="nd-editor-label" htmlFor="nd-input"><span>Type or paste text</span><span>{formatBytes(byteLength(input))}</span></label>
-              <textarea id="nd-input" className="nd-editor" value={input} onChange={event => { setInput(event.target.value); setResult(null); setError(""); }} placeholder={files.length && !input ? `Ready: ${files.length === 1 ? files[0].name : `${files.length} files`}. You can also paste text here.` : tool.placeholder} spellCheck="false" />
-            </>}
-            {tool.controls.length > 0 && <div className="nd-controls-grid">{tool.controls.map(control => <InputControl key={control.key} control={control} value={options[control.key] ?? control.initial} onChange={value => setOption(control.key, value)} />)}</div>}
-            {!tool.interactive && <div className="nd-action-row">
-              {recording ? <button type="button" className="nd-run-button is-recording" onClick={stopCapture}><span>■</span> Stop &amp; save <small>{formatElapsed(recordingStartedAt || clock)}</small></button>
-                : <button type="button" className="nd-run-button" onClick={() => void run()} disabled={working}><span>{working ? "◌" : tool.capture ? "●" : "▶"}</span>{working ? "Working…" : tool.capture ? "Start recording" : "Run tool"}<ArrowIcon /></button>}
-              <button type="button" className="nd-quiet-button" onClick={clear} disabled={working || recording}>Clear</button>
-            </div>}
-            {tool.interactive && <div className="nd-action-row"><button type="button" className="nd-quiet-button" onClick={clear} disabled={working || recording}>Clear</button></div>}
-            {working && <p className="nd-progress-note"><span className="nd-spinner" /> Working in your browser…</p>}
-            {error && <p className="nd-inline-message is-error" role="alert">{error}</p>}
-            {notice && !error && <p className="nd-inline-message is-success" role="status">{notice}</p>}
-            <div className="nd-tip" role="note"><b>Tip</b><p>{tool.notes}</p></div>
-          </section>
-
-          <section className="nd-panel nd-output-panel">
-            <div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>Result &amp; Download</h2></div>{result && <span className="nd-size">{formatBytes(currentOutputBytes)}</span>}</div>
-            <p className="nd-size-comparison">{sizeComparison}</p>
-            <div className="nd-preview-wrap"><OutputPreview result={result} previewUrl={previewUrl} onCopy={value => copyText(value, "Style")} /></div>
-            <label className="nd-editor-label" htmlFor="nd-output"><span>Result text</span><span>{result?.text ? formatBytes(byteLength(result.text)) : ""}</span></label>
-            <textarea id="nd-output" className="nd-editor nd-output-editor" readOnly value={result?.text || ""} placeholder="Your result will appear here." spellCheck="false" />
-            <div className="nd-output-actions">
-              <button type="button" onClick={() => void copyOutput()} disabled={!result?.text}>Copy Result</button>
-              <button type="button" onClick={downloadOutput} disabled={!result?.blob}>Download</button>
-              <button type="button" onClick={swap} disabled={!result}>Swap</button>
-            </div>
-          </section>
-        </div>
+        {tool.capture ? <div className="nd-workspace-grid nd-capture-workspace">
+          <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.capture === "screen" ? "Screen & tab recorder" : "Microphone recorder"}</h2></div><span className={`nd-live-indicator${recording ? " is-live" : ""}`}>{recording ? "Recording" : "Ready"}</span></div>
+            <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Start recording, then choose a screen, window, or browser tab. The file is kept in this browser." : "Start recording to allow microphone access. A live waveform appears while you speak."}</p>{tool.capture === "microphone" && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div>
+            {controls}<div className="nd-action-row">{recording ? <button type="button" className="nd-run-button is-recording" onClick={stopCapture}><span>■</span> Stop &amp; save <small>{formatElapsed(recordingStartedAt || clock)}</small></button> : <button type="button" className="nd-run-button" onClick={() => void startCapture()}><span>●</span> Start recording <ArrowIcon /></button>}</div>
+          </section>{outputPanel}
+        </div> : tool.workspace ? <NishDevToolsExpandedWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} onRun={() => void run()} onClear={clear} working={working} error={error} outputPanel={outputPanel} onFrameCapture={onFrameCapture} />
+          : tool.slug === "qr-generator" ? <QrWorkspace input={input} onInputChange={updateInput} options={options} controls={controls} error={error} result={result} onRun={() => void run()} onDownload={downloadOutput} working={working} onClear={clear} />
+          : isStyleTool ? <div className="nd-workspace-grid nd-style-workspace">
+            <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>Type your text</h2></div><span className="nd-size">{formatBytes(byteLength(input))}</span></div><label className="nd-editor-label" htmlFor="nd-input"><span>Text to style</span><span>{input.length} characters</span></label><textarea id="nd-input" className="nd-editor nd-style-input" value={input} onChange={event => updateInput(event.target.value)} placeholder={tool.placeholder || "Type something to see the styles update instantly…"} spellCheck="false" />{controls}<div className="nd-action-row"><button type="button" className="nd-run-button" onClick={() => void run()} disabled={working}><span>{working ? "◌" : "✧"}</span>{working ? "Updating…" : "Refresh styles"}<ArrowIcon /></button><button type="button" className="nd-quiet-button" onClick={clear}>Clear</button></div>{error && <p className="nd-inline-message is-error" role="alert">{error}</p>}</section>
+            <section className="nd-panel nd-output-panel nd-style-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>Copy-ready style gallery</h2></div>{result?.styleResults && <span className="nd-size">{result.styleResults.length} styles</span>}</div><StyleGallery result={result} input={input} onCopy={value => copyText(value, "Style")} /></section>
+          </div>
+          : isMediaTool ? <MediaWorkspace tool={tool} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} controls={controls} working={working} onRun={() => void run()} onClear={clear} outputPanel={outputPanel} onFrameCapture={onFrameCapture} />
+            : isVisualTool ? <VisualWorkspace tool={tool} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} controls={controls} working={working} onRun={() => void run()} onClear={clear} outputPanel={outputPanel} />
+              : isDocumentTool ? <DocumentWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} controls={controls} result={result} working={working} onRun={() => void run()} onClear={clear} outputPanel={outputPanel} />
+                : isWidgetTool ? <div className="nd-workspace-grid nd-widget-workspace">
+                  <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.interactive ? "Use this interactive tool" : "Live calculator"}</h2></div>{tool.interactive && <span className="nd-browser-note"><i /> Runs locally</span>}</div><InteractiveToolPanel key={tool.slug} tool={tool} input={input} onInputChange={updateInput} options={options} onResult={output => { setResult(output); setNotice(`${output.filename} created locally · ${formatBytes(output.blob?.size || 0)}`); }} resetKey={interactionReset} />{controls}{["color-converter", "css-gradient-glass", "chmod-calculator"].includes(tool.slug) ? <div className="nd-action-row"><button type="button" className="nd-run-button" onClick={() => void run()} disabled={working}><span>{working ? "◌" : "▶"}</span>{working ? "Working…" : "Export result"}<ArrowIcon /></button><button type="button" className="nd-quiet-button" onClick={clear}>Clear</button></div> : <div className="nd-action-row"><button type="button" className="nd-quiet-button" onClick={clear} disabled={recording || working}>Clear</button></div>}</section>
+                  {outputPanel}
+                </div>
+                  : <CodeWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} controls={controls} result={result} error={error} working={working} onRun={() => void run()} onClear={clear} outputPanel={<CodeOutput tool={tool} result={result} previewUrl={previewUrl} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} />} />}
+        {working && <p className="nd-progress-note"><span className="nd-spinner" /> Working in your browser…</p>}
+        {error && !isStyleTool && tool.slug !== "qr-generator" && !isWidgetTool && <p className="nd-inline-message is-error" role="alert">{error}</p>}
+        {notice && !error && <p className="nd-inline-message is-success" role="status">{notice}</p>}
+        <div className="nd-tip" role="note"><b>Tip</b><p>{tool.notes}</p></div>
       </section>}
 
       <footer className="nd-footer"><span>Your files stay in this browser. Nothing is uploaded.</span><a href="/home">← Back to projects</a></footer>
