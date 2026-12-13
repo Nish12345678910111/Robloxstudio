@@ -200,6 +200,28 @@ function retryAfterSeconds(value, now = Date.now()) {
   return Math.min(Math.max(0, Math.ceil((retryAt - now) / 1000)), 604_800);
 }
 
+function aiStreamErrorMessage(event) {
+  const message = typeof event?.message === "string" ? event.message.trim().slice(0, 420) : "";
+  if (message && message !== "The AI service is temporarily unavailable. Please try again.") return message;
+  const statusValue = Number(event?.status ?? event?.details?.status);
+  const status = Number.isSafeInteger(statusValue) && statusValue >= 100 && statusValue <= 599 ? statusValue : 0;
+  const reason = String(event?.reason ?? event?.details?.reason ?? "");
+  const descriptions = {
+    rate_limited: "The AI providers are currently rate-limited",
+    authentication_failed: "The configured AI provider rejected its credentials",
+    request_rejected: "The AI provider rejected this request",
+    upstream_server_error: "The AI provider returned a server error",
+    upstream_http_error: "The AI provider returned an unsuccessful response",
+    timeout: "The AI provider did not respond in time",
+    network_error: "The configured AI providers could not be reached",
+  };
+  const description = descriptions[reason];
+  if (description) return `${description}${status ? ` (HTTP ${status})` : ""}. Please try again.`;
+  if (message) return message;
+  const error = typeof event?.error === "string" && event.error.trim() ? event.error.trim().slice(0, 420) : "The AI service is temporarily unavailable. Please try again.";
+  return status ? `${error} (HTTP ${status}).` : error;
+}
+
 function safeSearchResults(results) {
   if (!Array.isArray(results)) return [];
   return results.slice(0, 6).flatMap(result => {
@@ -717,9 +739,11 @@ export default function TempAIChatPage() {
         if (!response.ok) {
           if (response.status === 429) deferRequests(retryAfterSeconds(response.headers.get("retry-after")) || 60);
           const data = await response.json().catch(() => null);
-          const error = typeof data?.error === "string" && data.error.trim()
-            ? data.error
-            : `${failureText} (HTTP ${response.status}).`;
+          const error = typeof data?.message === "string" && data.message.trim()
+            ? data.message
+            : typeof data?.error === "string" && data.error.trim()
+              ? aiStreamErrorMessage({ ...data, status: data.status || response.status })
+              : `${failureText} (HTTP ${response.status}).`;
           throw new Error(error);
         }
         await readEvents(response, event => {
@@ -783,7 +807,7 @@ export default function TempAIChatPage() {
             const incompleteReason = event.reason === "text_file" ? "text_file" : "output_limit";
             updateMessage(assistantMessage.id, message => ({ ...message, incomplete: true, incompleteReason }));
           } else if (event.type === "error") {
-            streamError = "The AI service is temporarily unavailable. Please try again.";
+            streamError = aiStreamErrorMessage(event);
             updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
           } else if (event.type === "done") {
             completed = true;
@@ -935,8 +959,27 @@ export default function TempAIChatPage() {
   async function retryLastRequest() {
     const failed = retryRequest;
     if (!failed || busy || !memoryLoaded || blockDuringCooldown()) return;
-    updateMessage(failed.assistantMessage.id, message => ({ ...message, content: "", reasoningText: "", reasoningActive: false, interrupted: false, incomplete: false, incompleteReason: "" }));
-    await requestAssistant(failed.history, failed.assistantMessage, failed.failureText, { generateTitle: failed.generateTitle === true });
+    const assistantId = failed.assistantMessage.id;
+    updateMessage(assistantId, message => ({
+      ...message,
+      content: "",
+      reasoningText: "",
+      reasoningActive: false,
+      interrupted: false,
+      incomplete: false,
+      incompleteReason: "",
+      toolUsage: [],
+      artifacts: [],
+    }));
+    const assistantMessage = messagesRef.current.find(message => message.id === assistantId);
+    if (!assistantMessage) {
+      setRetryRequest(null);
+      setError("The interrupted reply could not be restored. Please send your message again.");
+      return;
+    }
+    // Reuse the existing assistant row and stored request history. The user turn
+    // remains in the conversation exactly once; retry does not append another turn.
+    await requestAssistant(failed.history, assistantMessage, failed.failureText, { generateTitle: failed.generateTitle === true });
   }
 
   function clearChatView(chat) {

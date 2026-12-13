@@ -131,6 +131,21 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.equal((page.match(/className="thinking-accordion"/g) || []).length, 1, "there is one Thinking Process disclosure component");
 });
 
+test("Nish AI Chat displays structured provider errors and retries the existing assistant row", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  assert.match(page, /function aiStreamErrorMessage\(event\)/);
+  assert.match(page, /streamError = aiStreamErrorMessage\(event\)/);
+  assert.match(page, /upstream_server_error: "The AI provider returned a server error"/);
+  const retryStart = page.indexOf("async function retryLastRequest()");
+  const retryEnd = page.indexOf("function clearChatView", retryStart);
+  const retryFlow = page.slice(retryStart, retryEnd);
+  assert.ok(retryStart >= 0 && retryEnd > retryStart);
+  assert.match(retryFlow, /updateMessage\(assistantId/);
+  assert.match(retryFlow, /toolUsage: \[\]/);
+  assert.match(retryFlow, /await requestAssistant\(failed\.history, assistantMessage/);
+  assert.doesNotMatch(retryFlow, /setConversation|setMessages|setConversation\(current => \[\.\.\.current, userMessage/);
+});
+
 test("Nish AI Chat has a safe-area, viewport-fixed history drawer with chat-only controls and Home", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
@@ -890,39 +905,78 @@ test("regenerated assistant answers stay visible but are omitted from the next v
   assert.deepEqual(afterInterruptedReply, [{ role: "user", content: "First question\n\nFollow-up" }]);
 });
 
-test("web search always calls the fixed public search host and returns plain, bounded results", async () => {
-  let requested;
-  const html = '<div class="result"><a class="result__a" href="https://example.test/docs">Example title</a><a class="result__snippet">A <b>useful</b> excerpt. <script>bad()</script></a></div>';
-  const results = await searchPublicWeb("current web query", async (url, options) => {
-    requested = { url: new URL(url), options };
-    return new Response(html, { status: 200 });
+test("general web search combines Wikipedia and DuckDuckGo Instant Answer JSON into safe bounded results", async () => {
+  const requests = [];
+  const results = await searchPublicWeb("current web query", async (input, options) => {
+    const url = new URL(input);
+    requests.push({ url, options });
+    if (url.hostname === "en.wikipedia.org") return new Response(JSON.stringify({ query: { pages: {
+      1: { index: 1, title: "Example topic", fullurl: "https://en.wikipedia.org/wiki/Example_topic", extract: "A useful <b>Wikipedia</b> excerpt." },
+    } } }), { headers: { "content-type": "application/json" } });
+    if (url.hostname === "api.duckduckgo.com") return new Response(JSON.stringify({
+      Heading: "Example topic", AbstractURL: "https://example.test/docs", AbstractText: "A useful <b>DuckDuckGo</b> excerpt.",
+    }), { headers: { "content-type": "application/json" } });
+    assert.fail(`unexpected search host ${url.hostname}`);
   });
-  assert.equal(requested.url.hostname, "html.duckduckgo.com");
-  assert.equal(requested.url.searchParams.get("q"), "current web query");
-  assert.equal(requested.options.redirect, "manual");
-  assert.deepEqual(results, [{ title: "Example title", url: "https://example.test/docs", snippet: "A useful excerpt." }]);
+  assert.deepEqual(requests.map(request => request.url.hostname).sort(), ["api.duckduckgo.com", "en.wikipedia.org"]);
+  assert.ok(requests.every(request => request.options.redirect === "error" && request.options.signal instanceof AbortSignal));
+  assert.equal(requests.find(request => request.url.hostname === "api.duckduckgo.com").url.searchParams.get("q"), "current web query");
+  assert.deepEqual(results.map(({ title, url, snippet, provider }) => ({ title, url, snippet, provider })), [
+    { title: "Example topic", url: "https://en.wikipedia.org/wiki/Example_topic", snippet: "A useful Wikipedia excerpt.", provider: "Wikipedia" },
+    { title: "Example topic", url: "https://example.test/docs", snippet: "A useful DuckDuckGo excerpt.", provider: "DuckDuckGo" },
+  ]);
   await assert.rejects(searchPublicWeb("large page", async () => new Response("x".repeat(420_001))), /temporarily unavailable/);
 });
 
-test("web search makes one bounded provider request and does not fall through on failure", async () => {
-  const hosts = [];
-  await assert.rejects(searchPublicWeb("search timeout test", async (url, options) => {
-    hosts.push(new URL(url).hostname);
-    assert.equal(options.redirect, "manual");
-    assert.ok(options.signal instanceof AbortSignal);
-    throw new Error("search endpoint unavailable");
-  }), /temporarily unavailable/);
-  assert.deepEqual(hosts, ["html.duckduckgo.com"]);
+test("web search prefers a configured Tavily API and sanitizes its results", async () => {
+  let request;
+  const results = await searchPublicWeb("current web query", {
+    env: { TAVILY_API_KEY: "tavily-private-key" },
+    fetchImpl: async (input, options) => {
+      request = { url: new URL(input), options, body: JSON.parse(options.body) };
+      return new Response(JSON.stringify({ results: [
+        { title: "Useful <b>result</b>", url: "https://example.test/docs", content: "A <script>bad()</script> useful excerpt." },
+        { title: "Unsafe link", url: "javascript:alert(1)", content: "Must be ignored." },
+      ] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(request.url.hostname, "api.tavily.com");
+  assert.equal(request.url.pathname, "/search");
+  assert.equal(request.options.method, "POST");
+  assert.equal(request.options.redirect, "error");
+  assert.equal(request.body.api_key, "tavily-private-key");
+  assert.equal(request.body.query, "current web query");
+  assert.equal(request.body.max_results, 6);
+  assert.deepEqual(results, [{ title: "Useful result", url: "https://example.test/docs", snippet: "A useful excerpt.", provider: "Tavily" }]);
 });
 
-test("a latest-version query stays on general web search rather than being misclassified as news", async () => {
-  let host;
-  const results = await searchPublicWeb("latest version of Node.js", async url => {
-    host = new URL(url).hostname;
-    return new Response('<a class="result__a" href="https://nodejs.org/download">Node.js downloads</a>');
+test("Wikipedia and DuckDuckGo searches run in parallel with bounded abort signals", async () => {
+  const hosts = [];
+  await assert.rejects(searchPublicWeb("search timeout test", async (input, options) => {
+    hosts.push(new URL(input).hostname);
+    assert.equal(options.redirect, "error");
+    assert.ok(options.signal instanceof AbortSignal);
+    throw new Error("private upstream failure details");
+  }), error => {
+    assert.match(error.message, /temporarily unavailable/);
+    assert.doesNotMatch(error.message, /private upstream failure details/);
+    return true;
   });
-  assert.equal(host, "html.duckduckgo.com");
-  assert.equal(results[0].title, "Node.js downloads");
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org"]);
+});
+
+test("a latest-version query uses general JSON sources rather than the news RSS feed", async () => {
+  const hosts = [];
+  const results = await searchPublicWeb("latest version of Node.js", async input => {
+    const url = new URL(input);
+    hosts.push(url.hostname);
+    if (url.hostname === "en.wikipedia.org") return new Response(JSON.stringify({ query: { pages: {
+      1: { index: 1, title: "Node.js", fullurl: "https://en.wikipedia.org/wiki/Node.js", extract: "JavaScript runtime." },
+    } } }));
+    return new Response(JSON.stringify({}));
+  });
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org"]);
+  assert.equal(results[0].title, "Node.js");
 });
 
 test("current-news searches use dated, source-attributed Google News RSS results ordered newest first", async () => {
@@ -967,27 +1021,14 @@ test("news search uses one dated feed and does not follow an unsafe redirect to 
   assert.deepEqual(empty, []);
 });
 
-test("web search follows only safe redirects on its fixed endpoint and never falls through", async () => {
-  const followedHosts = [];
-  const html = '<a class="result__a" href="https://example.test/safe">Safe redirect result</a>';
-  const results = await searchPublicWeb("redirect test", async url => {
-    const host = new URL(url).hostname;
-    followedHosts.push(host);
-    if (host === "html.duckduckgo.com") return new Response(null, {
-      status: 302,
-      headers: { location: "https://duckduckgo.com/html/?q=redirect%20test" },
-    });
-    return new Response(html, { status: 200 });
-  });
-  assert.deepEqual(followedHosts, ["html.duckduckgo.com", "duckduckgo.com"]);
-  assert.equal(results[0].title, "Safe redirect result");
-
-  const blockedHosts = [];
-  await assert.rejects(searchPublicWeb("blocked redirect test", async url => {
-    blockedHosts.push(new URL(url).hostname);
+test("public JSON search sources reject redirects and never request the redirect destination", async () => {
+  const hosts = [];
+  await assert.rejects(searchPublicWeb("redirect test", async (input, options) => {
+    hosts.push(new URL(input).hostname);
+    assert.equal(options.redirect, "error");
     return new Response(null, { status: 302, headers: { location: "https://evil.example/search" } });
   }), /temporarily unavailable/);
-  assert.deepEqual(blockedHosts, ["html.duckduckgo.com"]);
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org"]);
 });
 
 test("safe calculator rejects code and evaluates ordinary arithmetic", () => {
@@ -1297,6 +1338,68 @@ test("AI completion streams separate content events and never returns the server
   assert.doesNotMatch(output, /test-server-only-key/);
 });
 
+test("providers retry 400 and 422 responses once without reasoning controls", async () => {
+  const cases = [
+    { key: "OPENROUTER_API_KEY", status: 400, field: "include_reasoning" },
+    { key: "GROQ_API_KEY", status: 422, field: "reasoning_format" },
+    { key: "GEMINI_API_KEY", status: 400, field: "generationConfig" },
+  ];
+  for (const providerCase of cases) {
+    const attempts = [];
+    const response = await createAIStreamResponse({
+      messages: [{ role: "user", content: "Explain briefly." }],
+      env: { [providerCase.key]: `${providerCase.key}-private-test-key` },
+      fetchImpl: async (url, options) => {
+        attempts.push({ url: String(url), body: JSON.parse(options.body) });
+        if (attempts.length === 1) return new Response("private upstream validation body", { status: providerCase.status });
+        return upstreamSse([
+          { choices: [{ delta: { content: "The retry succeeded." }, finish_reason: "stop" }] },
+        ]);
+      },
+    });
+    const output = await response.text();
+    assert.equal(attempts.length, 2, `${providerCase.key} should retry once on HTTP ${providerCase.status}`);
+    assert.equal(attempts[0].url, attempts[1].url);
+    assert.equal(attempts[0].body[providerCase.field] !== undefined, true);
+    assert.deepEqual(attempts[1].body, {
+      model: attempts[0].body.model,
+      messages: attempts[0].body.messages,
+      stream: true,
+      max_tokens: AI_MAX_COMPLETION_TOKENS,
+      tools: attempts[0].body.tools,
+      tool_choice: attempts[0].body.tool_choice,
+      parallel_tool_calls: true,
+    });
+    assert.match(output, /The retry succeeded\./);
+    assert.doesNotMatch(output, /private upstream validation body|private-test-key/);
+  }
+});
+
+test("a reasoning-flag rejection retries the primary model before ordered provider failover", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Explain briefly." }],
+    env: { GROQ_API_KEY: "primary-reasoning-key", GEMINI_API_KEY: "fallback-key" },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), body });
+      if (attempts.length < 3) return new Response("unsupported reasoning parameter", { status: attempts.length === 1 ? 422 : 400 });
+      return upstreamSse([{ choices: [{ delta: { content: "Fallback succeeded." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  assert.equal(attempts.length, 3);
+  assert.equal(attempts[0].url, "https://api.groq.com/openai/v1/chat/completions");
+  assert.equal(attempts[1].url, attempts[0].url);
+  assert.equal(attempts[2].url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+  assert.equal(attempts[0].body.reasoning_format, "parsed");
+  assert.equal(Object.hasOwn(attempts[1].body, "reasoning_effort"), false);
+  assert.equal(Object.hasOwn(attempts[1].body, "reasoning_format"), false);
+  assert.equal(attempts[2].body.generationConfig.thinkingConfig.includeThoughts, true);
+  assert.match(output, /Fallback succeeded\./);
+  assert.doesNotMatch(output, /unsupported reasoning parameter|primary-reasoning-key|fallback-key/);
+});
+
 test("provider requests enable native reasoning with provider-specific parameters", async () => {
   const cases = [
     {
@@ -1357,6 +1460,9 @@ test("the SSE response starts before waiting for the initial provider response w
 
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type"), /text\/event-stream/i);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  assert.equal(response.headers.get("x-accel-buffering"), "no");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(providerCalled, true);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -1366,6 +1472,7 @@ test("the SSE response starts before waiting for the initial provider response w
     assert.equal(done, false, "the SSE response should start before the provider response resolves");
     output += decoder.decode(value, { stream: true });
   }
+  assert.equal(serverEvents(output)[0]?.type, "heartbeat", "an immediate heartbeat precedes provider work events");
   assert.doesNotMatch(output, /Reviewing your request and preparing a direct response|Private chain-of-thought is never displayed/);
 
   resolveProvider(new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The search request completed." } }] }), {
@@ -1455,6 +1562,35 @@ test("a fallback provider can serve requests when the primary key is not configu
   assert.match(output, /A streamed Gemini answer\./);
 });
 
+test("a configured primary model falls through ordered fast/free provider models and configured direct keys", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: {
+      GROQ_API_KEY: "groq-primary-key", GROQ_MODEL: "groq-primary-model",
+      CEREBRAS_API_KEY: "cerebras-fallback-key", CEREBRAS_MODEL: "cerebras-fast-model",
+      OPENROUTER_API_KEY: "openrouter-free-key", OPENROUTER_MODEL: "fast-free-model:free",
+      GEMINI_API_KEY: "gemini-fallback-key", GEMINI_MODEL: "gemini-fast-model",
+    },
+    fetchImpl: async (url, options) => {
+      attempts.push({ url: String(url), model: JSON.parse(options.body).model });
+      if (attempts.length === 1) return new Response("rate limit", { status: 429 });
+      if (attempts.length === 2) return new Response("temporary server failure", { status: 503 });
+      if (attempts.length === 3) return new Response("free route busy", { status: 429 });
+      return upstreamSse([{ choices: [{ delta: { content: "Gemini answered." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  assert.deepEqual(attempts, [
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "groq-primary-model" },
+    { url: "https://api.cerebras.ai/v1/chat/completions", model: "cerebras-fast-model" },
+    { url: "https://openrouter.ai/api/v1/chat/completions", model: "fast-free-model:free" },
+    { url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-fast-model" },
+  ]);
+  assert.match(output, /Gemini answered\./);
+  assert.doesNotMatch(output, /rate limit|temporary server failure|free route busy|fallback-key/);
+});
+
 test("an all-open provider circuit probes the soonest-expiring configured service", async () => {
   const now = Date.now();
   const providerHealthStore = new Map([
@@ -1474,6 +1610,31 @@ test("an all-open provider circuit probes the soonest-expiring configured servic
   const output = await response.text();
   assert.equal(attemptedUrl, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
   assert.match(output, /The probe answered\./);
+});
+
+test("a failed open-circuit probe still falls through to every configured provider", async () => {
+  const now = Date.now();
+  const providerHealthStore = new Map([
+    ["GROQ_API_KEY", { firstByteLatencyMs: 10, successes: 1, failures: 1, cooldownUntil: now + 45_000, lastStatus: 429 }],
+    ["GEMINI_API_KEY", { firstByteLatencyMs: 300, successes: 1, failures: 1, cooldownUntil: now + 20_000, lastStatus: 503 }],
+  ]);
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { GROQ_API_KEY: "groq-probe", GEMINI_API_KEY: "gemini-probe" },
+    providerHealthStore,
+    fetchImpl: async url => {
+      attempts.push(String(url));
+      if (attempts.length === 1) return new Response("probe still rate limited", { status: 429 });
+      return upstreamSse([{ choices: [{ delta: { content: "Fallback after probe." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  assert.deepEqual(attempts, [
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
+  ]);
+  assert.match(output, /Fallback after probe\./);
 });
 
 test("a stalled AI provider times out and silently fails over to the next configured provider", async () => {
@@ -1621,8 +1782,15 @@ test("provider failures remain private and all configured providers end with one
     "https://api.deepseek.com/chat/completions",
     "https://api.bazaarlink.ai/v1/chat/completions",
   ]);
-  assert.deepEqual(errors, [{ type: "error", error: "The AI service is temporarily unavailable. Please try again." }]);
-  assert.doesNotMatch(output, /groq-private-error|cerebras-private-error|router-private-error|gemini-private-error|deepseek-private-error|legacy-private-error|groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret|HTTP 429|source/);
+  assert.deepEqual(errors, [{
+    type: "error",
+    error: "The AI service is temporarily unavailable. Please try again.",
+    code: "AI_PROVIDER_FAILURE",
+    message: "The AI provider returned a server error (HTTP 502). Please try again.",
+    reason: "upstream_server_error",
+    status: 502,
+  }]);
+  assert.doesNotMatch(output, /groq-private-error|cerebras-private-error|router-private-error|gemini-private-error|deepseek-private-error|legacy-private-error|groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret|source/);
 });
 
 test("provider failover after a tool call keeps the existing tool result and capabilities", async () => {
@@ -1814,19 +1982,23 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
   assert.doesNotMatch(output, /Searching the public web for recent, dated sources|High-level progress:/);
 });
 
-test("search failures are visible in tool activity without leaking provider errors", async () => {
+test("search failures return a clean unavailable note and never leak source errors", async () => {
   let providerRequests = 0;
+  let toolFailureResult;
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Search for current AI safety news." }],
     env: { BAZAARLINK_API_KEY: "test-key" },
     userId: "user-1",
-    fetchImpl: async () => {
+    fetchImpl: async (_url, options) => {
       providerRequests += 1;
       if (providerRequests === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
         role: "assistant", tool_calls: [{ id: "search-fail", type: "function", function: {
           name: "search_web", arguments: JSON.stringify({ query: "latest AI safety news" }),
         } }],
       } }] }), { headers: { "content-type": "application/json" } });
+      const body = JSON.parse(options.body);
+      const toolMessage = body.messages.find(message => message.role === "tool" && message.tool_call_id === "search-fail");
+      toolFailureResult = toolMessage ? JSON.parse(toolMessage.content) : null;
       return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: {
         role: "assistant", content: "I couldn't verify current headlines because web search is unavailable.",
       } }] }), { headers: { "content-type": "application/json" } });
@@ -1835,6 +2007,7 @@ test("search failures are visible in tool activity without leaking provider erro
   });
   const output = await response.text();
   assert.match(output, /"name":"search_web","state":"failed","summary":"Search unavailable"/);
+  assert.deepEqual(toolFailureResult, { error: "Web search is temporarily unavailable; current information could not be verified." });
   assert.match(output, /I couldn't verify current headlines/);
   assert.doesNotMatch(output, /internal search host and credential details/);
 });
