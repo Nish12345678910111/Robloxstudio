@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, hasConfiguredAIProvider, configuredAIProviders, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateHistory } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
-import { runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
+import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
+import { createToolMarkupStreamParser, parseToolCallMarkup, stripToolMarkupForDisplay } from "../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "../cloudflare-pages/src/shared/nish-ai-virtual-tools.js";
 import { resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
 import { createBrowserChatStore, createChatRecord } from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
@@ -92,6 +93,9 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.deepEqual(tools, ["search_web", "calculate", "convert_units", "get_current_time", "set_chat_title", "create_text_file", "create_pdf_file", "create_json_file", "create_csv_file", "create_svg_image"]);
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, ["text/plain", "text/markdown", "application/json", "text/html", "text/css", "text/javascript", "text/x-typescript", "text/jsx", "text/tsx", "application/xml", "text/yaml", "application/toml", "text/x-python", "text/x-java", "application/sql", "text/x-shellscript", "text/x-go", "text/x-rust", "text/x-c", "text/x-c++src"]);
+  assert.match(AI_SYSTEM_PROMPT, /You are Nish AI, the official AI assistant created for Nish Productions/);
+  assert.match(AI_SYSTEM_PROMPT, /Never claim to be Claude, ChatGPT, Gemini, or made by Anthropic\/OpenAI\/Google/);
+  assert.match(AI_SYSTEM_PROMPT, /When the user explicitly asks to rename an existing chat or confirms a proposed rename, use set_chat_title/);
   assert.match(AI_SYSTEM_PROMPT, /Do not wrap answers in square-bracket notes/);
   assert.match(AI_SYSTEM_PROMPT, /slash-prefixed status\/action markers/);
   assert.match(AI_SYSTEM_PROMPT, /private chain-of-thought/);
@@ -114,6 +118,11 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.match(page, /function ToolUsageCards\(/);
   assert.match(page, /message\.reasoningText/);
   assert.match(page, /event\.type === "reasoning"/);
+  assert.match(page, /stripToolMarkupForDisplay\(content\)/);
+  assert.match(page, /currentContent = stripToolMarkupForDisplay\(`\$\{currentContent\}\$\{contentDelta\}`\)/);
+  assert.match(page, /persistActiveChat\(\{ title, titleSource: "ai" \}\)/);
+  assert.match(page, /temp-ai-current-title" title=\{activeChat\.title\}/);
+  assert.match(page, /temp-ai-history-title">\{chat\.title/);
   assert.match(page, /reasoningActive: requestActive && currentContent\.length === 0/);
   assert.match(page, /reasoningActive: false/);
   const resetStart = page.indexOf('} else if (event.type === "reset") {');
@@ -314,12 +323,64 @@ test("lightweight browser search and Markdown fetch each use one bounded public 
       return new Response("Title: Browser security update\nURL Source: https://security.example/report\n\nFetched page text is untrusted.");
     },
   });
-  assert.equal(requests[1].url.hostname, "r.jina.ai");
-  assert.equal(requests[1].options.redirect, "error");
+  assert.equal(requests[1].url.hostname, "security.example");
+  assert.equal(requests[1].options.redirect, "follow");
+  assert.equal(requests[1].options.headers["User-Agent"], "Mozilla/5.0 (compatible; NishAI/1.0; +https://nishproductions.pages.dev/)");
   assert.ok(requests[1].options.signal instanceof AbortSignal);
   assert.match(fetched.content, /Fetched page text is untrusted/);
   assert.equal(fetched.artifacts[0].filename, "Browser-security-update.md");
   assert.equal(fetched.artifacts[0].mediaType, "text/markdown");
+});
+
+
+test("Nish site routes resolve from the internal map for official and current origins without self-fetching", async () => {
+  const requiredPaths = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/tempaichat", "/chat", "/terms", "/privacy"];
+  for (const path of requiredPaths) {
+    if (path !== "/nishdevtools/tool-documents") assert.ok(NISH_AI_INTERNAL_ROUTE_MAP[path], `the static route map should include ${path}`);
+    const official = resolveNishAIInternalRoute(`https://nishproductions.pages.dev${path}`);
+    assert.ok(official, `${path} should resolve on the official Pages host`);
+    assert.equal(official.internal, true);
+    assert.ok(official.markdown.length > 0);
+    const sameOrigin = resolveNishAIInternalRoute(`https://preview.example.test${path}`, { currentOrigin: "https://preview.example.test" });
+    assert.ok(sameOrigin, `${path} should resolve on the active origin`);
+  }
+  assert.ok(resolveNishAIInternalRoute("https://nishproductions.pages.dev/nishdevtools/base64"));
+  assert.ok(resolveNishAIInternalRoute("https://nishproductions.pages.dev/nishdevtools/tool-documents/base64"));
+  assert.equal(resolveNishAIInternalRoute("https://external.example/home", { currentOrigin: "https://preview.example.test" }), null);
+  const result = await runBrowserTool("fetch_url_markdown", { url: "http://localhost:5173/nishdevtools/base64" }, {
+    currentOrigin: "http://localhost:5173",
+    fetchImpl: async () => { assert.fail("known same-origin routes must not self-fetch"); },
+  });
+  assert.match(result.content, /Nish DevTools/);
+  assert.equal(result.artifacts[0].mediaType, "text/markdown");
+});
+
+test("external Markdown fetches use a seven-second browser request and fall back to Jina on 403, 429, or timeout", async () => {
+  assert.equal(NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, 7_000);
+  for (const firstResult of [
+    { status: 403 },
+    { status: 429 },
+    { error: new Error("The request timed out.") },
+  ]) {
+    const requests = [];
+    const fetched = await runBrowserTool("fetch_url_markdown", { url: "https://external.example/report" }, {
+      fetchImpl: async (input, options) => {
+        requests.push({ url: new URL(input), options });
+        if (requests.length === 1) {
+          if (firstResult.error) throw firstResult.error;
+          return new Response("blocked", { status: firstResult.status });
+        }
+        return new Response("Title: External report\nURL Source: https://external.example/report\n\nReadable fallback Markdown.");
+      },
+    });
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].url.href, "https://external.example/report");
+    assert.equal(requests[0].options.redirect, "follow");
+    assert.equal(requests[0].options.headers["User-Agent"], "Mozilla/5.0 (compatible; NishAI/1.0; +https://nishproductions.pages.dev/)");
+    assert.equal(requests[1].url.href, "https://r.jina.ai/https://external.example/report");
+    assert.equal(requests[1].options.redirect, "error");
+    assert.match(fetched.content, /Readable fallback Markdown/);
+  }
 });
 
 test("public JSON API tests enforce HTTPS allowlists, safe POST paths, and bounded untrusted responses", async () => {
@@ -1106,7 +1167,77 @@ test("all ten server tools execute successfully and return usable results or art
   }
 });
 
-test("the chat-naming tool is hidden after a custom title is set", async () => {
+
+test("streamed tool_call and DSML markup execute approved tools without leaking arguments", async () => {
+  const cases = [
+    {
+      label: "tool_call JSON block",
+      expression: "2 + 2",
+      markup: '<tool_call>{"name":"calculate","arguments":{"expression":"2 + 2"}}</tool_call>',
+    },
+    {
+      label: "DSML function_calls block",
+      expression: "3 + 4",
+      markup: '<｜DSML｜function_calls><｜DSML｜invoke name="calculate"><｜DSML｜parameter name="expression">3 + 4</｜DSML｜parameter></｜DSML｜invoke><｜DSML｜function_calls>',
+    },
+    {
+      label: "DSML calls JSON block",
+      expression: "5 + 6",
+      markup: '<｜DSML｜ calls>{"name":"calculate","arguments":{"expression":"5 + 6"}}</｜DSML｜ calls>',
+    },
+  ];
+  for (const exercise of cases) {
+    const requests = [];
+    let calls = 0;
+    const response = await createAIStreamResponse({
+      messages: [{ role: "user", content: `Run the calculation for ${exercise.label}.` }],
+      env: { BAZAARLINK_API_KEY: "raw-tool-markup-key" },
+      fetchImpl: async (_url, options) => {
+        calls++;
+        const body = JSON.parse(options.body);
+        requests.push(body);
+        if (calls === 1) {
+          const raw = `Approach: calculating safely. ${exercise.markup}`;
+          const events = [{ choices: [{ delta: { reasoning: '<tool_call>{"name":"calculate","arguments":{"expression":"hidden-in-reasoning"}}</tool_call>' }, finish_reason: null }] },
+            ...[...raw].map(character => ({ choices: [{ delta: { content: character }, finish_reason: null }] }))];
+          events.push({ choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+          return upstreamSse(events);
+        }
+        assert.equal(Object.hasOwn(body, "tool_choice"), false);
+        assert.equal(Object.hasOwn(body, "tools"), false);
+        return upstreamSse([
+          { choices: [{ delta: { content: "Approach: the calculation is complete." }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ]);
+      },
+    });
+    const output = await response.text();
+    const events = serverEvents(output);
+    const assistantToolCall = requests[1].messages.find(message => message.role === "assistant" && Array.isArray(message.tool_calls))?.tool_calls?.[0];
+    const toolResult = requests[1].messages.find(message => message.role === "tool");
+    assert.equal(calls, 2, `${exercise.label} should return to synthesis`);
+    assert.equal(assistantToolCall?.function.name, "calculate", `${exercise.label} should become a structured server tool`);
+    assert.deepEqual(JSON.parse(assistantToolCall.function.arguments), { expression: exercise.expression });
+    assert.equal(JSON.parse(toolResult.content).result, Number(exercise.expression.split("+")[0]) + Number(exercise.expression.split("+")[1]));
+    assert.ok(events.some(event => event.type === "tool" && event.name === "calculate" && event.state === "complete"));
+    assert.match(output, /Approach: the calculation is complete\./);
+    assert.doesNotMatch(output, /<tool_call|<｜DSML｜|raw-tool-markup-key|raw_markup_call|"expression"/);
+  }
+});
+
+test("incomplete and residual tool markup is stripped by the stream parser and display sanitizer", () => {
+  const visible = [];
+  const calls = [];
+  const parser = createToolMarkupStreamParser(text => visible.push(text), call => calls.push(call));
+  parser.push("Visible answer. </tool_");
+  parser.push(`call> Still visible. <tool_call>{"name":"calculate","arguments":{"expression":"2+2"}}`);
+  parser.finish();
+  assert.equal(visible.join(""), "Visible answer.  Still visible. ");
+  assert.equal(calls.length, 0, "an incomplete call must not execute");
+  assert.equal(stripToolMarkupForDisplay(`safe <tool_call>{"name":"search_web","arguments":{"query":"secret"}}</tool_call> text </tool_call> <｜DSML｜invoke name="calculate">`), "safe  text  ");
+});
+
+test("chat naming is available on new turns and hidden after one title change per request", async () => {
   const requestBodies = [];
   let calls = 0;
   const titled = await createAIStreamResponse({
@@ -1137,7 +1268,7 @@ test("the chat-naming tool is hidden after a custom title is set", async () => {
     },
   });
   await ordinary.text();
-  assert.equal(ordinaryBody.tools.some(tool => tool.function.name === "set_chat_title"), false);
+  assert.equal(ordinaryBody.tools.some(tool => tool.function.name === "set_chat_title"), true);
 });
 
 test("name_chat aliases and repeated title requests are guarded once per turn", async () => {
@@ -1180,6 +1311,32 @@ test("name_chat aliases and repeated title requests are guarded once per turn", 
   assert.match(JSON.parse(secondTitleResult.content).error, /already been set for this turn/);
   assert.match(output, /continued the response/);
   assert.doesNotMatch(output, /couldn't generate a final answer after the tool calls/i);
+});
+
+
+test("a rename request on an existing chat invokes rename_chat and emits a durable title event", async () => {
+  const requests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Please rename this chat to Project Sprint." }],
+    generateTitle: false,
+    env: { BAZAARLINK_API_KEY: "rename-existing-chat-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      if (requests.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "rename-existing-chat", type: "function", function: { name: "rename_chat", arguments: JSON.stringify({ name: "Project Sprint" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      return upstreamSse([{ choices: [{ delta: { content: "Approach: I renamed this chat." }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.ok(requests[0].tools.some(tool => tool.function.name === "set_chat_title"));
+  assert.equal(requests[1].tools.some(tool => tool.function.name === "set_chat_title"), false);
+  assert.ok(events.some(event => event.type === "title" && event.title === "Project Sprint"));
+  assert.ok(events.some(event => event.type === "tool" && event.name === "set_chat_title" && event.state === "complete"));
+  assert.match(output, /Approach: I renamed this chat\./);
+  assert.doesNotMatch(output, /rename-existing-chat-key|<tool_call|DSML|"name":"Project Sprint"/);
 });
 
 test("first-turn current-news requests can title, search_web, and synthesize a cited answer", async () => {
@@ -1447,7 +1604,8 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   });
   await response.text();
   assert.equal(requestBody.tool_choice, "auto");
-  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - 1);
+  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length);
+  assert.ok(requestBody.tools.some(tool => tool.function.name === "set_chat_title"), "existing chats may request a title change");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "zip"));
   assert.ok(requestBody.tools.every(tool => tool.type === "function" && tool.function.parameters.type === "object" && tool.function.parameters.additionalProperties === false));
@@ -1456,39 +1614,32 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   }
 });
 
-test("HTTP 400 and 422 rejections retry the current candidate with a clean minimal payload", async () => {
-  const cases = [
-    { key: "OPENROUTER_API_KEY", status: 400 },
-    { key: "GROQ_API_KEY", status: 422 },
-    { key: "GEMINI_API_KEY", status: 400 },
-  ];
-  for (const providerCase of cases) {
-    const attempts = [];
-    const response = await createAIStreamResponse({
-      messages: [{ role: "user", content: "Explain briefly." }],
-      env: { [providerCase.key]: `${providerCase.key}-private-test-key` },
-      fetchImpl: async (url, options) => {
-        attempts.push({ url: String(url), body: JSON.parse(options.body) });
-        if (attempts.length === 1) return new Response("private upstream validation body", { status: providerCase.status });
-        return upstreamSse([
-          { choices: [{ delta: { content: "The retry succeeded." }, finish_reason: "stop" }] },
-        ]);
-      },
-    });
-    const output = await response.text();
-    assert.equal(attempts.length, 2, `${providerCase.key} should retry once on HTTP ${providerCase.status}`);
-    assert.equal(attempts[0].url, attempts[1].url);
-    assert.equal(attempts[0].body.max_tokens, AI_MAX_COMPLETION_TOKENS);
-    assert.ok(Array.isArray(attempts[0].body.tools));
-    assert.equal(attempts[0].body.tool_choice, "auto");
-    assert.deepEqual(attempts[1].body, {
-      model: attempts[0].body.model,
-      messages: attempts[0].body.messages,
-      stream: true,
-    });
-    assert.match(output, /The retry succeeded\./);
-    assert.doesNotMatch(output, /private upstream validation body|private-test-key/);
-  }
+test("HTTP 422 retries the current OpenRouter candidate with a clean minimal payload", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Explain briefly." }],
+    env: { OPENROUTER_API_KEY: "OPENROUTER_API_KEY-private-test-key" },
+    fetchImpl: async (url, options) => {
+      attempts.push({ url: String(url), body: JSON.parse(options.body) });
+      if (attempts.length === 1) return new Response("private upstream validation body", { status: 422 });
+      return upstreamSse([{ choices: [{ delta: { content: "The retry succeeded." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].url, attempts[1].url);
+  assert.equal(attempts[0].body.model, "openrouter/free");
+  assert.ok(Array.isArray(attempts[0].body.models));
+  assert.equal(attempts[0].body.max_tokens, AI_MAX_COMPLETION_TOKENS);
+  assert.ok(Array.isArray(attempts[0].body.tools));
+  assert.equal(attempts[0].body.tool_choice, "auto");
+  assert.deepEqual(attempts[1].body, {
+    model: attempts[0].body.model,
+    messages: attempts[0].body.messages,
+    stream: true,
+  });
+  assert.match(output, /The retry succeeded\./);
+  assert.doesNotMatch(output, /private upstream validation body|private-test-key/);
 });
 
 test("a rejected forced-tool payload cannot become a false text-only success", async () => {
@@ -1499,7 +1650,7 @@ test("a rejected forced-tool payload cannot become a false text-only success", a
     fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
       attempts.push({ url: String(url), body });
-      if (attempts.length === 1) return new Response("The provider rejected the tool payload.", { status: 400 });
+      if (attempts.length === 1) return new Response("The provider rejected the tool payload.", { status: 422 });
       if (attempts.length === 2) return upstreamSse([
         { choices: [{ delta: { content: "The PDF is ready, although no file was created." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -1521,7 +1672,7 @@ test("a rejected forced-tool payload cannot become a false text-only success", a
   assert.deepEqual(attempts.map(attempt => attempt.url), [
     "https://api.groq.com/openai/v1/chat/completions",
     "https://api.groq.com/openai/v1/chat/completions",
-    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
     "https://api.groq.com/openai/v1/chat/completions",
   ]);
   assert.deepEqual(attempts[0].body.tool_choice, { type: "function", function: { name: "create_pdf_file" } });
@@ -1537,7 +1688,7 @@ test("a rejected forced-tool payload cannot become a false text-only success", a
   assert.equal(events.at(-1).type, "done");
 });
 
-test("a payload rejection retries the primary model minimally before ordered provider failover", async () => {
+test("a 422 payload rejection retries minimally before a 400 silently advances to the next model", async () => {
   const attempts = [];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Explain briefly." }],
@@ -1553,7 +1704,8 @@ test("a payload rejection retries the primary model minimally before ordered pro
   assert.equal(attempts.length, 3);
   assert.equal(attempts[0].url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(attempts[1].url, attempts[0].url);
-  assert.equal(attempts[2].url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+  assert.equal(attempts[2].url, "https://api.groq.com/openai/v1/chat/completions");
+  assert.equal(attempts[2].body.model, "qwen/qwen3-32b");
   assert.deepEqual(Object.keys(attempts[1].body).sort(), ["messages", "model", "stream"]);
   assert.equal(Object.hasOwn(attempts[0].body, "reasoning_effort"), false);
   assert.equal(Object.hasOwn(attempts[2].body, "generationConfig"), false);
@@ -1635,15 +1787,28 @@ test("the SSE response starts before waiting for the initial provider response w
   assert.match(output, /"type":"done"/);
 });
 
-test("configured provider priorities start with Groq, Cerebras, OpenRouter, Gemini, and DeepSeek", () => {
-  const health = new Map();
+test("configured provider priorities use OpenRouter free models, then Groq, Cerebras, Gemini, and legacy fallbacks", () => {
   const configured = configuredAIProviders({
-    GROQ_API_KEY: "groq", CEREBRAS_API_KEY: "cerebras", OPENROUTER_API_KEY: "openrouter",
+    OPENROUTER_API_KEY: "openrouter", GROQ_API_KEY: "groq", CEREBRAS_API_KEY: "cerebras",
     GEMINI_API_KEY: "gemini", DEEPSEEK_API_KEY: "deepseek", BAZAARLINK_API_KEY: "legacy",
-  }, health);
-  assert.deepEqual(configured.map(provider => provider.key), [
-    "GROQ_API_KEY", "CEREBRAS_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
+  }, new Map());
+  assert.deepEqual([...new Set(configured.map(provider => provider.key))], [
+    "OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
   ]);
+  assert.deepEqual(configured.filter(provider => provider.key === "OPENROUTER_API_KEY").map(provider => provider.model), [
+    "openrouter/free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",
+    "meta/muse-ember-1.1:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "google/gemma-4-26b-a4b-it:free",
+  ]);
+  assert.deepEqual(configured.filter(provider => provider.key === "GROQ_API_KEY").map(provider => provider.model), [
+    "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile",
+  ]);
+  assert.deepEqual(configured.filter(provider => provider.key === "CEREBRAS_API_KEY").map(provider => provider.model), ["qwen-3-32b", "llama-3.3-70b"]);
+  assert.deepEqual(configured.filter(provider => provider.key === "GEMINI_API_KEY").map(provider => provider.model), ["gemini-2.5-flash", "gemini-2.5-flash-lite"]);
 });
 
 test("configured model-backup aliases are deduplicated, sanitized, and bounded per provider", () => {
@@ -1658,22 +1823,23 @@ test("configured model-backup aliases are deduplicated, sanitized, and bounded p
     OPENROUTER_MODEL_BACKUPS: "router-alt-one, router-alt-two",
   }, new Map());
   assert.deepEqual(configured.filter(provider => provider.key === "GROQ_API_KEY").map(provider => provider.model), [
-    "qwen/qwen3-32b", "groq-alt-one", "groq-alt-two", ...backups.slice(0, 5),
+    "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "groq-alt-one", "groq-alt-two", ...backups.slice(0, 3),
   ]);
   assert.deepEqual(configured.filter(provider => provider.key === "CEREBRAS_API_KEY").map(provider => provider.model), [
-    "qwen-3-235b-a22b-instruct-2507", "cerebras-alt",
+    "qwen-3-32b", "llama-3.3-70b", "cerebras-alt",
   ]);
   assert.deepEqual(configured.filter(provider => provider.key === "OPENROUTER_API_KEY").map(provider => provider.model), [
-    "deepseek/deepseek-r1:free", "router-alt-one", "router-alt-two",
+    "openrouter/free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free",
+    "meta/muse-ember-1.1:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free", "router-alt-one",
   ]);
 });
 
-test("AI prefers configured providers in order and streams a safe fallback without provider details", async () => {
+test("AI silently falls through the ordered free-model pool before the next configured provider", async () => {
   const attempts = [];
   const keys = {
+    OPENROUTER_API_KEY: "openrouter-test-secret",
     GROQ_API_KEY: "groq-test-secret",
     CEREBRAS_API_KEY: "cerebras-test-secret",
-    OPENROUTER_API_KEY: "openrouter-test-secret",
     GEMINI_API_KEY: "gemini-test-secret",
     DEEPSEEK_API_KEY: "deepseek-test-secret",
     BAZAARLINK_API_KEY: "legacy-test-secret",
@@ -1685,8 +1851,8 @@ test("AI prefers configured providers in order and streams a safe fallback witho
     fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
       attempts.push({ url: String(url), body, authorization: options.headers.authorization });
-      if (attempts.length === 1) return new Response("primary provider internal failure", { status: 429, headers: { "retry-after": "45" } });
-      if (attempts.length === 2) return upstreamSse([
+      if (attempts.length <= 7) return new Response(`provider internal failure ${attempts.length}`, { status: attempts.length === 1 ? 429 : 404, headers: { "retry-after": "45" } });
+      if (attempts.length === 8) return upstreamSse([
         { choices: [{ delta: { content: "Hello from the fallback." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
       ]);
@@ -1697,16 +1863,27 @@ test("AI prefers configured providers in order and streams a safe fallback witho
   const events = serverEvents(output);
   assert.equal(response.status, 200);
   assert.deepEqual(attempts.map(({ url, body }) => [url, body.model]), [
-    ["https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3-32b"],
-    ["https://api.cerebras.ai/v1/chat/completions", "qwen-3-235b-a22b-instruct-2507"],
+    ["https://openrouter.ai/api/v1/chat/completions", "openrouter/free"],
+    ["https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3-ultra-550b-a55b:free"],
+    ["https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-super-vl:free"],
+    ["https://openrouter.ai/api/v1/chat/completions", "google/gemma-4-31b-it:free"],
+    ["https://openrouter.ai/api/v1/chat/completions", "meta/muse-ember-1.1:free"],
+    ["https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-lightning:free"],
+    ["https://openrouter.ai/api/v1/chat/completions", "google/gemma-4-26b-a4b-it:free"],
+    ["https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"],
   ]);
-  assert.deepEqual(attempts.map(attempt => attempt.authorization), ["Bearer groq-test-secret", "Bearer cerebras-test-secret"]);
-  assert.ok(attempts.every(attempt => attempt.body.stream === true));
+  assert.deepEqual(attempts.map(attempt => attempt.authorization), [
+    ...Array(7).fill("Bearer openrouter-test-secret"), "Bearer groq-test-secret",
+  ]);
+  assert.deepEqual(attempts[0].body.models, [
+    "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free",
+    "meta/muse-ember-1.1:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free",
+  ]);
   assert.match(output, /Hello from the fallback\./);
   assert.ok(events.some(event => event.type === "reset"));
   assert.equal(events.some(event => event.type === "error"), false);
   assert.equal(events.at(-1).type, "done");
-  assert.doesNotMatch(output, /provider internal failure|HTTP 429|groq-test-secret|cerebras-test-secret|source/);
+  assert.doesNotMatch(output, /provider internal failure|HTTP 429|HTTP 404|openrouter-test-secret|groq-test-secret|source/);
 });
 
 test("a fallback provider can serve requests when the primary key is not configured", async () => {
@@ -1732,65 +1909,60 @@ test("a fallback provider can serve requests when the primary key is not configu
   assert.match(output, /A streamed Gemini answer\./);
 });
 
-test("a configured primary model falls through ordered fast/free provider models and configured direct keys", async () => {
+test("a configured OpenRouter model falls through its ordered free-model pool silently", async () => {
   const attempts = [];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
-    env: {
-      GROQ_API_KEY: "groq-primary-key", GROQ_MODEL: "groq-primary-model",
-      CEREBRAS_API_KEY: "cerebras-fallback-key", CEREBRAS_MODEL: "cerebras-fast-model",
-      OPENROUTER_API_KEY: "openrouter-free-key", OPENROUTER_MODEL: "fast-free-model:free",
-      GEMINI_API_KEY: "gemini-fallback-key", GEMINI_MODEL: "gemini-fast-model",
-    },
+    env: { OPENROUTER_API_KEY: "openrouter-free-key", OPENROUTER_MODEL: "fast-free-model:free" },
     fetchImpl: async (url, options) => {
-      attempts.push({ url: String(url), model: JSON.parse(options.body).model });
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), model: body.model, models: body.models });
       if (attempts.length === 1) return new Response("rate limit", { status: 429 });
-      if (attempts.length === 2) return new Response("temporary server failure", { status: 503 });
-      if (attempts.length === 3) return new Response("free route busy", { status: 429 });
-      return upstreamSse([{ choices: [{ delta: { content: "Gemini answered." }, finish_reason: "stop" }] }]);
+      if (attempts.length === 2) return new Response("model not found", { status: 404 });
+      return upstreamSse([{ choices: [{ delta: { content: "OpenRouter's free pool answered." }, finish_reason: "stop" }] }]);
     },
   });
   const output = await response.text();
-  assert.deepEqual(attempts, [
-    { url: "https://api.groq.com/openai/v1/chat/completions", model: "groq-primary-model" },
-    { url: "https://api.cerebras.ai/v1/chat/completions", model: "cerebras-fast-model" },
+  assert.deepEqual(attempts.map(({ url, model }) => ({ url, model })), [
     { url: "https://openrouter.ai/api/v1/chat/completions", model: "fast-free-model:free" },
-    { url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-fast-model" },
+    { url: "https://openrouter.ai/api/v1/chat/completions", model: "openrouter/free" },
+    { url: "https://openrouter.ai/api/v1/chat/completions", model: "nvidia/nemotron-3-ultra-550b-a55b:free" },
   ]);
-  assert.match(output, /Gemini answered\./);
-  assert.doesNotMatch(output, /rate limit|temporary server failure|free route busy|fallback-key/);
+  assert.deepEqual(attempts[0].models, [
+    "openrouter/free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free",
+    "meta/muse-ember-1.1:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free",
+  ]);
+  assert.match(output, /OpenRouter's free pool answered\./);
+  assert.equal(serverEvents(output).some(event => event.type === "error"), false);
+  assert.doesNotMatch(output, /rate limit|model not found|openrouter-free-key/);
 });
 
-test("configured model backups run after a minimal 400 retry and before the next provider", async () => {
+test("HTTP 400, 402, 404, 500, 502, and 503 silently fall through the configured model pool", async () => {
   const attempts = [];
+  const statuses = [400, 402, 404, 500, 502, 503];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env: {
       GROQ_API_KEY: "groq-backup-key",
-      GROQ_MODEL: "groq-primary-model",
-      GROQ_BACKUP_MODELS: "groq-backup-one, groq-backup-two",
+      GROQ_BACKUP_MODELS: "groq-backup-one, groq-backup-two, groq-backup-three, groq-backup-four",
       CEREBRAS_API_KEY: "cerebras-backup-key",
     },
     fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
       attempts.push({ url: String(url), body });
-      if (attempts.length === 1) return new Response(JSON.stringify({ error: { message: "Primary model payload rejected." } }), { status: 400, headers: { "content-type": "application/json" } });
-      if (attempts.length === 2) return new Response("Clean retry rejected.", { status: 400 });
-      if (attempts.length === 3) return new Response("Backup model credentials rejected.", { status: 401 });
-      if (attempts.length === 4) return new Response("Backup model not found.", { status: 404 });
-      return upstreamSse([{ choices: [{ delta: { content: "The next provider answered." }, finish_reason: "stop" }] }]);
+      if (attempts.length <= statuses.length) return new Response(`provider failure ${statuses[attempts.length - 1]}`, { status: statuses[attempts.length - 1] });
+      return upstreamSse([{ choices: [{ delta: { content: "The fallback model answered." }, finish_reason: "stop" }] }]);
     },
   });
   const output = await response.text();
   assert.deepEqual(attempts.map(attempt => attempt.body.model), [
-    "groq-primary-model", "groq-primary-model", "groq-backup-one", "groq-backup-two", "qwen-3-235b-a22b-instruct-2507",
+    "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "groq-backup-one", "groq-backup-two", "groq-backup-three", "groq-backup-four",
   ]);
-  assert.deepEqual(Object.keys(attempts[1].body).sort(), ["messages", "model", "stream"]);
-  assert.equal(attempts[2].body.tool_choice, "auto");
-  assert.equal(attempts[3].body.tool_choice, "auto");
-  assert.match(output, /The next provider answered\./);
+  assert.ok(attempts.every(attempt => attempt.url === "https://api.groq.com/openai/v1/chat/completions"));
+  assert.ok(attempts.every(attempt => attempt.body.stream === true));
+  assert.match(output, /The fallback model answered\./);
   assert.equal(serverEvents(output).some(event => event.type === "error"), false);
-  assert.doesNotMatch(output, /Primary model payload rejected|Clean retry rejected|credentials rejected|not found/);
+  assert.doesNotMatch(output, /provider failure|HTTP 400|HTTP 402|HTTP 404|groq-backup-key/);
 });
 
 test("an all-open provider circuit probes the soonest-expiring configured service", async () => {
@@ -1834,16 +2006,16 @@ test("a failed open-circuit probe still falls through to every configured provid
   const output = await response.text();
   assert.deepEqual(attempts, [
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    "https://api.groq.com/openai/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
   ]);
   assert.match(output, /Fallback after probe\./);
 });
 
-test("a stalled AI provider times out and silently fails over to the next configured provider", async () => {
+test("a stalled model times out and silently fails over to the next configured provider", async () => {
   const attempts = [];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
-    env: { GROQ_API_KEY: "stalled-primary", GEMINI_API_KEY: "ready-fallback" },
+    env: { DEEPSEEK_API_KEY: "stalled-primary", BAZAARLINK_API_KEY: "ready-fallback" },
     providerFirstByteTimeoutMs: 15,
     fetchImpl: async (url, options) => {
       attempts.push(String(url));
@@ -1860,14 +2032,40 @@ test("a stalled AI provider times out and silently fails over to the next config
   const output = await response.text();
   const events = serverEvents(output);
   assert.deepEqual(attempts, [
-    "https://api.groq.com/openai/v1/chat/completions",
-    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "https://api.deepseek.com/chat/completions",
+    "https://api.bazaarlink.ai/v1/chat/completions",
   ]);
   assert.equal(events.some(event => event.type === "status"), false);
   assert.equal(events.some(event => event.type === "error"), false);
   assert.doesNotMatch(output, /Trying another AI service|provider switch|failover/i);
   assert.ok(output.includes("The fallback answered."));
   assert.doesNotMatch(output, /stalled-primary|ready-fallback/);
+  assert.equal(events.at(-1).type, "done");
+});
+
+
+test("the first-token deadline is not reset by SSE frames that contain no generated token", async () => {
+  const attempts = [];
+  const emptyDelta = `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: null }] })}\n\n`;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { DEEPSEEK_API_KEY: "empty-delta-primary", BAZAARLINK_API_KEY: "ready-fallback" },
+    providerFirstByteTimeoutMs: 15,
+    fetchImpl: async (url) => {
+      attempts.push(String(url));
+      if (attempts.length === 1) return new Response(new ReadableStream({
+        start(stream) { stream.enqueue(new TextEncoder().encode(emptyDelta)); },
+      }), { headers: { "content-type": "text/event-stream" } });
+      return upstreamSse([{ choices: [{ delta: { content: "The first-token fallback answered." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.deepEqual(attempts, [
+    "https://api.deepseek.com/chat/completions",
+    "https://api.bazaarlink.ai/v1/chat/completions",
+  ]);
+  assert.deepEqual(events.filter(event => event.type === "content").map(event => event.delta).join(""), "The first-token fallback answered.");
+  assert.equal(events.some(event => event.type === "error"), false);
   assert.equal(events.at(-1).type, "done");
 });
 
@@ -1949,37 +2147,41 @@ test("a partial failed stream is reset before the next provider response is stre
   assert.equal(recovery[2].delta, "Complete replacement answer.");
 });
 
-test("provider failures stay silent through the full chain, then expose the exact terminal upstream diagnostic", async () => {
+test("provider failures stay silent through every configured model, then expose only the terminal upstream diagnostic", async () => {
+  const env = {
+    GROQ_API_KEY: "groq-test-secret",
+    CEREBRAS_API_KEY: "cerebras-test-secret",
+    OPENROUTER_API_KEY: "openrouter-test-secret",
+    GEMINI_API_KEY: "gemini-test-secret",
+    DEEPSEEK_API_KEY: "deepseek-test-secret",
+    BAZAARLINK_API_KEY: "legacy-test-secret",
+  };
+  const candidateChain = configuredAIProviders(env, new Map());
   const attempts = [];
-  const secrets = ["groq-private-error", "cerebras-private-error", "router-private-error", "gemini-private-error", "deepseek-private-error"];
   const upstreamReason = "The upstream model is temporarily disabled for this account. Diagnostic credential: legacy-test-secret.";
   const finalReason = "The upstream model is temporarily disabled for this account. Diagnostic credential: [redacted].";
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
-    env: {
-      GROQ_API_KEY: "groq-test-secret",
-      CEREBRAS_API_KEY: "cerebras-test-secret",
-      OPENROUTER_API_KEY: "openrouter-test-secret",
-      GEMINI_API_KEY: "gemini-test-secret",
-      DEEPSEEK_API_KEY: "deepseek-test-secret",
-      BAZAARLINK_API_KEY: "legacy-test-secret",
-    },
+    env,
     userId: "user-1",
-    fetchImpl: async url => {
-      attempts.push(String(url));
-      if (attempts.length === 1) return new Response(secrets[0], { status: 429, headers: { "retry-after": "60" } });
-      if (attempts.length === 2) throw new Error(secrets[1]);
-      if (attempts.length === 3) return new Response(secrets[2], { status: 403 });
-      if (attempts.length === 4) return new Response(secrets[3], { status: 503 });
-      if (attempts.length === 5) return new Response(secrets[4], { status: 500 });
-      if (attempts.length === 6) return new Response(JSON.stringify({ error: { message: upstreamReason, type: "upstream_error" } }), { status: 502, headers: { "content-type": "application/json" } });
-      assert.fail("no provider should be attempted twice");
+    providerHealthStore: new Map(),
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      const candidate = candidateChain[attempts.length];
+      attempts.push({ url: String(url), model: body.model });
+      if (attempts.length === candidateChain.length) {
+        return new Response(JSON.stringify({ error: { message: upstreamReason, type: "upstream_error" } }), { status: 502, headers: { "content-type": "application/json" } });
+      }
+      if (attempts.length === 2) throw new Error(env[candidate.key]);
+      const status = [429, 403, 503, 500, 404][(attempts.length - 1) % 5];
+      return new Response(env[candidate.key], { status, headers: attempts.length === 1 ? { "retry-after": "60" } : {} });
     },
   });
   const output = await response.text();
   const events = serverEvents(output);
   const errors = events.filter(event => event.type === "error");
-  assert.equal(attempts.length, 6);
+  assert.equal(attempts.length, candidateChain.length);
+  assert.deepEqual(attempts, candidateChain.map(candidate => ({ url: candidate.url, model: candidate.model })));
   assert.deepEqual(errors, [{
     type: "error",
     error: "The AI service is temporarily unavailable. Please try again.",
@@ -1988,7 +2190,7 @@ test("provider failures stay silent through the full chain, then expose the exac
     reason: "upstream_server_error",
     status: 502,
   }]);
-  assert.doesNotMatch(output, /groq-private-error|cerebras-private-error|router-private-error|gemini-private-error|deepseek-private-error|groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret/);
+  assert.doesNotMatch(output, /groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret/);
 });
 
 test("provider failover after a tool call keeps the existing tool result and capabilities", async () => {
@@ -2004,7 +2206,7 @@ test("provider failover after a tool call keeps the existing tool result and cap
         role: "assistant",
         tool_calls: [{ id: "calculate-1", type: "function", function: { name: "calculate", arguments: JSON.stringify({ expression: "2 + 2" }) } }],
       } }] }), { headers: { "content-type": "application/json" } });
-      if (attempts.length === 2) return new Response("primary follow-up failed", { status: 502 });
+      if ([2, 3, 4].includes(attempts.length)) return new Response("primary follow-up failed", { status: 502 });
       return upstreamSse([
         { choices: [{ delta: { content: "The calculation is 4." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -2013,13 +2215,22 @@ test("provider failover after a tool call keeps the existing tool result and cap
   });
   const output = await response.text();
   const events = serverEvents(output);
-  assert.equal(attempts.length, 3);
-  assert.equal(attempts[0].url, "https://api.groq.com/openai/v1/chat/completions");
-  assert.equal(attempts[1].url, "https://api.groq.com/openai/v1/chat/completions");
-  assert.equal(attempts[2].url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
-  assert.equal(Object.hasOwn(attempts[1].body, "tool_choice"), false);
-  assert.equal(Object.hasOwn(attempts[1].body, "tools"), false);
-  const toolResult = attempts[2].body.messages.find(message => message.role === "tool");
+  assert.equal(attempts.length, 5);
+  assert.deepEqual(attempts.map(attempt => attempt.url), [
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  ]);
+  assert.deepEqual(attempts.map(attempt => attempt.body.model), [
+    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "gemini-2.5-flash",
+  ]);
+  for (const attempt of attempts.slice(1)) {
+    assert.equal(Object.hasOwn(attempt.body, "tool_choice"), false);
+    assert.equal(Object.hasOwn(attempt.body, "tools"), false);
+  }
+  const toolResult = attempts[4].body.messages.find(message => message.role === "tool");
   assert.deepEqual(JSON.parse(toolResult.content), { expression: "2 + 2", result: 4 });
   assert.ok(events.some(event => event.type === "tool" && event.name === "calculate" && event.state === "complete"));
   assert.match(output, /The calculation is 4\./);

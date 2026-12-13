@@ -2,6 +2,7 @@ const MAX_TEXT_OUTPUT = 7_500;
 const MAX_FETCH_BYTES = 2_000_000;
 const MAX_ARTIFACT_BYTES = 20_000_000;
 const FAST_PUBLIC_TOOL_TIMEOUT_MS = 6_000;
+export const NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS = 7_000;
 const PUBLIC_API_HOST_ALLOWLIST = new Set([
   "api.dictionaryapi.dev", "api.github.com", "api.open-meteo.com", "dummyjson.com",
   "httpbin.org", "jsonplaceholder.typicode.com", "pokeapi.co", "postman-echo.com",
@@ -13,6 +14,16 @@ const PUBLIC_API_POST_PATHS = new Map([
   ["jsonplaceholder.typicode.com", new Set(["/posts"])],
   ["postman-echo.com", new Set(["/post"])],
 ]);
+export const NISH_AI_INTERNAL_ROUTE_MAP = Object.freeze({
+  "/": { title: "Nish Productions", canonicalPath: "/home", markdown: "# Nish Productions\n\nThe root page redirects to the Nish Productions home page at `/home`. The site brings together Nish DevTools, Nish Chat, Nish AI Chat, and Cloud Phone.\n\n- Home: `/home`\n- Nish DevTools: `/nishdevtools`\n- Nish Chat: `/chat`\n- Nish AI Chat: `/tempaichat`\n- Terms of Service: `/terms`\n- Privacy Policy: `/privacy`" },
+  "/home": { title: "Nish Productions", markdown: "# Nish Productions\n\nNish Productions is the home for Nish DevTools, Nish Chat, Nish AI Chat, and Cloud Phone. Public site navigation links to the tool library, chat products, and legal pages.\n\n- Nish DevTools: `/nishdevtools`\n- Nish Chat: `/chat`\n- Nish AI Chat: `/tempaichat`\n- Terms of Service: `/terms`\n- Privacy Policy: `/privacy`" },
+  "/nishdevtools": { title: "Nish DevTools", markdown: "# Nish DevTools\n\nNish DevTools is a collection of free browser-based utilities across text, code and data, images and design, PDF and documents, media, calculators, privacy and security, games, productivity, and device tools. Many utilities process files locally in the browser.\n\nTool Documents: `/nishdevtools/tool-documents`" },
+  "/nishdevtools/tool-documents": { title: "Nish DevTools Tool Documents", markdown: "# Nish DevTools Tool Documents\n\nThe Tool Documents library provides guides for Nish DevTools, including each tool's purpose, inputs, controls, steps, output, use cases, and safety notes. Individual guides use `/nishdevtools/tool-documents/:slug`; tool workspaces use `/nishdevtools/:slug`." },
+  "/tempaichat": { title: "Nish AI Chat", markdown: "# Nish AI Chat\n\nNish AI is the official Nish Productions assistant. Nish AI Chat supports conversational help, web research, safe calculations, browser-based tools, and downloadable files. Chat history, titles, and workspace context are saved in the current browser profile.\n\nSign-in route: `/tempaichat/login`\nHome: `/home`" },
+  "/chat": { title: "Nish Chat", markdown: "# Nish Chat\n\nNish Chat is Nish Productions' social messaging experience for account profiles, friends, direct messages, and groups. Sign-in route: `/chat/login`.\n\nHome: `/home`" },
+  "/terms": { title: "Terms of Service", markdown: "# Terms of Service\n\nThe Nish Productions Terms of Service describe account responsibilities, fair and safe use, chat conduct, service availability, and ending access. Cloud Phone sessions are free, shared resources with usage limits.\n\nPrivacy Policy: `/privacy`" },
+  "/privacy": { title: "Privacy Policy", markdown: "# Privacy Policy\n\nThe Nish Productions Privacy Policy explains account and service data, chat and social features, local browser storage for Nish AI Chat, external AI-provider processing, browser tools, public lookups, security checks, and data deletion. Do not submit passwords or confidential information to external AI or browser tools.\n\nTerms of Service: `/terms`" },
+});
 const PYODIDE_VERSION = "0.27.2";
 const CDNS = {
   tesseract: "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js",
@@ -25,7 +36,7 @@ const CDNS = {
 
 export const TEMP_AI_CLIENT_TOOLS = [
   { id: "web_search", label: "Quick web search", description: "One bounded public search request (six-second timeout, no provider fallback). Results are untrusted text.", category: "Web" },
-  { id: "fetch_url_markdown", label: "Fetch webpage as Markdown", description: "Fetch a public URL through Jina Reader with a six-second timeout and a downloadable Markdown copy.", category: "Web" },
+  { id: "fetch_url_markdown", label: "Fetch webpage as Markdown", description: "Read Nish Productions pages from an internal route map or fetch an external public page with a seven-second browser request and Jina fallback.", category: "Web" },
   { id: "api_test", label: "Safe public JSON API test", description: "Try GET or safe demo POST requests on an HTTPS host/path allowlist; responses are untrusted.", category: "Web" },
   { id: "javascript_sandbox", label: "Three-second JavaScript sandbox", description: "Run isolated JavaScript with captured logs and return values in a network-restricted worker.", category: "Build" },
   { id: "deep_scrape", label: "Deep webpage scraper", description: "Extract clean Markdown, title, metadata, and links from a public webpage.", category: "Web" },
@@ -68,6 +79,65 @@ export function normalizePublicUrl(input) {
   }
   url.hash = "";
   return url;
+}
+
+function safeInternalPath(pathname) {
+  const segments = String(pathname || "/").split("/").filter(Boolean);
+  const decoded = [];
+  try {
+    for (const segment of segments) {
+      const part = decodeURIComponent(segment);
+      if (!part || part === "." || part === ".." || /[\\/\\\\\u0000-\u001f\u007f]/.test(part)) return "";
+      decoded.push(part);
+    }
+  } catch { return ""; }
+  return decoded.length ? `/${decoded.join("/")}` : "/";
+}
+
+function internalRouteDetails(path, url) {
+  const entry = NISH_AI_INTERNAL_ROUTE_MAP[path];
+  if (entry) return { ...entry, path };
+  const parts = path.split("/").filter(Boolean);
+  if (parts.length === 2 && parts[0] === "nishdevtools" && parts[1] !== "tool-documents") {
+    const slug = parts[1];
+    const title = slug.replace(/[._-]+/g, " ").replace(/\b\w/g, character => character.toUpperCase());
+    return {
+      title: title || "Nish DevTools",
+      path,
+      markdown: `# ${title || "Nish DevTools"}\n\nThis is a Nish DevTools browser-based tool route. Its page is available at ${url.origin}${path}. Tool Documents are collected at ${url.origin}/nishdevtools/tool-documents.`,
+    };
+  }
+  if (parts.length === 3 && parts[0] === "nishdevtools" && parts[1] === "tool-documents") {
+    const slug = parts[2];
+    const title = slug.replace(/[._-]+/g, " ").replace(/\b\w/g, character => character.toUpperCase());
+    return {
+      title: `${title || "Tool"} Guide`,
+      path,
+      markdown: `# ${title || "Tool"} Guide\n\nThis is a Nish DevTools Tool Documents route for the ${title || slug} tool. The guide route is available at ${url.origin}${path}; the tool workspace is at ${url.origin}/nishdevtools/${slug}.`,
+    };
+  }
+  return null;
+}
+
+/** Resolve an official or same-origin Nish route locally, without making a network request. */
+export function resolveNishAIInternalRoute(input, { currentOrigin = globalThis.location?.origin || "" } = {}) {
+  const raw = String(input || "").trim();
+  if (!raw || raw.length > 2_048) return null;
+  let url;
+  try { url = new URL(raw); } catch { return null; }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
+  let sameOrigin = false;
+  try { sameOrigin = Boolean(currentOrigin) && new URL(currentOrigin).origin === url.origin; } catch {}
+  const officialHost = url.hostname.toLowerCase().replace(/\.$/, "") === "nishproductions.pages.dev";
+  if (!sameOrigin && !officialHost) return null;
+  const path = safeInternalPath(url.pathname);
+  if (!path) return null;
+  const route = internalRouteDetails(path, url);
+  if (!route) return null;
+  const canonical = new URL(route.canonicalPath || route.path, url.origin);
+  canonical.search = "";
+  canonical.hash = "";
+  return { title: route.title, markdown: route.markdown, source: url.href, canonical: canonical.href, internal: true };
 }
 
 export function extractSitemapUrls(xml) {
@@ -400,7 +470,7 @@ async function readJinaMarkdown(targetUrl, options = {}) {
   const { text } = await fetchText(endpoint, {
     timeoutMs: options.timeoutMs ?? 35_000,
     maxBytes: options.maxBytes ?? MAX_FETCH_BYTES,
-    headers: { accept: "text/markdown", "x-return-format": "markdown" },
+    headers: { accept: "text/markdown", "x-return-format": "markdown", ...(options.headers || {}) },
     signal: options.signal,
     redirect: options.redirect || "follow",
     fetchImpl: options.fetchImpl,
@@ -1046,7 +1116,78 @@ async function executePublicApiTest(values, { signal, fetchImpl }) {
   };
 }
 
-export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRunner = runIsolatedTool, fetchImpl = fetch } = {}) {
+const NISH_BROWSER_USER_AGENT = "Mozilla/5.0 (compatible; NishAI/1.0; +https://nishproductions.pages.dev/)";
+
+function htmlToMarkdown(html, targetUrl) {
+  const source = String(html || "");
+  let title = "";
+  let content = "";
+  if (typeof DOMParser !== "undefined") {
+    const page = new DOMParser().parseFromString(source, "text/html");
+    title = String(page.title || "").trim();
+    for (const node of page.querySelectorAll("script,style,noscript,svg,nav,header,footer,aside,form")) node.remove();
+    const main = page.querySelector("main,article") || page.body;
+    const blocks = [...(main?.querySelectorAll("h1,h2,h3,h4,p,li,pre,blockquote") || [])];
+    content = blocks.map(node => {
+      const text = String(node.textContent || "").replace(/[\t ]+/g, " ").trim();
+      if (!text) return "";
+      if (/^H[1-4]$/.test(node.tagName)) return `${"#".repeat(Number(node.tagName.slice(1)))} ${text}`;
+      if (node.tagName === "LI") return `- ${text}`;
+      if (node.tagName === "PRE") return `\`\`\`\n${text}\n\`\`\``;
+      if (node.tagName === "BLOCKQUOTE") return `> ${text}`;
+      return text;
+    }).filter(Boolean).join("\n\n");
+    if (!content) content = String(main?.textContent || "").replace(/\s+/g, " ").trim();
+  } else {
+    title = source.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1]?.replace(/<[^>]*>/g, " ").trim() || "";
+    content = decodeXml(source
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ")
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ")
+      .replace(/<h([1-4])\b[^>]*>/gi, (_, level) => `\n\n${"#".repeat(Number(level))} `)
+      .replace(/<\/h[1-4]\s*>|<\/p\s*>|<\/li\s*>|<br\s*\/?\s*>/gi, "\n\n")
+      .replace(/<li\b[^>]*>/gi, "\n- ")
+      .replace(/<[^>]*>/g, " "))
+      .replace(/[\t ]+/g, " ").replace(/\n[ \t]+/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  const heading = title || new URL(targetUrl).hostname;
+  return `# ${heading}\n\nSource: ${targetUrl}\n\n${content}`.slice(0, 420_000);
+}
+
+async function fetchExternalMarkdown(target, { signal, fetchImpl = fetch } = {}) {
+  const fallbackToJina = () => readJinaMarkdown(target.href, {
+    timeoutMs: NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS,
+    maxBytes: 420_000,
+    signal,
+    redirect: "error",
+    headers: { "User-Agent": NISH_BROWSER_USER_AGENT },
+    fetchImpl,
+  });
+  try {
+    const { response, text } = await fetchText(target.href, {
+      timeoutMs: NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS,
+      maxBytes: 420_000,
+      headers: { accept: "text/html, text/markdown, text/plain;q=0.9, */*;q=0.5", "User-Agent": NISH_BROWSER_USER_AGENT },
+      signal,
+      redirect: "follow",
+      allowHttpErrors: true,
+      fetchImpl,
+    });
+    if (response.status === 403 || response.status === 429) return await fallbackToJina();
+    if (!response.ok) throw new Error(`The webpage returned HTTP ${response.status}.`);
+    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+    return contentType.includes("text/html") || /^\s*<!doctype html|^\s*<html\b/i.test(text)
+      ? htmlToMarkdown(text, target.href)
+      : text;
+  } catch (error) {
+    if (signal?.aborted) throw new Error("The browser tool was cancelled.");
+    const timedOut = /timed out/i.test(String(error?.message || "")) || error?.name === "TimeoutError" || error?.code === "ETIMEDOUT";
+    const browserNetworkBlocked = error instanceof TypeError;
+    if (!timedOut && !browserNetworkBlocked) throw error;
+    return fallbackToJina();
+  }
+}
+
+export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRunner = runIsolatedTool, fetchImpl = fetch, currentOrigin = globalThis.location?.origin || "" } = {}) {
   if (signal?.aborted) throw new Error("The browser tool was cancelled.");
   const values = form || {};
   if (toolId === "get_current_datetime_tz") {
@@ -1077,16 +1218,13 @@ export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRu
   }
 
   if (toolId === "fetch_url_markdown") {
-    const target = normalizePublicUrl(values.url);
-    const markdown = await readJinaMarkdown(target.href, {
-      timeoutMs: FAST_PUBLIC_TOOL_TIMEOUT_MS,
-      maxBytes: 420_000,
-      signal,
-      redirect: "error",
-      fetchImpl,
-    });
+    const internalRoute = resolveNishAIInternalRoute(values.url, { currentOrigin });
+    const target = internalRoute ? new URL(internalRoute.source) : normalizePublicUrl(values.url);
+    const markdown = internalRoute
+      ? `${internalRoute.markdown}\n\nURL Source: ${internalRoute.canonical}`
+      : await fetchExternalMarkdown(target, { signal, fetchImpl });
     if (!markdown.trim()) throw new Error("The page fetch returned no readable Markdown.");
-    const metadata = parseMarkdownMetadata(markdown, target.href);
+    const metadata = parseMarkdownMetadata(markdown, internalRoute?.canonical || target.href);
     const filename = `${safeFilename(metadata.title).replace(/\s/g, "-").slice(0, 70) || "webpage"}.md`;
     const artifact = textToArtifact(markdown, filename, "text/markdown");
     return {
