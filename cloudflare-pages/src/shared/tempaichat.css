@@ -259,23 +259,41 @@
 .temp-ai-tool-results small,.temp-ai-tool-results span{color:#aebbd6;font-size:8px;line-height:1.5;overflow-wrap:anywhere}
 @media(max-width:560px){.thinking-accordion-text{max-height:240px}.temp-ai-tool-card{grid-template-columns:20px minmax(0,1fr);gap:7px}.temp-ai-tool-card .temp-ai-activity-state{grid-column:2;justify-self:start}.temp-ai-tool-results{grid-column:1/-1}}
 
-/* Conversation pagination and local memory controls */
+/* Conversation pagination, message actions, and saved turn versions */
 .temp-ai-chat{height:calc(100dvh - 115px);min-height:0}
 .temp-ai-messages{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(141,157,220,.24) transparent}
 .temp-ai-pagination{position:sticky;top:0;z-index:2;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px;margin:-9px 0 0;padding:0 0 6px;background:linear-gradient(180deg,rgba(9,15,30,.98) 72%,rgba(9,15,30,0))}
 .temp-ai-pagination button{min-height:32px;padding:6px 10px;border:1px solid rgba(145,160,220,.24);border-radius:9px;background:rgba(19,31,58,.92);color:#c9d5f2;font-size:9px;font-weight:750;cursor:pointer}
 .temp-ai-pagination button:hover{border-color:rgba(169,164,255,.55);background:#1b2a4b;color:#fff}
 .temp-ai-pagination .temp-ai-load-all{border-color:rgba(115,217,187,.27);color:#a9e3d1}
-.temp-ai-memory-limit{display:inline-flex;align-items:center;gap:4px;flex:none;color:#9cabca;font-size:8px;font-weight:750;white-space:nowrap}
-.temp-ai-memory-limit select{max-width:62px;padding:5px 6px;border:1px solid rgba(141,157,220,.24);border-radius:7px;background:#111d36;color:#dce5ff;font:inherit;font-size:8px;cursor:pointer}
-.temp-ai-memory-limit select:focus-visible{outline:2px solid #aeb7ff;outline-offset:2px}
+.temp-ai-message-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:9px}
+.temp-ai-message-action{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:31px;padding:5px 8px;border:1px solid rgba(136,157,220,.24);border-radius:8px;background:rgba(20,33,62,.72);color:#bcc9f1;font-size:9px;font-weight:750;cursor:pointer}
+.temp-ai-message-action:hover:not(:disabled){border-color:#8c93e0;background:#202e58;color:#fff}
+.temp-ai-message-action:disabled{opacity:.45;cursor:not-allowed}
+.temp-ai-message-action svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.temp-ai-message-action.is-copied{border-color:rgba(115,217,187,.38);color:#9fe3cd}
+.temp-ai-message-edit{display:grid;gap:8px;margin:8px 0}
+.temp-ai-message-edit textarea{width:100%;min-height:72px;max-height:240px;resize:vertical;padding:10px;border:1px solid rgba(145,160,220,.3);border-radius:10px;outline:0;background:#080e1a;color:#eef2ff;font:inherit;font-size:12px;line-height:1.6}
+.temp-ai-message-edit textarea:focus{border-color:rgba(159,169,255,.75);box-shadow:0 0 0 3px rgba(111,126,242,.14)}
+.temp-ai-message-edit-actions{display:flex;justify-content:flex-end;gap:7px}
+.temp-ai-message-edit-actions button{min-height:34px;padding:6px 10px;border:1px solid rgba(136,157,220,.24);border-radius:8px;background:#152342;color:#d7e1ff;font-size:9px;font-weight:800;cursor:pointer}
+.temp-ai-message-edit-actions button:first-child{border-color:rgba(119,160,231,.42);background:linear-gradient(125deg,#315db9,#654fba);color:white}
+.temp-ai-message-edit-actions button:disabled{opacity:.45;cursor:not-allowed}
+.temp-ai-version-switcher{display:inline-flex;align-items:center;gap:7px;margin-top:9px;padding:4px;border:1px solid rgba(145,160,220,.2);border-radius:10px;background:rgba(13,23,44,.82);color:#bac7e5}
+.temp-ai-version-switcher span{min-width:38px;text-align:center;font-size:9px;font-weight:850;font-variant-numeric:tabular-nums}
+.temp-ai-version-switcher button{width:30px;height:30px;display:grid;place-items:center;border:1px solid rgba(136,157,220,.24);border-radius:7px;background:#152342;color:#dce5ff;font-size:19px;line-height:1;cursor:pointer}
+.temp-ai-version-switcher button:hover:not(:disabled){border-color:#9690ed;background:#222f58;color:#fff}
+.temp-ai-version-switcher button:disabled{opacity:.38;cursor:not-allowed}
+.temp-ai-composer-footer{gap:9px;flex-wrap:wrap}
+.temp-ai-composer-footer .temp-ai-send-button{min-width:92px;min-height:40px;padding:8px 13px;font-size:10px}
 @media(max-width:840px){.temp-ai-chat{height:calc(100dvh - 215px)}}
 @media(max-width:560px){
   .temp-ai-chat{height:calc(100dvh - 131px)}
   .temp-ai-pagination{gap:5px;margin-top:-4px}
   .temp-ai-pagination button{min-height:36px;padding:6px 8px;font-size:8px}
-  .temp-ai-memory-limit{gap:3px;font-size:7px}
-  .temp-ai-memory-limit select{max-width:56px;padding:5px 4px;font-size:8px}
   .temp-ai-composer-footer{gap:6px;flex-wrap:wrap}
-  .temp-ai-composer-footer .temp-ai-memory-limit{margin-left:auto}
+  .temp-ai-composer-footer .temp-ai-send-button{min-width:92px;min-height:44px;margin-left:auto}
+  .temp-ai-message-actions{gap:5px}
+  .temp-ai-message-action{min-height:36px;padding:6px 9px}
+  .temp-ai-version-switcher button{width:34px;height:34px}
 }

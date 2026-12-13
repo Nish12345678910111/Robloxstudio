@@ -1,36 +1,13 @@
 export const CHAT_MESSAGE_PAGE_SIZE = 25;
 export const DEFAULT_MEMORY_LIMIT = 20;
-export const MEMORY_LIMIT_STORAGE_KEY = "nish_ai_memory_limit";
-export const CURRENT_HISTORY_INDEX_MAX_BYTES = 23_000;
+export const CURRENT_HISTORY_INDEX_MAX_BYTES = 300_000;
 export const SAVED_CHATS_INDEX_MAX_BYTES = 23_000;
 
-const MAX_CURRENT_HISTORY_MESSAGES = 100;
-const MAX_CURRENT_HISTORY_MESSAGE_CHARS = 1_600;
+const MAX_CURRENT_HISTORY_MESSAGES = 8_000;
+const MAX_CURRENT_HISTORY_MESSAGE_CHARS = 100_000;
 const MAX_SAVED_CHATS = 100;
 const MAX_SAVED_MESSAGES_PER_CHAT = 12;
 const MAX_SAVED_MESSAGE_CHARS = 2_000;
-
-export function normalizeMemoryLimitPreference(value) {
-  if (typeof value === "string" && value.trim().toLowerCase() === "all") return "all";
-  const limit = Number(value);
-  return Number.isSafeInteger(limit) && limit >= 5 && limit <= 100 ? limit : DEFAULT_MEMORY_LIMIT;
-}
-
-export function readMemoryLimitPreference(storage) {
-  try {
-    const target = storage ?? globalThis.localStorage;
-    return normalizeMemoryLimitPreference(target?.getItem(MEMORY_LIMIT_STORAGE_KEY));
-  } catch { return DEFAULT_MEMORY_LIMIT; }
-}
-
-export function writeMemoryLimitPreference(value, storage) {
-  const limit = normalizeMemoryLimitPreference(value);
-  try {
-    const target = storage ?? globalThis.localStorage;
-    target?.setItem(MEMORY_LIMIT_STORAGE_KEY, String(limit));
-  } catch {}
-  return limit;
-}
 
 export function getVisibleMessageWindow(messages, visibleCount = CHAT_MESSAGE_PAGE_SIZE) {
   const source = Array.isArray(messages) ? messages : [];
@@ -64,27 +41,51 @@ export function utf8ByteLength(value) {
 
 export function sanitizeCurrentHistoryIndex(value) {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > MAX_CURRENT_HISTORY_MESSAGES) throw new Error("Current chat memory index must contain at most 100 messages.");
+  if (!Array.isArray(value) || value.length > MAX_CURRENT_HISTORY_MESSAGES) throw new Error("Current chat history must contain at most 8,000 messages.");
   const messages = value.flatMap(message => {
-    if (!message || typeof message !== "object" || !["user", "assistant"].includes(message.role) || typeof message.content !== "string") throw new Error("Current chat memory index contains an invalid message.");
-    const content = message.content.trim().slice(-MAX_CURRENT_HISTORY_MESSAGE_CHARS);
-    return content ? [{ role: message.role, content }] : [];
+    if (!message || typeof message !== "object" || !["user", "assistant"].includes(message.role) || typeof message.content !== "string") throw new Error("Current chat history contains an invalid message.");
+    if (message.content.length > CURRENT_HISTORY_INDEX_MAX_BYTES) throw new Error("A current-chat message exceeds the 300 KB request limit.");
+    return message.content.trim() ? [{ role: message.role, content: message.content }] : [];
   });
-  if (utf8ByteLength(JSON.stringify(messages)) > CURRENT_HISTORY_INDEX_MAX_BYTES) throw new Error("Current chat memory index must be smaller than 24 KB.");
+  if (utf8ByteLength(JSON.stringify(messages)) > CURRENT_HISTORY_INDEX_MAX_BYTES) throw new Error("Current chat history must be smaller than 300 KB.");
   return messages;
 }
 
 export function buildCurrentHistoryIndex(messages, maxBytes = CURRENT_HISTORY_INDEX_MAX_BYTES) {
   const requestedMaxBytes = Number.isSafeInteger(Number(maxBytes)) ? Number(maxBytes) : CURRENT_HISTORY_INDEX_MAX_BYTES;
   const byteLimit = Math.max(0, Math.min(CURRENT_HISTORY_INDEX_MAX_BYTES, requestedMaxBytes));
-  let index = (Array.isArray(messages) ? messages : [])
+  const source = (Array.isArray(messages) ? messages : [])
     .filter(message => message && !message.superseded && ["user", "assistant"].includes(message.role) && typeof message.content === "string" && message.content.trim())
     .slice(-MAX_CURRENT_HISTORY_MESSAGES)
-    .map(message => ({ role: message.role, content: message.content.replace(/\s+/g, " ").trim().slice(-MAX_CURRENT_HISTORY_MESSAGE_CHARS) }));
-  while (index.length && utf8ByteLength(JSON.stringify(index)) > byteLimit) {
-    const shortened = index.map(message => ({ ...message, content: message.content.slice(-Math.floor(message.content.length * 0.7)) }));
-    if (shortened.every((message, position) => message.content.length === index[position].content.length)) index = index.slice(1);
-    else index = shortened;
+    .map(message => ({ role: message.role, content: message.content }));
+  if (!source.length || byteLimit === 0) return [];
+
+  const sourceChars = source.reduce((total, message) => total + message.content.length, 0);
+  if (sourceChars <= byteLimit * 2 && utf8ByteLength(JSON.stringify(source)) <= byteLimit) return source;
+
+  let index = source.map(message => ({ role: message.role, content: "" }));
+  let size = utf8ByteLength(JSON.stringify(index));
+  while (index.length && size > byteLimit) {
+    index = index.slice(1);
+    size = utf8ByteLength(JSON.stringify(index));
+  }
+  if (!index.length) return [];
+
+  let contentLimit = Math.max(0, Math.min(MAX_CURRENT_HISTORY_MESSAGE_CHARS, Math.floor((byteLimit - size) / index.length)));
+  const makeCompactIndex = limit => source.slice(source.length - index.length).map(message => ({
+    role: message.role,
+    content: message.content.length <= limit ? message.content : limit > 1 ? `…${message.content.slice(-(limit - 1))}` : limit === 1 ? "…" : "",
+  }));
+  index = makeCompactIndex(contentLimit);
+  size = utf8ByteLength(JSON.stringify(index));
+  while (size > byteLimit && contentLimit > 0) {
+    contentLimit = Math.floor(contentLimit * 0.7);
+    index = makeCompactIndex(contentLimit);
+    size = utf8ByteLength(JSON.stringify(index));
+  }
+  while (index.length && size > byteLimit) {
+    index = index.slice(1);
+    size = utf8ByteLength(JSON.stringify(index));
   }
   return index;
 }

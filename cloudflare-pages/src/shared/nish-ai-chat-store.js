@@ -1,4 +1,5 @@
 import { createBrowserWorkspaceStore, MAX_LOCAL_WORKSPACE_BYTES } from "./nish-ai-workspace-storage.js";
+import { synchronizeTurnVersions } from "./nish-ai-chat-versions.js";
 
 const DB_NAME = "nish-ai-chat-browser";
 const DB_VERSION = 1;
@@ -12,6 +13,8 @@ const MAX_WORKSPACE_CHARS = 28_000_000;
 const MAX_CHAT_MEMORY_NOTES = 20;
 const MAX_CHAT_MEMORY_NOTE_CHARS = 500;
 const MAX_STORED_ARTIFACT_CHARS = 28_000_000;
+const MAX_STORED_TURN_VERSIONS = 100;
+const MAX_STORED_TURN_FOLLOWING_MESSAGES = 200;
 
 const now = () => Date.now();
 const makeId = () => globalThis.crypto?.randomUUID?.() || `chat-${now()}-${Math.random().toString(36).slice(2)}`;
@@ -158,7 +161,7 @@ export function createChatRecord(accountId, options = {}) {
   };
 }
 
-export function sanitizeStoredMessage(message, index = 0) {
+export function sanitizeStoredMessage(message, index = 0, { includeVersions = true } = {}) {
   if (!message || !["user", "assistant"].includes(message.role)) return null;
   const stored = {
     id: cleanText(String(message.id || `message-${index}`), 160),
@@ -177,6 +180,26 @@ export function sanitizeStoredMessage(message, index = 0) {
   const artifacts = safeArtifacts(message.artifacts);
   if (toolUsage.length) stored.toolUsage = toolUsage;
   if (artifacts.length) stored.artifacts = artifacts;
+
+  if (includeVersions && message.role === "user" && Array.isArray(message.versions)) {
+    const versions = message.versions.slice(0, MAX_STORED_TURN_VERSIONS).flatMap((version, versionIndex) => {
+      if (!version || typeof version !== "object") return [];
+      const userMessage = sanitizeStoredMessage(version.userMessage, versionIndex, { includeVersions: false });
+      if (!userMessage || userMessage.role !== "user") return [];
+      const followingMessages = (Array.isArray(version.followingMessages) ? version.followingMessages : [])
+        .slice(0, MAX_STORED_TURN_FOLLOWING_MESSAGES)
+        .map((item, messageIndex) => sanitizeStoredMessage(item, messageIndex, { includeVersions: false }))
+        .filter(Boolean);
+      return [{ userMessage, followingMessages }];
+    });
+    if (versions.length) {
+      const requestedIndex = Number(message.activeVersionIndex);
+      const activeVersionIndex = Math.max(0, Math.min(versions.length - 1, Number.isSafeInteger(requestedIndex) ? requestedIndex : 0));
+      stored.versions = versions;
+      stored.activeVersionIndex = activeVersionIndex;
+      stored.content = versions[activeVersionIndex].userMessage.content;
+    }
+  }
   return stored;
 }
 
@@ -184,7 +207,7 @@ export function normalizeChatRecord(chat, accountId = chat?.accountId) {
   if (!chat || typeof chat !== "object") throw new Error("Chat data is invalid.");
   const owner = String(accountId || "");
   if (!owner || String(chat.accountId || owner) !== owner) throw new Error("Chat does not belong to this browser account.");
-  const messages = (Array.isArray(chat.messages) ? chat.messages : []).map(sanitizeStoredMessage).filter(Boolean);
+  const messages = synchronizeTurnVersions(Array.isArray(chat.messages) ? chat.messages : []).map(sanitizeStoredMessage).filter(Boolean);
   const pinnedFiles = normalizeFiles(chat.pinnedFiles, MAX_PINNED_FILES, MAX_PINNED_CHARS);
   const workspaceFiles = normalizeFiles(chat.workspaceFiles, MAX_WORKSPACE_FILES, MAX_WORKSPACE_CHARS);
   const timestamp = now();
