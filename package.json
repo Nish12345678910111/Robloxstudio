@@ -14,7 +14,8 @@
     "vercel:build": "next build",
     "start": "npm run build && wrangler pages dev cloudflare-pages-dist --ip 0.0.0.0 --compatibility-date=2026-11-07 --compatibility-flag=nodejs_compat",
     "pages:build": "npm run build",
-    "pages:dev": "npm run start"
+    "pages:dev": "npm run start",
+    "sitemap:generate": "node scripts/generate-nish-sitemap.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.4",

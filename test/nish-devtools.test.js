@@ -6,6 +6,8 @@ import { NISH_DEVTOOLS_EXPANDED, EXPANDED_NISH_DEVTOOL_BY_SLUG } from "../cloudf
 import { EXTRA_NISH_DEVTOOLS } from "../cloudflare-pages/src/shared/nish-devtools-extra-catalog.js";
 import { EXTRA_NISH_DEVTOOL_SLUGS, NISH_FANCY_FONT_STYLES, runExtraNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-extra.js";
 import { getNishDevToolSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
+import { renderNishSitemapXml } from "../cloudflare-pages/src/shared/nish-devtools-sitemap.js";
+import { REPLACEMENT_TOOL_SLUGS } from "../cloudflare-pages/src/shared/nish-devtools-replacement-processor.js";
 import { byteLength, bytesToBase64, formatBytes, runNishDevTool, sizeDelta } from "../cloudflare-pages/src/shared/nish-devtools-core.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -35,9 +37,11 @@ test("Nish DevTools exposes all 565 requested unique browser-local tool routes a
   assert.equal(NISH_DEVTOOL_BY_SLUG.size, 565);
   assert.equal(NISH_DEVTOOLS_EXPANDED.length, 450);
   assert.equal(EXPANDED_NISH_DEVTOOL_BY_SLUG.size, 450);
+  assert.equal(REPLACEMENT_TOOL_SLUGS.size, 100);
+  assert.ok([...REPLACEMENT_TOOL_SLUGS].every(slug => EXPANDED_NISH_DEVTOOL_BY_SLUG.has(slug)));
   assert.deepEqual(Object.fromEntries(NISH_DEVTOOLS_CATEGORIES.map(category => [category, NISH_DEVTOOLS_EXPANDED.filter(item => item.category === category).length])), {
-    "Text & Fonts": 56, "Code & Data": 91, "Images & Design": 81, "PDF & Documents": 41, "Video & Audio": 54,
-    "Calculators": 50, "Privacy & Security": 31, "Games & Fun": 17, "Planning & Productivity": 21, "Device Tools": 8,
+    "Text & Fonts": 59, "Code & Data": 94, "Images & Design": 71, "PDF & Documents": 44, "Video & Audio": 50,
+    "Calculators": 60, "Privacy & Security": 29, "Games & Fun": 15, "Planning & Productivity": 17, "Device Tools": 11,
   });
   assert.equal(EXTRA_NISH_DEVTOOLS.length, 65);
   assert.equal(EXTRA_NISH_DEVTOOL_SLUGS.size, 515);
@@ -69,6 +73,8 @@ test("sitemap and SEO metadata cover seven public pages and all 565 unique tool 
   const seoModule = read("../cloudflare-pages/src/shared/nish-devtools-seo.js");
   const homeSeoModule = read("../cloudflare-pages/src/shared/public-home-seo.js");
   const page = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
+  const pageMetaHook = read("../cloudflare-pages/src/shared/usePageMeta.js");
+  const documentSeo = read("../cloudflare-pages/src/shared/document-seo.js");
   const viteConfig = read("../cloudflare-pages/vite.config.mjs");
   const shell = read("../cloudflare-pages/index.html");
 
@@ -78,6 +84,7 @@ test("sitemap and SEO metadata cover seven public pages and all 565 unique tool 
   assert.deepEqual(urls.slice(0, 7), publicUrls);
   assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`);
   assert.deepEqual(urls.slice(7), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
+  assert.equal(sitemap, renderNishSitemapXml());
   assert.ok(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
   assert.ok(sitemap.includes('xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'));
   assert.ok(robots.includes("User-agent: *\nAllow: /\n"));
@@ -89,11 +96,12 @@ test("sitemap and SEO metadata cover seven public pages and all 565 unique tool 
   assert.ok(viteConfig.includes("CLOUDFLARE_HOME_SEO"));
   assert.ok(viteConfig.includes('"home.html"'));
   assert.ok(page.includes("getNishDevToolSeo(tool)"));
-  assert.ok(page.includes('["property", "og:title", metadata.title]'));
-  assert.ok(page.includes('["property", "og:description", metadata.description]'));
-  assert.ok(page.includes("canonical.href = metadata.canonical"));
+  assert.ok(page.includes("usePageMeta(pageMetadata)"));
+  assert.ok(pageMetaHook.includes("applyDocumentSeo(metadata)"));
+  assert.ok(documentSeo.includes("element.content = content"));
   assert.ok(viteConfig.includes("staticToolSeoPages"));
   assert.ok(viteConfig.includes("getNishDevToolSeo(tool)"));
+  assert.ok(viteConfig.includes("renderNishSitemapXml()"));
   assert.ok(shell.includes('property="og:title"'));
   assert.ok(shell.includes('property="og:description"'));
 
@@ -121,11 +129,10 @@ test("Cloudflare DevTools routes, search, category filters, page metadata, and i
   assert.match(routes, /path === "\/nishdevtools" \|\| path\.startsWith\("\/nishdevtools\/"\)/);
   assert.match(routes, /lazy\(\(\) => import\("\.\/shared\/NishDevToolsPage\.jsx"\)\)/);
   assert.match(page, /window\.history\.pushState/);
-  assert.ok(page.includes("document.title = metadata.title"));
-  assert.ok(page.includes('["name", "description", metadata.description]'));
-  assert.ok(page.includes('["property", "og:title", metadata.title]'));
-  assert.ok(page.includes('["property", "og:description", metadata.description]'));
-  assert.ok(page.includes("metadata.keywords.join("));
+  assert.ok(page.includes("usePageMeta(pageMetadata)"));
+  assert.ok(page.includes("getNishDevToolSeo(tool)"));
+  assert.ok(read("../cloudflare-pages/src/shared/usePageMeta.js").includes("applyDocumentSeo(metadata)"));
+  assert.ok(read("../cloudflare-pages/src/shared/document-seo.js").includes("metadata.canonical"));
   assert.match(workspaces, /type="file"/);
   assert.match(workspaces, /onDrop=/);
   assert.ok(page.includes("Search ${NISH_DEVTOOLS.length} tools (e.g. Base64, Gothic Fonts, Video FPS, JSON, PDF)"));

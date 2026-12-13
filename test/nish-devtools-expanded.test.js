@@ -27,25 +27,23 @@ test("expanded CSS design workspaces dispatch to callable CSS generators", async
   }
 });
 
-test("HMAC routes validate empty keys before invoking Web Crypto", async () => {
+test("HMAC generator validates empty keys before invoking Web Crypto", async () => {
   await assert.rejects(runExpandedNishDevTool("hmac-generator", "message", [], {}), /Enter a non-empty secret key/);
-  await assert.rejects(runExpandedNishDevTool("web-crypto-hash-hmac", "message", [], { algorithm: "HMAC-SHA-256" }), /Enter a non-empty HMAC key/);
   const result = await runExpandedNishDevTool("hmac-generator", "message", [], { algorithm: "SHA-256", key: "test-secret" });
   assert.equal(JSON.parse(result.text).algorithm, "HMAC-SHA-256");
   assert.match(JSON.parse(result.text).hex, /^[0-9a-f]{64}$/);
 });
 
-test("design processor exports real grid-area CSS and plots bounded equation samples", async () => {
-  const basic = await runExpandedNishDevTool("css-grid-template-area-draw", "", [], { columns: 4, rows: 3, gap: 12 });
-  assert.equal(basic.filename, "grid-areas.css");
-  assert.match(basic.text, /grid-template-areas:/);
-  assert.match(basic.text, /"area1 area1 area1 area1"/);
-  assert.match(basic.svg, /<svg/);
+test("replacement layout tool exports grid/flex CSS and plots remain bounded", async () => {
+  const grid = await runExpandedNishDevTool("css-flexbox-grid-generator", "", [], { layout: "CSS Grid", columns: 4, rows: 3, gap: 12, justify: "center", align: "center" });
+  assert.equal(grid.filename, "layout.css");
+  assert.match(grid.text, /grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
+  assert.match(grid.text, /grid-template-rows: repeat\(3, minmax\(60px, auto\)\)/);
 
-  const custom = await runExpandedNishDevTool("css-grid-template-area-draw", "", [], { columns: 2, rows: 2, gap: 8, areas: "header header\nsidebar content" });
-  assert.match(custom.text, /"header header"/);
-  assert.match(custom.text, /"sidebar content"/);
-  assert.match(custom.text, /gap: 8px/);
+  const flex = await runExpandedNishDevTool("css-flexbox-grid-generator", "", [], { layout: "Flexbox", justify: "space-between", align: "center", gap: 8 });
+  assert.match(flex.text, /display: flex/);
+  assert.match(flex.text, /justify-content: space-between/);
+  assert.match(flex.text, /gap: 8px/);
 
   const plots = getEquationPlotPreview(["sin(x)", "x / 2"], { xMin: -4, xMax: 4, yMin: -2, yMax: 2 });
   assert.equal(plots.length, 2);
@@ -53,51 +51,32 @@ test("design processor exports real grid-area CSS and plots bounded equation sam
   assert.throws(() => getEquationPlotPreview(["window.alert(1)"], { xMin: -1, xMax: 1 }), /supported functions only/);
 });
 
-test("browser storage inspector enumerates and changes only explicitly selected local keys", async () => {
-  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  const values = new Map([["settings", "{\"theme\":\"dark\"}"], ["token", "sample"]]);
-  const fakeStorage = {
-    get length() { return values.size; },
-    key(index) { return [...values.keys()][index] ?? null; },
-    getItem(key) { return values.get(String(key)) ?? null; },
-    setItem(key, value) { values.set(String(key), String(value)); },
-    removeItem(key) { values.delete(String(key)); },
-    clear() { values.clear(); },
-  };
-
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: fakeStorage });
+test("device capability report respects privacy options", async () => {
+  const keys = ["navigator", "screen", "innerWidth", "innerHeight", "devicePixelRatio"];
+  const previous = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "Mozilla/5.0 AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", language: "en-IN", onLine: true, maxTouchPoints: 1 } });
+  Object.defineProperty(globalThis, "screen", { configurable: true, value: { width: 1920, height: 1080 } });
+  Object.defineProperty(globalThis, "innerWidth", { configurable: true, value: 1280 });
+  Object.defineProperty(globalThis, "innerHeight", { configurable: true, value: 720 });
+  Object.defineProperty(globalThis, "devicePixelRatio", { configurable: true, value: 2 });
   try {
-    const inspected = await runExpandedNishDevTool("localstorage-indexeddb-inspector", "", [], { storageType: "localStorage", action: "Inspect", prettyJson: true });
-    let report = JSON.parse(inspected.text);
-    assert.equal(report.keyCount, 2);
-    assert.equal(report.entries.find(entry => entry.key === "settings").value, '{\n  "theme": "dark"\n}');
-    assert.ok(report.bytesApprox > 0);
+    const options = initialOptions("browser-device-screen-info");
+    const report = JSON.parse((await runExpandedNishDevTool("browser-device-screen-info", "", [], options)).text);
+    assert.equal(report.viewport, "1280 × 720");
+    assert.equal(report.screen, "1920 × 1080");
+    assert.equal(report.language, "en-IN");
+    assert.match(report.browser, /Chrome/);
+    assert.doesNotMatch(report.browser, /131/);
 
-    const saved = await runExpandedNishDevTool("localstorage-indexeddb-inspector", "", [], { storageType: "localStorage", action: "Set value", key: "theme", value: "light" });
-    report = JSON.parse(saved.text);
-    assert.equal(fakeStorage.getItem("theme"), "light");
-    assert.equal(report.entries.find(entry => entry.key === "theme").value, "light");
-
-    const removed = await runExpandedNishDevTool("localstorage-indexeddb-inspector", "", [], { storageType: "localStorage", action: "Remove key", key: "token" });
-    report = JSON.parse(removed.text);
-    assert.equal(fakeStorage.getItem("token"), null);
-    assert.equal(report.keyCount, 2);
-
-    const cleared = await runExpandedNishDevTool("localstorage-indexeddb-inspector", "", [], { storageType: "localStorage", action: "Clear all" });
-    report = JSON.parse(cleared.text);
-    assert.equal(report.keyCount, 0);
-    assert.equal(fakeStorage.length, 0);
-
-    const indexedDbReport = await runExpandedNishDevTool("localstorage-indexeddb-inspector", "", [], { storageType: "IndexedDB", action: "Inspect" });
-    assert.equal(JSON.parse(indexedDbReport.text).storageType, "IndexedDB");
-    await assert.rejects(runExpandedNishDevTool("localstorage-indexeddb-inspector", "", [], { storageType: "IndexedDB", action: "Clear all" }), /read-only/);
-
-    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: undefined });
-    await assert.rejects(runExpandedNishDevTool("localstorage-indexeddb-inspector", "", [], { storageType: "localStorage", action: "Inspect" }), /unavailable in this context/);
-    Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("storage access denied"); } });
-    await assert.rejects(runExpandedNishDevTool("localstorage-indexeddb-inspector", "", [], { storageType: "localStorage", action: "Inspect" }), /unavailable or access is blocked/);
+    const privateReport = JSON.parse((await runExpandedNishDevTool("browser-device-screen-info", "", [], { ...options, includeScreen: false, includeLocale: false, maskUserAgent: false })).text);
+    assert.equal(privateReport.screen, "omitted");
+    assert.equal(privateReport.language, "omitted");
+    assert.equal(privateReport.timeZone, "omitted");
+    assert.equal(privateReport.browser, "Mozilla/5.0 AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
   } finally {
-    if (previousDescriptor) Object.defineProperty(globalThis, "localStorage", previousDescriptor);
-    else delete globalThis.localStorage;
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
   }
 });

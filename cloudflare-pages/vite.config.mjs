@@ -6,6 +6,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { NISH_DEVTOOLS } from "./src/shared/nish-devtools-catalog.js";
 import { CLOUDFLARE_HOME_SEO } from "./src/shared/public-home-seo.js";
 import { getNishDevToolSeo } from "./src/shared/nish-devtools-seo.js";
+import { renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = path.resolve(root, "..");
@@ -71,6 +72,7 @@ function staticToolSeoPages() {
       const template = await readFile(path.join(outputDirectory, "index.html"), "utf8");
       const homePath = path.join(outputDirectory, "home.html");
       await writeFile(homePath, renderSeoHead(template, CLOUDFLARE_HOME_SEO), "utf8");
+      await writeFile(path.join(outputDirectory, "sitemap.xml"), renderNishSitemapXml(), "utf8");
       const hubPath = path.join(outputDirectory, "nishdevtools", "index.html");
       await mkdir(path.dirname(hubPath), { recursive: true });
       await writeFile(hubPath, renderSeoHead(template, getNishDevToolSeo()), "utf8");

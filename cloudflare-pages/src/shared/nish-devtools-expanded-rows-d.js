@@ -1,131 +1,104 @@
-const defineRows = (category, workspace, source) => source.trim().split(/\r?\n/).filter(Boolean).map(line => {
-  const [slug, title, description] = line.split("|");
-  return { slug, title, description, category, workspace };
-});
+const rows = [
+  ["unit-converter-all-in-one", "All-in-One Unit Converter", "Calculators", "calculator", "Convert length, mass, temperature, area, volume, speed, and data units with an editable conversion rate and instant results."],
+  ["currency-exchange-calculator", "Currency Exchange Calculator", "Calculators", "calculator", "Convert currencies with a clearly labeled rate you enter or verify yourself; no exchange-rate request is made."],
+  ["date-difference-days-counter", "Date Difference & Days Counter", "Calculators", "calculator", "Count days, weeks, months, and business days between two calendar dates or add days to a date."],
+  ["time-zone-meeting-planner", "Time-Zone Meeting Planner", "Calculators", "calculator", "Compare a meeting time across selected IANA time zones, including daylight-saving changes from the browser database."],
+  ["salary-hourly-paycheck-calc", "Salary, Hourly Pay & Paycheck Calculator", "Calculators", "calculator", "Compare annual salary and hourly pay, then estimate gross pay, deductions, and take-home amounts per pay period."],
+  ["mortgage-home-loan-calc", "Mortgage & Home-Loan Calculator", "Calculators", "calculator", "Estimate monthly principal and interest, property costs, total interest, and a loan payoff schedule."],
+  ["roi-profit-margin-calc", "ROI, Profit & Margin Calculator", "Calculators", "calculator", "Calculate profit, return on investment, gross margin, and markup from editable costs and revenue."],
+  ["discount-black-friday-calc", "Discount & Black Friday Price Calculator", "Calculators", "calculator", "Compare list and sale prices with stacked discounts, tax, quantity, and total savings."],
+  ["grade-marks-percentage-calc", "Grade, Marks & Percentage Calculator", "Calculators", "calculator", "Enter subjects and earned versus maximum marks in a visual score table to see totals, percentages, and grades."],
+  ["gpa-target-final-exam-calc", "GPA Target & Final-Exam Score Calculator", "Calculators", "calculator", "Estimate the final-exam score needed to reach a course-grade target based on current marks and exam weight."],
+  ["calorie-macro-tdee-calc", "Calorie, Macro & TDEE Calculator", "Calculators", "calculator", "Estimate basal energy and daily calorie ranges from age, height, weight, and activity, with a macro split preview."],
+  ["water-intake-hydration-calc", "Water Intake & Hydration Planner", "Calculators", "calculator", "Estimate a customizable daily water-planning range from weight, activity, and climate inputs; not medical advice."],
+  ["sleep-cycle-bedtime-calc", "Sleep-Cycle Bedtime Planner", "Calculators", "calculator", "Plan suggested bedtimes or wake times using adjustable sleep-cycle and wind-down durations."],
+  ["fuel-mileage-trip-cost-calc", "Fuel Mileage & Trip-Cost Calculator", "Calculators", "calculator", "Estimate fuel required, mileage, trip cost, tolls, and per-person sharing from distance and vehicle efficiency."],
+  ["concrete-paint-area-calc", "Concrete, Paint & Surface-Area Calculator", "Calculators", "calculator", "Measure wall or floor area, estimate paint quantity, or calculate a concrete slab volume with waste allowance."],
+  ["fraction-decimal-percent-calc", "Fraction, Decimal & Percent Converter", "Calculators", "calculator", "Simplify a fraction and convert between fractional, decimal, and percentage forms with an interactive number line."],
+  ["quadratic-equation-solver", "Quadratic Equation Solver", "Calculators", "calculator", "Solve ax² + bx + c = 0, show the discriminant and real or complex roots, and preview the parabola."],
+  ["statistics-mean-median-mode", "Mean, Median, Mode & Statistics Analyzer", "Calculators", "calculator", "Analyze a numeric sample with quartiles, range, modes, standard deviation, and a visual histogram."],
+  ["probability-combinations-calc", "Probability & Combinations Calculator", "Calculators", "calculator", "Calculate permutations, combinations, and binomial event probabilities from a visual n, k, and probability form."],
+  ["scientific-graphing-plotter", "Scientific Graphing Plotter", "Calculators", "calculator", "Plot safe mathematical expressions over adjustable axes and inspect sampled coordinates without evaluating JavaScript."],
+  ["citation-apa-mla-generator", "APA, MLA & Chicago Citation Generator", "PDF & Documents", "document", "Build copy-ready references for books, articles, websites, and videos with style-specific fields and punctuation."],
+  ["pomodoro-focus-timer-pro", "Pomodoro Focus Timer Pro", "Planning & Productivity", "planner", "Run configurable focus and break sessions with a visible progress ring, session count, and optional local chime."],
+  ["online-metronome-tuner", "Online Metronome & Tuner", "Video & Audio", "media", "Set tempo, time signature, subdivisions, and tuning reference; use an audible browser-generated click and tuner display."],
+  ["voice-dictation-notepad", "Voice Dictation Notepad", "Text & Fonts", "code", "Dictate into an editable notepad with browser speech recognition where supported, then copy or download the transcript."],
+  ["text-to-speech-voice-reader", "Text-to-Speech Voice Reader", "Video & Audio", "media", "Read text aloud with available browser voices and adjustable language, rate, pitch, and playback controls."],
+  ["pdf-merge-combine", "PDF Merge & Combine", "PDF & Documents", "document", "Select multiple local PDFs, arrange their order, preview page counts, and combine them into a new PDF."],
+  ["pdf-split-extract-pages", "PDF Split & Extract Pages", "PDF & Documents", "document", "Preview a local PDF and extract selected page ranges into a separate downloadable document."],
+  ["pdf-rotate-delete-pages", "PDF Rotate & Delete Pages", "PDF & Documents", "document", "Inspect page thumbnails, select pages to remove or rotate, and export a revised local PDF."],
+  ["pdf-to-jpg-png-images", "PDF to JPG & PNG Converter", "PDF & Documents", "document", "Render local PDF pages to selectable-resolution PNG or JPG images and download the results as a ZIP."],
+  ["images-to-pdf-maker", "Images to PDF Maker", "PDF & Documents", "document", "Arrange local images, choose page size and fit, then create a multi-page PDF without uploading the photos."],
+  ["pdf-add-watermark-numbers", "PDF Watermark & Page Numbers", "PDF & Documents", "document", "Add a configurable text watermark and page numbering to a fresh copy of a local PDF."],
+  ["digital-signature-pad", "Digital Signature Pad", "Images & Design", "design", "Draw a smooth signature with mouse, stylus, or touch and export a transparent PNG or SVG file."],
+  ["invoice-generator-pdf", "Invoice Generator PDF", "PDF & Documents", "document", "Create an itemized invoice with customer details, tax, discount, totals, and print-ready PDF output."],
+  ["resume-builder-ats-pdf", "ATS Resume Builder PDF", "PDF & Documents", "document", "Build a clean, single-column resume from structured contact, summary, experience, education, and skills sections."],
+  ["image-compressor-kb-target", "Image Compressor with KB Target", "Images & Design", "image", "Compress a local image with quality and target-size controls, compare previews, and download a smaller copy."],
+  ["passport-photo-maker-sheet", "Passport Photo Maker & Print Sheet", "Images & Design", "image", "Crop a portrait to a selected print size, preview a neutral background, and lay out multiple copies on a sheet."],
+  ["image-resizer-pixels-cm", "Image Resizer: Pixels & Centimeters", "Images & Design", "image", "Resize a local image by pixels or print dimensions with DPI and aspect-ratio lock controls."],
+  ["image-crop-rotate-flip", "Image Crop, Rotate & Flip Studio", "Images & Design", "image", "Use a crop frame and rotation or flip controls to preview and export an adjusted image."],
+  ["heic-png-jpg-webp-converter", "HEIC, PNG, JPG & WebP Converter", "Images & Design", "image", "Convert browser-decodable image files between PNG, JPEG, and WebP with a local preview and format settings."],
+  ["photo-background-remover-wand", "Photo Background Remover Wand", "Images & Design", "image", "Sample a background color from a local photo, adjust tolerance, and preview a transparent removal mask."],
+  ["screenshot-beautifier-mockup", "Screenshot Beautifier & Mockup Frame", "Images & Design", "image", "Place a screenshot in a browser or device frame with adjustable canvas, padding, gradient, and shadow."],
+  ["photo-collage-grid-builder", "Photo Collage Grid Builder", "Images & Design", "image", "Arrange two to nine local photos in a grid with editable order, aspect, spacing, and background controls."],
+  ["exif-metadata-viewer-remover", "EXIF Metadata Viewer & Remover", "Images & Design", "image", "Inspect common local photo metadata and re-encode a clean image copy without embedded EXIF data."],
+  ["color-picker-from-image", "Color Picker from Image", "Images & Design", "image", "Click or tap a local image to sample exact pixel colors and inspect HEX, RGB, HSL, and nearby shades."],
+  ["qr-code-generator-logo", "QR Code Generator with Logo", "Images & Design", "design", "Create a customizable QR code from text or a URL, add an optional center logo, and export PNG or SVG."],
+  ["qr-barcode-webcam-scanner", "QR & Barcode Webcam Scanner", "Device Tools", "device", "Scan QR codes and supported barcodes with an explicitly started local camera preview where the browser supports detection."],
+  ["screen-recorder-webcam", "Screen Recorder with Webcam", "Video & Audio", "media", "Record a selected screen or tab with an optional webcam overlay and save the resulting browser-supported video."],
+  ["voice-audio-recorder", "Voice & Audio Recorder", "Video & Audio", "media", "Record microphone audio after permission, monitor its waveform, replay the take, and download a local recording."],
+  ["video-to-mp3-audio-extractor", "Video to MP3 Audio Extractor", "Video & Audio", "media", "Decode audio from a local video, preview it, choose MP3 quality, and export audio without uploading the source."],
+  ["zip-file-extractor-creator", "ZIP File Extractor & Creator", "Code & Data", "code", "Inspect and extract a local ZIP archive or package selected local files into a downloadable ZIP."],
+  ["word-character-reading-counter", "Word, Character & Reading-Time Counter", "Text & Fonts", "code", "Count words, characters, sentences, lines, and estimated reading time as text changes."],
+  ["case-converter-text-cleaner", "Case Converter & Text Cleaner", "Text & Fonts", "code", "Convert sentence, title, upper, and lower case or normalize whitespace and punctuation using a live text preview."],
+  ["lorem-ipsum-placeholder-gen", "Lorem Ipsum Placeholder Generator", "Text & Fonts", "code", "Generate adjustable placeholder paragraphs, sentences, or words with formatting and copy controls."],
+  ["strong-password-generator", "Strong Password Generator", "Privacy & Security", "security", "Generate cryptographically random passwords with selectable character groups, length, and ambiguity exclusions."],
+  ["countdown-timer-alarm-fullscreen", "Countdown Timer & Fullscreen Alarm", "Planning & Productivity", "planner", "Set a countdown duration, view a large fullscreen clock, and use an optional browser alert when it reaches zero."],
+  ["json-formatter-validator-tree", "JSON Formatter, Validator & Tree Viewer", "Code & Data", "code", "Validate and format JSON, inspect it in a collapsible key tree, and copy or download the structured result."],
+  ["json-to-csv-excel-converter", "JSON to CSV & Excel Converter", "Code & Data", "code", "Convert JSON arrays and objects to spreadsheet-friendly CSV with header selection and quoting controls."],
+  ["csv-viewer-editor-online", "CSV Viewer & Editor Online", "Code & Data", "code", "Open CSV or TSV data in an editable table, sort columns, inspect cell types, and export the revised file."],
+  ["jwt-decoder-debugger", "JWT Decoder & Debugger", "Privacy & Security", "security", "Decode JWT header and payload locally, inspect claims and expiry, and clearly distinguish decoding from signature verification."],
+  ["regex-tester-debugger-live", "Live Regex Tester & Debugger", "Code & Data", "code", "Test a regular expression against sample text with highlighted matches, capture groups, flags, and replace preview."],
+  ["text-code-diff-checker", "Text & Code Diff Checker", "Code & Data", "code", "Compare two editable versions side by side and inspect added, removed, and unchanged lines."],
+  ["base64-encode-decode-file", "Base64 Text & File Encoder/Decoder", "Code & Data", "code", "Encode or decode text and local files to Base64 with file-name and data-URI handling."],
+  ["url-encode-decode-parser", "URL Encode, Decode & Parser", "Code & Data", "code", "Encode URL components or parse a link into protocol, host, path, query, and fragment fields."],
+  ["html-css-js-live-playground", "HTML, CSS & JavaScript Live Playground", "Code & Data", "code", "Edit separate HTML, CSS, and JavaScript panes and preview the result in a restricted sandboxed frame."],
+  ["html-css-js-minifier-beautifier", "HTML, CSS & JavaScript Minifier/Beautifier", "Code & Data", "code", "Format or compact source with language-specific options and a before-and-after size summary."],
+  ["markdown-live-preview-editor", "Markdown Live Preview Editor", "Code & Data", "code", "Write Markdown in an editor, preview escaped and sanitized output, and export Markdown or standalone HTML."],
+  ["sql-formatter-beautifier", "SQL Formatter & Beautifier", "Code & Data", "code", "Format SQL with configurable indentation and keyword casing without connecting to or executing a database."],
+  ["xml-yaml-json-converter", "XML, YAML & JSON Converter", "Code & Data", "code", "Convert supported XML, YAML, and JSON documents locally and report parser errors alongside the editor."],
+  ["cron-expression-generator", "Cron Expression Generator", "Code & Data", "code", "Build a cron schedule with field controls, inspect its plain-English explanation, and preview upcoming local run times."],
+  ["unix-timestamp-epoch-converter", "Unix Timestamp & Epoch Converter", "Code & Data", "code", "Convert Unix seconds or milliseconds to local and UTC dates, or convert a selected date back to an epoch."],
+  ["uuid-guid-generator-bulk", "Bulk UUID & GUID Generator", "Code & Data", "code", "Generate cryptographically random UUID v4 identifiers in bulk with uppercase, delimiter, and copy options."],
+  ["sha256-md5-hash-generator", "SHA-256 & MD5 Hash Generator", "Privacy & Security", "security", "Calculate SHA-256 with Web Crypto or a local MD5 digest for text and selected files; hashes are not encryption."],
+  ["color-converter-hex-rgb-hsl", "HEX, RGB & HSL Color Converter", "Images & Design", "design", "Convert color values between HEX, RGB, and HSL, preview the swatch, and check text contrast."],
+  ["css-box-shadow-gradient-gen", "CSS Box Shadow & Gradient Generator", "Images & Design", "design", "Adjust shadow and gradient layers with a live visual sample and copy-ready CSS output."],
+  ["css-flexbox-grid-generator", "CSS Flexbox & Grid Generator", "Images & Design", "design", "Configure container alignment, tracks, gaps, and responsive breakpoints in a visual CSS layout builder."],
+  ["favicon-generator-all-sizes", "Favicon Generator: All Sizes", "Images & Design", "design", "Create common favicon and touch-icon sizes from a local image or editable canvas and download a ZIP pack."],
+  ["meta-tags-og-card-generator", "Meta Tags & Open Graph Card Generator", "Code & Data", "code", "Compose page title, description, canonical URL, social preview tags, and inspect a share-card preview."],
+  ["robots-txt-sitemap-generator", "Robots.txt & XML Sitemap Generator", "Code & Data", "code", "Create crawler-friendly robots.txt and XML sitemap files from a site origin and a list of public paths."],
+  ["chmod-calculator-linux", "Linux chmod Permission Calculator", "Code & Data", "code", "Toggle owner, group, and other read/write/execute permissions and convert between octal and symbolic modes."],
+  ["ip-subnet-cidr-calculator", "IP Subnet & CIDR Calculator", "Code & Data", "code", "Calculate IPv4 network address, netmask, broadcast, usable hosts, and address range from CIDR notation."],
+  ["number-base-binary-hex-calc", "Binary, Decimal & Hex Number Converter", "Code & Data", "code", "Convert integers between binary, octal, decimal, and hexadecimal with arbitrary-precision values."],
+  ["curl-to-code-converter", "cURL to Code Converter", "Code & Data", "code", "Parse a common cURL command into a request summary and equivalent JavaScript, Python, or PHP code."],
+  ["json-to-typescript-python", "JSON to TypeScript & Python Types", "Code & Data", "code", "Infer TypeScript interfaces or Python dataclasses from sample JSON, including nested objects and arrays."],
+  ["svg-optimizer-png-converter", "SVG Optimizer & PNG Converter", "Code & Data", "code", "Validate and compact SVG markup, strip active or external content, preview it safely, or rasterize to PNG."],
+  ["ascii-unicode-html-entities", "ASCII, Unicode & HTML Entity Converter", "Code & Data", "code", "Inspect code points and convert text to or from HTML entities, Unicode escapes, and ASCII-safe output."],
+  ["slug-url-generator", "Slug & URL Generator", "Code & Data", "code", "Turn titles into clean URL slugs with editable separators, transliteration, and reserved-word checks."],
+  ["mock-json-api-data-generator", "Mock JSON API Data Generator", "Code & Data", "code", "Define sample field types and generate bounded, realistic JSON records and a matching CSV preview locally."],
+  ["http-status-codes-cheatsheet", "HTTP Status Codes Cheatsheet", "Code & Data", "code", "Search and filter a grouped reference of HTTP response codes with descriptions and copyable examples."],
+  ["git-command-cheatsheet-builder", "Git Command Cheatsheet Builder", "Code & Data", "code", "Select a Git task and options to assemble a safe command, explanation, and copyable command sequence."],
+  ["docker-compose-yaml-generator", "Docker Compose YAML Generator", "Code & Data", "code", "Configure services, ports, volumes, and environment names in a form and generate Docker Compose YAML."],
+  ["nginx-htaccess-redirect-gen", "Nginx & .htaccess Redirect Generator", "Code & Data", "code", "Create reviewed Nginx or Apache redirect rules from old and new paths, status codes, and host settings."],
+  ["github-readme-badge-maker", "GitHub README Badge Maker", "Code & Data", "code", "Build accessible Markdown badges from repository, label, status, color, and style fields."],
+  ["browser-device-screen-info", "Browser, Device & Screen Information", "Device Tools", "device", "Inspect browser-reported screen, viewport, locale, media, and feature capabilities locally without sending a fingerprint."],
+  ["keyboard-tester-online", "Online Keyboard Tester", "Device Tools", "device", "Press keys in a focused on-screen keyboard area to check detected keys, codes, and modifier state."],
+  ["mouse-click-scroll-cps-test", "Mouse Click, Scroll & CPS Test", "Device Tools", "device", "Measure clicks per second and scroll events in a timed target area, with a resettable local results panel."],
+  ["webcam-mic-test-online", "Webcam & Microphone Test", "Device Tools", "device", "Request explicit camera or microphone permission, preview the local stream, and inspect resolution or audio level."],
+  ["dead-pixel-screen-test", "Dead Pixel & Screen Test", "Device Tools", "device", "Cycle solid full-screen colors to help visually inspect a display; this does not diagnose or repair pixels."],
+  ["aes-text-encrypt-decrypt", "AES Text Encryptor & Decryptor", "Privacy & Security", "security", "Encrypt and decrypt text in this browser with AES-GCM and a password-derived key; keep a separate backup of the password."],
+  ["har-http-log-viewer", "HAR HTTP Log Viewer", "Code & Data", "code", "Load a local HAR file and inspect requests, timings, status, headers, and response metadata in a searchable table."],
+  ["sql-in-browser-csv-query", "SQL-in-Browser CSV Query Tool", "Code & Data", "code", "Load local CSV or JSON rows, run a documented read-only SELECT subset in this browser, and export the result."],
+].map(([slug, title, category, workspace, description]) => Object.freeze({ slug, title, description, category, workspace }));
 
-export const EXPANDED_ROWS_D = Object.freeze([
-  ...defineRows("Calculators", "calculator", `
-fuel-ev-trip-cost-calc|Fuel & EV Road-Trip Cost & Mileage Calculator|Compare petrol, diesel, or EV energy costs, tolls, and passenger splits for a road trip.
-home-loan-prepayment-calc|Home Loan Prepayment & Tenure-Saved Simulator|Compare an amortization schedule with optional monthly or annual prepayments and visualize interest and time saved.
-fd-rd-maturity-calculator|FD / RD Fixed Deposit & Recurring Deposit Maturity Calculator|Estimate fixed or recurring deposit maturity with optional quarterly compounding and an interest-earned breakdown.
-salary-in-hand-tax-estimator|CTC to Monthly In-Hand Salary & Deduction Breakdown Estimator|Estimate monthly take-home pay from salary components, provident fund, and tax assumptions with a visual deduction breakdown.
-recipe-serving-scaler|Cooking Recipe Ingredient & Baking Pan Scaler|Scale ingredient quantities and pan area between servings using practical kitchen fractions.
-sleep-cycle-wake-planner|90-Minute Sleep Cycle Bedtime & Wake-Up Calculator|Plan suggested bedtimes or wake-up times in 90-minute sleep-cycle intervals with a visual timeline.
-gpa-target-grade-planner|Required Final Exam Score & Target GPA Calculator|Calculate the final-exam score needed to reach a selected course grade or GPA target.
-matrix-determinant-solver|Visual 2×2 to 5×5 Matrix Calculator|Enter values in an interactive matrix grid to calculate sums, products, transpose, determinant, or inverse.
-statistics-mean-median-sd|Visual Statistics & Bell-Curve Histogram Analyzer|Summarize a numeric sample with quartiles and standard deviation and view a local histogram.
-chmod-octal-symbolic-calc|Interactive Linux chmod Permission Matrix|Toggle read, write, and execute bits for owner, group, and others and convert between symbolic and octal modes.
-`),
-  ...defineRows("Video & Audio", "media", `
-coffee-tea-brew-timer|Guided Pour-Over Coffee & Tea Steep Timer|Follow configurable brew stages for V60, French press, espresso, or tea with local audio chimes.
-pomodoro-ambient-soundscape|Focus Timer with Built-In Rain, Brown Noise & Cafe Soundscape|Run a focus timer with rain, brown-noise, or cafe-like sound synthesized using Web Audio in this tab.
-hearing-frequency-sweep|Safe Ear & Headphone Left/Right Stereo & Hz Frequency Tester|Play a volume-limited browser-generated tone sweep and check left/right channel playback.
-bpm-tap-tempo-analyzer|Tap-Tempo BPM Counter & Delay/Reverb Millisecond Table|Tap a beat to estimate tempo and calculate note, dotted, and triplet delay times.
-guitar-piano-chord-finder|Interactive Fretboard & Piano Keyboard Chord/Scale Visualizer|Choose a chord or scale, inspect notes on a fretboard and keyboard, and audition synthesized tones.
-youtube-chapter-timestamp-editor|Interactive Video Chapter Timeline & Timestamp Formatter|Add and reorder chapter markers on a local timeline and export YouTube-ready timestamps.
-podcast-audiogram-wave-maker|Audio Clip to Animated Waveform Video Maker|Pair local audio with cover artwork, preview a reactive waveform, and record an audiogram video in-browser.
-voice-recorder-trimmer-local|Browser Microphone Voice Recorder, Waveform Trimmer & WAV Exporter|Record from the microphone with permission, choose a waveform range, and save a trimmed WAV copy locally.
-text-to-speech-reader-local|Offline Browser Text-to-Speech Reader with Voice, Pitch & Speed Controls|Read typed text with locally available browser voices and adjust pitch, rate, and voice selection.
-`),
-  ...defineRows("Planning & Productivity", "planner", `
-breathing-box-calm-guide|Animated Box-Breathing & 4-7-8 Stress Relief Guide|Follow animated 4-4-4-4 box breathing or 4-7-8 breathing with optional browser chimes.
-flashcard-spaced-deck|Interactive Flip-Card Study Deck & Quiz Builder|Create and review flip cards, track recall, and import or export a deck as local JSON.
-habit-streak-heatmap|365-Day GitHub-Style Habit & Mood Streak Heatmap|Click days on a year view to record a habit or mood and export a heatmap image.
-packing-travel-checklist|Smart Trip & Flight Carry-On Packing List Builder|Choose a trip preset, customize a packing list, and check off items as they are packed.
-wedding-event-budget-planner|Event & Party Budget vs. Actual Expense Tracker|Plan event categories, enter actual costs, compare totals visually, and export a CSV budget.
-gift-wishlist-organizer|Shareable Gift Wishlist & Budget Tracker|Organize gift ideas, priorities, links, and budgets into a shareable local list.
-`),
-  ...defineRows("Text & Fonts", "device", `
-roman-tajweed-phonetic-reader|Syllable Highlighter & Speed-Reading RSVP Reader|Display a passage one word at a time with a highlighted recognition point and adjustable reading speed.
-`),
-  ...defineRows("Device Tools", "device", `
-screen-ruler-protractor|On-Screen Calibrated Pixel / Centimeter Ruler & Angle Protractor|Measure on-screen pixels or calibrated centimeters with a draggable translucent ruler and angle guide.
-`),
-  ...defineRows("Images & Design", "design", `
-mind-map-visual-node|Click-to-Branch Visual Mind Map & Brainstorming Canvas|Create, color, move, and connect brainstorm nodes on a visual canvas and export PNG or SVG.
-math-equation-grapher|Interactive 2D Function & Equation Plotter|Plot one or more y=f(x) expressions on a pan-and-zoom canvas and export a PNG graph.
-certificate-award-maker|Printable Diploma, Course & Appreciation Certificate Designer|Design a personalized certificate with border, seal, theme, and printable PDF or PNG export.
-qr-art-styled-customizer|Custom Branded QR Code Designer|Create a scannable QR code with custom colors, rounded styling, and an optional center logo.
-signature-pad-transparent-png|Smooth Handwriting Signature Pad|Draw a signature with smoothed strokes and export it as a transparent PNG or SVG.
-wcag-contrast-palette-fixer|WCAG AA / AAA Contrast Checker & Accessible Shade Suggester|Check foreground and background contrast and find nearby accessible color alternatives.
-pixel-art-sprite-editor|Pixel Art & Favicon Drawing Grid|Paint, erase, fill, and mirror pixels on an 8×8 to 64×64 canvas and export PNG or SVG.
-meme-comic-strip-maker|Multi-Panel Meme & Four-Panel Comic Strip Creator|Arrange local images and captions into a multi-panel meme or comic strip for PNG export.
-social-link-in-bio-preview|Visual Link-in-Bio Page Previewer & Static HTML Exporter|Arrange a mini profile and link cards, preview the page, and export a standalone HTML file.
-word-cloud-visual-generator|Interactive Word Cloud Poster Generator|Turn pasted text into a configurable word-cloud poster with local PNG export.
-timeline-infographic-maker|Horizontal & Vertical History / Project Timeline Graphic Maker|Arrange dated milestones on a horizontal or vertical visual timeline and export PNG or SVG.
-comparison-vs-table-card|Visual Product A vs. Product B Comparison Card Generator|Compare two products in a styled visual card and export a crisp PNG for sharing.
-flowchart-mermaid-live|Live Diagram & Flowchart Builder|Create diagram nodes visually, synchronize a Mermaid-style source view, and export SVG or PNG.
-css-grid-template-area-draw|Click-and-Drag CSS Grid Template-Area Builder|Paint named cells on an interactive grid and copy the generated grid-template-areas CSS and HTML.
-css-animation-keyframes-studio|Visual CSS Keyframes & Cubic-Bezier Easing Curve Editor|Adjust keyframes and easing handles while previewing a looping animation and copying CSS.
-svg-path-visualizer-optimizer|Interactive SVG Path Anchor Visualizer & Minifier|Inspect SVG path coordinates and control points on a canvas, then minify the path data.
-color-space-oklch-lab-p3|Modern CSS Color-Space Converter|Convert between OKLCH, OKLab, Lab, HSL, RGB, and hexadecimal color representations.
-easing-spring-physics-sim|Interactive Spring Physics Animation Simulator|Tune spring stiffness, damping, and mass to preview motion and export CSS or configuration.
-canvas-particle-shader-sandbox|Canvas Particle & Procedural Noise Background Generator|Tune a local particle or procedural-noise canvas and export an image or standalone JavaScript snippet.
-favicon-app-icon-manifest-pack|PWA Manifest & Multi-Size Favicon App Icon Pack Generator|Create a web app manifest and a ZIP of common favicon and Apple touch icon sizes.
-`),
-  ...defineRows("Images & Design", "image", `
-mockup-browser-window-framer|Browser Window Screenshot Mockup Framer|Place a local screenshot inside a macOS- or Windows-style browser frame with a gradient backdrop and shadow.
-image-collage-grid-maker|Two-to-Nine Photo Collage & Scrapbook Layout Builder|Arrange two to nine local photos in an adjustable collage grid with gap, corner, and aspect controls.
-image-exif-metadata-wiper|Photo EXIF / GPS Metadata Viewer & Privacy Stripper|Inspect available local photo metadata and re-encode a clean copy without embedded EXIF or GPS data.
-color-blindness-simulator|Image & UI Color-Blindness Simulator|Preview an uploaded image under protanopia, deuteranopia, tritanopia, and grayscale simulations.
-ascii-braille-image-art|Photo to ASCII & Unicode Braille Art Studio|Convert a local image into adjustable ASCII or Braille art with density and inversion controls.
-base64-image-data-uri-studio|Image to Base64 Data URI & CSS Background Previewer|Encode a local image as a data URI, preview it, or decode a pasted data URI into an image file.
-`),
-  ...defineRows("PDF & Documents", "document", `
-resume-cv-clean-builder|ATS-Friendly Minimalist Resume / CV Builder|Enter work history, education, and skills in structured sections and preview an ATS-friendly resume PDF.
-invoice-receipt-generator|Professional GST / Tax Invoice & Receipt Generator|Build an itemized local invoice with tax and discount calculations, then print or download a PDF.
-pdf-merge-split-reorder|Visual PDF Page Reorder, Rotate, Split & Merge Studio|Preview local PDF pages, reorder or rotate them, remove selections, and export a new PDF.
-pdf-watermark-page-numbers|PDF Page Number & Diagonal Watermark Stamper|Stamp page numbers and a configurable diagonal watermark on a local PDF copy.
-citation-apa-mla-builder|APA, MLA, Chicago & IEEE Bibliography Generator|Create formatted book, website, journal, and video references with a copy-ready bibliography preview.
-table-csv-markdown-excel-studio|Interactive Spreadsheet Grid & CSV / Markdown / JSON / HTML Converter|Edit cells in a visual table and export the grid as CSV, Markdown, JSON, or an HTML table.
-`),
-  ...defineRows("Code & Data", "code", `
-cron-expression-visual-builder|Visual Cron Schedule Builder & Next-Runs Simulator|Set cron fields with point-and-click controls and inspect a human-readable schedule plus upcoming local run times.
-regex-visual-railroad-tester|Regex Matcher, Capture-Group Highlighter & Replace Tester|Test a regular expression against sample text, inspect matches and capture groups, and preview replacements.
-diff-side-by-side-merge|Side-by-Side & Unified Text Diff & Merge Viewer|Compare two text or code versions, review line-level differences, and merge selected sides locally.
-sql-formatter-schema-builder|SQL Query Formatter & Visual ER Table Designer|Format SQL and visually sketch related table fields and relationships without running a server query.
-graphql-query-schema-formatter|GraphQL Query & SDL Formatter with Mock Response Builder|Format a GraphQL query or schema and assemble a local JSON response template.
-openapi-swagger-previewer|OpenAPI / Swagger Endpoint Explorer|Load a local OpenAPI JSON or YAML document and browse endpoint cards with generated cURL snippets.
-docker-compose-visual-builder|Visual Dockerfile & Docker Compose Stack Builder|Configure services, images, ports, volumes, and environment names in a local container-stack form.
-nginx-caddy-config-generator|Nginx, Caddy & Cloudflare Config Generator|Choose reverse-proxy, TLS, CORS, and SPA fallback settings to produce server configuration files.
-github-actions-workflow-maker|Visual GitHub Actions CI / CD Workflow Builder|Choose a workflow template, runtime, and steps to generate a GitHub Actions YAML file.
-tsconfig-packagejson-builder|Interactive TypeScript and Package JSON Configurator|Choose compiler, module, script, and package settings in a form and generate JSON files.
-tailwind-class-sorter-converter|CSS to Tailwind Utility Converter & Class Inspector|Sort utility classes and convert a practical subset of CSS declarations into Tailwind-style class suggestions.
-unicode-utf8-hex-inspector|Unicode Codepoint, UTF-8 / UTF-16 Byte & Entity Inspector|Inspect each character's Unicode point, encoded bytes, and HTML entity using a per-character table.
-binary-hex-float-ieee754|IEEE-754 Floating-Point Bit Visualizer & Base Converter|Convert numeric values among bases and inspect sign, exponent, and mantissa bits for Float32 or Float64.
-endianness-bitwise-playground|Bitwise Operation & Endianness Playground|Apply AND, OR, XOR, shifts, and byte-order swaps to 8-, 16-, 32-, or 64-bit values.
-mock-json-fake-data-factory|Schema-Driven Mock JSON, CSV & SQL Seed Data Generator|Define field types and generate a local batch of realistic sample records in JSON, CSV, or SQL form.
-json-schema-validator-gen|JSON Schema Generator & Payload Validator|Infer a schema from sample JSON or validate a local payload and report path-specific errors.
-yaml-toml-ini-json-studio|Local Configuration Format Converter|Convert JSON, YAML, TOML, INI, and environment-style values in the browser when the format is supported.
-url-query-parser-builder|Interactive URL, Query Parameter & UTM Builder|Edit URL query pairs in a table, inspect decoded values, and compose campaign-tagged links locally.
-websocket-sse-stream-tester|Browser WebSocket & Server-Sent Event Tester|Connect directly from the browser to a user-specified WebSocket or SSE endpoint and inspect messages locally.
-cors-csp-header-builder|CSP & CORS Header Visual Builder|Choose content-security and cross-origin rules and generate HTTP header and meta-tag snippets.
-html-entity-xss-sanitizer|HTML Entity Encoder / Decoder & Tag Stripper|Encode or decode HTML entities and remove markup from pasted content without inserting it into the DOM.
-javascript-ast-minifier-beautifier|JavaScript / TypeScript / CSS / HTML Formatter & Minifier|Format or compact pasted source and estimate UTF-8 and gzip-compatible output size locally.
-markdown-github-readme-builder|Visual GitHub Profile & Repository README Builder|Compose README sections, badges, and tech-stack pills with a rendered Markdown preview.
-conventional-commit-changelog|Conventional Commit Builder & Release Notes Generator|Compose conventional commits or group pasted commit lines into a concise local release-note draft.
-semver-range-tester|Semantic Version Range Matcher & Bump Calculator|Check versions against common caret, tilde, comparison, wildcard, and exact-match ranges.
-localstorage-indexeddb-inspector|Browser Storage Manager & Quota Viewer|Inspect local and session storage, list same-origin IndexedDB databases where supported, check storage estimates, and change selected keys locally.
-keyboard-keycode-event-debugger|Keyboard Event & Gamepad Input Tester|Press keys or gamepad buttons to inspect browser event properties and locally detected input state.
-ascii-table-control-chars|ASCII and Control Character Lookup Matrix|Browse printable and control characters in an interactive 0–127 code-point table.
-http-curl-har-inspector|Local HAR Waterfall & Request / Response Viewer|Load a local HAR file and inspect request timing, status, headers, and response metadata.
-sqlite-wasm-csv-query|In-Browser SQL Query Runner for CSV / JSON Tables|Load local CSV or JSON rows and run a constrained, local query interface without a backend.
-robots-llms-txt-generator|Robots, Sitemap & llms.txt Crawler Config Builder|Compose robots rules, sitemap entries, and llms.txt guidance as downloadable text files.
-`),
-  ...defineRows("Privacy & Security", "security", `
-jwt-debugger-signer|JWT Decoder, Expiry Viewer & Local HS256 / HS512 Signer|Decode JWT header and payload locally, inspect expiry, and sign or verify test tokens with Web Crypto.
-web-crypto-hash-hmac|SHA & HMAC File / Text Digest Tool|Calculate SHA-1, SHA-256, SHA-384, SHA-512, or HMAC digests for local text and files.
-rsa-ecdsa-keypair-generator|Browser RSA-OAEP & ECDSA PEM Keypair Generator|Generate a local RSA or elliptic-curve key pair with Web Crypto and export PEM-formatted keys.
-ssl-cert-pem-decoder|Local X.509 PEM Certificate Inspector|Parse basic ASN.1 certificate fields locally and display issuer, subject, validity, and common names where available.
-cidr-subnet-ipv4-ipv6-calc|IPv4 / IPv6 CIDR Subnet Calculator & Bitmask Visualizer|Calculate network ranges and masks from IPv4 or IPv6 CIDR notation without contacting a server.
-uuid-ulid-nanoid-generator|Bulk UUID, ULID & NanoID Generator|Generate local UUID v4, UUID v7, ULID, or NanoID identifiers and inspect time-ordered IDs.
-`),
-  ...defineRows("Device Tools", "device", `
-user-agent-browser-fingerprint|Browser Capability & Screen Diagnostics Inspector|Review browser, screen, WebGL, Web Audio, and API capability details locally without transmitting a fingerprint.
-webrtc-mic-camera-diagnostics|Local Webcam & Microphone Diagnostics Lab|Request optional local camera or microphone access and inspect preview resolution, frame rate, and audio levels.
-`),
-  ...defineRows("Games & Fun", "game", `
-big-o-algorithm-visualizer|Sorting & Pathfinding Algorithm Step Visualizer|Watch sorting or grid-pathfinding steps update on a visual board with adjustable speed.
-regex-crossword-daily-puzzle|Interactive Developer Regex Crossword Puzzle|Solve a small regex crossword by entering words and checking row and column patterns locally.
-`),
-]);
+export const EXPANDED_ROWS_D = Object.freeze(rows);

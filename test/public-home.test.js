@@ -77,6 +77,7 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
   const seo = CLOUDFLARE_HOME_SEO;
   const seoModule = read("../cloudflare-pages/src/shared/public-home-seo.js");
   const documentSeo = read("../cloudflare-pages/src/shared/document-seo.js");
+  const pageMetaHook = read("../cloudflare-pages/src/shared/usePageMeta.js");
   const viteConfig = read("../cloudflare-pages/vite.config.mjs");
   const sitemap = read("../cloudflare-pages/public/sitemap.xml");
   const googleVerificationFile = read("../cloudflare-pages/public/google2cedf746eaf48156.html").trim();
@@ -95,8 +96,8 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
   assert.equal(seo.siteName, "Nish Productions");
   assert.match(cloudflareShell, /<meta name="google-site-verification" content="2ae4f92b461bf443bbde40c054f7126c9bc6ae8d" \/>/);
   assert.doesNotMatch(cloudflareShell, /<meta name="2ae4f92b461bf443bbde40c054f7126c9bc6ae8d"/);
-  assert.match(home, /if \(deployment !== "cloudflare"\) return undefined/);
-  assert.match(home, /applyDocumentSeo\(CLOUDFLARE_HOME_SEO\)/);
+  assert.match(home, /usePageMeta\(deployment === "cloudflare" \? CLOUDFLARE_HOME_SEO : null\)/);
+  assert.match(pageMetaHook, /useEffect\(\(\) => applyDocumentSeo\(metadata\), \[metadata\]\)/);
   assert.match(documentSeo, /og:title/);
   assert.match(documentSeo, /og:description/);
   assert.match(documentSeo, /twitter:description/);

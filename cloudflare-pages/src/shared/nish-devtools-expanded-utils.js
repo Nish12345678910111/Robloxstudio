@@ -55,11 +55,11 @@ export function csvParse(source, delimiter = ",") {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows;
 }
-export function csvCell(value) {
+export function csvCell(value, delimiter = ",") {
   const text = value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  return (/["\r\n]/.test(text) || Boolean(delimiter && text.includes(delimiter))) ? `"${text.replaceAll('"', '""')}"` : text;
 }
-export function rowsToCsv(rows, delimiter = ",") { return rows.map(row => row.map(csvCell).join(delimiter)).join("\r\n"); }
+export function rowsToCsv(rows, delimiter = ",") { return rows.map(row => row.map(value => csvCell(value, delimiter)).join(delimiter)).join("\r\n"); }
 export function escapeXml(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 }
@@ -88,5 +88,22 @@ export function formatBytes(value) {
 }
 export function parseDelimitedDelimiter(value, fallback = ",") {
   return value === "Tab" ? "\t" : value === "Semicolon" ? ";" : value === "Pipe" ? "|" : value === "Comma" ? "," : String(fallback || ",");
+}
+export function resolveCsvDelimiter(source, selection = "Auto detect") {
+  if (selection !== "Auto detect") return parseDelimitedDelimiter(selection);
+  const firstLine = String(source || "").replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0] || "";
+  const candidates = [",", "\t", ";", "|"];
+  const matches = candidates.map(delimiter => {
+    let quoted = false, count = 0;
+    for (let index = 0; index < firstLine.length; index++) {
+      if (firstLine[index] === '"') {
+        if (quoted && firstLine[index + 1] === '"') index++;
+        else quoted = !quoted;
+      } else if (!quoted && firstLine[index] === delimiter) count++;
+    }
+    return { delimiter, count };
+  });
+  matches.sort((a, b) => b.count - a.count);
+  return matches[0]?.count ? matches[0].delimiter : ",";
 }
 export function isoTimestamp() { return new Date().toISOString(); }

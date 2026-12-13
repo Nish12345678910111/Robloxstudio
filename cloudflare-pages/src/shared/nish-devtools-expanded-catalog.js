@@ -251,7 +251,7 @@ const FILE_TOOLS = new Set([
   "file-integrity-report", "file-hash-comparator", "local-image-metadata-report", "file-signature-inspector",
 ]);
 
-const MULTIPLE_FILES = new Set(["photo-strip-builder", "photo-contact-sheet-maker", "image-before-after-reviewer", "audio-crossfade-joiner", "video-side-by-side-layout", "pdf-merge-order-planner", "file-hash-comparator", "image-collage-grid-maker", "podcast-audiogram-wave-maker", "pdf-merge-split-reorder"]);
+const MULTIPLE_FILES = new Set(["photo-strip-builder", "photo-contact-sheet-maker", "image-before-after-reviewer", "audio-crossfade-joiner", "video-side-by-side-layout", "pdf-merge-order-planner", "file-hash-comparator", "image-collage-grid-maker", "podcast-audiogram-wave-maker", "pdf-merge-split-reorder", "pdf-merge-combine", "images-to-pdf-maker", "photo-collage-grid-builder", "zip-file-extractor-creator"]);
 const IMAGE_TOOLS = new Set(EXPANDED_ROWS_A.filter(row => row.category === "Images & Design").map(row => row.slug));
 const DESIGN_ONLY = new Set([
   "color-shades-generator", "color-tint-shade-mixer", "color-harmony-wheel", "gradient-palette-maker", "css-color-token-builder", "contrast-pair-finder", "brand-color-planner", "design-system-color-scale", "web-safe-color-browser", "gradient-background-studio", "pattern-background-designer", "typography-scale-planner", "font-pairing-preview", "social-post-resizer", "story-canvas-studio", "poster-layout-preview", "presentation-slide-grid", "favicon-svg-maker", "svg-shape-maker", "svg-icon-composer",
@@ -304,9 +304,13 @@ const WORKSPACE_OVERRIDES = new Map([
   ["average-median-mode-calculator", "calculator"], ["standard-deviation-calculator", "calculator"],
 ]);
 
+const ACCEPT_OVERRIDES = new Map([
+  ["qr-code-generator-logo", "image/*"], ["favicon-generator-all-sizes", "image/*"],
+  ["zip-file-extractor-creator", ".zip,application/zip,*/*"], ["har-http-log-viewer", ".har,application/json,.json"],
+]);
 const defaultAccept = workspace => ({
   image: "image/*", media: "audio/*,video/*", document: ".pdf,application/pdf,.txt,.md,.csv,.json",
-  security: "*/*", device: "*/*",
+  security: "*/*", device: "*/*", code: ".txt,.md,.json,.csv,.tsv,.html,.xml,.css,.js,.jsx,.ts,.yaml,.yml,.sql,.sh,.lua,.luau,.zip,.har,.pdf",
 })[workspace] || ".txt,.md,.json,.csv,.tsv,.html,.xml,.css,.js,.jsx,.ts,.yaml,.yml,.sql,.sh,.lua,.luau";
 const defaultExtension = workspace => ({ image: "png", design: "css", media: "wav", document: "pdf", calculator: "txt", planner: "json", game: "txt", device: "json", security: "txt" })[workspace] || "txt";
 
@@ -321,6 +325,7 @@ const OUTPUT_EXTENSIONS = {
 export const NISH_DEVTOOLS_EXPANDED = Object.freeze([...EXPANDED_ROWS_A, ...EXPANDED_ROWS_B, ...EXPANDED_ROWS_C, ...EXPANDED_ROWS_D].map(row => {
   const workspace = WORKSPACE_OVERRIDES.get(row.slug) || row.workspace;
   const controls = SPECIAL_CONTROLS[row.slug] || [];
+  const accept = ACCEPT_OVERRIDES.get(row.slug) || defaultAccept(workspace);
   const categoryNotes = {
     "Text & Fonts": "Tip: Review the preview before copying styled text into another app.",
     "Code & Data": "Tip: This tool treats pasted content as data and never executes it.",
@@ -339,7 +344,7 @@ export const NISH_DEVTOOLS_EXPANDED = Object.freeze([...EXPANDED_ROWS_A, ...EXPA
     workspace,
     processor: row.slug,
     extension: defaultExtension(workspace),
-    accept: defaultAccept(workspace),
+    accept,
     multiple: MULTIPLE_FILES.has(row.slug),
     capture: "",
     controls: Object.freeze(controls),
