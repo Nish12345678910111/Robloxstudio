@@ -404,6 +404,8 @@
 
 /* Chronological assistant phases and expandable browser CLI output. */
 .temp-ai-timeline{display:grid;gap:7px;min-width:0;max-width:100%}
+.temp-ai-timeline-tool{min-width:0;max-width:100%}
+.temp-ai-timeline-tool .temp-ai-tool-card{margin:0}
 .temp-ai-answer-block{min-width:0;max-width:100%;padding:9px 11px;border:1px solid rgba(129,140,206,.16);border-radius:11px;background:rgba(12,20,39,.42)}
 .temp-ai-answer-block>header{display:flex;align-items:center;gap:8px;margin-bottom:7px;color:#c4cee9;font-size:9px;font-weight:850}
 .temp-ai-answer-block>header small{margin-left:auto;color:#e6c98b;font-size:8px;font-weight:700}

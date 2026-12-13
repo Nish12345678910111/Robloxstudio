@@ -250,6 +250,13 @@ function csvSerialize(rows, delimiter = ",") { return rows.map(row => row.map(va
 function csvAnalyze(values) {
   const input = text(values.input, "CSV/JSON input", 24_000);
   const operation = String(values.operation || "analyze");
+  if (!["analyze", "csv_to_json", "json_to_csv", "convert_delimiter"].includes(operation)) throw new Error("Choose analyze, csv_to_json, json_to_csv, or convert_delimiter.");
+  const resolveDelimiter = (value, fallback) => {
+    const delimiter = String(value || fallback);
+    const actual = delimiter === "\\t" ? "\t" : delimiter;
+    if (![",", ";", "|", "\t"].includes(actual)) throw new Error("CSV delimiters must be comma, semicolon, pipe, or tab.");
+    return actual;
+  };
   let output;
   let filename = "csv-result.csv";
   let mediaType = "text/csv;charset=utf-8";
@@ -259,13 +266,15 @@ function csvAnalyze(values) {
     if (!rows.length || rows.length > 1_000 || rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) throw new Error("JSON-to-CSV expects 1–1,000 flat objects.");
     const headers = [...new Set(rows.flatMap(row => Object.keys(row)))];
     if (!headers.length || headers.length > 50) throw new Error("JSON-to-CSV needs 1–50 columns.");
-    output = csvSerialize([headers, ...rows.map(row => headers.map(key => row[key] && typeof row[key] === "object" ? JSON.stringify(row[key]) : row[key] ?? ""))]);
+    const delimiter = resolveDelimiter(values.delimiter, ",");
+    output = csvSerialize([headers, ...rows.map(row => headers.map(key => row[key] && typeof row[key] === "object" ? JSON.stringify(row[key]) : row[key] ?? ""))], delimiter);
   } else {
-    const delimiter = operation === "convert_delimiter" ? "," : ",";
-    const rows = parseCsv(input, delimiter);
+    const inputDelimiter = resolveDelimiter(values.inputDelimiter, ",");
+    const rows = parseCsv(input.replace(/^\uFEFF/, ""), inputDelimiter);
     if (!rows.length) throw new Error("CSV has no rows.");
+    if (rows.length > 1_001) throw new Error("CSV analysis and conversion support at most 1,000 data rows.");
     const headers = rows[0].map(header => header.trim());
-    if (headers.length > 100 || new Set(headers).size !== headers.length) throw new Error("CSV needs at most 100 unique header columns.");
+    if (!headers.length || headers.length > 100 || headers.some(header => !header) || new Set(headers).size !== headers.length) throw new Error("CSV needs 1–100 unique, non-empty header columns.");
     if (rows.some(row => row.length !== headers.length)) throw new Error("Each CSV row must have the same number of columns.");
     if (operation === "analyze") {
       const body = rows.slice(1);
@@ -283,12 +292,10 @@ function csvAnalyze(values) {
       output = JSON.stringify(objects, null, 2);
       filename = "csv-result.json";
       mediaType = "application/json";
-    } else if (operation === "convert_delimiter") {
-      const delimiter = String(values.delimiter || ";");
-      const actualDelimiter = delimiter === "\\t" ? "\t" : delimiter;
-      if (![";", "|", "\t"].includes(actualDelimiter)) throw new Error("Choose semicolon, pipe, or tab as the output delimiter.");
-      output = csvSerialize(rows, actualDelimiter);
-    } else throw new Error("Choose analyze, csv_to_json, json_to_csv, or convert_delimiter.");
+    } else {
+      const delimiter = resolveDelimiter(values.delimiter, ";");
+      output = csvSerialize(rows, delimiter);
+    }
   }
   if (output.length > 24_000) throw new Error("CSV output is limited to 24,000 characters.");
   const artifact = { id: `csv-${Date.now()}`, filename, mediaType, content: output };

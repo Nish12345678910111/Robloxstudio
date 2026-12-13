@@ -1076,17 +1076,45 @@ async function runPythonCommand(tokens, args, files, context) {
     const output = await context.runPython("print('Installed packages: " + names.join(", ").replace(/['\\\\]/g, "") + "')", { packages: names, signal: context.signal, timeoutMs: 120_000 });
     return { content: `Pyodide package install completed in an isolated Worker.\n${displayText(output)}`, rawOutput: String(output || ""), exitCode: 0, summary: `${names.length} Python package${names.length === 1 ? "" : "s"} installed`, query: names.join(", ") };
   }
-  const path = args.path || tokens[1];
+  const operands = tokens.slice(1);
+  let path = String(args.path || "");
   let source = String(args.code || "");
-  if (tokens[1] === "-c") source = tokens.slice(2).join(" ");
-  else if (!source && path) {
-    const filename = resolveWorkingFile(path, files, context);
-    source = files.get(filename);
+  while (operands[0]?.startsWith("-") && operands[0] !== "-c") {
+    const option = operands.shift();
+    if (["-u", "--unbuffered", "-B", "--dont-write-bytecode", "-q", "--quiet"].includes(option) || /^-[uBq]+$/.test(option)) continue;
+    throw new Error(`The browser Python runner does not support option ${JSON.stringify(option)}; use python -c or a workspace script file.`);
+  }
+  if (operands[0] === "-c") {
+    operands.shift();
+    source = source || operands.join(" ");
+    operands.length = 0;
+    path = "";
+  } else {
+    if (!path) path = operands.shift() || "";
+    else if (operands[0] === path) operands.shift();
+    if (!source && path) {
+      const filename = resolveWorkingFile(path, files, context);
+      source = files.get(filename);
+    }
+    if (operands.length) throw new Error("The browser Python runner does not pass command-line arguments to scripts; read inputs from virtual workspace files instead.");
   }
   if (!source) throw new Error("Use python <file.py>, python -c 'print(1 + 1)', or supply code.");
   const pythonInputFiles = textFilesForPythonSandbox(files);
-  const execution = await context.runPython(source, { input: { files: pythonInputFiles }, workspaceMode: true, signal: context.signal, timeoutMs: 90_000 });
+  let execution;
+  try {
+    execution = await context.runPython(source, { input: { files: pythonInputFiles }, workspaceMode: true, signal: context.signal, timeoutMs: 90_000 });
+  } catch (error) {
+    const stdout = String(error?.stdout || "").slice(0, 20_000);
+    const stderr = String(error?.stderr || error?.message || "Python execution failed without a diagnostic.").slice(0, 20_000);
+    const diagnostic = String(error?.message || stderr).slice(0, 1_000);
+    return {
+      ok: false, error: diagnostic,
+      content: `Python (Pyodide) failed in the isolated browser Worker.${stdout ? `\n\nstdout:\n${displayText(stdout)}` : ""}${stderr ? `\n\nstderr:\n${displayText(stderr)}` : ""}`,
+      rawOutput: stdout, stderr, exitCode: 1, summary: "Python virtual-workspace script failed", query: path || "Python command",
+    };
+  }
   const output = typeof execution === "string" ? execution : String(execution?.output || "");
+  const stderr = execution && typeof execution === "object" ? String(execution.stderr || "") : "";
   const returnedFiles = execution && typeof execution === "object" && execution.files && typeof execution.files === "object" && !Array.isArray(execution.files) ? execution.files : null;
   if (returnedFiles) {
     for (const filename of Object.keys(pythonInputFiles)) if (!Object.hasOwn(returnedFiles, filename)) files.delete(filename);
@@ -1098,7 +1126,8 @@ async function runPythonCommand(tokens, args, files, context) {
     assertWorkspaceMap(files);
     await saveVirtualWorkspace(files, context);
   }
-  return { content: `Python (Pyodide) ran in an isolated browser Worker.\n\n${displayText(output || "Python finished without printed output.")}`, rawOutput: output, exitCode: 0, summary: "Python virtual-workspace script completed", query: path || "Python command" };
+  const displayOutput = [output || "Python finished without printed output.", stderr ? `stderr:\n${stderr}` : ""].filter(Boolean).join("\n\n");
+  return { content: `Python (Pyodide) ran in an isolated browser Worker.\n\n${displayText(displayOutput)}`, rawOutput: output, stdout: output, stderr, exitCode: 0, summary: "Python virtual-workspace script completed", query: path || "Python command" };
 }
 
 async function runWebContainerCommand(command, tokens, args, files, context, environment) {
@@ -1158,6 +1187,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
   let summary = "Virtual command complete";
   let commandOk = true;
   let commandError = "";
+  let commandStderr = "";
   let commandExitCode = 0;
 
   if (command === "pwd") {
@@ -1614,6 +1644,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     commandExitCode = Number(result.exitCode) || 0;
     commandOk = result.ok !== false && commandExitCode === 0;
     commandError = String(result.error || "");
+    commandStderr = String(result.stderr || "");
     summary = result.summary;
   } else if (["bash", "sh"].includes(command)) {
     const result = await runVirtualShellScript(tokens, files, context);
@@ -1663,11 +1694,12 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
   } else {
     throw new Error(`Unsupported virtual command ${JSON.stringify(tokens[0])}. Try help; the virtual CLI never accesses the host shell or device files.`);
   }
+  const stderr = [commandStderr, !commandOk && commandError && commandError !== commandStderr ? commandError : ""].filter(Boolean).join("\n");
+  const displayOutput = [String(output ?? ""), stderr ? `stderr:\n${stderr}` : ""].filter(Boolean).join("\n\n");
   return {
-    ...(commandOk ? {} : { ok: false, error: commandError || "The safe virtual command failed." }),
-    content: `Browser virtual workspace · ${tokens[0]}\n\n${displayText(output)}`,
-    rawOutput: String(output ?? ""),
-    stderr: commandOk ? "" : commandError,
+    ...(commandOk ? {} : { ok: false, error: commandError || stderr || "The safe virtual command failed." }),
+    content: `Browser virtual workspace · ${tokens[0]}\n\n${displayText(displayOutput || "Command completed without output.")}`,
+    rawOutput: String(output ?? ""), stdout: String(output ?? ""), stderr,
     exitCode: commandOk ? commandExitCode : commandExitCode || 1,
     summary, query: args.command, artifacts,
   };
@@ -1705,6 +1737,7 @@ async function runVirtualCli(args, context) {
     let stdin = "";
     let lastResult = null;
     let pipelineError = "";
+    let pipelineStderr = "";
     let pipelineExitCode = 0;
     for (let commandIndex = 0; commandIndex < segment.commands.length; commandIndex++) {
       const tokens = segment.commands[commandIndex];
@@ -1715,6 +1748,8 @@ async function runVirtualCli(args, context) {
         stdin = String(result.rawOutput ?? "");
         lastResult = result;
         pipelineExitCode = Number(result.exitCode) || 0;
+        const resultStderr = String(result.stderr || "");
+        if (resultStderr) pipelineStderr = [pipelineStderr, resultStderr].filter(Boolean).join("\n");
         if (result.ok === false) pipelineError = String(result.error || `Command ${name} failed.`);
         else if (commandIndex === segment.commands.length - 1) pipelineError = "";
       } catch (error) {
@@ -1750,11 +1785,13 @@ async function runVirtualCli(args, context) {
     if (!commandOk || pipelineExitCode !== 0) {
       const diagnostic = pipelineError || `Command ${commandName} exited with status ${pipelineExitCode}.`;
       failures.push(diagnostic);
-      if (diagnostic) stderrOutput.push(diagnostic);
+      if (diagnostic && !pipelineStderr.includes(diagnostic)) pipelineStderr = [pipelineStderr, diagnostic].filter(Boolean).join("\n");
       previousFailed = true;
     } else previousFailed = false;
+    if (pipelineStderr) stderrOutput.push(pipelineStderr);
     const description = segment.commands.map(tokens => tokens[0]).join(" | ");
-    const displayOutput = redirectNotice || (rawOutput ? rawOutput : pipelineError ? `stderr: ${pipelineError}` : lastResult?.summary || "Command completed.");
+    const commandOutput = redirectNotice || (rawOutput ? `${pipelineStderr ? `stdout:\n` : ""}${rawOutput}` : pipelineError ? "" : lastResult?.summary || "Command completed.");
+    const displayOutput = [commandOutput, pipelineStderr ? `stderr:\n${pipelineStderr}` : ""].filter(Boolean).join("\n\n");
     output.push(`${segmentIndex + 1}. ${description}${segment.redirect ? ` → ${segment.redirect.path}` : ""}\n${displayOutput}`);
   }
   const content = `Browser virtual workspace · ${segments.length === 1 ? "command" : "command sequence"}\n\n${displayText(output.join("\n\n"))}`;

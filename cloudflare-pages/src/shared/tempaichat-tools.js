@@ -424,7 +424,12 @@ function runIsolatedTool(operation, input, {
           if (spec.globalName) globalThis[spec.globalName] = loaded.default || loaded;
         }
         return operation(event.data.input);
-      }).then(result => reply({ ok: true, result }), error => reply({ ok: false, error: String(error?.message || error || "Tool failed.").slice(0, 1200) }));
+      }).then(result => reply({ ok: true, result }), error => reply({
+        ok: false,
+        error: String(error?.message || error || "Tool failed.").slice(0, 1200),
+        stdout: typeof error?.stdout === "string" ? error.stdout.slice(0, 20_000) : "",
+        stderr: typeof error?.stderr === "string" ? error.stderr.slice(0, 20_000) : "",
+      }));
     }, { once: true });
     window.addEventListener("error", () => reply({ ok: false, error: "The isolated browser tool could not initialize." }), { once: true });
   })();`;
@@ -455,7 +460,12 @@ function runIsolatedTool(operation, input, {
     const receive = event => {
       if (event.origin !== "null" || event.source !== frame.contentWindow || event.data?.token !== token) return;
       if (event.data.ok) finish(resolve, event.data.result);
-      else finish(reject, new Error(String(event.data.error || "The isolated browser tool could not complete.").slice(0, 1200)));
+      else {
+        const error = new Error(String(event.data.error || "The isolated browser tool could not complete.").slice(0, 1200));
+        error.stdout = typeof event.data.stdout === "string" ? event.data.stdout.slice(0, 20_000) : "";
+        error.stderr = typeof event.data.stderr === "string" ? event.data.stderr.slice(0, 20_000) : "";
+        finish(reject, error);
+      }
     };
     const sendInput = () => {
       try { frame.contentWindow?.postMessage({ type: "run", token, input }, "*"); }
@@ -622,12 +632,21 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
       const resultToken = ${JSON.stringify(token)};
       const sendResult = workerGlobal.postMessage.bind(workerGlobal);
       workerGlobal.onmessage = async event => {
+        const stdoutLines = [];
+        const stderrLines = [];
+        let capturedChars = 0;
+        const captureLine = (target, value) => {
+          if (capturedChars >= 20_000) return;
+          const line = String(value).slice(0, Math.min(2_000, 20_000 - capturedChars));
+          target.push(line);
+          capturedChars += line.length + 1;
+        };
+        const outputText = lines => lines.join(String.fromCharCode(10)).slice(0, 20_000);
         try {
           importScripts(${JSON.stringify(CDNS.pyodide)});
           const runtime = await loadPyodide({ indexURL: ${JSON.stringify(`https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`)} });
-          const lines = [];
-          runtime.setStdout({ batched: line => { if (lines.join("").length < 20_000) lines.push(String(line).slice(0, 2_000)); } });
-          runtime.setStderr({ batched: line => { if (lines.join("").length < 20_000) lines.push(String(line).slice(0, 2_000)); } });
+          runtime.setStdout({ batched: line => captureLine(stdoutLines, line) });
+          runtime.setStderr({ batched: line => captureLine(stderrLines, line) });
           const collectWorkspaceFiles = event.data?.workspaceMode === true;
           const workspaceRoot = collectWorkspaceFiles ? "/nish-workspace" : "";
           if (workspaceRoot) { runtime.FS.mkdirTree(workspaceRoot); runtime.FS.chdir(workspaceRoot); }
@@ -699,9 +718,9 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
             };
             walk();
           }
-          sendResult({ __toolToken: resultToken, ok: true, output: lines.join(String.fromCharCode(10)).slice(0, 20_000), returned, ...(workspaceFiles ? { workspaceFiles } : {}) });
+          sendResult({ __toolToken: resultToken, ok: true, output: outputText(stdoutLines), stderr: outputText(stderrLines), returned, ...(workspaceFiles ? { workspaceFiles } : {}) });
         } catch (error) {
-          sendResult({ __toolToken: resultToken, ok: false, error: String(error?.message || error).slice(0, 1_200) });
+          sendResult({ __toolToken: resultToken, ok: false, error: String(error?.message || error).slice(0, 1_200), output: outputText(stdoutLines), stderr: outputText(stderrLines) });
         }
       };
     })();
@@ -774,7 +793,7 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
       };
     })();
   `;
-  const operation = async ({ code: snippet, sourceText, resultToken, python, input: workerInput, virtualNode: nodeMode, workspaceMode: collectWorkspace }) => {
+  const operation = async ({ code: snippet, sourceText, resultToken, python, input: workerInput, virtualNode: nodeMode, workspaceMode: collectWorkspace, packages: workerPackages = [] }) => {
     const objectUrl = URL.createObjectURL(new Blob([sourceText], { type: "text/javascript" }));
     return new Promise((resolve, reject) => {
       let worker;
@@ -786,17 +805,23 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
       worker.onmessage = event => {
         const data = event.data || {};
         if (data.__toolToken !== resultToken) return;
-        if (!data.ok) { finish(reject, new Error(data.error || "Code execution failed.")); return; }
-        const output = [data.output, data.returned ? `Return value: ${data.returned}` : ""].filter(Boolean).join(String.fromCharCode(10));
+        if (!data.ok) {
+          const error = new Error(data.error || "Code execution failed.");
+          error.stdout = String(data.output || "").slice(0, 20_000);
+          error.stderr = String(data.stderr || "").slice(0, 20_000);
+          finish(reject, error);
+          return;
+        }
+        const output = [data.output, data.stderr ? `stderr:\n${data.stderr}` : "", data.returned ? `Return value: ${data.returned}` : ""].filter(Boolean).join(String.fromCharCode(10));
         finish(resolve, collectWorkspace === true
-          ? { output: String(data.output || ""), files: data.workspaceFiles && typeof data.workspaceFiles === "object" ? data.workspaceFiles : {} }
+          ? { output: String(data.output || ""), stderr: String(data.stderr || ""), files: data.workspaceFiles && typeof data.workspaceFiles === "object" ? data.workspaceFiles : {} }
           : output || "Code finished without printed output.");
       };
       worker.onerror = event => finish(reject, new Error(event.message || "The isolated worker failed."));
-      worker.postMessage({ code: snippet, input: workerInput, virtualNode: nodeMode === true, workspaceMode: collectWorkspace === true, packages });
+      worker.postMessage({ code: snippet, input: workerInput, virtualNode: nodeMode === true, workspaceMode: collectWorkspace === true, packages: Array.isArray(workerPackages) ? workerPackages : [] });
     });
   };
-  return isolatedRunner(operation, { code, sourceText: workerSource, resultToken: token, python: pyodide, input, virtualNode, workspaceMode }, {
+  return isolatedRunner(operation, { code, sourceText: workerSource, resultToken: token, python: pyodide, input, virtualNode, workspaceMode, packages }, {
     timeoutMs,
     scriptSources: pyodide ? ["https://cdn.jsdelivr.net"] : [],
     connectSources: pyodide ? ["https://cdn.jsdelivr.net"] : [],

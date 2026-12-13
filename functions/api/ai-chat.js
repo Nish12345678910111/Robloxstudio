@@ -598,6 +598,15 @@ function normalizeBrowserToolArguments(name, args) {
         save: safe.save === true,
       };
     }
+    case "csv_analyze_convert": {
+      const operation = safe.operation;
+      if (!["analyze", "csv_to_json", "json_to_csv", "convert_delimiter"].includes(operation)) throw new Error("Choose analyze, csv_to_json, json_to_csv, or convert_delimiter.");
+      const inputDelimiter = clientStringArgument(safe, "inputDelimiter", 2) || ",";
+      const defaultOutputDelimiter = operation === "json_to_csv" ? "," : ";";
+      const delimiter = clientStringArgument(safe, "delimiter", 2) || defaultOutputDelimiter;
+      if (![",", "\\t", ";", "|"].includes(inputDelimiter) || ![",", "\\t", ";", "|"].includes(delimiter)) throw new Error("CSV delimiters must be comma, tab, semicolon, or pipe.");
+      return { input: clientStringArgument(safe, "input", 24_000, true), operation, inputDelimiter, delimiter };
+    }
     case "save_chat_memory_note": return { note: clientStringArgument(safe, "note", 500, true) };
     case "get_current_datetime_tz": return { timezone: clientStringArgument(safe, "timezone", 100) };
     default: throw new Error("This browser tool is not available.");

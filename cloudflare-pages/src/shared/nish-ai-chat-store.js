@@ -111,20 +111,27 @@ function safeTimeline(value) {
   const blocks = [];
   let totalChars = 0;
   for (const [index, block] of value.slice(-100).entries()) {
-    if (!block || typeof block !== "object" || !["thinking", "answer"].includes(block.type) || typeof block.text !== "string") continue;
-    const remaining = 300_000 - totalChars;
-    if (remaining <= 0) break;
-    const text = cleanText(block.text, Math.min(100_000, remaining));
-    if (!text) continue;
+    if (!block || typeof block !== "object" || !["thinking", "answer", "tool"].includes(block.type)) continue;
     const stored = {
       id: cleanText(String(block.id || `timeline-${index}`), 160),
       ...(typeof block.attemptId === "string" ? { attemptId: cleanText(block.attemptId, 160) } : {}),
       type: block.type,
-      text,
     };
+    if (block.type === "tool") {
+      const toolKey = cleanText(String(block.toolKey || ""), 160);
+      if (!toolKey) continue;
+      stored.toolKey = toolKey;
+    } else {
+      if (typeof block.text !== "string") continue;
+      const remaining = 300_000 - totalChars;
+      if (remaining <= 0) break;
+      const text = cleanText(block.text, Math.min(100_000, remaining));
+      if (!text) continue;
+      stored.text = text;
+      totalChars += text.length;
+    }
     if (block.status === "interrupted") stored.status = "interrupted";
     blocks.push(stored);
-    totalChars += text.length;
   }
   return blocks;
 }
