@@ -5,7 +5,9 @@ import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from ".
 import { NISH_DEVTOOLS_EXPANDED, EXPANDED_NISH_DEVTOOL_BY_SLUG } from "../cloudflare-pages/src/shared/nish-devtools-expanded-catalog.js";
 import { EXTRA_NISH_DEVTOOLS } from "../cloudflare-pages/src/shared/nish-devtools-extra-catalog.js";
 import { EXTRA_NISH_DEVTOOL_SLUGS, NISH_FANCY_FONT_STYLES, runExtraNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-extra.js";
-import { getNishDevToolSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
+import { getNishDevToolSeo, getNishDevToolDocumentSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
+import { NISH_DEVTOOL_DOCUMENTS, NISH_DEVTOOL_DOCUMENT_BY_SLUG, getNishDevToolDocument, groupNishDevToolDocuments } from "../cloudflare-pages/src/shared/nish-devtools-documents.js";
+import { parseNishToolDocumentRoute } from "../cloudflare-pages/src/shared/nish-devtools-document-routes.js";
 import { renderNishSitemapXml } from "../cloudflare-pages/src/shared/nish-devtools-sitemap.js";
 import { REPLACEMENT_TOOL_SLUGS } from "../cloudflare-pages/src/shared/nish-devtools-replacement-processor.js";
 import { byteLength, bytesToBase64, formatBytes, runNishDevTool, sizeDelta } from "../cloudflare-pages/src/shared/nish-devtools-core.js";
@@ -66,7 +68,36 @@ test("Nish DevTools exposes all 565 requested unique browser-local tool routes a
   assert.match(extraCatalog, /lua-json-converter/);
 });
 
-test("sitemap and SEO metadata cover seven public pages and all 565 unique tool URLs", () => {
+test("all 565 tools have complete structured documentation, category groups, and nearby guides", () => {
+  assert.equal(NISH_DEVTOOL_DOCUMENTS.length, NISH_DEVTOOLS.length);
+  assert.equal(NISH_DEVTOOL_DOCUMENT_BY_SLUG.size, NISH_DEVTOOLS.length);
+  assert.deepEqual(NISH_DEVTOOL_DOCUMENTS.map(document => document.slug), NISH_DEVTOOLS.map(tool => tool.slug));
+  const groups = groupNishDevToolDocuments();
+  assert.equal(groups.reduce((total, group) => total + group.documents.length, 0), NISH_DEVTOOLS.length);
+  assert.deepEqual(groups.map(group => group.category), NISH_DEVTOOLS_CATEGORIES);
+  for (const [index, document] of NISH_DEVTOOL_DOCUMENTS.entries()) {
+    assert.equal(document.number, index + 1, `${document.slug} has a stable catalogue number`);
+    assert.equal(getNishDevToolDocument(document.slug), document);
+    assert.ok(document.title && document.category && document.description && document.purpose && document.notes, `${document.slug} has core guide copy`);
+    assert.ok(document.features.length >= 3, `${document.slug} has feature details`);
+    assert.ok(document.steps.length >= 3, `${document.slug} has actionable steps`);
+    assert.ok(document.useCases.length >= 3, `${document.slug} has practical use cases`);
+    assert.ok(document.inputGuidance && document.outputGuidance, `${document.slug} explains input and output`);
+    assert.ok(document.relatedSlugs.length > 0 || document.adjacentSlugs.length > 0, `${document.slug} links to related or adjacent guides`);
+    assert.ok([...document.relatedSlugs, ...document.adjacentSlugs].every(slug => slug !== document.slug && NISH_DEVTOOL_DOCUMENT_BY_SLUG.has(slug)), `${document.slug} uses valid cross-links`);
+  }
+});
+
+test("documentation routes accept hyphenated and URL-encoded tool documents paths", () => {
+  assert.deepEqual(parseNishToolDocumentRoute("/nishdevtools/tool-documents"), { slug: "", isIndex: true, canonicalBase: "/nishdevtools/tool-documents" });
+  assert.deepEqual(parseNishToolDocumentRoute("/nishdevtools/tool-documents/base64"), { slug: "base64", isIndex: false, canonicalBase: "/nishdevtools/tool-documents" });
+  assert.deepEqual(parseNishToolDocumentRoute("/nishdevtools/tool%20documents"), { slug: "", isIndex: true, canonicalBase: "/nishdevtools/tool-documents" });
+  assert.deepEqual(parseNishToolDocumentRoute("/nishdevtools/tool%20documents/base64"), { slug: "base64", isIndex: false, canonicalBase: "/nishdevtools/tool-documents" });
+  assert.equal(parseNishToolDocumentRoute("/nishdevtools/other-page"), null);
+  assert.equal(parseNishToolDocumentRoute("/nishdevtools/tool%20documents/%E0%A4%A"), null);
+});
+
+test("sitemap and SEO metadata cover eight public pages, all 565 tools, and all 565 tool documents", () => {
   const sitemap = read("../cloudflare-pages/public/sitemap.xml");
   const urls = sitemap.split("<loc>").slice(1).map(entry => entry.split("</loc>")[0]);
   const robots = read("../cloudflare-pages/public/robots.txt");
@@ -78,12 +109,14 @@ test("sitemap and SEO metadata cover seven public pages and all 565 unique tool 
   const viteConfig = read("../cloudflare-pages/vite.config.mjs");
   const shell = read("../cloudflare-pages/index.html");
 
-  const publicUrls = ["/", "/home", "/nishdevtools", "/chat", "/tempaichat", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
-  assert.equal(urls.length, 572);
-  assert.equal(new Set(urls).size, 572);
-  assert.deepEqual(urls.slice(0, 7), publicUrls);
+  const publicUrls = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/chat", "/tempaichat", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
+  assert.equal(urls.length, 1_138);
+  assert.equal(new Set(urls).size, 1_138);
+  assert.deepEqual(urls.slice(0, 8), publicUrls);
   assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`);
-  assert.deepEqual(urls.slice(7), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
+  assert.deepEqual(urls.slice(8, 8 + NISH_DEVTOOLS.length), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
+  assert.deepEqual(urls.slice(8 + NISH_DEVTOOLS.length), NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${document.slug}`));
+  assert.equal(getNishDevToolDocumentSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents`);
   assert.equal(sitemap, renderNishSitemapXml());
   assert.ok(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
   assert.ok(sitemap.includes('xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'));
@@ -101,7 +134,11 @@ test("sitemap and SEO metadata cover seven public pages and all 565 unique tool 
   assert.ok(documentSeo.includes("element.content = content"));
   assert.ok(viteConfig.includes("staticToolSeoPages"));
   assert.ok(viteConfig.includes("getNishDevToolSeo(tool)"));
+  assert.ok(viteConfig.includes("getNishDevToolDocumentSeo(document)"));
+  assert.ok(viteConfig.includes("\"tool-documents.html\""));
+  assert.ok(viteConfig.includes("replaceJsonLd"));
   assert.ok(viteConfig.includes("renderNishSitemapXml()"));
+  assert.ok(documentSeo.includes("nish-seo-jsonld"));
   assert.ok(shell.includes('property="og:title"'));
   assert.ok(shell.includes('property="og:description"'));
 
@@ -114,12 +151,22 @@ test("sitemap and SEO metadata cover seven public pages and all 565 unique tool 
     assert.ok(metadata.description.length <= 160, `${tool.slug} description should be concise enough for search snippets`);
     assert.ok(metadata.keywords.length >= 4, `${tool.slug} needs several relevant search phrases`);
     assert.equal(metadata.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`);
+    assert.equal(metadata.jsonLd["@graph"][0]["@type"], "SoftwareApplication", `${tool.slug} needs software JSON-LD`);
+  }
+  for (const document of NISH_DEVTOOL_DOCUMENTS) {
+    const metadata = getNishDevToolDocumentSeo(document);
+    assert.equal(metadata.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${document.slug}`);
+    assert.ok(metadata.title.length <= 70, `${document.slug} guide title should stay readable in search results`);
+    assert.ok(metadata.description.length <= 160, `${document.slug} guide description should be concise`);
+    assert.equal(metadata.jsonLd["@graph"][0]["@type"], "TechArticle");
+    assert.equal(metadata.jsonLd["@graph"][1]["@type"], "HowTo");
   }
 });
 
 test("Cloudflare DevTools routes, search, category filters, page metadata, and isolated headers are wired", () => {
   const routes = read("../cloudflare-pages/src/main.jsx");
   const page = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
+  const documentsPage = read("../cloudflare-pages/src/shared/NishDevToolsDocumentsPage.jsx");
   const workspaces = read("../cloudflare-pages/src/shared/NishDevToolsWorkspaces.jsx");
   const styles = read("../cloudflare-pages/src/shared/nishdevtools.css");
   const headers = read("../cloudflare-pages/public/_headers");
@@ -128,6 +175,23 @@ test("Cloudflare DevTools routes, search, category filters, page metadata, and i
 
   assert.match(routes, /path === "\/nishdevtools" \|\| path\.startsWith\("\/nishdevtools\/"\)/);
   assert.match(routes, /lazy\(\(\) => import\("\.\/shared\/NishDevToolsPage\.jsx"\)\)/);
+  assert.match(routes, /parseNishToolDocumentRoute\(path\)/);
+  assert.match(routes, /NishDevToolsDocumentsPage route=\{documentRoute\}/);
+  assert.match(page, /window\.history\.pushState/);
+  assert.match(page, /nd-drawer-documents-link/);
+  assert.match(page, /event\.key === "Escape"/);
+  assert.match(page, /aria-modal=\{drawerOpen \? "true" : undefined\}/);
+  assert.match(page, /Open Tool Document/);
+  assert.match(documentsPage, /Search \$\{NISH_DEVTOOL_DOCUMENTS\.length\} tool documents/);
+  assert.match(documentsPage, /Filter tool documents by category/);
+  assert.match(documentsPage, /groupNishDevToolDocuments/);
+  assert.match(documentsPage, /Step-by-step guide/);
+  assert.match(documentsPage, /When it’s useful/);
+  assert.match(documentsPage, /Related tool documents/);
+  assert.match(documentsPage, /Adjacent documents/);
+  assert.match(documentsPage, /Open Tool/);
+  assert.match(styles, /\.nd-drawer-documents-link/);
+  assert.match(styles, /\.nd-tool-document-link/);
   assert.match(page, /window\.history\.pushState/);
   assert.ok(page.includes("usePageMeta(pageMetadata)"));
   assert.ok(page.includes("getNishDevToolSeo(tool)"));
