@@ -1,8 +1,11 @@
+import { runExtraBrowserTool } from "./nish-ai-extra-tools.js";
+
 const MAX_TEXT_OUTPUT = 7_500;
 const MAX_FETCH_BYTES = 2_000_000;
 const MAX_ARTIFACT_BYTES = 20_000_000;
 const FAST_PUBLIC_TOOL_TIMEOUT_MS = 6_000;
 export const NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS = 7_000;
+const DNS_RECORD_TYPES = new Set(["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA"]);
 const PUBLIC_API_HOST_ALLOWLIST = new Set([
   "api.dictionaryapi.dev", "api.github.com", "api.open-meteo.com", "dummyjson.com",
   "httpbin.org", "jsonplaceholder.typicode.com", "pokeapi.co", "postman-echo.com",
@@ -25,7 +28,7 @@ export const NISH_AI_INTERNAL_ROUTE_MAP = Object.freeze({
   "/privacy": { title: "Privacy Policy", markdown: "# Privacy Policy\n\nThe Nish Productions Privacy Policy explains account and service data, chat and social features, local browser storage for Nish AI Chat, external AI-provider processing, browser tools, public lookups, security checks, and data deletion. Do not submit passwords or confidential information to external AI or browser tools.\n\nTerms of Service: `/terms`" },
 });
 const PYODIDE_VERSION = "0.27.2";
-const CDNS = {
+export const CDNS = {
   tesseract: "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js",
   qrcode: "https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js",
   chart: "https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js",
@@ -44,7 +47,6 @@ export const TEMP_AI_CLIENT_TOOLS = [
   { id: "html_sandbox", label: "Live HTML/CSS/JS sandbox", description: "Preview a small interactive component in an isolated iframe.", category: "Build" },
   { id: "python_runner", label: "Python runner", description: "Run Python in browser-based WebAssembly; first use downloads Pyodide.", category: "Build" },
   { id: "js_worker", label: "JavaScript Web Worker", description: "Run a short, network-restricted snippet off the UI thread.", category: "Build" },
-  { id: "image_generate", label: "AI image generator", description: "Generate a raster image through the keyless Pollinations endpoint.", category: "Images & files" },
   { id: "image_ocr", label: "Image OCR", description: "Read text from a local screenshot with Tesseract.js.", category: "Images & files" },
   { id: "image_convert", label: "Image compressor & converter", description: "Resize or convert a local image using the browser canvas.", category: "Images & files" },
   { id: "qr", label: "QR code generator", description: "Create a scannable QR code as PNG and SVG files.", category: "Build" },
@@ -269,6 +271,29 @@ function truncateOutput(text, limit = MAX_TEXT_OUTPUT) {
 
 function randomId() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function assertPublicToolUrl(value, { protocols = ["https:"], allowQuery = true } = {}) {
+  let url;
+  try { url = new URL(String(value || "")); } catch { throw new Error("Enter a valid public URL."); }
+  if (!protocols.includes(url.protocol) || url.username || url.password || url.hash || (!allowQuery && url.search)) throw new Error("Use a public HTTPS URL without credentials, fragments, or unsupported URL parts.");
+  const hostname = url.hostname.toLowerCase().replace(/\\.$/, "");
+  if (!hostname || hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal") || hostname.includes(":")) throw new Error("Private, local, and IP-literal hosts are not allowed.");
+  const octets = hostname.split(".");
+  if (octets.length === 4 && octets.every(part => /^\\d{1,3}$/.test(part) && Number(part) <= 255)) {
+    const [first, second] = octets.map(Number);
+    if (first === 0 || first === 10 || first === 127 || first >= 224 || (first === 169 && second === 254) || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168)) throw new Error("Private and special-use IP addresses are not allowed.");
+  }
+  if (hostname.length > 253 || !hostname.includes(".") || !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/.test(hostname)) throw new Error("Enter a public DNS hostname.");
+  return url;
+}
+
+function untrustedJson(responseText) {
+  try { return JSON.parse(responseText); } catch { throw new Error("The public service returned invalid JSON."); }
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>\"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[char]);
 }
 
 export async function fetchBytes(url, { timeoutMs = 15_000, maxBytes = MAX_FETCH_BYTES, headers = {}, signal, method = "GET", body, credentials = "omit", redirect = "follow", allowHttpErrors = false, fetchImpl = fetch } = {}) {
@@ -1187,7 +1212,7 @@ async function fetchExternalMarkdown(target, { signal, fetchImpl = fetch } = {})
   }
 }
 
-export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRunner = runIsolatedTool, fetchImpl = fetch, currentOrigin = globalThis.location?.origin || "" } = {}) {
+export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRunner = runIsolatedTool, fetchImpl = fetch, currentOrigin = globalThis.location?.origin || "", workspaceFiles = [] } = {}) {
   if (signal?.aborted) throw new Error("The browser tool was cancelled.");
   const values = form || {};
   if (toolId === "get_current_datetime_tz") {
@@ -1201,6 +1226,19 @@ export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRu
     const offset = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "shortOffset" }).formatToParts(now).find(part => part.type === "timeZoneName")?.value || "unknown";
     return { content: `Current time\nUTC: ${now.toISOString()}\n${timeZone} (${timeZoneName}): ${local}\nUTC offset: ${offset}`, summary: "Current date/time returned", query: timeZone };
   }
+  if ([
+    "run_curl", "dns_lookup", "inspect_ssl_headers", "extract_webpage_links", "json_transform_query",
+    "csv_analyze_convert", "regex_test_extract", "jwt_decode_inspect", "hash_encode_decode", "generate_uuid_password",
+    "generate_qr_svg", "generate_chart_svg", "generate_mermaid_diagram", "create_zip_bundle", "diff_compare_texts",
+    "markdown_to_html_doc", "cron_schedule_explain", "ip_subnet_calculate", "color_palette_contrast",
+    "summarize_readability_stats", "search_workspace_files", "github_repo_info", "npm_pypi_package_lookup",
+  ].includes(toolId)) {
+    return runExtraBrowserTool(toolId, values, {
+      signal, fetchImpl, isolatedRunner, textToArtifact, blobToArtifact, cdns: CDNS,
+      workspaceFiles,
+    });
+  }
+
   if (toolId === "web_search") {
     const query = String(values.query || "").trim();
     if (!query || query.length > 240) throw new Error("Search queries must contain 1–240 characters.");
@@ -1312,21 +1350,6 @@ export async function runBrowserTool(toolId, form, { signal, onSpeak, isolatedRu
   if (toolId === "js_worker") {
     const output = await runWorker(values.code, { timeoutMs: 8_000, signal, isolatedRunner });
     return { content: `JavaScript Web Worker result:\n\n${truncateOutput(output)}`, summary: "JavaScript run complete", query: "Client-side JavaScript" };
-  }
-
-  if (toolId === "image_generate") {
-    const prompt = String(values.prompt || "").trim();
-    if (!prompt || prompt.length > 600) throw new Error("Describe the image in 1–600 characters.");
-    const width = Math.min(1536, Math.max(512, Number(values.width) || 1024));
-    const height = Math.min(1536, Math.max(512, Number(values.height) || 1024));
-    const endpoint = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${new URLSearchParams({ width: String(width), height: String(height), model: "flux", nologo: "true", safe: "true" })}`;
-    const { response, bytes } = await fetchBytes(endpoint, { timeoutMs: 120_000, maxBytes: 18_000_000, signal, headers: { accept: "image/jpeg,image/png,image/*;q=0.9" } });
-    const receivedType = (response.headers.get("content-type") || "image/jpeg").split(";")[0].toLowerCase();
-    const type = receivedType === "image/jpg" ? "image/jpeg" : receivedType;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(type)) throw new Error("The image service did not return a PNG, JPEG, or WebP image. Please try a different prompt.");
-    const extension = type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
-    const artifact = await blobToArtifact(new Blob([bytes], { type }), `generated-artwork.${extension}`, type);
-    return { content: `Generated ${width} × ${height} raster artwork with Pollinations. The image prompt was sent to that public image service.`, summary: `${width} × ${height} image generated`, query: prompt, artifacts: [artifact], openPreview: true };
   }
 
   if (toolId === "image_ocr") {

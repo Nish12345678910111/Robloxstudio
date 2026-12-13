@@ -419,6 +419,7 @@ function OutputPreview({ result, previewUrl, onCopy }) {
     return <div className="nd-style-card" key={`${style.name}-${index}`}><div><b>{style.name}</b><button type="button" onClick={() => void onCopy?.(style.value)}>Copy style</button></div><p>{style.value}</p></div>;
   })}</div>;
   if (result.previewHtml) return <iframe className="nd-preview-frame" title="Sanitized local preview" sandbox="" srcDoc={result.previewHtml} />;
+  if (result.previewType === "html") return <iframe className="nd-preview-frame" title="Generated local HTML preview" sandbox="" srcDoc={result.text || ""} />;
   if (!previewUrl) return <div className="nd-preview-empty"><span>✓</span><b>Output is ready</b><small>Use Download or Copy Result to save it locally.</small></div>;
   if (result.previewType === "image" || result.mediaType?.startsWith("image/")) return <img className="nd-preview-image" src={previewUrl} alt={`Preview of ${result.filename}`} />;
   if (result.previewType === "video" || result.mediaType?.startsWith("video/")) return <video className="nd-preview-media" src={previewUrl} controls playsInline />;

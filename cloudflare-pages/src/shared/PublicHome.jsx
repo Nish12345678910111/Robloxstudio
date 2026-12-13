@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
 import { CLOUDFLARE_HOME_SEO } from "./public-home-seo.js";
+import { NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
 
 const VERCEL_CLOUD_PHONE = "https://nishcloudphone.vercel.app";
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
@@ -53,8 +54,8 @@ function getFeaturedProjects(deployment) {
     },
     ...(deployment !== "vercel" ? [{
       name: "Nish DevTools",
-      category: "Captions · Video · Fonts · 565+ Tools",
-      description: "Create captions, edit video, style text, format code, and use 565+ browser-based tools with files kept on your device.",
+      category: `Captions · Video · Fonts · ${NISH_DEVTOOLS_TOOL_COUNT}+ Tools`,
+      description: `Create captions, edit video, style text, format code, and use ${NISH_DEVTOOLS_TOOL_COUNT}+ browser-based tools with files kept on your device.`,
       href: cloudflareHref("/nishdevtools/", deployment),
       action: "Open Nish DevTools",
       mark: "⌘",

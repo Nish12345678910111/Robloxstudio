@@ -2,7 +2,9 @@ import { EXPANDED_ROWS_A } from "./nish-devtools-expanded-rows-a.js";
 import { EXPANDED_ROWS_B } from "./nish-devtools-expanded-rows-b.js";
 import { EXPANDED_ROWS_C } from "./nish-devtools-expanded-rows-c.js";
 import { EXPANDED_ROWS_D } from "./nish-devtools-expanded-rows-d.js";
+import { EXPANDED_ROWS_E } from "./nish-devtools-expanded-rows-e.js";
 import { EXPANDED_CONTROLS_D } from "./nish-devtools-expanded-controls-d.js";
+import { EXPANDED_CONTROLS_E } from "./nish-devtools-expanded-controls-e.js";
 
 const select = (key, label, values, initial = values[0]) => ({ key, label, type: "select", values, initial });
 const number = (key, label, initial, min = 0, max = 1_000_000, step = 1) => ({ key, label, type: "number", initial, min, max, step });
@@ -258,7 +260,7 @@ const DESIGN_ONLY = new Set([
   "css-grid-playground", "flexbox-playground", "css-shadow-builder", "border-radius-builder", "css-animation-generator", "media-query-builder", "css-clamp-calculator",
 ]);
 const SPECIAL_CONTROLS = {
-  ...CALCULATOR_CONTROLS, ...IMAGE_CONTROLS, ...DESIGN_CONTROLS, ...MEDIA_CONTROLS, ...EXPANDED_CONTROLS_D,
+  ...CALCULATOR_CONTROLS, ...IMAGE_CONTROLS, ...DESIGN_CONTROLS, ...MEDIA_CONTROLS, ...EXPANDED_CONTROLS_D, ...EXPANDED_CONTROLS_E,
   ...DOCUMENT_CONTROLS, ...PLANNER_CONTROLS, ...GAME_CONTROLS, ...SECURITY_CONTROLS,
   "text-repeat-generator": [number("count", "Repeat count", 5, 1, 500), text("separator", "Separator", " ")],
   "random-word-picker": [number("count", "Words to pick", 1, 1, 50)],
@@ -322,7 +324,7 @@ const OUTPUT_EXTENSIONS = {
   "podcast-audiogram-wave-maker": "webm", "voice-recorder-trimmer-local": "wav", "youtube-chapter-timestamp-editor": "txt", "text-to-speech-reader-local": "txt", "websocket-sse-stream-tester": "json", "http-curl-har-inspector": "json", "sqlite-wasm-csv-query": "csv", "docker-compose-visual-builder": "yml", "github-actions-workflow-maker": "yml", "nginx-caddy-config-generator": "conf", "robots-llms-txt-generator": "txt", "jwt-debugger-signer": "txt", "web-crypto-hash-hmac": "txt", "rsa-ecdsa-keypair-generator": "zip", "uuid-ulid-nanoid-generator": "txt",
 };
 
-export const NISH_DEVTOOLS_EXPANDED = Object.freeze([...EXPANDED_ROWS_A, ...EXPANDED_ROWS_B, ...EXPANDED_ROWS_C, ...EXPANDED_ROWS_D].map(row => {
+export const NISH_DEVTOOLS_EXPANDED = Object.freeze([...EXPANDED_ROWS_A, ...EXPANDED_ROWS_B, ...EXPANDED_ROWS_C, ...EXPANDED_ROWS_D, ...EXPANDED_ROWS_E].map(row => {
   const workspace = WORKSPACE_OVERRIDES.get(row.slug) || row.workspace;
   const controls = SPECIAL_CONTROLS[row.slug] || [];
   const accept = ACCEPT_OVERRIDES.get(row.slug) || defaultAccept(workspace);

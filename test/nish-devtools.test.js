@@ -5,7 +5,8 @@ import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from ".
 import { NISH_DEVTOOLS_EXPANDED, EXPANDED_NISH_DEVTOOL_BY_SLUG } from "../cloudflare-pages/src/shared/nish-devtools-expanded-catalog.js";
 import { EXTRA_NISH_DEVTOOLS } from "../cloudflare-pages/src/shared/nish-devtools-extra-catalog.js";
 import { EXTRA_NISH_DEVTOOL_SLUGS, NISH_FANCY_FONT_STYLES, runExtraNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-extra.js";
-import { getNishDevToolSeo, getNishDevToolDocumentSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
+import { getNishDevToolSeo, getNishDevToolDocumentSeo, NISH_DEVTOOLS_SITE_ORIGIN, NISH_DEVTOOLS_TOOL_COUNT } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
+import { CLOUDFLARE_HOME_SEO } from "../cloudflare-pages/src/shared/public-home-seo.js";
 import { NISH_DEVTOOL_DOCUMENTS, NISH_DEVTOOL_DOCUMENT_BY_SLUG, getNishDevToolDocument, groupNishDevToolDocuments } from "../cloudflare-pages/src/shared/nish-devtools-documents.js";
 import { parseNishToolDocumentRoute } from "../cloudflare-pages/src/shared/nish-devtools-document-routes.js";
 import { renderNishSitemapXml } from "../cloudflare-pages/src/shared/nish-devtools-sitemap.js";
@@ -31,22 +32,23 @@ const requiredSlugs = [
 
 const textFile = (name, content, type = "text/plain") => new File([content], name, { type });
 
-test("Nish DevTools exposes all 565 requested unique browser-local tool routes and categories", () => {
-  assert.equal(NISH_DEVTOOLS.length, 565);
-  assert.equal(new Set(NISH_DEVTOOLS.map(item => item.slug)).size, 565);
+test("Nish DevTools exposes all 600 requested unique browser-local tool routes and categories", () => {
+  assert.equal(NISH_DEVTOOLS.length, 600);
+  assert.equal(NISH_DEVTOOLS_TOOL_COUNT, 600);
+  assert.equal(new Set(NISH_DEVTOOLS.map(item => item.slug)).size, 600);
   assert.deepEqual(NISH_DEVTOOLS.slice(0, requiredSlugs.length).map(item => item.slug), requiredSlugs);
   assert.deepEqual(NISH_DEVTOOLS_CATEGORIES, ["Text & Fonts", "Code & Data", "Images & Design", "PDF & Documents", "Video & Audio", "Calculators", "Privacy & Security", "Games & Fun", "Planning & Productivity", "Device Tools"]);
-  assert.equal(NISH_DEVTOOL_BY_SLUG.size, 565);
-  assert.equal(NISH_DEVTOOLS_EXPANDED.length, 450);
-  assert.equal(EXPANDED_NISH_DEVTOOL_BY_SLUG.size, 450);
+  assert.equal(NISH_DEVTOOL_BY_SLUG.size, 600);
+  assert.equal(NISH_DEVTOOLS_EXPANDED.length, 485);
+  assert.equal(EXPANDED_NISH_DEVTOOL_BY_SLUG.size, 485);
   assert.equal(REPLACEMENT_TOOL_SLUGS.size, 100);
   assert.ok([...REPLACEMENT_TOOL_SLUGS].every(slug => EXPANDED_NISH_DEVTOOL_BY_SLUG.has(slug)));
   assert.deepEqual(Object.fromEntries(NISH_DEVTOOLS_CATEGORIES.map(category => [category, NISH_DEVTOOLS_EXPANDED.filter(item => item.category === category).length])), {
-    "Text & Fonts": 59, "Code & Data": 94, "Images & Design": 71, "PDF & Documents": 44, "Video & Audio": 50,
-    "Calculators": 60, "Privacy & Security": 29, "Games & Fun": 15, "Planning & Productivity": 17, "Device Tools": 11,
+    "Text & Fonts": 62, "Code & Data": 104, "Images & Design": 74, "PDF & Documents": 44, "Video & Audio": 51,
+    "Calculators": 69, "Privacy & Security": 33, "Games & Fun": 18, "Planning & Productivity": 18, "Device Tools": 12,
   });
   assert.equal(EXTRA_NISH_DEVTOOLS.length, 65);
-  assert.equal(EXTRA_NISH_DEVTOOL_SLUGS.size, 515);
+  assert.equal(EXTRA_NISH_DEVTOOL_SLUGS.size, 550);
   for (const item of NISH_DEVTOOLS_EXPANDED) assert.ok(EXTRA_NISH_DEVTOOL_SLUGS.has(item.slug));
   assert.deepEqual(EXTRA_NISH_DEVTOOLS.map(item => item.slug), requiredSlugs.slice(50));
   for (const item of NISH_DEVTOOLS) {
@@ -68,7 +70,7 @@ test("Nish DevTools exposes all 565 requested unique browser-local tool routes a
   assert.match(extraCatalog, /lua-json-converter/);
 });
 
-test("all 565 tools have complete structured documentation, category groups, and nearby guides", () => {
+test("all 600 tools have complete structured documentation, category groups, and nearby guides", () => {
   assert.equal(NISH_DEVTOOL_DOCUMENTS.length, NISH_DEVTOOLS.length);
   assert.equal(NISH_DEVTOOL_DOCUMENT_BY_SLUG.size, NISH_DEVTOOLS.length);
   assert.deepEqual(NISH_DEVTOOL_DOCUMENTS.map(document => document.slug), NISH_DEVTOOLS.map(tool => tool.slug));
@@ -97,7 +99,7 @@ test("documentation routes accept hyphenated and URL-encoded tool documents path
   assert.equal(parseNishToolDocumentRoute("/nishdevtools/tool%20documents/%E0%A4%A"), null);
 });
 
-test("sitemap and SEO metadata cover eight public pages, all 565 tools, and all 565 tool documents", () => {
+test("sitemap and SEO metadata cover eight public pages, all 600 tools, and all 600 tool documents", () => {
   const sitemap = read("../cloudflare-pages/public/sitemap.xml");
   const urls = sitemap.split("<loc>").slice(1).map(entry => entry.split("</loc>")[0]);
   const robots = read("../cloudflare-pages/public/robots.txt");
@@ -110,8 +112,8 @@ test("sitemap and SEO metadata cover eight public pages, all 565 tools, and all 
   const shell = read("../cloudflare-pages/index.html");
 
   const publicUrls = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/chat", "/tempaichat", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
-  assert.equal(urls.length, 1_138);
-  assert.equal(new Set(urls).size, 1_138);
+  assert.equal(urls.length, 1_208);
+  assert.equal(new Set(urls).size, 1_208);
   assert.deepEqual(urls.slice(0, 8), publicUrls);
   assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`);
   assert.deepEqual(urls.slice(8, 8 + NISH_DEVTOOLS.length), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
@@ -124,7 +126,9 @@ test("sitemap and SEO metadata cover eight public pages, all 565 tools, and all 
   assert.ok(robots.includes(`Sitemap: ${NISH_DEVTOOLS_SITE_ORIGIN}/sitemap.xml`));
   assert.ok(seoModule.includes("Free Online"));
   assert.ok(seoModule.includes("Base64 Encoder & Decoder"));
-  assert.ok(homeSeoModule.includes("565+ Free Browser Tools"));
+  assert.equal(CLOUDFLARE_HOME_SEO.title, "Nish Productions | Cloud Phone, Chat & 600+ Free Browser Tools");
+  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("600+ free browser tools"));
+  assert.ok(homeSeoModule.includes("NISH_DEVTOOLS_TOOL_COUNT}+ Free Browser Tools"));
   assert.ok(homeSeoModule.includes("/home"));
   assert.ok(viteConfig.includes("CLOUDFLARE_HOME_SEO"));
   assert.ok(viteConfig.includes('"home.html"'));
@@ -319,6 +323,22 @@ test("all-in-one and specialized Unicode text tools produce copy-ready, readable
   assert.equal((await runNishDevTool("line-sorter-deduper", "b\na\nb", [], { mode: "Remove duplicates" })).text, "b\na");
   assert.equal((await runNishDevTool("text-prefix-suffix", "a\nb", [], { prefix: "{n}: " })).text, "1: a\n2: b");
   assert.equal((await runNishDevTool("morse-braille-translator", "hi", [], { mode: "Text to Morse" })).text, ".... ..");
+});
+
+test("new GPA calculator separates whitespace/comma/semicolon marks and world clock accepts newline-separated timezones", async () => {
+  const grades = await runNishDevTool("cgpa-gpa-percentage-calc", "", [], {
+    marks: "80 90, 70; 100", maximumMarks: 100, gpaScale: 10,
+  });
+  assert.match(grades.text, /Subjects: 4/);
+  assert.match(grades.text, /Average marks: 85\.00 \/ 100/);
+  assert.match(grades.text, /Percentage: 85\.00%/);
+
+  const clock = await runNishDevTool("world-clock-stopwatch-timer", "", [], {
+    timezones: "Asia/Kolkata\nAmerica/New_York,UTC", timerSeconds: 30,
+  });
+  const report = JSON.parse(clock.text);
+  assert.deepEqual(report.clocks.map(item => item.timeZone), ["Asia/Kolkata", "America/New_York", "UTC"]);
+  assert.ok(report.clocks.every(item => item.local && !item.error));
 });
 
 test("the extra browser-local converters safely handle text, dates, data URIs, links, and Lua tables", async () => {

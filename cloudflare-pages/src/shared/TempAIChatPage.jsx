@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AccountMenu from "./AccountMenu.jsx";
 import { runBrowserTool } from "./tempaichat-tools.js";
-import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOL_DEFINITIONS, AI_CLIENT_TOOL_IDS } from "../../../functions/_lib/ai-client-tools.js";
+import { AI_CLIENT_TOOLS as ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS, AI_CLIENT_TOOL_IDS as ALL_AI_CLIENT_TOOL_IDS } from "../../../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "./nish-ai-browser-tools.js";
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "./nish-ai-virtual-tools.js";
 import { normalizeChatFileLink, resolveSavedChatFile } from "./nish-ai-chat-files.js";
@@ -11,15 +11,18 @@ import { parseFencedBlocks } from "./tempaichat-markdown.js";
 import { stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
 import { buildConversationContext, buildConversationHistory } from "./tempaichat-history.js";
 import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
+import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, normalizeMemoryLimitPreference, readMemoryLimitPreference, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, writeMemoryLimitPreference } from "./nish-ai-chat-memory.js";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const AI_CLIENT_TOOL_IDS = ALL_AI_CLIENT_TOOL_IDS.filter(id => id !== "image_generate");
+const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filter(tool => tool?.function?.name !== "image_generate");
 const CLIENT_TOOL_IDS = new Set([...AI_CLIENT_TOOL_IDS, ...EXTRA_BROWSER_TOOL_IDS]);
 const CLIENT_TOOL_DEFINITIONS = [...BASE_AI_CLIENT_TOOL_DEFINITIONS, ...EXTRA_BROWSER_TOOLS];
 const SERVER_TOOL_LABELS = Object.freeze({
   search_web: "Search the web", calculate: "Calculate", convert_units: "Convert units",
-  get_current_time: "Check the time", set_chat_title: "Name this chat", create_text_file: "Create a text file",
+  get_current_time: "Check the time", recall_chat_memory: "Recall chat memory", set_chat_title: "Name this chat", create_text_file: "Create a text file",
   create_pdf_file: "Create a PDF", create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file",
   create_svg_image: "Create an SVG image",
 });
@@ -54,6 +57,7 @@ const cleanAIChatTitle = value => {
 };
 const REQUEST_IDLE_TIMEOUT_MS = 45_000;
 const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
+const MEMORY_LIMIT_OPTIONS = Array.from({ length: 96 }, (_, index) => index + 5);
 const FRIENDLY_TOOL_STATUS = Object.freeze({
   search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
   http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
@@ -64,7 +68,7 @@ const FRIENDLY_TOOL_STATUS = Object.freeze({
   delete_workspace_file: "Removing file…", generate_downloadable_file: "Preparing download…", export_virtual_file: "Preparing download…",
   verify_output: "Checking the result…", queue_agent_steps: "Updating project…", pin_files_to_context: "Saving chat notes…",
   format_and_lint_code: "Checking code…", regex_tester_and_extractor: "Checking text…", json_csv_transformer: "Updating data…",
-  save_chat_memory_note: "Saving chat notes…", get_current_datetime_tz: "Checking the time…",
+  save_chat_memory_note: "Saving chat notes…", recall_chat_memory: "Recalling chat memory…", get_current_datetime_tz: "Checking the time…",
 });
 
 function friendlyWorkingStatus(message) {
@@ -192,6 +196,40 @@ function ToolUsageCards({ tools = [] }) {
   })}</ol>;
 }
 
+const MessageBubble = memo(function MessageBubble({
+  message, avatarLabel, isWorking = false, isSpeaking = false, isLatestMessage = false,
+  hasRetryRequest = false, showInlineRetry = false, retryDisabled = false, retryLabel = "Retry", regenerateDisabled = false,
+  onOpenFileLink, onPreviewArtifact, onDownloadArtifact, onDownloadSvgPng, onReadAloud, onRetry, onRegenerate,
+}) {
+  return <article className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
+    <div className="temp-ai-message-avatar">{message.role === "user" ? avatarLabel : "✧"}</div>
+    <div className="temp-ai-message-content">
+      <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
+      {message.role === "assistant" && isWorking && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
+      {message.role === "assistant" && <ThinkingProcess text={message.reasoningText} active={Boolean(message.reasoningActive && isWorking)} />}
+      {message.role === "assistant" && <ToolUsageCards tools={message.toolUsage} />}
+      {message.content && <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />}
+      {message.incomplete && <div className="temp-ai-incomplete" role="status">{message.incompleteReason === "text_file" ? "The text file was not finalized, so no download is available. Ask me to continue writing the file." : "The reply reached its output limit. Ask “continue” and I’ll pick up from here."}</div>}
+      {message.role === "assistant" && message.interrupted && !isWorking && <div className="temp-ai-interrupted" role="status">
+        <span>{hasRetryRequest ? "This reply was interrupted. Retry to continue it." : "This reply did not finish."}</span>
+        {showInlineRetry && <button type="button" onClick={onRetry} disabled={retryDisabled}>{retryLabel}</button>}
+      </div>}
+      {message.artifacts?.length > 0 && <div className="temp-ai-artifacts">{message.artifacts.map(artifact => <div className={`temp-ai-artifact${artifact.expired ? " is-expired" : ""}`} key={artifact.id}>
+        <span aria-hidden="true">{artifact.mediaType?.startsWith("image/") ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : artifact.mediaType === "application/zip" ? "▣" : "▤"}</span>
+        {!artifact.expired && artifact.mediaType === "image/svg+xml" && typeof artifact.content === "string" && artifact.content.length <= 1_500_000 && <button type="button" className="temp-ai-artifact-thumb" aria-label={`Preview ${artifact.filename}`} onClick={() => onPreviewArtifact(artifact)}><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(artifact.content)}`} alt="" loading="lazy" /></button>}
+        <div><b>{artifact.filename}</b><small>{artifact.expired ? "File content is unavailable in this chat" : `Saved in this browser · ${artifact.mediaType}`}</small></div>
+        {!artifact.expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
+      </div>)}</div>}
+      {message.role === "assistant" && message.content && <div className="temp-ai-message-actions">
+        <button type="button" className="temp-ai-icon-button" aria-label={isSpeaking ? "Stop read aloud" : "Read aloud"} title={isSpeaking ? "Stop read aloud" : "Read aloud"} aria-pressed={isSpeaking} onClick={() => onReadAloud(message.content, message.id)}>
+          {isSpeaking ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h8v10H8z" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /></svg>}
+        </button>
+        {isLatestMessage && !message.superseded && !message.clientToolResult && <button type="button" className="temp-ai-icon-button" aria-label="Regenerate response" title="Regenerate response" disabled={regenerateDisabled} onClick={() => onRegenerate(message.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.8 9A7 7 0 0 1 18 7l2 5M4 12l2 5a7 7 0 0 0 12.2-2" /></svg></button>}
+      </div>}
+    </div>
+  </article>;
+});
+
 function retryAfterSeconds(value, now = Date.now()) {
   const retryAfter = String(value || "").trim();
   if (!retryAfter) return 0;
@@ -298,15 +336,56 @@ function artifactBlob(artifact) {
   return new Blob([artifact.content], { type: mediaType });
 }
 
-function downloadArtifact(artifact) {
-  const url = URL.createObjectURL(artifactBlob(artifact));
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = artifact.filename || "nish-chat-artifact.txt";
+  link.download = filename || "nish-chat-artifact.txt";
   document.body.appendChild(link);
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function downloadArtifact(artifact) {
+  downloadBlob(artifactBlob(artifact), artifact.filename);
+}
+
+function svgPreviewUrl(artifact) {
+  if (artifact?.mediaType !== "image/svg+xml" || typeof artifact.content !== "string" || artifact.content.length > 1_500_000) return "";
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(artifact.content)}`;
+}
+
+async function svgArtifactToPng(artifact) {
+  if (artifact?.mediaType !== "image/svg+xml" || typeof artifact.content !== "string" || artifact.content.length > 1_500_000) throw new Error("Choose an SVG artifact smaller than 1.5 MB.");
+  const source = artifact.content;
+  if (!/^\s*(?:<\?xml[^>]*>\s*)?<svg\b/i.test(source) || /<(?:script|foreignObject|iframe|object|embed|image|use)\b|\bon[a-z]+\s*=|(?:href|src)\s*=|url\(\s*https?:/i.test(source)) throw new Error("This SVG contains active or external content and cannot be converted to PNG.");
+  const root = source.match(/<svg\b([^>]*)>/i)?.[1] || "";
+  const attr = name => root.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, "i"))?.[1];
+  const viewBox = (attr("viewBox") || attr("viewbox") || "").trim().split(/[ ,]+/).map(Number);
+  const parsedWidth = Number.parseFloat(attr("width")) || (viewBox.length === 4 ? viewBox[2] : 1200);
+  const parsedHeight = Number.parseFloat(attr("height")) || (viewBox.length === 4 ? viewBox[3] : 800);
+  if (!Number.isFinite(parsedWidth) || !Number.isFinite(parsedHeight) || parsedWidth <= 0 || parsedHeight <= 0) throw new Error("This SVG has invalid dimensions.");
+  const scale = Math.min(1, 4096 / parsedWidth, 4096 / parsedHeight);
+  const width = Math.max(1, Math.round(parsedWidth * scale));
+  const height = Math.max(1, Math.round(parsedHeight * scale));
+  const objectUrl = URL.createObjectURL(new Blob([source], { type: "image/svg+xml;charset=utf-8" }));
+  try {
+    const image = new Image();
+    image.decoding = "async";
+    image.src = objectUrl;
+    if (typeof image.decode === "function") await image.decode();
+    else await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error("The SVG could not be rendered.")); });
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { alpha: true });
+    if (!context) throw new Error("This browser cannot create a PNG canvas.");
+    context.drawImage(image, 0, 0, width, height);
+    const blob = await new Promise((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error("PNG export failed in this browser.")), "image/png"));
+    if (blob.size > 20_000_000) throw new Error("The PNG export exceeds 20 MB.");
+    return blob;
+  } finally { URL.revokeObjectURL(objectUrl); }
 }
 
 function isolatedHtmlPreview(content) {
@@ -331,6 +410,8 @@ export default function TempAIChatPage() {
   const [chats, setChats] = useState([]);
   const [activeChatId, setActiveChatId] = useState("");
   const [memoryLoaded, setMemoryLoaded] = useState(false);
+  const [memoryLimit, setMemoryLimit] = useState(20);
+  const [visibleMessageCount, setVisibleMessageCount] = useState(CHAT_MESSAGE_PAGE_SIZE);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [activeAssistantId, setActiveAssistantId] = useState(null);
@@ -356,10 +437,17 @@ export default function TempAIChatPage() {
   const activeRequestRef = useRef(null);
   const messagesRef = useRef([]);
   const speechRef = useRef(null);
-  const bottomRef = useRef(null);
+  const messageScrollerRef = useRef(null);
+  const pendingScrollRestoreRef = useRef(null);
+  const pendingScrollToBottomRef = useRef(false);
+  const shouldAutoScrollRef = useRef(true);
+  const retryLastRequestRef = useRef(null);
+  const regenerateMessageRef = useRef(null);
   const textareaRef = useRef(null);
   const chatMenuRef = useRef(null);
   if (!storeRef.current) storeRef.current = createBrowserChatStore();
+  const invokeRetryLastRequest = useCallback(() => retryLastRequestRef.current?.(), []);
+  const invokeRegenerateMessage = useCallback(messageId => regenerateMessageRef.current?.(messageId), []);
 
   const setConversation = useCallback(updater => {
     setMessages(current => {
@@ -368,6 +456,13 @@ export default function TempAIChatPage() {
       return next;
     });
   }, []);
+
+  function resetMessageViewport() {
+    setVisibleMessageCount(CHAT_MESSAGE_PAGE_SIZE);
+    pendingScrollRestoreRef.current = null;
+    pendingScrollToBottomRef.current = true;
+    shouldAutoScrollRef.current = true;
+  }
 
   function schedulePersistChat(record = activeChatRef.current) {
     if (!record || !storeRef.current) return;
@@ -415,6 +510,14 @@ export default function TempAIChatPage() {
     return () => { document.title = previousTitle; };
   }, []);
 
+  useEffect(() => { setMemoryLimit(readMemoryLimitPreference()); }, []);
+
+  function changeMemoryLimit(value) {
+    const next = normalizeMemoryLimitPreference(value);
+    writeMemoryLimitPreference(next);
+    setMemoryLimit(next);
+  }
+
   useEffect(() => {
     let active = true;
     fetch("/api/me", { cache: "no-store" })
@@ -458,6 +561,7 @@ export default function TempAIChatPage() {
       activeChatRef.current = active;
       chatsRef.current = records;
       messagesRef.current = active.messages;
+      resetMessageViewport();
       setChats(records);
       setActiveChatId(active.id);
       setMessages(active.messages);
@@ -481,6 +585,7 @@ export default function TempAIChatPage() {
       activeChatRef.current = fallback;
       chatsRef.current = [fallback];
       messagesRef.current = [];
+      resetMessageViewport();
       setChats([fallback]);
       setActiveChatId(fallback.id);
       setMessages([]);
@@ -498,7 +603,42 @@ export default function TempAIChatPage() {
     schedulePersistChat(updated);
   }, [messages, memoryLoaded, activeChatId]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, busy]);
+  const messageWindow = useMemo(() => getVisibleMessageWindow(messages, visibleMessageCount), [messages, visibleMessageCount]);
+  const visibleMessages = messageWindow.messages;
+  const olderMessageCount = messageWindow.earlierCount;
+
+  function loadOlderMessages(loadAll = false) {
+    const element = messageScrollerRef.current;
+    if (!element || olderMessageCount <= 0 || pendingScrollRestoreRef.current) return;
+    pendingScrollRestoreRef.current = { height: element.scrollHeight, top: element.scrollTop };
+    shouldAutoScrollRef.current = false;
+    setVisibleMessageCount(current => getNextVisibleMessageCount(current, messages.length, loadAll));
+  }
+
+  function handleMessageScroll(event) {
+    const element = event.currentTarget;
+    const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+    shouldAutoScrollRef.current = distanceFromBottom <= 80;
+    if (!pendingScrollRestoreRef.current && shouldLoadOlderMessages(element.scrollTop, olderMessageCount)) loadOlderMessages();
+  }
+
+  useLayoutEffect(() => {
+    const element = messageScrollerRef.current;
+    if (!element) return;
+    const previous = pendingScrollRestoreRef.current;
+    if (previous) {
+      element.scrollTop = restoreScrollTopAfterPrepend(previous.height, previous.top, element.scrollHeight);
+      pendingScrollRestoreRef.current = null;
+      return;
+    }
+    if (pendingScrollToBottomRef.current) {
+      element.scrollTop = element.scrollHeight;
+      pendingScrollToBottomRef.current = false;
+      shouldAutoScrollRef.current = true;
+      return;
+    }
+    if (shouldAutoScrollRef.current) element.scrollTop = element.scrollHeight;
+  }, [messages, busy, activeChatId, memoryLoaded, visibleMessageCount]);
   useEffect(() => {
     if (!sidebarOpen) return undefined;
     const previousOverflow = document.body.style.overflow;
@@ -609,6 +749,16 @@ export default function TempAIChatPage() {
     return retryCountdown;
   }
 
+  const downloadSvgPng = useCallback(async artifact => {
+    try {
+      const png = await svgArtifactToPng(artifact);
+      const filename = String(artifact.filename || "artwork.svg").replace(/\.svg$/i, "") + ".png";
+      downloadBlob(png, filename);
+    } catch (reason) {
+      setError(reason?.message || "Could not convert this SVG to PNG in the browser.");
+    }
+  }, []);
+
   function deferRequests(seconds) {
     const delay = Number(seconds);
     if (!Number.isSafeInteger(delay) || delay <= 0 || delay > 604_800) return;
@@ -636,6 +786,10 @@ export default function TempAIChatPage() {
   async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.", options = {}) {
     if (blockDuringCooldown()) return false;
     const generateTitle = options.generateTitle === true;
+    const requestMemoryLimit = memoryLimit;
+    const currentHistoryForMemory = Array.isArray(options.currentHistoryForMemory) ? options.currentHistoryForMemory : messagesRef.current;
+    const requestCurrentHistoryIndex = buildCurrentHistoryIndex(currentHistoryForMemory);
+    const requestSavedChatsIndex = buildSavedChatsIndex(chatsRef.current, activeChatRef.current?.id);
     const abort = new AbortController();
     const attemptId = makeId();
     abortRef.current = abort;
@@ -725,6 +879,9 @@ export default function TempAIChatPage() {
           headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
+            memoryLimit: requestMemoryLimit,
+            currentHistoryIndex: requestCurrentHistoryIndex,
+            savedChatsIndex: requestSavedChatsIndex,
             ...(activeChatRef.current?.memorySummary ? { memorySummary: activeChatRef.current.memorySummary } : {}),
             ...(activeChatRef.current?.memoryNotes?.length ? { memoryNotes: activeChatRef.current.memoryNotes } : {}),
             ...(activeChatRef.current?.pinnedFiles?.length ? { pinnedFiles: activeChatRef.current.pinnedFiles } : {}),
@@ -854,6 +1011,7 @@ export default function TempAIChatPage() {
                 })
                 : await runBrowserTool(toolName, toolArgs, {
                   signal: abort.signal,
+                  workspaceFiles: activeChatRef.current?.workspaceFiles || [],
                   onSpeak: (text, voice, rate) => readAloud(text, assistantMessage.id, voice, rate),
                 });
               if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
@@ -947,8 +1105,12 @@ export default function TempAIChatPage() {
     const historyContext = buildConversationContext([...messagesRef.current, userMessage]);
     const history = historyContext.messages;
     const generateTitle = activeChatRef.current?.titleSource === "default";
+    const currentHistoryForMemory = [...messagesRef.current, userMessage];
     setConversation(current => [...current, userMessage, assistantMessage]);
-    await requestAssistant(history, assistantMessage, "Could not send your message.", { generateTitle });
+    await requestAssistant(history, assistantMessage, "Could not send your message.", {
+      generateTitle,
+      currentHistoryForMemory,
+    });
   }
 
   async function regenerateMessage(messageId) {
@@ -996,6 +1158,7 @@ export default function TempAIChatPage() {
     const selected = chat || createChatRecord(String(account?.id ?? account?.username ?? ""));
     activeChatRef.current = selected;
     messagesRef.current = selected.messages || [];
+    resetMessageViewport();
     setActiveChatId(selected.id);
     storeRef.current.setActiveChatId(selected.accountId, selected.id);
     setMessages(selected.messages || []);
@@ -1148,7 +1311,7 @@ export default function TempAIChatPage() {
     } finally { summaryInFlightRef.current.delete(chatId); }
   }
 
-  function openSavedFile(rawPath, messageId = "") {
+  const openSavedFile = useCallback((rawPath, messageId = "") => {
     try {
       const artifact = resolveSavedChatFile(rawPath, {
         messages: messagesRef.current,
@@ -1160,9 +1323,9 @@ export default function TempAIChatPage() {
     } catch (reason) {
       setError(reason?.message || "No saved content was found for that file link in this browser chat.");
     }
-  }
+  }, []);
 
-  function readAloud(text, messageId, voiceURI = "", rate = 1) {
+  const readAloud = useCallback((text, messageId, voiceURI = "", rate = 1) => {
     if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
       setError("Text-to-speech is not supported in this browser.");
       return false;
@@ -1190,7 +1353,10 @@ export default function TempAIChatPage() {
     setSpeakingMessageId(messageId);
     window.speechSynthesis.speak(utterance);
     return true;
-  }
+  }, []);
+
+  retryLastRequestRef.current = retryLastRequest;
+  regenerateMessageRef.current = regenerateMessage;
 
   if (checkingAccount) return <main className="temp-ai-check"><span className="temp-ai-spinner" />Opening Nish AI Chat…</main>;
   if (!account) return <main className="temp-ai-check temp-ai-check-error"><section><b>Sign in to use Nish AI Chat</b><p>{accountError || "Use your Nish Productions account to continue."}</p>
@@ -1200,6 +1366,7 @@ export default function TempAIChatPage() {
   const visibleNotice = error || storageError || memoryWarning;
   const visibleNoticeType = error ? "error" : storageError ? "warning" : "info";
   const activeChat = chats.find(chat => chat.id === activeChatId) || activeChatRef.current || { title: "New chat", pinnedFiles: [], workspaceFiles: [] };
+  const avatarLabel = String(account.name || account.username).slice(0, 1).toUpperCase();
   return <main className="temp-ai-page">
     <button type="button" className={`temp-ai-floating-toggle${sidebarOpen ? " is-open" : ""}`} aria-label={sidebarOpen ? "Close chat history" : "Open chat history"} title="Chat history" aria-expanded={sidebarOpen} aria-controls="temp-ai-sidebar" onClick={() => setSidebarOpen(open => !open)}>
       <span className="temp-ai-hamburger" aria-hidden="true"><i /><i /><i /></span><span>Chats</span>
@@ -1244,33 +1411,26 @@ export default function TempAIChatPage() {
           <h1>What can I help<br /><em>you make today?</em></h1>
           <p className="temp-ai-welcome-copy">Ask a question, research the web, create files, or work with a browser-only virtual workspace. Your chat history stays saved on this browser.</p>
           <div className="temp-ai-suggestions"><button type="button" onClick={() => setDraft("Search today's top news headlines and include links to the sources.")}>Search today's news</button><button type="button" onClick={() => setDraft("Create a small JavaScript script in this chat's browser workspace and explain how to run it.")}>Create a script</button><button type="button" onClick={() => setDraft("Read the file I name from this chat's browser workspace and summarize it in plain English.")}>Analyze a file</button><button type="button" onClick={() => setDraft("Create a one-page PDF checklist for planning a project.")}>Make a PDF</button></div>
-        </div> : <div className="temp-ai-messages">
-          {messages.map(message => <article key={message.id} className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
-            <div className="temp-ai-message-avatar">{message.role === "user" ? String(account.name || account.username).slice(0, 1).toUpperCase() : "✧"}</div>
-            <div className="temp-ai-message-content">
-              <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
-              {message.role === "assistant" && activeAssistantId === message.id && busy && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
-              {message.role === "assistant" && <ThinkingProcess text={message.reasoningText} active={activeAssistantId === message.id && Boolean(message.reasoningActive && busy)} />}
-              {message.role === "assistant" && <ToolUsageCards tools={message.toolUsage} />}
-              {message.content && <MessageContent content={message.content} onOpenFileLink={path => openSavedFile(path, message.id)} />}
-              {message.incomplete && <div className="temp-ai-incomplete" role="status">{message.incompleteReason === "text_file" ? "The text file was not finalized, so no download is available. Ask me to continue writing the file." : "The reply reached its output limit. Ask “continue” and I’ll pick up from here."}</div>}
-              {message.role === "assistant" && message.interrupted && activeAssistantId !== message.id && <div className="temp-ai-interrupted" role="status">
-                <span>{retryRequest?.assistantMessage?.id === message.id ? "This reply was interrupted. Retry to continue it." : "This reply did not finish."}</span>
-                {retryRequest?.assistantMessage?.id === message.id && !error && <button type="button" onClick={retryLastRequest} disabled={busy || retrySeconds > 0}>{retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}</button>}
-              </div>}
-              {message.artifacts?.length > 0 && <div className="temp-ai-artifacts">{message.artifacts.map(artifact => <div className={`temp-ai-artifact${artifact.expired ? " is-expired" : ""}`} key={artifact.id}>
-                <span aria-hidden="true">{artifact.mediaType?.startsWith("image/") ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : artifact.mediaType === "application/zip" ? "▣" : "▤"}</span><div><b>{artifact.filename}</b><small>{artifact.expired ? "File content is unavailable in this chat" : `Saved in this browser · ${artifact.mediaType}`}</small></div>
-                {!artifact.expired && <><button type="button" onClick={() => setPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => downloadArtifact(artifact)}>Download</button></>}
-              </div>)}</div>}
-              {message.role === "assistant" && message.content && <div className="temp-ai-message-actions">
-                <button type="button" className="temp-ai-icon-button" aria-label={speakingMessageId === message.id ? "Stop read aloud" : "Read aloud"} title={speakingMessageId === message.id ? "Stop read aloud" : "Read aloud"} aria-pressed={speakingMessageId === message.id} onClick={() => readAloud(message.content, message.id)}>
-                  {speakingMessageId === message.id ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h8v10H8z" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /></svg>}
-                </button>
-                {messages.at(-1)?.id === message.id && !message.superseded && !message.clientToolResult && <button type="button" className="temp-ai-icon-button" aria-label="Regenerate response" title="Regenerate response" disabled={busy} onClick={() => regenerateMessage(message.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.8 9A7 7 0 0 1 18 7l2 5M4 12l2 5a7 7 0 0 0 12.2-2" /></svg></button>}
-              </div>}
-            </div>
-          </article>)}
-          <div ref={bottomRef} />
+        </div> : <div className="temp-ai-messages" ref={messageScrollerRef} onScroll={handleMessageScroll}>
+          {olderMessageCount > 0 && <div className="temp-ai-pagination" aria-label="Earlier messages">
+            <button type="button" className="temp-ai-load-older" onClick={() => loadOlderMessages()}>↑ Load older messages ({olderMessageCount} earlier)</button>
+            {olderMessageCount > 100 && <button type="button" className="temp-ai-load-all" onClick={() => loadOlderMessages(true)}>Load all</button>}
+          </div>}
+          {visibleMessages.map(message => {
+            const isLatestMessage = messages.at(-1)?.id === message.id;
+            const hasRetryRequest = retryRequest?.assistantMessage?.id === message.id;
+            const canRegenerate = isLatestMessage && message.role === "assistant" && !message.superseded && !message.clientToolResult;
+            return <MessageBubble key={message.id} message={message} avatarLabel={avatarLabel}
+              isWorking={message.role === "assistant" && activeAssistantId === message.id && busy}
+              isSpeaking={speakingMessageId === message.id} isLatestMessage={isLatestMessage}
+              hasRetryRequest={hasRetryRequest} showInlineRetry={hasRetryRequest && !error}
+              retryDisabled={hasRetryRequest && (busy || retrySeconds > 0)}
+              retryLabel={hasRetryRequest && retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}
+              regenerateDisabled={canRegenerate && busy}
+              onOpenFileLink={openSavedFile} onPreviewArtifact={setPreviewArtifact}
+              onDownloadArtifact={downloadArtifact} onDownloadSvgPng={downloadSvgPng}
+              onReadAloud={readAloud} onRetry={invokeRetryLastRequest} onRegenerate={invokeRegenerateMessage} />;
+          })}
         </div>}
         {visibleNotice && <div className={`temp-ai-notice is-${visibleNoticeType}`} role={error ? "alert" : "status"}>
           <span>{visibleNotice}</span>
@@ -1282,6 +1442,9 @@ export default function TempAIChatPage() {
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(event); } }} />
           <div className="temp-ai-composer-footer"><span>Enter to send · Shift+Enter for a new line</span><span>{draft.length.toLocaleString()} / 8,000</span>
+            <label className="temp-ai-memory-limit"><span>Memory:</span><select aria-label="Memory limit" title="Default number of messages or saved chats to recall" value={memoryLimit} onChange={event => changeMemoryLimit(event.target.value)}>
+              {MEMORY_LIMIT_OPTIONS.map(limit => <option key={limit} value={limit}>{limit}</option>)}<option value="all">All</option>
+            </select><span>msgs</span></label>
             {busy && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
             <button type="submit" disabled={!draft.trim() || !memoryLoaded || busy || retrySeconds > 0}>Send <b>↑</b></button>
           </div>
@@ -1300,7 +1463,7 @@ export default function TempAIChatPage() {
                 : previewArtifact.encoding !== "base64" ? <pre>{previewArtifact.content}</pre>
                   : <p>This file type can be downloaded but does not have an inline preview.</p>}
         </div>
-        <footer><button type="button" onClick={() => downloadArtifact(previewArtifact)}>Download file</button><button type="button" onClick={() => setPreviewArtifact(null)}>Close</button></footer>
+        <footer><button type="button" onClick={() => downloadArtifact(previewArtifact)}>{previewArtifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download file"}</button>{previewArtifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void downloadSvgPng(previewArtifact)}>Download PNG</button>}<button type="button" onClick={() => setPreviewArtifact(null)}>Close</button></footer>
       </section>
     </div>}
     {chatDialog && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setChatDialog(null); }}>

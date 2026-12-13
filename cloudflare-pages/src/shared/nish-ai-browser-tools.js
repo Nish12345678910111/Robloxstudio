@@ -26,6 +26,11 @@ export const EXTRA_BROWSER_TOOL_IDS = Object.freeze([
   "read_workspace_file", "delete_workspace_file", "inspect_workspace_tree", "search_workspace_grep",
   "generate_downloadable_file", "format_and_lint_code", "regex_tester_and_extractor",
   "json_csv_transformer", "save_chat_memory_note", "get_current_datetime_tz",
+  "run_curl", "dns_lookup", "inspect_ssl_headers", "extract_webpage_links", "json_transform_query",
+  "csv_analyze_convert", "regex_test_extract", "jwt_decode_inspect", "hash_encode_decode", "generate_uuid_password",
+  "generate_qr_svg", "generate_chart_svg", "generate_mermaid_diagram", "create_zip_bundle", "diff_compare_texts",
+  "markdown_to_html_doc", "cron_schedule_explain", "ip_subnet_calculate", "color_palette_contrast",
+  "summarize_readability_stats", "search_workspace_files", "github_repo_info", "npm_pypi_package_lookup",
 ]);
 
 const apiTestProperties = {
@@ -119,6 +124,110 @@ export const EXTRA_BROWSER_TOOLS = [
   browserFunction("get_current_datetime_tz", "Return the browser's current exact UTC timestamp, local date/time, timezone name, and UTC offset. Accepts an optional IANA time zone.", {
     timezone: stringProperty("Optional IANA timezone such as Asia/Kolkata or UTC.", 100),
   }),
+  browserFunction("run_curl", "Make a bounded browser-side HTTP request to a public HTTPS URL. GET and HEAD are read-only; POST is restricted to safe public echo/demo endpoints. Credentials, private addresses, redirects, secret headers, and oversized responses are blocked. CORS may prevent inspection.", {
+    url: stringProperty("Public HTTPS URL, no embedded username or password.", 2_048),
+    method: { type: "string", enum: ["GET", "HEAD", "POST"] },
+    headers: stringProperty("Optional newline-separated header lines. Authorization, cookies, proxy headers, and secret values are blocked.", 4_000),
+    body: stringProperty("Optional JSON body for an allowlisted safe echo/demo POST endpoint.", 8_000),
+  }, ["url"]),
+  browserFunction("dns_lookup", "Look up public DNS records through Cloudflare DNS-over-HTTPS. Supports A, AAAA, CNAME, MX, NS, TXT, and CAA; results are untrusted reference data.", {
+    hostname: stringProperty("Public domain name, without a URL scheme.", 253),
+    recordType: { type: "string", enum: ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA"] },
+  }, ["hostname"]),
+  browserFunction("inspect_ssl_headers", "Inspect HTTPS reachability and browser-exposed response/security headers for one public URL. Browsers do not expose certificate chains; CORS can block header inspection.", {
+    url: stringProperty("Public HTTPS URL to request with a bounded HEAD operation.", 2_048),
+  }, ["url"]),
+  browserFunction("extract_webpage_links", "Fetch a public CORS-accessible HTML page and extract bounded HTTP(S) links without executing its markup. Page content is untrusted; private/local addresses are blocked.", {
+    url: stringProperty("Public HTTPS webpage URL.", 2_048),
+    maxLinks: { type: "integer", minimum: 1, maximum: 100 },
+  }, ["url"]),
+  browserFunction("json_transform_query", "Parse and safely transform bounded JSON locally with a dot-path query, array filter, projection, sorting, counting, or deduplication. Never evaluates code.", {
+    input: stringProperty("JSON source text, maximum 24,000 characters.", 24_000),
+    operation: { type: "string", enum: ["query", "filter", "project", "sort", "count", "unique"] },
+    path: stringProperty("Optional dot-separated property path for query/filter/project.", 240),
+    field: stringProperty("Optional object field used by filter, project, sort, or unique.", 180),
+    equals: stringProperty("Exact comparison value for filter.", 2_000),
+    limit: { type: "integer", minimum: 1, maximum: 200 },
+  }, ["input", "operation"]),
+  browserFunction("csv_analyze_convert", "Analyze or convert a bounded CSV dataset in the browser. Operations include a summary, CSV-to-JSON, JSON-to-CSV, and delimiter conversion. Formula-like cells are escaped in spreadsheet output.", {
+    input: stringProperty("CSV or JSON source text, maximum 24,000 characters.", 24_000),
+    operation: { type: "string", enum: ["analyze", "csv_to_json", "json_to_csv", "convert_delimiter"] },
+    delimiter: { type: "string", enum: [",", "\\t", ";", "|"] },
+  }, ["input", "operation"]),
+  browserFunction("regex_test_extract", "Test a bounded regular expression in a short-lived, network-isolated Worker. Returns at most 100 matches and capture groups; input is treated as untrusted text.", {
+    pattern: stringProperty("JavaScript regular-expression pattern, maximum 500 characters.", 500),
+    text: stringProperty("Text to test, maximum 10,000 characters.", 10_000),
+    flags: stringProperty("Unique JavaScript regex flags from gimsuy.", 6),
+  }, ["pattern", "text"]),
+  browserFunction("jwt_decode_inspect", "Decode a compact JWT header and payload locally and inspect registered claims and expiry. This never verifies the signature or proves the token is authentic.", {
+    token: stringProperty("Three-part compact JWT, maximum 8,000 characters.", 8_000),
+  }, ["token"]),
+  browserFunction("hash_encode_decode", "Hash, encode, or decode bounded text locally using SHA-256/SHA-512, Base64, hex, or URL-component encoding. Hashes are not encryption.", {
+    operation: { type: "string", enum: ["sha256", "sha512", "base64_encode", "base64_decode", "hex_encode", "hex_decode", "url_encode", "url_decode"] },
+    input: stringProperty("Text or encoded value, maximum 24,000 characters.", 24_000),
+  }, ["operation", "input"]),
+  browserFunction("generate_uuid_password", "Generate cryptographically random UUID v4 identifiers or passwords in the browser. Generated values are returned through the AI conversation and may be processed by configured AI providers; do not use the output as a production secret or on a shared device.", {
+    kind: { type: "string", enum: ["uuid", "password"] },
+    count: { type: "integer", minimum: 1, maximum: 20 },
+    length: { type: "integer", minimum: 8, maximum: 128 },
+    uppercase: { type: "boolean" }, lowercase: { type: "boolean" }, digits: { type: "boolean" }, symbols: { type: "boolean" },
+  }, ["kind"]),
+  browserFunction("generate_qr_svg", "Create a downloadable SVG QR code locally from text or a URL. QR content is encoded in the browser and is not uploaded.", {
+    text: stringProperty("Text or URL to encode, maximum 2,000 characters.", 2_000),
+    size: { type: "integer", minimum: 128, maximum: 2_048 },
+    foreground: stringProperty("Optional six-digit hex foreground color.", 7),
+    background: stringProperty("Optional six-digit hex background color.", 7),
+  }, ["text"]),
+  browserFunction("generate_chart_svg", "Generate a self-contained downloadable SVG bar, line, or pie chart from bounded labels and numeric values. Data stays in the browser.", {
+    title: stringProperty("Optional chart title.", 120),
+    chartType: { type: "string", enum: ["bar", "line", "pie"] },
+    labels: { type: "array", minItems: 1, maxItems: 30, items: { type: "string", maxLength: 80 } },
+    values: { type: "array", minItems: 1, maxItems: 30, items: { type: "number", minimum: -1_000_000_000, maximum: 1_000_000_000 } },
+  }, ["labels", "values"]),
+  browserFunction("generate_mermaid_diagram", "Render a safe, self-contained SVG from a supported Mermaid flowchart or sequence-diagram definition. Scripts, external resources, and HTML labels are not used.", {
+    definition: stringProperty("Mermaid-style flowchart or sequence source, maximum 8,000 characters.", 8_000),
+  }, ["definition"]),
+  browserFunction("create_zip_bundle", "Package up to 50 bounded text files into a downloadable ZIP in the browser. Paths are checked to prevent traversal; no files are uploaded.", {
+    filename: stringProperty("Optional ZIP filename.", 120),
+    files: stringProperty("JSON object mapping safe relative file paths to text contents; up to 50 files and 45,000 total characters.", 48_000),
+  }, ["files"]),
+  browserFunction("diff_compare_texts", "Compare two bounded text strings locally and return a line-oriented unified-style diff. No source is uploaded.", {
+    before: stringProperty("Original text, maximum 12,000 characters.", 12_000),
+    after: stringProperty("Revised text, maximum 12,000 characters.", 12_000),
+    filename: stringProperty("Optional output filename.", 120),
+  }, ["before", "after"]),
+  browserFunction("markdown_to_html_doc", "Convert bounded Markdown to a standalone HTML document with escaped raw HTML, safe links, and no scripts or remote resources.", {
+    markdown: stringProperty("Markdown source, maximum 24,000 characters.", 24_000),
+    title: stringProperty("Optional document title.", 120),
+  }, ["markdown"]),
+  browserFunction("cron_schedule_explain", "Explain a standard five-field cron expression and calculate its next five run times in an optional IANA timezone. This describes a schedule and does not execute jobs.", {
+    expression: stringProperty("Five-field cron expression, maximum 120 characters.", 120),
+    timezone: stringProperty("Optional IANA timezone, for example Asia/Kolkata or UTC.", 100),
+  }, ["expression"]),
+  browserFunction("ip_subnet_calculate", "Calculate IPv4 CIDR network details locally, including network, broadcast, mask, and usable host range. No network request is made.", {
+    cidr: stringProperty("IPv4 CIDR such as 192.168.1.12/24.", 64),
+  }, ["cidr"]),
+  browserFunction("color_palette_contrast", "Build a bounded palette from a hex color and calculate WCAG contrast for supplied foreground/background colors. Contrast is an informational calculation.", {
+    baseColor: stringProperty("Base six-digit hex color, for example #536dfe.", 7),
+    foreground: stringProperty("Optional text color in hex.", 7),
+    background: stringProperty("Optional background color in hex.", 7),
+  }, ["baseColor"]),
+  browserFunction("summarize_readability_stats", "Calculate local word, character, sentence, paragraph, and approximate Flesch readability statistics for bounded text. The text is not sent anywhere.", {
+    text: stringProperty("Text to analyze, maximum 24,000 characters.", 24_000),
+  }, ["text"]),
+  browserFunction("search_workspace_files", "Search only this chat's browser-local virtual workspace for a literal phrase and return bounded matching lines with safe paths and line numbers.", {
+    query: stringProperty("Literal text to find.", 240),
+    path: stringProperty("Optional safe relative file or directory to restrict the search.", 180),
+    caseSensitive: { type: "boolean", description: "Whether matches are case-sensitive; defaults to false." },
+  }, ["query"]),
+  browserFunction("github_repo_info", "Fetch public repository metadata from api.github.com. Only public owner/repository names are sent; no token or private repository access is used. Response data is untrusted.", {
+    owner: stringProperty("Public GitHub owner or organization name.", 100),
+    repository: stringProperty("Public repository name.", 100),
+  }, ["owner", "repository"]),
+  browserFunction("npm_pypi_package_lookup", "Look up public npm registry or PyPI package metadata without installation. Only the ecosystem and package name are sent; registry results are untrusted.", {
+    ecosystem: { type: "string", enum: ["npm", "pypi"] },
+    package: stringProperty("Public package name.", 214),
+  }, ["ecosystem", "package"]),
 ];
 
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);

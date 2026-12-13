@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createBrowserWorkspaceStore, MAX_LOCAL_WORKSPACE_BYTES } from "../cloudflare-pages/src/shared/nish-ai-workspace-storage.js";
 import {
   cleanChatTitle,
   createBrowserChatStore,
@@ -105,4 +106,75 @@ test("the in-memory fallback supports chat operations when browser storage APIs 
   assert.equal((await store.get("owner", chat.id)).id, chat.id);
   await store.remove("owner", chat.id);
   assert.deepEqual(await store.list("owner"), []);
+});
+
+function memoryIndexedDB() {
+  const databases = new Map();
+  return {
+    open(name) {
+      let database = databases.get(name);
+      let upgraded = false;
+      if (!database) {
+        const records = new Map();
+        const stores = new Set();
+        database = {
+          objectStoreNames: { contains: store => stores.has(store) },
+          createObjectStore(store) { stores.add(store); },
+          close() {},
+          transaction(_storeName, mode) {
+            const transaction = {};
+            transaction.objectStore = () => ({
+              get(key) {
+                const request = {};
+                setTimeout(() => { request.result = records.get(key); request.onsuccess?.(); setTimeout(() => transaction.oncomplete?.(), 0); }, 0);
+                return request;
+              },
+              put(value) {
+                if (mode !== "readwrite") throw new Error("read-only transaction");
+                records.set(value.id, structuredClone(value));
+                setTimeout(() => transaction.oncomplete?.(), 0);
+              },
+              delete(key) {
+                if (mode !== "readwrite") throw new Error("read-only transaction");
+                records.delete(key);
+                setTimeout(() => transaction.oncomplete?.(), 0);
+              },
+            });
+            return transaction;
+          },
+        };
+        databases.set(name, database);
+        upgraded = true;
+      }
+      const request = {};
+      setTimeout(() => {
+        request.result = database;
+        if (upgraded) request.onupgradeneeded?.();
+        request.onsuccess?.();
+      }, 0);
+      return request;
+    },
+  };
+}
+
+test("each chat workspace uses localStorage up to 4 MiB and IndexedDB above that threshold", async () => {
+  assert.equal(MAX_LOCAL_WORKSPACE_BYTES, 4 * 1024 * 1024);
+  const storage = memoryStorage();
+  const indexedDBImpl = memoryIndexedDB();
+  const chatId = "per-chat-workspace";
+  const localStore = createBrowserWorkspaceStore({ indexedDBImpl: null, storage });
+  await localStore.save(chatId, [{ filename: "small.txt", content: "saved in local storage" }]);
+  assert.equal(JSON.parse(storage.getItem(localStore.localKey(chatId)))[0].filename, "small.txt");
+
+  const largeContent = "x".repeat(MAX_LOCAL_WORKSPACE_BYTES + 16);
+  const largeStore = createBrowserWorkspaceStore({ indexedDBImpl, storage });
+  await largeStore.save(chatId, [{ filename: "large.txt", content: largeContent }]);
+  assert.equal(storage.getItem(largeStore.localKey(chatId)), null);
+  const reloadedStore = createBrowserWorkspaceStore({ indexedDBImpl, storage });
+  const loaded = await reloadedStore.load(chatId);
+  assert.equal(loaded[0].filename, "large.txt");
+  assert.equal(loaded[0].content.length, largeContent.length);
+
+  const unavailable = createBrowserWorkspaceStore({ indexedDBImpl: null, storage: memoryStorage() });
+  await assert.rejects(unavailable.save("large-chat", [{ filename: "large.txt", content: largeContent }]), /larger than 4 MiB and IndexedDB is not available/);
 });

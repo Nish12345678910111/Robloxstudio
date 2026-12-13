@@ -1,0 +1,160 @@
+export const CHAT_MESSAGE_PAGE_SIZE = 25;
+export const DEFAULT_MEMORY_LIMIT = 20;
+export const MEMORY_LIMIT_STORAGE_KEY = "nish_ai_memory_limit";
+export const CURRENT_HISTORY_INDEX_MAX_BYTES = 23_000;
+export const SAVED_CHATS_INDEX_MAX_BYTES = 23_000;
+
+const MAX_CURRENT_HISTORY_MESSAGES = 100;
+const MAX_CURRENT_HISTORY_MESSAGE_CHARS = 1_600;
+const MAX_SAVED_CHATS = 100;
+const MAX_SAVED_MESSAGES_PER_CHAT = 12;
+const MAX_SAVED_MESSAGE_CHARS = 2_000;
+
+export function normalizeMemoryLimitPreference(value) {
+  if (typeof value === "string" && value.trim().toLowerCase() === "all") return "all";
+  const limit = Number(value);
+  return Number.isSafeInteger(limit) && limit >= 5 && limit <= 100 ? limit : DEFAULT_MEMORY_LIMIT;
+}
+
+export function readMemoryLimitPreference(storage) {
+  try {
+    const target = storage ?? globalThis.localStorage;
+    return normalizeMemoryLimitPreference(target?.getItem(MEMORY_LIMIT_STORAGE_KEY));
+  } catch { return DEFAULT_MEMORY_LIMIT; }
+}
+
+export function writeMemoryLimitPreference(value, storage) {
+  const limit = normalizeMemoryLimitPreference(value);
+  try {
+    const target = storage ?? globalThis.localStorage;
+    target?.setItem(MEMORY_LIMIT_STORAGE_KEY, String(limit));
+  } catch {}
+  return limit;
+}
+
+export function getVisibleMessageWindow(messages, visibleCount = CHAT_MESSAGE_PAGE_SIZE) {
+  const source = Array.isArray(messages) ? messages : [];
+  const requested = Number.isSafeInteger(Number(visibleCount)) ? Math.max(CHAT_MESSAGE_PAGE_SIZE, Number(visibleCount)) : CHAT_MESSAGE_PAGE_SIZE;
+  const start = Math.max(0, source.length - requested);
+  return { messages: source.slice(start), start, earlierCount: start };
+}
+
+export function getNextVisibleMessageCount(currentCount, totalMessages, loadAll = false) {
+  const total = Number.isSafeInteger(Number(totalMessages)) ? Math.max(0, Number(totalMessages)) : 0;
+  const current = Number.isSafeInteger(Number(currentCount)) ? Math.max(0, Number(currentCount)) : CHAT_MESSAGE_PAGE_SIZE;
+  return loadAll ? total : Math.min(total, current + CHAT_MESSAGE_PAGE_SIZE);
+}
+
+export function shouldLoadOlderMessages(scrollTop, earlierCount) {
+  return Number(earlierCount) > 0 && Number(scrollTop) <= 120;
+}
+
+export function restoreScrollTopAfterPrepend(previousScrollHeight, previousScrollTop, nextScrollHeight) {
+  const beforeHeight = Math.max(0, Number(previousScrollHeight) || 0);
+  const beforeTop = Math.max(0, Number(previousScrollTop) || 0);
+  const afterHeight = Math.max(beforeHeight, Number(nextScrollHeight) || 0);
+  return beforeTop + afterHeight - beforeHeight;
+}
+
+export function utf8ByteLength(value) {
+  const text = String(value ?? "");
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text).byteLength;
+  return unescape(encodeURIComponent(text)).length;
+}
+
+export function sanitizeCurrentHistoryIndex(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_CURRENT_HISTORY_MESSAGES) throw new Error("Current chat memory index must contain at most 100 messages.");
+  const messages = value.flatMap(message => {
+    if (!message || typeof message !== "object" || !["user", "assistant"].includes(message.role) || typeof message.content !== "string") throw new Error("Current chat memory index contains an invalid message.");
+    const content = message.content.trim().slice(-MAX_CURRENT_HISTORY_MESSAGE_CHARS);
+    return content ? [{ role: message.role, content }] : [];
+  });
+  if (utf8ByteLength(JSON.stringify(messages)) > CURRENT_HISTORY_INDEX_MAX_BYTES) throw new Error("Current chat memory index must be smaller than 24 KB.");
+  return messages;
+}
+
+export function buildCurrentHistoryIndex(messages, maxBytes = CURRENT_HISTORY_INDEX_MAX_BYTES) {
+  const requestedMaxBytes = Number.isSafeInteger(Number(maxBytes)) ? Number(maxBytes) : CURRENT_HISTORY_INDEX_MAX_BYTES;
+  const byteLimit = Math.max(0, Math.min(CURRENT_HISTORY_INDEX_MAX_BYTES, requestedMaxBytes));
+  let index = (Array.isArray(messages) ? messages : [])
+    .filter(message => message && !message.superseded && ["user", "assistant"].includes(message.role) && typeof message.content === "string" && message.content.trim())
+    .slice(-MAX_CURRENT_HISTORY_MESSAGES)
+    .map(message => ({ role: message.role, content: message.content.replace(/\s+/g, " ").trim().slice(-MAX_CURRENT_HISTORY_MESSAGE_CHARS) }));
+  while (index.length && utf8ByteLength(JSON.stringify(index)) > byteLimit) {
+    const shortened = index.map(message => ({ ...message, content: message.content.slice(-Math.floor(message.content.length * 0.7)) }));
+    if (shortened.every((message, position) => message.content.length === index[position].content.length)) index = index.slice(1);
+    else index = shortened;
+  }
+  return index;
+}
+
+function cleanSavedChat(chat) {
+  if (!chat || typeof chat !== "object" || Array.isArray(chat)) throw new Error("Saved chat memory index contains an invalid chat.");
+  const id = typeof chat.id === "string" ? chat.id.trim().slice(0, 160) : "";
+  if (!id) throw new Error("Saved chat memory index contains a chat without an id.");
+  const messages = Array.isArray(chat.messages) ? chat.messages : [];
+  if (messages.length > MAX_SAVED_MESSAGES_PER_CHAT) throw new Error("Saved chat memory index contains too many messages for one chat.");
+  const cleanMessages = messages.flatMap(message => {
+    if (!message || !["user", "assistant"].includes(message.role) || typeof message.content !== "string") return [];
+    const content = message.content.trim().slice(-MAX_SAVED_MESSAGE_CHARS);
+    return content ? [{ role: message.role, content }] : [];
+  });
+  return {
+    id,
+    title: typeof chat.title === "string" ? chat.title.trim().slice(0, 120) : "Saved chat",
+    updatedAt: Number.isFinite(Number(chat.updatedAt)) ? Number(chat.updatedAt) : 0,
+    messages: cleanMessages,
+  };
+}
+
+export function sanitizeSavedChatsIndex(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_SAVED_CHATS) throw new Error("Saved chat memory index must contain at most 100 chats.");
+  const chats = value.map(cleanSavedChat).filter(chat => chat.messages.length > 0);
+  if (utf8ByteLength(JSON.stringify(chats)) > SAVED_CHATS_INDEX_MAX_BYTES) {
+    throw new Error("Saved chat memory index must be smaller than 24 KB.");
+  }
+  return chats;
+}
+
+export function buildSavedChatsIndex(chats, activeChatId = "", maxBytes = SAVED_CHATS_INDEX_MAX_BYTES) {
+  const requestedMaxBytes = Number.isSafeInteger(Number(maxBytes)) ? Number(maxBytes) : SAVED_CHATS_INDEX_MAX_BYTES;
+  const byteLimit = Math.max(0, Math.min(SAVED_CHATS_INDEX_MAX_BYTES, requestedMaxBytes));
+  const activeId = String(activeChatId || "");
+  const records = (Array.isArray(chats) ? chats : [])
+    .filter(chat => chat && typeof chat === "object" && String(chat.id || "") !== activeId)
+    .slice()
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  const result = [];
+  for (const source of records) {
+    const normalized = cleanSavedChat({
+      ...source,
+      messages: (Array.isArray(source.messages) ? source.messages : [])
+        .filter(message => !message?.superseded && ["user", "assistant"].includes(message?.role) && typeof message?.content === "string" && message.content.trim())
+        .slice(-MAX_SAVED_MESSAGES_PER_CHAT)
+        .map(message => ({ role: message.role, content: message.content.slice(-1_600) })),
+    });
+    if (!normalized.messages.length) continue;
+    let candidate = normalized;
+    while (candidate.messages.length > 0) {
+      const trial = [...result, candidate];
+      if (trial.length <= MAX_SAVED_CHATS && utf8ByteLength(JSON.stringify(trial)) <= byteLimit) {
+        result.push(candidate);
+        break;
+      }
+      if (candidate.messages.length > 2) {
+        candidate = { ...candidate, messages: candidate.messages.slice(1) };
+        continue;
+      }
+      const longestIndex = candidate.messages.reduce((best, message, index, list) => message.content.length > (list[best]?.content.length || 0) ? index : best, 0);
+      const longest = candidate.messages[longestIndex];
+      if (!longest || longest.content.length <= 120) break;
+      const messages = candidate.messages.slice();
+      messages[longestIndex] = { ...longest, content: longest.content.slice(-Math.max(120, Math.floor(longest.content.length * 0.6))) };
+      candidate = { ...candidate, messages };
+    }
+    if (result.length >= MAX_SAVED_CHATS) break;
+  }
+  return result;
+}

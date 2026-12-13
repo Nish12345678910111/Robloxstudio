@@ -15,7 +15,6 @@ print('Average:', sum(numbers) / len(numbers))` },
   js_worker: { code: `const values = [12, 18, 24];
 console.log('Total:', values.reduce((sum, value) => sum + value, 0));
 return values.map(value => value * 2);` },
-  image_generate: { prompt: "A calm futuristic city garden at golden hour, editorial digital illustration", width: "1024", height: "1024" },
   image_ocr: { file: null, language: "eng" },
   image_convert: { file: null, type: "image/webp", width: "1600", height: "1600", quality: "82" },
   qr: { text: "https://nishproductions.pages.dev" },
@@ -44,7 +43,7 @@ return values.map(value => value * 2);` },
 const TOOL_ICONS = {
   web_search: "⌕", fetch_url_markdown: "Md", api_test: "API", javascript_sandbox: "JS",
   deep_scrape: "⌕", bulk_links: "↗", html_sandbox: "▣", python_runner: "Py", js_worker: "JS",
-  image_generate: "✧", image_ocr: "▧", image_convert: "◈", qr: "▦", chart: "▥", mermaid: "⌘",
+  image_ocr: "▧", image_convert: "◈", qr: "▦", chart: "▥", mermaid: "⌘",
   zip: "⬡", pdf: "▤", youtube: "▶", wiki: "W", weather: "☼", currency: "¤", game_lookup: "◉", tts: "◖",
 };
 
@@ -174,7 +173,6 @@ export default function TempAIChatTools({ onClose, onStart, onComplete, onFailur
       case "html_sandbox": return <><TextArea label="HTML markup" value={form.html} rows={5} onChange={value => update("html", value)} hint="Markup only; place JavaScript in the separate field. External resources are blocked." /><TextArea label="CSS" value={form.css} rows={4} onChange={value => update("css", value)} /><TextArea label="JavaScript" value={form.javascript} rows={5} onChange={value => update("javascript", value)} hint="Runs in a sandboxed iframe with no same-origin or network access." /><div className="temp-ai-tool-preview"><div><b>Live preview</b><button type="button" onClick={() => { setPreviewDoc(buildSandboxDocument(form)); setPreviewVersion(value => value + 1); }}>Refresh preview</button></div><iframe title="Live sandbox preview" sandbox="allow-scripts" srcDoc={previewDoc || buildSandboxDocument(form)} key={previewVersion} /></div></>;
       case "python_runner": return <>{area("code", "Python code", "Runs in Pyodide WebAssembly inside an opaque-origin frame and Web Worker; first run downloads the runtime.", { rows: 9, spellCheck: false })}<p className="temp-ai-tool-warning">The worker cannot access the chat page or its session data. The runtime uses jsDelivr; common network APIs are disabled before your code runs. Avoid untrusted code that could consume browser memory.</p></>;
       case "js_worker": return <>{area("code", "JavaScript code", "Runs in a background Web Worker for up to 8 seconds. Use console.log(...) or return a value.", { rows: 9, spellCheck: false })}<p className="temp-ai-tool-warning">An opaque-origin sandbox and Content Security Policy block chat-page access and network requests. Do not run untrusted snippets; they can still consume browser CPU or memory.</p></>;
-      case "image_generate": return <>{area("prompt", "Image prompt", "The prompt is sent to the public Pollinations image service (no key required).", { rows: 4, maxLength: 600 })}{select("width", "Width", [["512", "512 px"], ["768", "768 px"], ["1024", "1024 px"], ["1536", "1536 px"]])}{select("height", "Height", [["512", "512 px"], ["768", "768 px"], ["1024", "1024 px"], ["1536", "1536 px"]])}</>;
       case "image_ocr": return <>{upload("Screenshot or image", "file", "image/png,image/jpeg,image/webp,image/gif,image/bmp", false, "The image is processed in an opaque-origin frame; Tesseract and language data are fetched from public CDNs.")}{text("language", "Language code", "Tesseract code, for example eng, hin, or eng+hin.", { placeholder: "eng" })}</>;
       case "image_convert": return <>{upload("Source image", "file", "image/png,image/jpeg,image/webp", false, "PNG, JPEG, and WebP files are processed locally; files up to 20 MB.")}{select("type", "Output format", [["image/webp", "WebP (smallest)"], ["image/jpeg", "JPEG"], ["image/png", "PNG (lossless)"]])}{text("width", "Maximum width", "Keeps the original aspect ratio; dimensions are capped at 4,096 px.", { type: "number", min: 1, max: 4096 })}{text("height", "Maximum height", "Keeps the original aspect ratio; dimensions are capped at 4,096 px.", { type: "number", min: 1, max: 4096 })}{text("quality", "Quality (1–100)", "Used by WebP and JPEG.", { type: "number", min: 1, max: 100 })}</>;
       case "qr": return <>{area("text", "Text or URL", "Create a downloadable QR code (maximum 2,000 characters).", { rows: 4, maxLength: 2000 })}</>;
