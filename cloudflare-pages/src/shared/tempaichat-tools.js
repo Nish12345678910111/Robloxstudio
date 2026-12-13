@@ -610,7 +610,7 @@ function dataUrlToBlob(dataUrl) {
   return new Blob([decodeURIComponent(payload)], { type });
 }
 
-function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages = [], input, virtualNode = false, signal, isolatedRunner = runIsolatedTool } = {}) {
+function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages = [], input, virtualNode = false, workspaceMode = false, signal, isolatedRunner = runIsolatedTool } = {}) {
   const code = String(source || "");
   if (code.length > 10_000) throw new Error("Code must contain at most 10,000 characters.");
   const packages = Array.isArray(pythonPackages) ? pythonPackages.map(String) : [];
@@ -628,6 +628,9 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
           const lines = [];
           runtime.setStdout({ batched: line => { if (lines.join("").length < 20_000) lines.push(String(line).slice(0, 2_000)); } });
           runtime.setStderr({ batched: line => { if (lines.join("").length < 20_000) lines.push(String(line).slice(0, 2_000)); } });
+          const collectWorkspaceFiles = event.data?.workspaceMode === true;
+          const workspaceRoot = collectWorkspaceFiles ? "/nish-workspace" : "";
+          if (workspaceRoot) { runtime.FS.mkdirTree(workspaceRoot); runtime.FS.chdir(workspaceRoot); }
           const inputFiles = event.data?.input?.files;
           let workspaceChars = 0;
           if (inputFiles && typeof inputFiles === "object" && !Array.isArray(inputFiles)) {
@@ -637,9 +640,10 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
               if (!parts.length || parts.includes("..") || [...String(rawPath)].some(character => character.charCodeAt(0) < 32)) continue;
               const path = parts.join("/");
               try {
-                const parent = parts.slice(0, -1).join("/");
+                const target = workspaceRoot ? workspaceRoot + "/" + path : path;
+                const parent = target.split("/").slice(0, -1).join("/");
                 if (parent) runtime.FS.mkdirTree(parent);
-                runtime.FS.writeFile(path, content);
+                runtime.FS.writeFile(target, content);
                 workspaceChars += content.length;
               } catch {}
             }
@@ -666,7 +670,36 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
             try { returned = String(result).slice(0, 4_000); } catch { returned = "[Python value]"; }
             try { result.destroy?.(); } catch {}
           }
-          sendResult({ __toolToken: resultToken, ok: true, output: lines.join(String.fromCharCode(10)).slice(0, 20_000), returned });
+          let workspaceFiles;
+          if (workspaceRoot) {
+            workspaceFiles = Object.create(null);
+            let fileCount = 0, collectedChars = 0;
+            const walk = (relative = "", depth = 0) => {
+              if (depth > 12) throw new Error("Python workspace output has too many nested directories.");
+              const directory = relative ? workspaceRoot + "/" + relative : workspaceRoot;
+              for (const name of runtime.FS.readdir(directory)) {
+                if (name === "." || name === ".." || !name || name.includes("/") || [...name].some(character => character.charCodeAt(0) < 32)) continue;
+                const next = relative ? relative + "/" + name : name;
+                const fullPath = workspaceRoot + "/" + next;
+                const stat = runtime.FS.lstat(fullPath);
+                if (runtime.FS.isLink(stat.mode)) continue;
+                if (runtime.FS.isDir(stat.mode)) { walk(next, depth + 1); continue; }
+                if (!runtime.FS.isFile(stat.mode)) continue;
+                if (++fileCount > 50) throw new Error("Python scripts may save at most 50 text files in the virtual workspace.");
+                if (stat.size > 1_000_000 || collectedChars + stat.size > 1_000_000) throw new Error("Python workspace output is limited to 1,000,000 total text characters per command.");
+                try {
+                  const content = new TextDecoder("utf-8", { fatal: true }).decode(runtime.FS.readFile(fullPath));
+                  if (content.includes(String.fromCharCode(0))) continue;
+                  workspaceFiles[next] = content;
+                  collectedChars += content.length;
+                } catch (error) {
+                  if (error?.name !== "TypeError") throw error;
+                }
+              }
+            };
+            walk();
+          }
+          sendResult({ __toolToken: resultToken, ok: true, output: lines.join(String.fromCharCode(10)).slice(0, 20_000), returned, ...(workspaceFiles ? { workspaceFiles } : {}) });
         } catch (error) {
           sendResult({ __toolToken: resultToken, ok: false, error: String(error?.message || error).slice(0, 1_200) });
         }
@@ -741,7 +774,7 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
       };
     })();
   `;
-  const operation = async ({ code: snippet, sourceText, resultToken, python, input: workerInput, virtualNode: nodeMode }) => {
+  const operation = async ({ code: snippet, sourceText, resultToken, python, input: workerInput, virtualNode: nodeMode, workspaceMode: collectWorkspace }) => {
     const objectUrl = URL.createObjectURL(new Blob([sourceText], { type: "text/javascript" }));
     return new Promise((resolve, reject) => {
       let worker;
@@ -755,13 +788,15 @@ function runWorker(source, { timeoutMs = 8_000, pyodide = false, pythonPackages 
         if (data.__toolToken !== resultToken) return;
         if (!data.ok) { finish(reject, new Error(data.error || "Code execution failed.")); return; }
         const output = [data.output, data.returned ? `Return value: ${data.returned}` : ""].filter(Boolean).join(String.fromCharCode(10));
-        finish(resolve, output || "Code finished without printed output.");
+        finish(resolve, collectWorkspace === true
+          ? { output: String(data.output || ""), files: data.workspaceFiles && typeof data.workspaceFiles === "object" ? data.workspaceFiles : {} }
+          : output || "Code finished without printed output.");
       };
       worker.onerror = event => finish(reject, new Error(event.message || "The isolated worker failed."));
-      worker.postMessage({ code: snippet, input: workerInput, virtualNode: nodeMode === true, packages });
+      worker.postMessage({ code: snippet, input: workerInput, virtualNode: nodeMode === true, workspaceMode: collectWorkspace === true, packages });
     });
   };
-  return isolatedRunner(operation, { code, sourceText: workerSource, resultToken: token, python: pyodide, input, virtualNode }, {
+  return isolatedRunner(operation, { code, sourceText: workerSource, resultToken: token, python: pyodide, input, virtualNode, workspaceMode }, {
     timeoutMs,
     scriptSources: pyodide ? ["https://cdn.jsdelivr.net"] : [],
     connectSources: pyodide ? ["https://cdn.jsdelivr.net"] : [],
@@ -774,8 +809,8 @@ export function runJavaScriptInSandbox(source, { input, timeoutMs = 8_000, signa
   return runWorker(source, { input, virtualNode: true, timeoutMs, signal, isolatedRunner });
 }
 
-export function runPythonInSandbox(source, { packages = [], input, timeoutMs = 90_000, signal, isolatedRunner = runIsolatedTool } = {}) {
-  return runWorker(source, { timeoutMs, pyodide: true, pythonPackages: packages, input, signal, isolatedRunner });
+export function runPythonInSandbox(source, { packages = [], input, timeoutMs = 90_000, workspaceMode = false, signal, isolatedRunner = runIsolatedTool } = {}) {
+  return runWorker(source, { timeoutMs, pyodide: true, pythonPackages: packages, input, workspaceMode, signal, isolatedRunner });
 }
 
 export async function unzipTextArchive(base64, { signal, isolatedRunner = runIsolatedTool } = {}) {

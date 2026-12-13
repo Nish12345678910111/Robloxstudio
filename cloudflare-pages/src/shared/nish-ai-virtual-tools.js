@@ -1,4 +1,5 @@
 import { fetchBytes, lintLuaInSandbox, normalizePublicUrl, runBrowserTool, runJavaScriptInSandbox, runLuaInSandbox, runPythonInSandbox, textToArtifact, unzipTextArchive } from "./tempaichat-tools.js";
+import { runSafeAwk } from "./nish-ai-virtual-awk.js";
 import { runInBrowserWebContainer, webContainerSupported } from "./nish-ai-webcontainer.js";
 import { normalizeQueuedAction } from "./nish-ai-browser-tools.js";
 
@@ -553,7 +554,7 @@ function workspaceInstalledTools(context) {
 }
 
 const VIRTUAL_BUILTIN_COMMANDS = new Set([
-  "ls", "dir", "pwd", "cd", "cat", "head", "tail", "wc", "grep", "sed", "sort", "uniq", "find", "mkdir", "rm", "unlink", "cp", "mv", "touch", "echo", "printf", "env", "export",
+  "ls", "dir", "pwd", "cd", "cat", "head", "tail", "wc", "grep", "awk", "sed", "sort", "uniq", "find", "mkdir", "rm", "unlink", "cp", "mv", "touch", "echo", "printf", "env", "export",
   "whoami", "uname", "date", "base64", "sha256sum", "curl", "wget", "git", "zip", "unzip", "jq", "which", "command", "apt", "apt-get", "apk", "brew",
   "node", "js", "javascript", "npm", "npx", "python", "python3", "pip", "pip3", "lua", "help",
 ]);
@@ -1083,8 +1084,21 @@ async function runPythonCommand(tokens, args, files, context) {
     source = files.get(filename);
   }
   if (!source) throw new Error("Use python <file.py>, python -c 'print(1 + 1)', or supply code.");
-  const output = await context.runPython(source, { input: { files: textFilesForPythonSandbox(files) }, signal: context.signal, timeoutMs: 90_000 });
-  return { content: `Python (Pyodide) ran in an isolated browser Worker.\n\n${displayText(output)}`, rawOutput: String(output || ""), exitCode: 0, summary: "Python virtual-workspace script completed", query: path || "Python command" };
+  const pythonInputFiles = textFilesForPythonSandbox(files);
+  const execution = await context.runPython(source, { input: { files: pythonInputFiles }, workspaceMode: true, signal: context.signal, timeoutMs: 90_000 });
+  const output = typeof execution === "string" ? execution : String(execution?.output || "");
+  const returnedFiles = execution && typeof execution === "object" && execution.files && typeof execution.files === "object" && !Array.isArray(execution.files) ? execution.files : null;
+  if (returnedFiles) {
+    for (const filename of Object.keys(pythonInputFiles)) if (!Object.hasOwn(returnedFiles, filename)) files.delete(filename);
+    for (const [rawFilename, content] of Object.entries(returnedFiles).slice(0, MAX_WORKSPACE_FILES)) {
+      if (typeof content !== "string") continue;
+      const filename = safeVirtualPath(rawFilename);
+      files.set(filename, content);
+    }
+    assertWorkspaceMap(files);
+    await saveVirtualWorkspace(files, context);
+  }
+  return { content: `Python (Pyodide) ran in an isolated browser Worker.\n\n${displayText(output || "Python finished without printed output.")}`, rawOutput: output, exitCode: 0, summary: "Python virtual-workspace script completed", query: path || "Python command" };
 }
 
 async function runWebContainerCommand(command, tokens, args, files, context, environment) {
@@ -1214,6 +1228,24 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     output = matches.join("\n");
     if (!matches.length) { commandOk = false; commandError = "No matches."; commandExitCode = 1; }
     summary = `${matches.length} grep match${matches.length === 1 ? "" : "es"}`;
+  } else if (command === "awk") {
+    const operands = tokens.slice(1);
+    let separator = "\\s+";
+    while (operands[0]?.startsWith("-")) {
+      const option = operands.shift();
+      if (option === "-F") separator = operands.shift() || "";
+      else if (option.startsWith("-F") && option.length > 2) separator = option.slice(2);
+      else throw new Error("awk supports -F with comma, tab, whitespace, pipe, colon, or semicolon field separators only.");
+      if (!separator) throw new Error("awk -F needs a field separator, for example awk -F ',' '$4 == 503 { count++ }'.");
+    }
+    const program = operands.shift();
+    if (!program) throw new Error("awk needs a quoted pattern/action program.");
+    const targets = path ? [path] : operands;
+    if (targets.length > 1) throw new Error("The safe awk helper accepts one virtual file or piped input at a time.");
+    const source = targets.length ? readCliOperand(targets[0], files, context, "") : inputText;
+    if (!source) throw new Error("Provide one virtual-workspace text file or pipe input into awk.");
+    output = runSafeAwk(program, source, separator);
+    summary = "Safe awk pattern and statistics query completed";
   } else if (command === "find") {
     const operands = tokens.slice(1);
     let root = path ? workingDirectoryPath(path, context, { allowRoot: true }) : virtualCwd(context);
@@ -1626,7 +1658,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     output = String(result || "");
     summary = "Lua virtual-workspace script completed";
   } else if (command === "help") {
-    output = "Browser virtual CLI only operates on this chat's virtual workspace. It supports safe pipelines (|), sequential && and ;, and workspace-file output redirects (> and >>); shell expansion, background jobs, input redirects, and host/device shell access are blocked. In-memory commands include pwd, cd, ls, cat, head, tail, wc, literal grep, limited sed, sort, uniq, find, mkdir, rm, cp, mv, touch, echo, printf, date, whoami, uname, base64, sha256sum, jq, zip, unzip, public curl/wget, and read-only public GitHub clone. Python really runs in an isolated Pyodide Worker; JavaScript and Lua use isolated Workers, while node/npm/npx use a browser WebContainer only when supported. apt/apk/brew are simulations and do not install host packages. No device files, shell, credentials, or API keys are available.";
+    output = "Browser virtual CLI only operates on this chat's virtual workspace. It supports safe pipelines (|), sequential && and ;, and workspace-file output redirects (> and >>); shell expansion, background jobs, input redirects, and host/device shell access are blocked. In-memory commands include pwd, cd, ls, cat, head, tail, wc, literal grep, safe awk field filters/statistics, limited sed, sort, uniq, find, mkdir, rm, cp, mv, touch, echo, printf, date, whoami, uname, base64, sha256sum, jq, zip, unzip, public curl/wget, and read-only public GitHub clone. Python/python3 scripts run in isolated Pyodide with standard-library file I/O confined to this workspace; JavaScript and Lua use isolated Workers, while node/npm/npx use a browser WebContainer only when supported. apt/apk/brew are simulations and do not install host packages. No device files, shell, credentials, or API keys are available.";
     summary = "Virtual CLI help";
   } else {
     throw new Error(`Unsupported virtual command ${JSON.stringify(tokens[0])}. Try help; the virtual CLI never accesses the host shell or device files.`);

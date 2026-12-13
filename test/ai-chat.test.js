@@ -7,6 +7,7 @@ import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArgument
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
 import { createToolMarkupStreamParser, parseToolCallMarkup, stripToolMarkupForDisplay } from "../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "../cloudflare-pages/src/shared/nish-ai-virtual-tools.js";
+import { runSafeAwk } from "../cloudflare-pages/src/shared/nish-ai-virtual-awk.js";
 import { resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
 import { createBrowserChatStore, createChatRecord } from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
 import { interactiveChartPreview, sanitizeInteractiveChart } from "../cloudflare-pages/src/shared/nish-ai-chart-preview.js";
@@ -121,10 +122,11 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /full current-chat history and compact saved-chat index arrive from the browser for this request only/);
   assert.match(AI_SYSTEM_PROMPT, /create_svg_image to make an original, self-contained SVG/);
   assert.match(AI_SYSTEM_PROMPT, /user requests a PDF deliverable.*MUST call create_pdf_file/);
-  assert.match(AI_SYSTEM_PROMPT, /structured design blocks for banners, metadata\/cards, section headings, callouts, checklists, tables, code, charts, and diagrams/);
+  assert.match(AI_SYSTEM_PROMPT, /structured sections, metadata\/cards, callouts, checklists, tables, code, charts, and diagrams/);
+  assert.match(AI_SYSTEM_PROMPT, /onePage=true, keep content concise/);
   assert.match(AI_SYSTEM_PROMPT, /SVG-to-PDF conversion, call svg_to_pdf/);
   assert.match(AI_SYSTEM_PROMPT, /Never pretend to run Python, ReportLab, WeasyPrint, or external CLI libraries that do not exist in this browser sandbox/);
-  assert.match(AI_SYSTEM_PROMPT, /do not output ASCII checkbox glyphs when the PDF tool can draw boxes/);
+  assert.match(AI_SYSTEM_PROMPT, /checkbox markers \(☐, \[ \], or \[x\]\) are drawn as vector squares\/checks with safe text fallbacks/);
   assert.match(AI_SYSTEM_PROMPT, /fenced Markdown code blocks with a language label/);
   assert.match(AI_SYSTEM_PROMPT, /For a large file, create the first chunk/);
   assert.throws(() => normalizeAIClientToolArguments("not_a_tool", {}), /Invalid browser-tool request/);
@@ -138,6 +140,12 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.match(page, /friendlyWorkingStatus\(message\)/);
   assert.equal((page.match(/<span>Thinking Process<\/span>/g) || []).length, 1);
   assert.match(page, /function ThinkingProcess\(/);
+  assert.match(page, /scroller\.scrollTop = scroller\.scrollHeight/);
+  assert.match(page, /distanceFromBottom = scroller\.scrollHeight - scroller\.clientHeight - scroller\.scrollTop/);
+  assert.match(page, /followStreamRef\.current = distanceFromBottom <= 40/);
+  assert.match(page, /is-streaming.*is-settled/);
+  assert.match(styles, /thinking-accordion\.is-streaming/);
+  assert.match(styles, /prefers-reduced-motion:reduce\)\{\.thinking-accordion\.is-streaming/);
   assert.match(page, /function ToolUsageCards\(/);
   assert.match(page, /message\.reasoningText/);
   assert.match(page, /event\.type === "reasoning"/);
@@ -157,7 +165,7 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.match(page, /const statusValue = Number\(event\?\.status/);
   assert.match(page, /toolLabel\(tool\.name\)/);
   assert.doesNotMatch(page, /This view shows user-facing tool activity|private model reasoning is not displayed|Reasoning unavailable|Approach: checking/);
-  const detailsStart = page.indexOf('return <details className="thinking-accordion"');
+  const detailsStart = page.indexOf('return <details className={`thinking-accordion');
   const detailsEnd = page.indexOf("</details>;", detailsStart);
   assert.ok(detailsStart >= 0 && detailsEnd > detailsStart);
   assert.doesNotMatch(page.slice(detailsStart, detailsEnd), /ToolUsageCards|toolUsage|toolLabel/);
@@ -167,7 +175,7 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
   assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
   assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);
-  assert.equal((page.match(/className="thinking-accordion"/g) || []).length, 1, "there is one Thinking Process disclosure component");
+  assert.equal(page.split('return <details className={`thinking-accordion').length - 1, 1, "there is one Thinking Process disclosure component");
 });
 
 test("Nish AI Chat paginates eighty messages in batches of twenty-five and preserves scroll position", () => {
@@ -796,6 +804,77 @@ test("browser virtual CLI supports pipeline filters, printf, working directories
   await assert.rejects(runNishAIClientTool("run_virtual_cli", { command: "cat file.txt |" }, { workspaceId: "virtual-cli-pipeline-test" }), /command after \|/);
 });
 
+test("safe awk field filters, accumulators, END printf, CSV separators, pipelines, and persistent redirection work", async () => {
+  const csv = "id,status,ms\n1,200,10\n2,503,30\n3,503,50\n";
+  assert.equal(runSafeAwk('$2 == 503 { count++; total += $3 } END { printf "count=%d mean=%.1f\\n", count, total / count }', csv, ","), "count=2 mean=40.0\n");
+  assert.equal(runSafeAwk('$1 == "error" { print $2, $0 } END { printf "rows=%d\\n", NR }', "error failed disk full\nok ready\n"), "failed error failed disk full\nrows=2\n");
+  assert.throws(() => runSafeAwk('BEGIN { system("id") }', "row\n"), /BEGIN is not supported/);
+
+  let saved = [];
+  const command = String.raw`cat report.csv | awk -F ',' '$2 == 503 { count++; total += $3 } END { printf "count=%d mean=%.1f\n", count, total / count }' > stats.txt && cat stats.txt`;
+  const result = await runNishAIClientTool("run_virtual_cli", { command }, {
+    workspaceId: "virtual-cli-awk-test",
+    workspaceFiles: [{ filename: "report.csv", content: csv }],
+    saveWorkspace: async files => { saved = structuredClone(files); },
+  });
+  assert.notEqual(result.ok, false);
+  assert.match(result.content, /count=2 mean=40\.0/);
+  assert.equal(saved.find(file => file.filename === "stats.txt")?.content, "count=2 mean=40.0\n");
+});
+
+test("python and python3 run isolated -c/scripts with CSV text I/O synced to the virtual workspace", async () => {
+  const script = [
+    "import csv, json",
+    "from statistics import mean",
+    "with open('sales.csv', newline='', encoding='utf-8') as source:",
+    "    rows = list(csv.DictReader(source))",
+    "values = [float(row['amount']) for row in rows]",
+    "with open('summary.json', 'w', encoding='utf-8') as target:",
+    "    json.dump({'count': len(rows), 'mean': mean(values)}, target)",
+    "print(f'count={len(rows)} mean={mean(values):.1f}')",
+  ].join("\n");
+  const inputFiles = [
+    { filename: "scripts/summarize.py", content: script },
+    { filename: "sales.csv", content: "id,amount\n1,10\n2,40\n" },
+    { filename: "remove-me.csv", content: "old\n" },
+    { filename: "archive.zip", content: "base64:UEs=" },
+  ];
+  let saved = [];
+  let calls = 0;
+  const result = await runNishAIClientTool("run_virtual_cli", { command: "python3 scripts/summarize.py" }, {
+    workspaceId: "virtual-python-workspace-test",
+    workspaceFiles: inputFiles,
+    runPython: async (source, options) => {
+      calls++;
+      assert.equal(source, script);
+      assert.equal(options.workspaceMode, true);
+      assert.equal(options.input.files["sales.csv"], "id,amount\n1,10\n2,40\n");
+      assert.equal(Object.hasOwn(options.input.files, "archive.zip"), false);
+      return { output: "count=2 mean=25.0", files: {
+        "scripts/summarize.py": script,
+        "sales.csv": "id,amount\n1,10\n2,40\n",
+        "summary.json": '{"count":2,"mean":25}',
+        "symbols.txt": "☐ ✓ — ×",
+      } };
+    },
+    saveWorkspace: async files => { saved = structuredClone(files); },
+  });
+  assert.equal(calls, 1);
+  assert.notEqual(result.ok, false);
+  assert.match(result.content, /count=2 mean=25\.0/);
+  assert.equal(saved.find(file => file.filename === "summary.json")?.content, '{"count":2,"mean":25}');
+  assert.equal(saved.find(file => file.filename === "symbols.txt")?.content, "☐ ✓ — ×");
+  assert.equal(saved.find(file => file.filename === "archive.zip")?.content, "base64:UEs=");
+  assert.equal(saved.some(file => file.filename === "remove-me.csv"), false, "a Python-deleted text file is removed from the synced workspace");
+
+  let inlineSource = "";
+  const inline = await runNishAIClientTool("run_virtual_cli", { command: "python -c 'print(6 * 7)'" }, {
+    workspaceId: "virtual-python-inline-test",
+    runPython: async (source, options) => { inlineSource = source; assert.equal(options.workspaceMode, true); return { output: "42", files: {} }; },
+  });
+  assert.equal(inlineSource, "print(6 * 7)");
+  assert.match(inline.content, /42/);
+});
 test("assistant browser-tool calls hand off to the client and resume with bounded untrusted results", async () => {
   let providerRequest;
   let providerCalls = 0;
@@ -869,7 +948,7 @@ test("identical browser-tool calls are allowed once per turn and duplicates are 
   assert.equal(firstEvents.filter(event => event.type === "tool" && event.state === "failed").length, 2);
   const blocked = handoff.continuation.find(message => message.role === "tool");
   assert.match(blocked.content, /Identical tool call blocked after one attempt/);
-  assert.match(blocked.content, /Correction hint/);
+  assert.match(blocked.content, /correct the specific issue with changed arguments/);
 
   let finalProviderRequest;
   const resumed = await createAIStreamResponse({
@@ -888,7 +967,7 @@ test("identical browser-tool calls are allowed once per turn and duplicates are 
   const finalEvents = serverEvents(await resumed.text());
   assert.equal(Object.hasOwn(finalProviderRequest, "tool_choice"), false);
   assert.equal(Object.hasOwn(finalProviderRequest, "tools"), false);
-  assert.ok(finalProviderRequest.messages.some(message => message.role === "tool" && message.content.includes("Correction hint")));
+  assert.ok(finalProviderRequest.messages.some(message => message.role === "tool" && message.content.includes("correct the specific issue with changed arguments")));
   assert.match(finalEvents.filter(event => event.type === "content").map(event => event.delta).join(""), /virtual results are ready/);
   assert.equal(finalEvents.at(-1).type, "done");
 });
@@ -1546,8 +1625,8 @@ test("streamed tool_call and DSML markup execute approved tools without leaking 
           events.push({ choices: [{ delta: {}, finish_reason: "tool_calls" }] });
           return upstreamSse(events);
         }
-        assert.equal(Object.hasOwn(body, "tool_choice"), false);
-        assert.equal(Object.hasOwn(body, "tools"), false);
+        assert.equal(body.tool_choice, "auto", "tool results keep the agent capable of safe follow-up work");
+        assert.ok(body.tools.some(tool => tool.function.name === "calculate"));
         return upstreamSse([
           { choices: [{ delta: { content: "Approach: the calculation is complete." }, finish_reason: null }] },
           { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -1635,8 +1714,9 @@ test("name_chat aliases and repeated title requests are guarded once per turn", 
           id: "repeat-title-different-text", type: "function", function: { name: "set_chat_title", arguments: JSON.stringify({ title: "Another Headline Title" }) },
         }] } }] }), { headers: { "content-type": "application/json" } });
       }
-      assert.equal(Object.hasOwn(body, "tool_choice"), false);
-      assert.equal(Object.hasOwn(body, "tools"), false);
+      assert.equal(body.tool_choice, "auto");
+      assert.ok(body.tools.some(tool => tool.function.name === "calculate"));
+      assert.equal(body.tools.some(tool => tool.function.name === "set_chat_title"), false);
       return upstreamSse([
         { choices: [{ delta: { content: "Approach: I kept the original title and continued the response." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -1703,8 +1783,8 @@ test("first-turn current-news requests can title, search_web, and synthesize a c
           id: "news-search-call", type: "function", function: { name: "search_web", arguments: JSON.stringify({ query: "today's top news headlines news today" }) },
         }] } }] }), { headers: { "content-type": "application/json" } });
       }
-      assert.equal(Object.hasOwn(body, "tool_choice"), false);
-      assert.equal(Object.hasOwn(body, "tools"), false);
+      assert.equal(body.tool_choice, "auto");
+      assert.ok(body.tools.some(tool => tool.function.name === "calculate"));
       const searchToolResult = body.messages.find(message => message.role === "tool" && message.tool_call_id === "news-search-call");
       assert.ok(searchToolResult, "final synthesis must receive the search_web result");
       const results = JSON.parse(searchToolResult.content).results;
@@ -1733,8 +1813,8 @@ test("first-turn current-news requests can title, search_web, and synthesize a c
   assert.equal(requests.length, 3);
   assert.equal(requests[0].tool_choice.function.name, "set_chat_title");
   assert.equal(requests[1].tool_choice, "auto");
-  assert.equal(Object.hasOwn(requests[2], "tool_choice"), false);
-  assert.equal(Object.hasOwn(requests[2], "tools"), false);
+  assert.equal(requests[2].tool_choice, "auto");
+  assert.ok(requests[2].tools.some(tool => tool.function.name === "search_web"));
   assert.match(searchQuery, /news/i);
   assert.equal(events.filter(event => event.type === "title").length, 1);
   assert.deepEqual(events.filter(event => event.type === "reasoning"), [
@@ -1889,8 +1969,8 @@ test("provider history is sanitized and orphaned tool calls/results are dropped 
   });
   const events = serverEvents(await response.text());
   assert.equal(events.at(-1).type, "done");
-  assert.equal(requestBody.tool_choice, undefined);
-  assert.equal(requestBody.tools, undefined);
+  assert.equal(requestBody.tool_choice, "auto");
+  assert.ok(requestBody.tools.some(tool => tool.function.name === "calculate"));
   assert.deepEqual(requestBody.messages.filter(message => ["user", "assistant"].includes(message.role) && typeof message.content === "string").map(message => [message.role, message.content]), [
     ["user", "First request"],
     ["assistant", "Earlier answer"],
@@ -2021,8 +2101,8 @@ test("a rejected forced-tool payload cannot become a false text-only success", a
   assert.deepEqual(attempts[0].body.tool_choice, { type: "function", function: { name: "create_pdf_file" } });
   assert.deepEqual(Object.keys(attempts[1].body).sort(), ["messages", "model", "stream"]);
   assert.deepEqual(attempts[2].body.tool_choice, { type: "function", function: { name: "create_pdf_file" } });
-  assert.equal(Object.hasOwn(attempts[3].body, "tools"), false);
-  assert.equal(Object.hasOwn(attempts[3].body, "tool_choice"), false);
+  assert.equal(attempts[3].body.tool_choice, "auto");
+  assert.ok(attempts[3].body.tools.some(tool => tool.function.name === "create_pdf_file"));
   const resetIndex = events.findIndex(event => event.type === "reset");
   assert.ok(resetIndex > 0, "rejected text-only output is rolled back before trying the next provider");
   assert.ok(events.slice(resetIndex + 1).some(event => event.type === "artifact" && event.artifact.filename === "checklist.pdf"));
@@ -2634,8 +2714,8 @@ test("provider failover after a tool call keeps the existing tool result and cap
     "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "gemini-2.5-flash",
   ]);
   for (const attempt of attempts.slice(1)) {
-    assert.equal(Object.hasOwn(attempt.body, "tool_choice"), false);
-    assert.equal(Object.hasOwn(attempt.body, "tools"), false);
+    assert.equal(attempt.body.tool_choice, "auto");
+    assert.ok(attempt.body.tools.some(tool => tool.function.name === "calculate"));
   }
   const toolResult = attempts[4].body.messages.find(message => message.role === "tool");
   assert.deepEqual(JSON.parse(toolResult.content), { expression: "2 + 2", result: 4 });
@@ -2670,8 +2750,10 @@ test("a bounded final-synthesis retry returns assistant prose after an empty pos
   const events = serverEvents(output);
   const finalText = events.filter(event => event.type === "content").map(event => event.delta).join("");
   assert.equal(calls, 3);
-  assert.equal(Object.hasOwn(requests[1], "tool_choice"), false);
-  assert.equal(Object.hasOwn(requests[1], "tools"), false);
+  assert.equal(requests[1].tool_choice, "auto", "the ordinary post-tool pass may still run useful tools");
+  assert.ok(requests[1].tools.some(tool => tool.function.name === "calculate"));
+  assert.equal(Object.hasOwn(requests[2], "tool_choice"), false, "the bounded final-synthesis retry is text-only");
+  assert.equal(Object.hasOwn(requests[2], "tools"), false);
   assert.match(requests[2].messages[0].content, /Final response after tool use/);
   assert.ok(requests[2].messages.some(message => message.role === "tool" && JSON.parse(message.content).result === 4));
   assert.match(finalText, /The answer is 4/);
@@ -2825,10 +2907,108 @@ test("search failures return a clean unavailable note and never leak source erro
     searchImpl: async () => { throw new Error("internal search host and credential details"); },
   });
   const output = await response.text();
-  assert.match(output, /"name":"search_web","state":"failed","summary":"Search unavailable"/);
-  assert.deepEqual(toolFailureResult, { error: "Web search is temporarily unavailable; current information could not be verified." });
+  assert.match(output, /"name":"search_web","state":"failed","summary":"Web search is temporarily unavailable; current information could not be verified\./);
+  assert.deepEqual(toolFailureResult, {
+    ok: false,
+    error: "Web search is temporarily unavailable; current information could not be verified.",
+    recovery: "Correct the specific issue in this diagnostic and retry this step once with changed arguments; keep any completed steps and continue the rest of the request.",
+  });
   assert.match(output, /I couldn't verify current headlines/);
   assert.doesNotMatch(output, /internal search host and credential details/);
+});
+
+test("server tool diagnostics allow a corrected retry, then repeated failures stop with a clear fallback instruction", async () => {
+  const attempts = [];
+  let providerCalls = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Check this timezone and tell me the local time." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      attempts.push(request);
+      providerCalls++;
+      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "timezone-fail-1", type: "function", function: { name: "get_current_time", arguments: JSON.stringify({ timezone: "Invalid/Zone" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      if (providerCalls === 2) {
+        assert.equal(request.tool_choice, "auto", "a tool error allows a corrected follow-up call");
+        const failed = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "timezone-fail-1").content);
+        assert.equal(failed.ok, false);
+        assert.match(failed.error, /valid IANA timezone/);
+        assert.match(failed.recovery, /retry this step once with changed arguments/);
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: "timezone-fail-2", type: "function", function: { name: "get_current_time", arguments: JSON.stringify({ timezone: "Another/Invalid" }) },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      if (providerCalls === 3) {
+        const failed = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "timezone-fail-2").content);
+        assert.match(failed.recovery, /failed 2 times this turn/);
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: "timezone-retry-blocked", type: "function", function: { name: "get_current_time", arguments: JSON.stringify({ timezone: "Asia/Kolkata" }) },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      const blocked = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "timezone-retry-blocked").content);
+      assert.match(blocked.recovery, /Stop retrying it; switch to a safe supported workaround/);
+      return upstreamSse([
+        { choices: [{ delta: { content: "I couldn't validate those timezone inputs, so I stopped retrying. Use UTC or a valid IANA zone such as Asia/Kolkata." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(providerCalls, 4);
+  assert.equal(events.filter(event => event.type === "tool" && event.state === "failed").length, 3);
+  assert.ok(events.some(event => event.type === "tool" && String(event.summary || "").includes("valid IANA timezone")));
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Use UTC or a valid IANA zone/);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("autonomous server-tool workflows continue for twelve bounded steps before final synthesis", async () => {
+  let providerCalls = 0;
+  let finalRequest;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Do the twelve calculations, then summarize the results." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      providerCalls++;
+      if (providerCalls <= 12) {
+        if (providerCalls > 1) assert.equal(request.tool_choice, "auto", `step ${providerCalls} remains tool-enabled`);
+        const n = providerCalls;
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: `calculation-step-${n}`, type: "function", function: { name: "calculate", arguments: JSON.stringify({ expression: `${n} + ${n}` }) },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      finalRequest = request;
+      return upstreamSse([
+        { choices: [{ delta: { content: "All twelve calculations completed; the results are summarized." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(providerCalls, 13, "the twelfth tool step is followed by a final synthesis request");
+  assert.equal(finalRequest.messages.filter(message => message.role === "tool").length, 12);
+  assert.equal(events.filter(event => event.type === "tool" && event.state === "complete").length, 12);
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /All twelve calculations completed/);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("styled PDF workspace previews use theme colors and render ASCII/Unicode checklist states", () => {
+  const viewer = readFileSync(new URL("../cloudflare-pages/src/shared/WorkspaceFileViewerModal.jsx", import.meta.url), "utf8");
+  const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
+  for (const field of ["backgroundColor", "surfaceColor", "textColor", "mutedColor", "borderColor", "alternateColor"]) {
+    assert.ok(viewer.includes(`"--pdf-${field.replace(/Color$/, "").replace(/^./, letter => letter.toLowerCase())}": color(spec?.${field}`), `styled preview maps ${field}`);
+  }
+  assert.match(viewer, /is-theme-\$\{theme\}/);
+  assert.match(viewer, /const marker = String\(item\)\.match/);
+  assert.match(viewer, /\[☐☑☒✓✔\]/);
+  assert.match(viewer, /checked=\{checked\} readOnly aria-label=/);
+  assert.match(styles, /\.workspace-pdf-page\{background:var\(--pdf-background,#fff\);color:var\(--pdf-text,#334155\)\}/);
+  assert.match(styles, /\.workspace-pdf-page\.is-theme-dark \.workspace-pdf-table th[\s\S]*?background:var\(--pdf-surface\);color:var\(--pdf-text\)/);
+  assert.match(styles, /\.workspace-pdf-callout\{border-color:var\(--pdf-border,#d6deeb\);background:var\(--pdf-surface,#eff6ff\)\}/);
+  assert.match(styles, /\.workspace-pdf-chart-row>div\{background:var\(--pdf-surface,#e2e8f0\)\}/);
 });
 
 test("designed PDFs contain colored vector layout, structured content, and a durable preview spec", async () => {
@@ -2875,6 +3055,78 @@ test("designed PDFs contain colored vector layout, structured content, and a dur
     assert.ok(pdf.includes(`<${Buffer.from(text, "ascii").toString("hex")}> Tj`), `PDF content includes ${text}`);
   }
   assert.doesNotMatch(pdf, /\/Subtype \/Image\b/, "the design is drawn with vectors instead of a page screenshot");
+});
+
+test("PDF theme colors reach headers and body blocks, checkbox markers retain state, and onePage rejects overflow", async () => {
+  const custom = await runToolCall("create_pdf_file", {
+    filename: "dark-release-checklist",
+    title: "Release checklist",
+    subtitle: "Custom dark palette",
+    theme: "dark",
+    onePage: true,
+    accentColor: "#f97316",
+    backgroundColor: "#101418",
+    surfaceColor: "#202833",
+    textColor: "#f4f1ea",
+    mutedColor: "#b6c0cc",
+    borderColor: "#3a4553",
+    metadata: { owner: "Platform" },
+    blocks: [
+      { type: "heading", text: "Body heading" },
+      { type: "paragraph", text: "Custom light text stays readable on the dark canvas." },
+      { type: "callout", title: "Body callout", text: "Review rollback steps before launch.", tone: "neutral" },
+      { type: "checklist", items: ["[x] Completed ASCII item", "[ ] Pending ASCII item", "☑ Completed Unicode item", "☐ Pending Unicode item"] },
+      { type: "table", title: "Release checks", headers: ["Check", "Owner"], rows: [["Smoke test", "Asha"], ["Rollback", "Ravi"]] },
+      { type: "chart", title: "Coverage", labels: ["Unit", "Integration"], values: [92, 78] },
+    ],
+  });
+  const spec = custom.artifact.previewSpec;
+  const pdf = Buffer.from(custom.artifact.content, "base64").toString("ascii");
+  assert.equal(spec.theme, "dark");
+  assert.equal(spec.onePage, true);
+  assert.equal(spec.pageCount, 1);
+  assert.deepEqual([spec.accentColor, spec.backgroundColor, spec.surfaceColor, spec.textColor, spec.mutedColor, spec.borderColor], [
+    "#f97316", "#101418", "#202833", "#f4f1ea", "#b6c0cc", "#3a4553",
+  ]);
+  for (const color of ["0.976 0.451 0.086", "0.063 0.078 0.094", "0.125 0.157 0.2", "0.957 0.945 0.918", "0.714 0.753 0.8", "0.227 0.271 0.325"]) {
+    assert.ok(pdf.includes(color), `rendered PDF includes normalized color ${color}`);
+  }
+  const renderedText = [...pdf.matchAll(/<([0-9a-f]+)> Tj/g)].map(match => Buffer.from(match[1], "hex").toString("latin1")).join(" ").replace(/\s+/g, " ");
+  for (const text of ["Body heading", "Custom light text stays readable", "Body callout", "Release checks", "Smoke test", "Coverage"]) {
+    assert.ok(renderedText.includes(text), `PDF body contains ${text}`);
+  }
+  assert.deepEqual(spec.blocks.find(block => block.type === "checklist").items, [
+    "[x] Completed ASCII item", "[ ] Pending ASCII item", "☑ Completed Unicode item", "☐ Pending Unicode item",
+  ]);
+  assert.equal((pdf.match(/ 10 10 re S Q/g) || []).length, 4, "all four checklist markers render as vector squares");
+  assert.equal((pdf.match(/1\.5 w [\d.]+ [\d.]+ m [\d.]+ [\d.]+ l [\d.]+ [\d.]+ l S/g) || []).length, 2, "checked ASCII and Unicode markers both render check strokes");
+
+  const minimalDark = await runToolCall("create_pdf_file", {
+    filename: "minimal-dark",
+    title: "Minimal dark",
+    theme: "minimal-dark",
+    blocks: [{ type: "paragraph", text: "Minimal theme body" }],
+  });
+  assert.equal(minimalDark.artifact.previewSpec.theme, "minimal-dark");
+  assert.match(Buffer.from(minimalDark.artifact.content, "base64").toString("ascii"), /0\.047 0\.063 0\.094 rg/);
+
+  const longParagraph = "single-page overflow ".repeat(280);
+  const overflow = await runToolCall("create_pdf_file", {
+    filename: "overflow", title: "Overflow test", onePage: true,
+    blocks: [{ type: "paragraph", text: longParagraph }],
+  });
+  assert.equal(overflow.artifact, undefined);
+  assert.equal(overflow.toolResult.ok, false);
+  assert.match(overflow.toolResult.error, /does not fit on one page/);
+  assert.match(overflow.toolResult.recovery, /retry this step once with changed arguments/);
+  assert.ok(overflow.events.some(event => event.type === "tool" && event.name === "create_pdf_file" && event.state === "failed"));
+
+  const paginated = await runToolCall("create_pdf_file", {
+    filename: "paginated", title: "Pagination test", onePage: false,
+    blocks: [{ type: "paragraph", text: longParagraph }],
+  });
+  assert.ok(paginated.artifact.previewSpec.pageCount > 1, "onePage=false allows the same content to paginate");
+  assert.equal(paginated.artifact.previewSpec.onePage, false);
 });
 
 test("svg_to_pdf converts a workspace SVG path into colored vector PDF content and preview metadata", async () => {
@@ -2978,8 +3230,8 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
           { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
         ]);
       }
-      assert.equal(Object.hasOwn(providerRequest, "tool_choice"), false);
-      assert.equal(Object.hasOwn(providerRequest, "tools"), false);
+      assert.equal(providerRequest.tool_choice, "auto");
+      assert.ok(providerRequest.tools.some(tool => tool.function.name === "create_pdf_file"));
       return upstreamSse([
         { choices: [{ delta: { content: "Approach: I prepared the checklist as a PDF." }, finish_reason: null }] },
         { choices: [{ delta: { content: " Your one-page PDF is ready to download." }, finish_reason: null }] },
