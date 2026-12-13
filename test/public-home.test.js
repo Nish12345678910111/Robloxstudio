@@ -140,7 +140,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /function ThinkingProcess\(/);
   assert.match(aiPage, /<span>Thinking Process<\/span>/);
   assert.match(aiPage, /message\.reasoningText/);
-  assert.match(aiPage, /function ToolUsageCards\(/);
+  assert.match(aiPage, /function ToolActivityGroup\(/);
   assert.doesNotMatch(aiPage, /This view shows user-facing tool activity|private model reasoning is not displayed/);
   assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
   assert.doesNotMatch(aiPage, /Trying another AI service|provider timeout and fallback/);

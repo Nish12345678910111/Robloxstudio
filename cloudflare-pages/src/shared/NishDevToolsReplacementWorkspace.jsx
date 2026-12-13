@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileDropzone, useObjectUrl } from "./NishDevToolsWorkspaces.jsx";
 import { formatBytes } from "./nish-devtools-core.js";
 import { csvParse } from "./nish-devtools-expanded-utils.js";
+import ToolSelectPopup from "./ToolSelectPopup.jsx";
 import CsvTableEditor from "./nish-devtools-replacement-table.jsx";
 import { calculateReplacementPreview, runReplacementTool } from "./nish-devtools-replacement-processor.js";
 import "./nish-devtools-replacement.css";
@@ -86,7 +87,7 @@ function ControlField({ tool, control, options, setOption }) {
   const value = options[control.key] ?? control.initial ?? "";
   const type = tool.slug === "aes-text-encrypt-decrypt" && control.key === "password" ? "password" : control.type;
   if (type === "checkbox") return <label className="nr-control nr-checkbox" htmlFor={id}><span>{control.label}</span><input id={id} type="checkbox" checked={Boolean(value)} onChange={event => setOption(control.key, event.target.checked)} /><i aria-hidden="true" /></label>;
-  if (type === "select") return <label className="nr-control" htmlFor={id}><span>{control.label}</span><select id={id} value={String(value)} onChange={event => setOption(control.key, event.target.value)}>{control.values.map(item => <option key={item} value={item}>{item}</option>)}</select></label>;
+  if (type === "select") return <div className="nr-control"><span>{control.label}</span><ToolSelectPopup id={id} ariaLabel={control.label} value={String(value)} options={control.values} onChange={nextValue => setOption(control.key, nextValue)} /></div>;
   if (type === "textarea") return <label className="nr-control nr-control-wide" htmlFor={id}><span>{control.label}</span><textarea id={id} rows={control.key === "javascript" ? 7 : 4} value={String(value)} onChange={event => setOption(control.key, event.target.value)} spellCheck="false" /></label>;
   const inputType = ["color", "date", "time", "password", "range"].includes(type) ? type : type === "number" ? "number" : "text";
   return <label className={`nr-control${inputType === "range" ? " nr-range" : ""}`} htmlFor={id}><span>{control.label}{inputType === "range" && <output>{value}</output>}</span><input id={id} type={inputType} value={String(value)} min={control.min} max={control.max} step={control.step} autoComplete={inputType === "password" ? "new-password" : "off"} onChange={event => setOption(control.key, ["number", "range"].includes(inputType) ? Number(event.target.value) : event.target.value)} /></label>;

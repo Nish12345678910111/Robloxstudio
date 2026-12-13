@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileDropzone, useObjectUrl } from "./NishDevToolsWorkspaces.jsx";
 import { formatBytes } from "./nish-devtools-core.js";
+import ToolSelectPopup from "./ToolSelectPopup.jsx";
 
 function ControlField({ tool, control, options, setOption, disabled = false }) {
   const id = `ndx-${tool.slug}-${control.key}`;
   const value = options[control.key] ?? control.initial ?? "";
   if (control.type === "checkbox") return <label className="ndx-control ndx-checkbox" htmlFor={id}><span>{control.label}</span><input id={id} type="checkbox" checked={Boolean(value)} onChange={event => setOption(control.key, event.target.checked)} /><i aria-hidden="true" /></label>;
-  if (control.type === "select") return <label className="ndx-control" htmlFor={id}><span>{control.label}</span><select id={id} value={String(value)} disabled={disabled} onChange={event => setOption(control.key, event.target.value)}>{control.values.map(item => <option key={item} value={item}>{item}</option>)}</select></label>;
+  if (control.type === "select") return <div className="ndx-control"><span>{control.label}</span><ToolSelectPopup id={id} ariaLabel={control.label} value={String(value)} options={control.values} disabled={disabled} onChange={nextValue => setOption(control.key, nextValue)} /></div>;
   if (control.type === "textarea") return <label className="ndx-control ndx-control-wide" htmlFor={id}><span>{control.label}</span><textarea id={id} rows={4} value={String(value)} onChange={event => setOption(control.key, event.target.value)} spellCheck="false" /></label>;
   const type = ["color", "date", "datetime-local", "time", "password", "range"].includes(control.type) ? control.type : control.type === "number" ? "number" : "text";
   return <label className={`ndx-control${type === "range" ? " ndx-range-control" : ""}`} htmlFor={id}><span>{control.label}{type === "range" && <output>{value}</output>}</span><input id={id} type={type} value={String(value)} min={control.min} max={control.max} step={control.step} autoComplete={type === "password" ? "new-password" : undefined} onChange={event => setOption(control.key, ["number", "range"].includes(type) ? Number(event.target.value) : event.target.value)} /></label>;
@@ -427,7 +428,7 @@ function WheelPickerWorkspace(props) {
   return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title={tool.title} badge="Random pick in this browser" /><p className="ndx-description">{tool.description}</p><Controls tool={tool} options={options} setOption={setOption} /><div className={`ndx-wheel-result${spinning ? " is-spinning" : ""}`} aria-live="polite">{spinning ? "Spinning…" : selected || "Ready to choose"}</div><button type="button" className="nd-run-button" disabled={spinning || !choices.length} onClick={spin}>Spin the wheel</button><p>{choices.length} choices · {choices.join(" · ")}</p><ActionButtons onRun={onRun} onClear={reset} working={working} label="Save selected result" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Local" title="A fresh random selection" /><div className="ndx-info-card"><span>01</span><div><b>No network call</b><small>The wheel uses the browser's secure random number generator.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Review choices</b><small>Empty lines are ignored and at most 100 choices are used.</small></div></div></Panel></div>;
 }
 function GameWorkspace(props) {
-  const { tool, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const { tool, options, setOption, onClear, working, error } = props;
   const [phase, setPhase] = useState("ready"); const [score, setScore] = useState(0); const [message, setMessage] = useState("Choose a challenge to begin."); const [answer, setAnswer] = useState(""); const [prompt, setPrompt] = useState(""); const [cards, setCards] = useState([]); const [board, setBoard] = useState([]); const [round, setRound] = useState(0); const [reactionStarted, setReactionStarted] = useState(0); const timerRef = useRef(0);
   useEffect(() => () => clearTimeout(timerRef.current), []);
   if (tool.slug === "reaction-time-reflex-test") return <ReflexTestWorkspace {...props} />;
@@ -457,7 +458,7 @@ function GameWorkspace(props) {
   else if(tool.slug==="color-match-challenge") game=<div className="ndx-game-card"><div className="ndx-color-target" style={{background:prompt||"#536dfe"}} /><button type="button" className="nd-quiet-button" onClick={()=>{const hex=`#${Math.floor(Math.random()*0xffffff).toString(16).padStart(6,"0")}`;setPrompt(hex);setMessage("Adjust your swatch to match the target.");}}>New target</button><input type="color" value={options.answerColor||"#536dfe"} onChange={event=>setOption("answerColor",event.target.value)} /><button type="button" className="nd-run-button" onClick={()=>{const distance=(a,b)=>{const x=a.match(/[\da-f]{2}/gi)||[],y=b.match(/[\da-f]{2}/gi)||[];return x.reduce((s,v,i)=>s+Math.abs(parseInt(v,16)-parseInt(y[i]||"0",16)),0);};const score=Math.max(0,100-Math.round(distance(prompt||"#536dfe",options.answerColor||"#536dfe")/7.65));setScore(score);setMessage(`Color match score: ${score}/100`);}}>Check match</button></div>;
   else if(tool.slug==="random-team-splitter"||tool.slug==="secret-santa-draw"||tool.slug==="bingo-card-generator") game=<div className="ndx-game-card"><Controls tool={tool} options={options} setOption={setOption} /><button type="button" className="nd-run-button" onClick={()=>{const lines=String(tool.slug==="bingo-card-generator"?options.words||"":options.participants||"").split(/\r?\n/).map(v=>v.trim()).filter(Boolean);const shuffled=[...lines].sort(()=>Math.random()-.5);if(tool.slug==="random-team-splitter"){const teams=Array.from({length:Math.max(2,Number(options.teamCount||2))},()=>[]);shuffled.forEach((v,i)=>teams[i%teams.length].push(v));setBoard(teams);setMessage(`${lines.length} names split into ${teams.length} teams.`);}else if(tool.slug==="secret-santa-draw"){if(lines.length<2){setMessage("Add at least two participants.");return;}const receivers=[...shuffled];for(let i=0;i<20&&receivers.some((v,j)=>v===lines[j]);i++)receivers.push(receivers.shift());if(receivers.some((v,j)=>v===lines[j])){setMessage("Could not create a no-self-match draw. Try again.");return;}setBoard(lines.map((from,i)=>`${from} → ${receivers[i]}`));setMessage("Pairings created in this tab.");}else{const pool=shuffled.length?shuffled:Array.from({length:60},(_,i)=>String(i+1));setBoard(pool.slice(0,Number(options.size||5)**2));setMessage("Bingo card shuffled.");}}}>Generate</button><div className="ndx-generated-grid">{board.flatMap((item,i)=>Array.isArray(item)?[<section key={i}><b>Team {i+1}</b>{item.map(name=><span key={name}>{name}</span>)}</section>]:[<span key={i}>{item}</span>])}</div></div>;
   else game=<div className="ndx-game-card"><b className="ndx-game-prompt">{prompt||"Start a new round to play"}</b><input value={answer} onChange={event=>setAnswer(event.target.value)} placeholder="Your answer" /><div className="ndx-choice-row"><button type="button" className="nd-run-button" onClick={()=>{if(!prompt)choosePrompt();else if(answer.trim().toLowerCase()===String(board[0]||"").toLowerCase()){setScore(value=>value+1);setMessage("Correct!");choosePrompt();}else setMessage("Try another answer.");}}>New round / Check</button><button type="button" className="nd-quiet-button" onClick={()=>{const a=1+randomInt(10),b=1+randomInt(10);setBoard([a+b]);setPrompt(`${a} + ${b} = ?`);setAnswer("");}}>Math puzzle</button></div></div>;
-  return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title={tool.title} badge="Play in this tab" />{renderControls()}<div className="ndx-game-score"><span>SCORE</span><b>{score}</b></div>{game}<p className="ndx-game-status" aria-live="polite">{message}</p><ActionButtons onRun={onRun} onClear={()=>{setPhase("ready");setScore(0);setMessage("Game reset.");setBoard([]);setCards([]);onClear();}} working={working} label="Save result" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Local" title="A quick browser game" /><p className="ndx-description">{tool.description} Your score and random results stay in this tab.</p><div className="ndx-info-card"><span>✦</span><div><b>Ready when you are</b><small>Use the large controls to start, play, or reset.</small></div></div></Panel></div>;
+  return <div className="ndx-workspace-grid ndx-game-workspace"><Panel><WorkspaceHeading title={tool.title} badge="Play in this tab" />{renderControls()}<div className="ndx-game-score"><span>SCORE</span><b>{score}</b></div>{game}<p className="ndx-game-status" aria-live="polite">{message}</p><div className="ndx-actions"><button type="button" className="nd-quiet-button" onClick={()=>{setPhase("ready");setScore(0);setMessage("Game reset.");setBoard([]);setCards([]);onClear();}} disabled={working}>Reset game<span aria-hidden="true">↻</span></button></div>{error && <p className="nd-inline-message is-error" role="alert">{error}</p>}</Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Local" title="A quick browser game" /><p className="ndx-description">{tool.description} Your score and random results stay in this tab.</p><div className="ndx-info-card"><span>✦</span><div><b>Ready when you are</b><small>Use the large controls to start, play, or reset.</small></div></div></Panel></div>;
 }
 
 function WorldClockWorkspace(props) {
@@ -621,27 +622,173 @@ function CodeDataWorkspace(props) {
   </div>;
 }
 
-function UserToolWorkspace(props) {
+function UserToolTextarea({ tool, input, onInputChange, label, rows = 7, code = false }) {
+  const id = `ndx-${tool.slug}-input`;
+  return <label className={`ndx-document-input ndx-user-input${code ? " is-code" : ""}`} htmlFor={id}>
+    <span>{label || tool.inputLabel || "Text or values"}<small>{input.length.toLocaleString()} characters</small></span>
+    <textarea id={id} className={code ? "ndx-user-code-editor" : ""} rows={rows} value={input} onChange={event => onInputChange(event.target.value)} placeholder={tool.placeholder} spellCheck="false" autoComplete="off" />
+  </label>;
+}
+
+function UserToolFeedback({ error, outputPanel }) {
+  return <>
+    {error && <p className="nd-inline-message is-error" role="alert">{error}</p>}
+    {outputPanel}
+  </>;
+}
+
+function UserToolMediaPreview({ files = [] }) {
+  const mediaKind = file => {
+    if (!file) return "";
+    if (String(file.type || "").startsWith("video/") || /\.(?:mp4|webm|mov|m4v|ogv)$/i.test(file.name)) return "video";
+    if (String(file.type || "").startsWith("audio/") || /\.(?:mp3|wav|ogg|oga|m4a|aac|flac|opus)$/i.test(file.name)) return "audio";
+    return "";
+  };
+  const file = files.find(item => mediaKind(item)) || null;
+  const url = useObjectUrl(file);
+  return <div className="ndx-user-media-preview">
+    <div className="ndx-user-preview-heading"><b>Source preview</b><small>{file?.name || "Choose a supported local clip"}</small></div>
+    {!file ? <div className="ndx-user-preview-empty"><span>▶</span><b>Timeline preview</b><small>Drop a video or audio file to play it here before editing.</small></div>
+      : !url ? <div className="ndx-user-preview-empty"><small>Preparing a local preview…</small></div>
+        : mediaKind(file) === "video" ? <video src={url} controls playsInline preload="metadata" aria-label={`Local preview of ${file.name}`} />
+          : <audio src={url} controls preload="metadata" aria-label={`Local preview of ${file.name}`} />}
+  </div>;
+}
+
+function VideoUserToolWorkspace(props) {
+  const { tool, input, onInputChange, files, inputRef, acceptFiles, removeFile, moveFile, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const fileMissing = Boolean(tool.filesRequired && !files.length);
+  return <div className="ndx-workspace-grid ndx-user-workspace ndx-user-video-workspace">
+    <Panel>
+      <WorkspaceHeading step="Timeline" title="Video & audio editing desk" badge="Local media" />
+      <p className="ndx-description">{tool.description}</p>
+      <div className="ndx-user-video-layout">
+        <div className="ndx-user-video-source">
+          <FileDropzone files={files} accept={tool.accept} multiple={tool.multiple} inputRef={inputRef} onAccept={acceptFiles} onRemove={removeFile} onMove={moveFile} />
+          <UserToolMediaPreview files={files} />
+        </div>
+        <div className="ndx-user-video-settings">
+          <UserToolTextarea tool={tool} input={input} onInputChange={onInputChange} label={tool.inputLabel || "Captions, timestamps, or media notes"} rows={5} />
+          <div className="ndx-user-settings-card"><div className="ndx-user-settings-heading"><b>Clip settings</b><small>Adjust before processing</small></div><Controls tool={tool} options={options} setOption={setOption} /></div>
+        </div>
+      </div>
+      <p className="ndx-safety-note">Selected media is previewed and processed in this browser tab. Nothing is uploaded; keep the original file as a backup.</p>
+      <ActionButtons onRun={onRun} onClear={onClear} working={working} label={fileMissing ? "Choose a local file" : "Process media"} disabled={fileMissing} />
+      <UserToolFeedback error={error} outputPanel={outputPanel} />
+    </Panel>
+    <Panel className="ndx-secondary">
+      <WorkspaceHeading step="Edit" title="Preview, tune, export" />
+      <div className="ndx-info-card"><span>01</span><div><b>Preview the source</b><small>Use the native player to inspect a clip before processing it.</small></div></div>
+      <div className="ndx-info-card"><span>02</span><div><b>Keep edits local</b><small>Input and generated media stay in this tab until you choose to download.</small></div></div>
+      <p className="ndx-description">{tool.notes}</p>
+    </Panel>
+  </div>;
+}
+
+function UserToolImagePreview({ files = [] }) {
+  const file = files.find(item => String(item.type || "").startsWith("image/") || /\.(?:png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(item.name)) || null;
+  const url = useObjectUrl(file);
+  return <div className="ndx-user-design-stage">
+    {url ? <><img src={url} alt={`Local visual input ${file.name}`} /><small>{file.name} · local preview</small></>
+      : <div className="ndx-user-preview-empty"><span>◈</span><b>Visual canvas</b><small>Drop an image or run the tool to preview a generated design.</small></div>}
+  </div>;
+}
+
+function DesignUserToolWorkspace(props) {
+  const { tool, input, onInputChange, files, inputRef, acceptFiles, removeFile, moveFile, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const fileMissing = Boolean(tool.filesRequired && !files.length);
+  return <div className="ndx-workspace-grid ndx-user-workspace ndx-user-design-workspace">
+    <Panel>
+      <WorkspaceHeading step="Canvas" title="Media & visual asset studio" badge="Browser canvas" />
+      <p className="ndx-description">{tool.description}</p>
+      <div className="ndx-user-design-layout">
+        <div className="ndx-user-design-inputs">
+          <FileDropzone files={files} accept={tool.accept} multiple={tool.multiple} inputRef={inputRef} onAccept={acceptFiles} onRemove={removeFile} onMove={moveFile} />
+          <UserToolTextarea tool={tool} input={input} onInputChange={onInputChange} label={tool.inputLabel || "Design source or values"} rows={6} />
+        </div>
+        <div className="ndx-user-design-controls"><UserToolImagePreview files={files} /><div className="ndx-user-settings-card"><div className="ndx-user-settings-heading"><b>Visual settings</b><small>Controls for this tool</small></div><Controls tool={tool} options={options} setOption={setOption} /></div></div>
+      </div>
+      <p className="ndx-safety-note">Local preview only. Input assets are never uploaded or overwritten; the output is a separate downloadable copy.</p>
+      <ActionButtons onRun={onRun} onClear={onClear} working={working} label={fileMissing ? "Choose a local file" : "Create visual result"} disabled={fileMissing} />
+      <UserToolFeedback error={error} outputPanel={outputPanel} />
+    </Panel>
+    <Panel className="ndx-secondary">
+      <WorkspaceHeading step="Design" title="Review the asset" />
+      <div className="ndx-info-card"><span>01</span><div><b>Use a local source</b><small>Drop artwork or load the generated sample to populate the canvas.</small></div></div>
+      <div className="ndx-info-card"><span>02</span><div><b>Adjust and compare</b><small>Tool-specific controls are grouped beside the visual preview.</small></div></div>
+      <p className="ndx-description">{tool.notes}</p>
+    </Panel>
+  </div>;
+}
+
+function EverydayUserToolWorkspace(props) {
+  const { tool, input, onInputChange, files, inputRef, acceptFiles, removeFile, moveFile, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const lines = input ? input.split(/\r\n|\n|\r/).length : 0;
+  const words = input.trim() ? input.trim().split(/\s+/).length : 0;
+  const fileMissing = Boolean(tool.filesRequired && !files.length);
+  return <div className="ndx-workspace-grid ndx-user-workspace ndx-user-everyday-workspace">
+    <Panel>
+      <WorkspaceHeading step="Quick input" title="Everyday calculator & text workbench" badge="Fast local result" />
+      <p className="ndx-description">{tool.description}</p>
+      <div className="ndx-user-everyday-layout">
+        <div className="ndx-user-everyday-editor">
+          <UserToolTextarea tool={tool} input={input} onInputChange={onInputChange} label={tool.inputLabel || "Text, numbers, or values"} rows={8} />
+          <div className="ndx-user-input-metrics" aria-label="Input size"><span><b>{input.length}</b><small>characters</small></span><span><b>{words}</b><small>words</small></span><span><b>{lines}</b><small>lines</small></span></div>
+          <FileDropzone files={files} accept={tool.accept} multiple={tool.multiple} inputRef={inputRef} onAccept={acceptFiles} onRemove={removeFile} onMove={moveFile} />
+        </div>
+        <div className="ndx-user-settings-card ndx-user-everyday-settings"><div className="ndx-user-settings-heading"><b>Options</b><small>Choose the calculation or text action</small></div><Controls tool={tool} options={options} setOption={setOption} /></div>
+      </div>
+      <ActionButtons onRun={onRun} onClear={onClear} working={working} label={fileMissing ? "Choose a local file" : "Calculate / transform"} disabled={fileMissing} />
+      <UserToolFeedback error={error} outputPanel={outputPanel} />
+    </Panel>
+    <Panel className="ndx-secondary">
+      <WorkspaceHeading step="Result" title="Check your assumptions" />
+      <div className="ndx-info-card"><span>01</span><div><b>Adjust live inputs</b><small>Enter a value or sample, then tune the controls for this tool.</small></div></div>
+      <div className="ndx-info-card"><span>02</span><div><b>Review before using</b><small>Calculated results are estimates and text changes should be checked before export.</small></div></div>
+      <p className="ndx-description">{tool.notes}</p>
+    </Panel>
+  </div>;
+}
+
+function DeveloperUserToolWorkspace(props) {
   const { tool, input, onInputChange, files, inputRef, acceptFiles, removeFile, moveFile, options, setOption, onRun, onClear, working, error, outputPanel } = props;
   const isDnsTool = tool.userToolProcessor === "url-dns-inspector";
   const sendsDnsRequest = isDnsTool && String(options.lookup || "Inspect URL only").startsWith("Query public DNS");
-  const badge = sendsDnsRequest ? "Public DNS request" : isDnsTool ? "Local unless public DNS is selected" : "Runs locally in this browser";
-  return <div className="ndx-workspace-grid">
+  const external = sendsDnsRequest ? "Public DNS request" : isDnsTool ? "Local unless public DNS is selected" : "Sandboxed developer tool";
+  const fileMissing = Boolean(tool.filesRequired && !files.length);
+  return <div className="ndx-workspace-grid ndx-user-workspace ndx-user-developer-workspace">
     <Panel>
-      <WorkspaceHeading title={tool.title} badge={badge} />
+      <WorkspaceHeading step="Source" title="Developer & coding lab" badge={external} />
       <p className="ndx-description">{tool.description}</p>
-      <FileDropzone files={files} accept={tool.accept} multiple={tool.multiple} inputRef={inputRef} onAccept={acceptFiles} onRemove={removeFile} onMove={moveFile} />
-      <label className="ndx-document-input" htmlFor={`ndx-${tool.slug}-input`}><span>{tool.inputLabel || "Text or values"}</span><textarea id={`ndx-${tool.slug}-input`} rows={tool.userToolGroup === "video" ? 5 : 7} value={input} onChange={event => onInputChange(event.target.value)} placeholder={tool.placeholder} spellCheck="false" autoComplete="off" /></label>
-      <Controls tool={tool} options={options} setOption={setOption} />
+      <div className="ndx-user-developer-layout">
+        <div className="ndx-user-developer-editor">
+          <div className="ndx-user-editor-bar"><span>{tool.userToolProcessor}</span><small>{input.length.toLocaleString()} chars</small></div>
+          <UserToolTextarea tool={tool} input={input} onInputChange={onInputChange} label={tool.inputLabel || "Code, JSON, query, or data"} rows={13} code={!isDnsTool} />
+          <FileDropzone files={files} accept={tool.accept} multiple={tool.multiple} inputRef={inputRef} onAccept={acceptFiles} onRemove={removeFile} onMove={moveFile} />
+        </div>
+        <div className="ndx-user-settings-card"><div className="ndx-user-settings-heading"><b>Run configuration</b><small>Arguments and format options</small></div><Controls tool={tool} options={options} setOption={setOption} /></div>
+      </div>
       {isDnsTool && <p className="ndx-safety-note">“Inspect URL only” stays in this tab. If you select a public DNS lookup and run it, only the hostname and record type are sent to Cloudflare's public DNS-over-HTTPS service; the URL path, query, fragment, and credentials are not sent. DNS answers are untrusted external data.</p>}
-      <ActionButtons onRun={onRun} onClear={onClear} working={working} label={tool.filesRequired && !files.length ? "Choose a local file" : sendsDnsRequest ? "Run public DNS lookup" : "Run locally"} disabled={tool.filesRequired && !files.length} />
-      <OutputRegion error={error} outputPanel={outputPanel} />
+      {tool.userToolProcessor === "browser-terminal-cmd-runner" && <p className="ndx-safety-note">This is an in-memory command simulator, not a shell. It cannot access your device, operating system, network, or files outside the selected virtual workspace.</p>}
+      <ActionButtons onRun={onRun} onClear={onClear} working={working} label={fileMissing ? "Choose a local file" : sendsDnsRequest ? "Run public DNS lookup" : "Run / transform"} disabled={fileMissing} />
+      <UserToolFeedback error={error} outputPanel={outputPanel} />
     </Panel>
     <Panel className="ndx-secondary">
-      <WorkspaceHeading step={sendsDnsRequest ? "Review" : "Local"} title={sendsDnsRequest ? "External lookup details" : "Your source stays here"} />
-      {sendsDnsRequest ? <><div className="ndx-info-card"><span>01</span><div><b>Only the public hostname is sent</b><small>The page, path, query, fragment, and URL credentials are not included in the DNS request.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Review untrusted answers</b><small>DNS records come from an external public service and are not verified by this tool.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Input is handled in this tab</b><small>The tool does not upload your selected file or pasted text.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Check assumptions</b><small>Review the tool description and settings before relying on a result.</small></div></div><div className="ndx-info-card"><span>03</span><div><b>Export a separate result</b><small>Your original input is not overwritten.</small></div></div></>}
+      <WorkspaceHeading step="Workspace" title={sendsDnsRequest ? "Review external data" : "Inspect & verify"} />
+      {sendsDnsRequest ? <><div className="ndx-info-card"><span>01</span><div><b>Minimal public request</b><small>Only the hostname and record type go to Cloudflare DNS; response records remain untrusted.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>No credential forwarding</b><small>URL paths, queries, fragments, and credentials are never included.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Review the source</b><small>Use the editor or drop local project files to inspect structured input.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Keep code bounded</b><small>Execution and network access are limited by each tool's documented sandbox.</small></div></div></>}
+      <p className="ndx-description">{tool.notes}</p>
     </Panel>
   </div>;
+}
+
+function UserToolWorkspace(props) {
+  switch (props.tool?.userToolGroup) {
+    case "video": return <VideoUserToolWorkspace {...props} />;
+    case "design": return <DesignUserToolWorkspace {...props} />;
+    case "everyday": return <EverydayUserToolWorkspace {...props} />;
+    case "developer": return <DeveloperUserToolWorkspace {...props} />;
+    default: return null;
+  }
 }
 
 export default function NishDevToolsExpandedWorkspace(props) {
