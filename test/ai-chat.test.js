@@ -16,7 +16,8 @@ import { maxDuration as vercelMaxDuration } from "../app/api/[[...path]]/route.j
 import { POST as vercelAiChatPost, maxDuration as vercelAiChatMaxDuration } from "../app/api/ai-chat/route.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
 import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
-import { CHAT_MESSAGE_PAGE_SIZE, CURRENT_HISTORY_INDEX_MAX_BYTES, SAVED_CHATS_INDEX_MAX_BYTES, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, normalizeMemoryLimitPreference, readMemoryLimitPreference, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, utf8ByteLength, writeMemoryLimitPreference } from "../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
+import { CHAT_MESSAGE_PAGE_SIZE, CURRENT_HISTORY_INDEX_MAX_BYTES, SAVED_CHATS_INDEX_MAX_BYTES, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, utf8ByteLength } from "../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
+import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } from "../cloudflare-pages/src/shared/nish-ai-chat-versions.js";
 
 function createAIStreamResponse(options) {
   return createAIStreamResponseWithGlobalHealth({ ...options, providerHealthStore: options.providerHealthStore || new Map() });
@@ -114,8 +115,8 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /Answer the user's request directly/);
   assert.doesNotMatch(AI_SYSTEM_PROMPT, /Begin with one brief user-facing 'Approach:'/);
   assert.match(AI_SYSTEM_PROMPT, /Never use Pollinations/);
-  assert.match(AI_SYSTEM_PROMPT, /Use recall_chat_memory when the user asks what they said/);
-  assert.match(AI_SYSTEM_PROMPT, /current-chat excerpt and saved-chat index arrive from the browser for this request only/);
+  assert.match(AI_SYSTEM_PROMPT, /Automatically call recall_chat_memory whenever the user references past conversations, earlier messages in this chat, or asks what they said or what you talked about before/);
+  assert.match(AI_SYSTEM_PROMPT, /full current-chat history and compact saved-chat index arrive from the browser for this request only/);
   assert.match(AI_SYSTEM_PROMPT, /create_svg_image to make an original, self-contained SVG/);
   assert.match(AI_SYSTEM_PROMPT, /user requests a PDF deliverable.*MUST call create_pdf_file/);
   assert.match(AI_SYSTEM_PROMPT, /fenced Markdown code blocks with a language label/);
@@ -202,17 +203,20 @@ test("Nish AI Chat paginates eighty messages in batches of twenty-five and prese
   assert.match(styles, /\.temp-ai-messages\{[^}]*overflow-y:auto/);
 });
 
-test("chat memory preference and bounded current/saved-chat request indices stay browser-local", () => {
+test("chat removes the memory-limit UI and sends full current history plus safely capped saved chats", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   const memory = readFileSync(new URL("../cloudflare-pages/src/shared/nish-ai-chat-memory.js", import.meta.url), "utf8");
-  const storage = memoryStorage();
-  assert.equal(normalizeMemoryLimitPreference(null), 20);
-  assert.equal(readMemoryLimitPreference(storage), 20);
-  assert.equal(writeMemoryLimitPreference("45", storage), 45);
-  assert.equal(readMemoryLimitPreference(storage), 45);
-  assert.equal(writeMemoryLimitPreference("All", storage), "all");
-  assert.equal(storage.getItem("nish_ai_memory_limit"), "all");
-  assert.equal(readMemoryLimitPreference(storage), "all");
+  assert.doesNotMatch(page, /temp-ai-memory-limit|Memory limit|memoryLimit: requestMemoryLimit|readMemoryLimitPreference|writeMemoryLimitPreference/);
+  assert.doesNotMatch(styles, /temp-ai-memory-limit|Memory limit/);
+  assert.doesNotMatch(memory, /nish_ai_memory_limit|normalizeMemoryLimitPreference/);
+  assert.match(page, /Enter for a new line · Click Send \(or Ctrl\+Enter\) to send/);
+  assert.match(page, /onKeyDown=\{event => \{\s*if \(event\.key === "Enter" && \(event\.ctrlKey \|\| event\.metaKey\) && !event\.shiftKey\)/);
+  assert.doesNotMatch(page, /event\.key === "Enter" && !event\.shiftKey/);
+  assert.match(page, /onSubmit=\{sendMessage\}/);
+  assert.match(page, /className="temp-ai-send-button"/);
+  assert.match(page, /currentHistoryIndex: requestCurrentHistoryIndex/);
+  assert.match(page, /savedChatsIndex: requestSavedChatsIndex/);
 
   const savedChats = Array.from({ length: 18 }, (_, chatIndex) => ({
     id: `saved-${chatIndex}`,
@@ -231,32 +235,107 @@ test("chat memory preference and bounded current/saved-chat request indices stay
   assert.ok(utf8ByteLength(JSON.stringify(index)) < 24_000);
   assert.deepEqual(validateSavedChatsIndex(index), index);
 
-  const currentMessagesForIndex = Array.from({ length: 120 }, (_, index) => ({
+  const currentMessages = Array.from({ length: 120 }, (_, index) => ({
     role: index % 2 ? "assistant" : "user",
     content: `${"🧠".repeat(150)} Message ${index + 1}`,
     ...(index === 0 ? { superseded: true } : {}),
   }));
-  const currentIndex = buildCurrentHistoryIndex(currentMessagesForIndex);
-  assert.equal(currentIndex.length, 100, "the request-local active-chat index keeps the latest 100 real messages");
-  assert.match(currentIndex[0].content, /Message 21$/);
-  assert.match(currentIndex.at(-1).content, /Message 120$/);
-  assert.ok(utf8ByteLength(JSON.stringify(currentIndex)) <= CURRENT_HISTORY_INDEX_MAX_BYTES);
-  assert.deepEqual(validateCurrentHistoryIndex(currentIndex), currentIndex);
-  assert.throws(() => validateCurrentHistoryIndex(Array.from({ length: 101 }, () => ({ role: "user", content: "x" }))), /at most 100 messages/);
+  const currentHistory = buildCurrentHistoryIndex(currentMessages);
+  assert.equal(currentHistory.length, 119, "the entire active-chat history is included, except superseded answers");
+  assert.match(currentHistory[0].content, /Message 2$/);
+  assert.match(currentHistory.at(-1).content, /Message 120$/);
+  assert.ok(utf8ByteLength(JSON.stringify(currentHistory)) <= CURRENT_HISTORY_INDEX_MAX_BYTES);
+  assert.deepEqual(validateCurrentHistoryIndex(currentHistory), currentHistory);
+  const compactedHistory = buildCurrentHistoryIndex([{ role: "user", content: "🧠".repeat(200_000) }]);
+  assert.ok(utf8ByteLength(JSON.stringify(compactedHistory)) <= CURRENT_HISTORY_INDEX_MAX_BYTES, "full-history context is compacted below the request-local byte cap");
+  assert.ok(compactedHistory[0].content.length < 200_000);
+  assert.deepEqual(validateCurrentHistoryIndex(compactedHistory), compactedHistory);
+  assert.throws(() => validateCurrentHistoryIndex(Array.from({ length: 8_001 }, () => ({ role: "user", content: "x" }))), /at most 8,000 messages/);
 
   const oversized = Array.from({ length: 100 }, (_, index) => ({
     id: `oversized-${index}`, title: "Saved", updatedAt: index,
     messages: Array.from({ length: 12 }, (_, message) => ({ role: message % 2 ? "assistant" : "user", content: "y".repeat(1_900) })),
   }));
   assert.throws(() => validateSavedChatsIndex(oversized), /smaller than 24 KB/);
-  assert.equal(validateMemoryLimit("all"), 100);
-  assert.equal(validateMemoryLimit(25), 25);
-  assert.throws(() => validateMemoryLimit(101), /5-100/);
-  assert.match(page, /memoryLimit: requestMemoryLimit/);
-  assert.match(page, /currentHistoryIndex: requestCurrentHistoryIndex/);
-  assert.match(page, /savedChatsIndex: requestSavedChatsIndex/);
-  assert.match(memory, /nish_ai_memory_limit/);
-  assert.match(page, /temp-ai-memory-limit/);
+});
+
+
+test("composer keeps Enter for newlines and sends only from click or Ctrl/Cmd+Enter", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
+  assert.match(page, /Enter for a new line · Click Send \(or Ctrl\+Enter\) to send/);
+  assert.match(page, /if \(event\.key === "Enter" && \(event\.ctrlKey \|\| event\.metaKey\) && !event\.shiftKey\) \{\s*event\.preventDefault\(\);\s*sendMessage\(event\);/);
+  assert.match(page, /<form className="temp-ai-composer" onSubmit=\{sendMessage\}>/);
+  assert.match(page, /className="temp-ai-send-button" disabled=\{[^}]*\}>Send <b>↑<\/b>/);
+  assert.match(styles, /\.temp-ai-composer-footer \.temp-ai-send-button\{[^}]*min-height:40px/);
+  assert.match(styles, /\.temp-ai-composer-footer \.temp-ai-send-button\{[^}]*margin-left:auto/);
+  assert.doesNotMatch(page, /if \(event\.key === "Enter" && !event\.shiftKey\)/);
+});
+
+test("user and assistant messages expose exact-text Copy feedback and inline Edit controls", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const bubble = page.slice(page.indexOf("const MessageBubble = memo(function MessageBubble"), page.indexOf("function retryAfterSeconds"));
+  assert.match(bubble, /const text = String\(message\.content \?\? ""\)/);
+  assert.match(bubble, /navigator\.clipboard\.writeText\(text\)/);
+  assert.match(bubble, /setCopyState\("Copied ✓"\)/);
+  assert.match(bubble, /<span>\{copyState\}<\/span>/);
+  assert.match(bubble, /message\.role === "user" && !editing && <button[^>]*aria-label="Edit message"/);
+  assert.match(bubble, /<textarea aria-label="Edit your message"/);
+  assert.match(bubble, /Save &amp; Submit/);
+  assert.match(bubble, /onClick=\{\(\) => \{ setEditDraft\(String\(message\.content \|\| ""\)\); setEditing\(false\); \}\}>Cancel/);
+  assert.match(bubble, /className=\{`temp-ai-message-action\$\{copyState === "Copied ✓" \? " is-copied" : ""\}`\}/);
+});
+
+test("edited user turns persist parallel response versions and switcher respects both bounds", async () => {
+  const originalMessages = [
+    { id: "user-1", role: "user", content: "Original question" },
+    { id: "answer-1", role: "assistant", content: "Original answer" },
+    { id: "user-2", role: "user", content: "A later question" },
+    { id: "answer-2", role: "assistant", content: "A later answer" },
+  ];
+  const branch = createEditedTurnVersion(originalMessages, "user-1", "Revised question", () => "answer-revised");
+  assert.ok(branch);
+  assert.equal(originalMessages[0].content, "Original question", "editing does not mutate the original conversation");
+  assert.equal(branch.messages[0].content, "Revised question");
+  assert.equal(branch.messages[0].activeVersionIndex, 1);
+  assert.equal(branch.messages[0].versions.length, 2);
+  assert.equal(branch.messages[0].versions[0].userMessage.content, "Original question");
+  assert.equal(branch.messages[0].versions[0].followingMessages[0].content, "Original answer");
+  assert.equal(branch.messages[1].id, "answer-revised");
+  assert.equal(branch.messages[2].id, "user-2", "later turns remain in the active conversation");
+
+  const completedMessages = synchronizeTurnVersions(branch.messages.map(message => message.id === "answer-revised"
+    ? { ...message, content: "Revised answer" }
+    : message));
+  const store = createBrowserChatStore({ indexedDBImpl: null, storage: memoryStorage() });
+  const chat = createChatRecord("version-owner", { id: "version-chat" });
+  chat.messages = completedMessages;
+  await store.save(chat);
+  const reloaded = await store.get("version-owner", "version-chat");
+  assert.equal(reloaded.messages[0].activeVersionIndex, 1);
+  assert.equal(reloaded.messages[0].versions[0].followingMessages[0].content, "Original answer");
+  assert.equal(reloaded.messages[0].versions[1].userMessage.content, "Revised question");
+  assert.equal(reloaded.messages[0].versions[1].followingMessages[0].content, "Revised answer");
+
+  const previous = switchTurnVersion(reloaded.messages, "user-1", 0);
+  assert.equal(previous[0].content, "Original question");
+  assert.equal(previous[0].activeVersionIndex, 0);
+  assert.equal(previous[1].content, "Original answer");
+  assert.equal(switchTurnVersion(previous, "user-1", -1), null);
+  assert.equal(switchTurnVersion(previous, "user-1", 2), null);
+  const editedAgain = switchTurnVersion(previous, "user-1", 1);
+  assert.equal(editedAgain[0].content, "Revised question");
+  assert.equal(editedAgain[0].activeVersionIndex, 1);
+  assert.equal(editedAgain[1].content, "Revised answer");
+
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const bubble = page.slice(page.indexOf("const MessageBubble = memo(function MessageBubble"), page.indexOf("function retryAfterSeconds"));
+  assert.match(page, /createEditedTurnVersion\(messagesRef\.current, messageId, editedContent, makeId\)/);
+  assert.match(page, /await persistActiveChat\(\{ messages: branch\.messages, memorySummary: "", memoryThrough: 0 \}\)/);
+  assert.match(bubble, /message\.role === "user" && versions\.length > 1/);
+  assert.match(bubble, /aria-label="Previous version" disabled=\{editingDisabled \|\| editing \|\| activeVersionIndex <= 0\}/);
+  assert.match(bubble, /aria-label="Next version" disabled=\{editingDisabled \|\| editing \|\| activeVersionIndex >= versions\.length - 1\}/);
+  assert.match(bubble, /\{activeVersionIndex \+ 1\} \/ \{versions\.length\}/);
 });
 
 test("recall_chat_memory honors exact message/chat counts, memoryLimit defaults, and browser-saved excerpts", async () => {
@@ -292,7 +371,7 @@ test("recall_chat_memory honors exact message/chat counts, memoryLimit defaults,
     messages: longCurrentHistory.slice(-63), currentHistoryIndex, memoryLimit: 5,
   });
   assert.equal(fullCurrent.toolResult.currentHistory.requestedMessages, 100);
-  assert.equal(fullCurrent.toolResult.currentHistory.availableMessages, 100);
+  assert.equal(fullCurrent.toolResult.currentHistory.availableMessages, 110);
   assert.equal(fullCurrent.toolResult.currentHistory.returnedMessages, 100, "the browser-local index recalls older current-chat messages beyond the model context window");
   assert.match(fullCurrent.toolResult.currentHistory.excerpts[0], /Current message 11$/);
   assert.match(fullCurrent.toolResult.currentHistory.excerpts.at(-1), /Current message 110$/);

@@ -11,7 +11,8 @@ import { parseFencedBlocks } from "./tempaichat-markdown.js";
 import { stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
 import { buildConversationContext, buildConversationHistory } from "./tempaichat-history.js";
 import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
-import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, normalizeMemoryLimitPreference, readMemoryLimitPreference, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, writeMemoryLimitPreference } from "./nish-ai-chat-memory.js";
+import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages } from "./nish-ai-chat-memory.js";
+import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versions.js";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
@@ -57,7 +58,6 @@ const cleanAIChatTitle = value => {
 };
 const REQUEST_IDLE_TIMEOUT_MS = 45_000;
 const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
-const MEMORY_LIMIT_OPTIONS = Array.from({ length: 96 }, (_, index) => index + 5);
 const FRIENDLY_TOOL_STATUS = Object.freeze({
   search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
   http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
@@ -199,8 +199,59 @@ function ToolUsageCards({ tools = [] }) {
 const MessageBubble = memo(function MessageBubble({
   message, avatarLabel, isWorking = false, isSpeaking = false, isLatestMessage = false,
   hasRetryRequest = false, showInlineRetry = false, retryDisabled = false, retryLabel = "Retry", regenerateDisabled = false,
-  onOpenFileLink, onPreviewArtifact, onDownloadArtifact, onDownloadSvgPng, onReadAloud, onRetry, onRegenerate,
+  editingDisabled = false, onOpenFileLink, onPreviewArtifact, onDownloadArtifact, onDownloadSvgPng,
+  onReadAloud, onRetry, onRegenerate, onSaveEdit, onSwitchVersion,
 }) {
+  const [copyState, setCopyState] = useState("Copy");
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(String(message.content || ""));
+  const copyTimerRef = useRef(null);
+  const versions = Array.isArray(message.versions) ? message.versions : [];
+  const activeVersionIndex = Number.isSafeInteger(Number(message.activeVersionIndex))
+    ? Math.max(0, Math.min(versions.length - 1, Number(message.activeVersionIndex)))
+    : 0;
+
+  useEffect(() => {
+    if (!editing) setEditDraft(String(message.content || ""));
+    setCopyState("Copy");
+  }, [message.id, message.content, editing]);
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+
+  async function copyMessage() {
+    const text = String(message.content ?? "");
+    try {
+      if (globalThis.navigator?.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      else throw new Error("Clipboard API unavailable");
+    } catch {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.setAttribute("readonly", "");
+        Object.assign(textarea.style, { position: "fixed", left: "-10000px", top: "0" });
+        document.body.appendChild(textarea);
+        textarea.select();
+        const copied = document.execCommand("copy");
+        textarea.remove();
+        if (!copied) throw new Error("Copy failed");
+      } catch {
+        setCopyState("Copy failed");
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopyState("Copy"), 1800);
+        return;
+      }
+    }
+    setCopyState("Copied ✓");
+    window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopyState("Copy"), 1600);
+  }
+
+  function submitEdit(event) {
+    event.preventDefault();
+    if (editingDisabled || !editDraft.trim()) return;
+    const accepted = onSaveEdit?.(message.id, editDraft);
+    if (accepted !== false) setEditing(false);
+  }
+
   return <article className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
     <div className="temp-ai-message-avatar">{message.role === "user" ? avatarLabel : "✧"}</div>
     <div className="temp-ai-message-content">
@@ -208,7 +259,13 @@ const MessageBubble = memo(function MessageBubble({
       {message.role === "assistant" && isWorking && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
       {message.role === "assistant" && <ThinkingProcess text={message.reasoningText} active={Boolean(message.reasoningActive && isWorking)} />}
       {message.role === "assistant" && <ToolUsageCards tools={message.toolUsage} />}
-      {message.content && <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />}
+      {editing ? <form className="temp-ai-message-edit" onSubmit={submitEdit}>
+        <textarea aria-label="Edit your message" autoFocus maxLength={8_000} rows={3} value={editDraft} onChange={event => setEditDraft(event.target.value)} />
+        <div className="temp-ai-message-edit-actions">
+          <button type="submit" disabled={editingDisabled || !editDraft.trim()}>Save &amp; Submit</button>
+          <button type="button" onClick={() => { setEditDraft(String(message.content || "")); setEditing(false); }}>Cancel</button>
+        </div>
+      </form> : message.content && <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />}
       {message.incomplete && <div className="temp-ai-incomplete" role="status">{message.incompleteReason === "text_file" ? "The text file was not finalized, so no download is available. Ask me to continue writing the file." : "The reply reached its output limit. Ask “continue” and I’ll pick up from here."}</div>}
       {message.role === "assistant" && message.interrupted && !isWorking && <div className="temp-ai-interrupted" role="status">
         <span>{hasRetryRequest ? "This reply was interrupted. Retry to continue it." : "This reply did not finish."}</span>
@@ -220,11 +277,25 @@ const MessageBubble = memo(function MessageBubble({
         <div><b>{artifact.filename}</b><small>{artifact.expired ? "File content is unavailable in this chat" : `Saved in this browser · ${artifact.mediaType}`}</small></div>
         {!artifact.expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
       </div>)}</div>}
-      {message.role === "assistant" && message.content && <div className="temp-ai-message-actions">
-        <button type="button" className="temp-ai-icon-button" aria-label={isSpeaking ? "Stop read aloud" : "Read aloud"} title={isSpeaking ? "Stop read aloud" : "Read aloud"} aria-pressed={isSpeaking} onClick={() => onReadAloud(message.content, message.id)}>
-          {isSpeaking ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h8v10H8z" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /></svg>}
+      <div className="temp-ai-message-actions">
+        <button type="button" className={`temp-ai-message-action${copyState === "Copied ✓" ? " is-copied" : ""}`} aria-label={copyState === "Copied ✓" ? "Copied message" : "Copy message"} onClick={copyMessage}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></svg>
+          <span>{copyState}</span>
         </button>
-        {isLatestMessage && !message.superseded && !message.clientToolResult && <button type="button" className="temp-ai-icon-button" aria-label="Regenerate response" title="Regenerate response" disabled={regenerateDisabled} onClick={() => onRegenerate(message.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.8 9A7 7 0 0 1 18 7l2 5M4 12l2 5a7 7 0 0 0 12.2-2" /></svg></button>}
+        {message.role === "user" && !editing && <button type="button" className="temp-ai-message-action" aria-label="Edit message" disabled={editingDisabled} onClick={() => { setEditDraft(String(message.content || "")); setEditing(true); }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16.5-.8 4.3 4.3-.8L20 7.5 16.5 4 4 16.5Z" /><path d="m14.8 5.7 3.5 3.5" /></svg><span>Edit</span>
+        </button>}
+        {message.role === "assistant" && message.content && <button type="button" className="temp-ai-icon-button" aria-label={isSpeaking ? "Stop read aloud" : "Read aloud"} title={isSpeaking ? "Stop read aloud" : "Read aloud"} aria-pressed={isSpeaking} onClick={() => onReadAloud(message.content, message.id)}>
+          {isSpeaking ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h8v10H8z" /></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a5 5 0 0 1 0 6M18.5 6.5a8.5 8.5 0 0 1 0 11" /></svg>}
+        </button>}
+        {message.role === "assistant" && isLatestMessage && !message.superseded && !message.clientToolResult && message.content && <button type="button" className="temp-ai-message-action" aria-label="Regenerate response" title="Regenerate response" disabled={regenerateDisabled} onClick={() => onRegenerate(message.id)}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.8 9A7 7 0 0 1 18 7l2 5M4 12l2 5a7 7 0 0 0 12.2-2" /></svg><span>Regenerate</span>
+        </button>}
+      </div>
+      {message.role === "user" && versions.length > 1 && <div className="temp-ai-version-switcher" aria-label={`Message version ${activeVersionIndex + 1} of ${versions.length}`}>
+        <button type="button" aria-label="Previous version" disabled={editingDisabled || editing || activeVersionIndex <= 0} onClick={() => onSwitchVersion?.(message.id, activeVersionIndex - 1)}>‹</button>
+        <span>{activeVersionIndex + 1} / {versions.length}</span>
+        <button type="button" aria-label="Next version" disabled={editingDisabled || editing || activeVersionIndex >= versions.length - 1} onClick={() => onSwitchVersion?.(message.id, activeVersionIndex + 1)}>›</button>
       </div>}
     </div>
   </article>;
@@ -410,7 +481,6 @@ export default function TempAIChatPage() {
   const [chats, setChats] = useState([]);
   const [activeChatId, setActiveChatId] = useState("");
   const [memoryLoaded, setMemoryLoaded] = useState(false);
-  const [memoryLimit, setMemoryLimit] = useState(20);
   const [visibleMessageCount, setVisibleMessageCount] = useState(CHAT_MESSAGE_PAGE_SIZE);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -509,14 +579,6 @@ export default function TempAIChatPage() {
     document.title = "Nish AI Chat | Nish Productions";
     return () => { document.title = previousTitle; };
   }, []);
-
-  useEffect(() => { setMemoryLimit(readMemoryLimitPreference()); }, []);
-
-  function changeMemoryLimit(value) {
-    const next = normalizeMemoryLimitPreference(value);
-    writeMemoryLimitPreference(next);
-    setMemoryLimit(next);
-  }
 
   useEffect(() => {
     let active = true;
@@ -786,7 +848,6 @@ export default function TempAIChatPage() {
   async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.", options = {}) {
     if (blockDuringCooldown()) return false;
     const generateTitle = options.generateTitle === true;
-    const requestMemoryLimit = memoryLimit;
     const currentHistoryForMemory = Array.isArray(options.currentHistoryForMemory) ? options.currentHistoryForMemory : messagesRef.current;
     const requestCurrentHistoryIndex = buildCurrentHistoryIndex(currentHistoryForMemory);
     const requestSavedChatsIndex = buildSavedChatsIndex(chatsRef.current, activeChatRef.current?.id);
@@ -879,7 +940,6 @@ export default function TempAIChatPage() {
           headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
-            memoryLimit: requestMemoryLimit,
             currentHistoryIndex: requestCurrentHistoryIndex,
             savedChatsIndex: requestSavedChatsIndex,
             ...(activeChatRef.current?.memorySummary ? { memorySummary: activeChatRef.current.memorySummary } : {}),
@@ -1113,6 +1173,48 @@ export default function TempAIChatPage() {
     });
   }
 
+  function saveEditedMessage(messageId, content) {
+    if (busy || !account || !memoryLoaded || blockDuringCooldown()) return false;
+    const editedContent = String(content ?? "").trim();
+    if (!editedContent || editedContent.length > 8_000) {
+      setError(editedContent.length > 8_000 ? "Messages can contain up to 8,000 characters." : "A message cannot be empty.");
+      return false;
+    }
+    const currentMessage = messagesRef.current.find(message => message.id === messageId && message.role === "user");
+    if (!currentMessage) return false;
+    if (editedContent === currentMessage.content) return true;
+    const branch = createEditedTurnVersion(messagesRef.current, messageId, editedContent, makeId);
+    if (!branch) return false;
+    setRetryRequest(null);
+    setError("");
+    pendingScrollToBottomRef.current = true;
+    setConversation(branch.messages);
+    const generateTitle = activeChatRef.current?.titleSource === "default" && branch.history.filter(message => message.role === "user").length === 1;
+    void (async () => {
+      try {
+        await persistActiveChat({ messages: branch.messages, memorySummary: "", memoryThrough: 0 });
+      } catch {
+        return;
+      }
+      const history = buildConversationContext(branch.history).messages;
+      await requestAssistant(history, branch.assistantMessage, "Could not submit your edited message.", {
+        generateTitle,
+        currentHistoryForMemory: branch.messages,
+      });
+    })();
+    return true;
+  }
+
+  function changeTurnVersion(messageId, versionIndex) {
+    if (busy || !memoryLoaded) return;
+    const nextMessages = switchTurnVersion(messagesRef.current, messageId, versionIndex);
+    if (!nextMessages || nextMessages === messagesRef.current) return;
+    setRetryRequest(null);
+    setError("");
+    setConversation(nextMessages);
+    void persistActiveChat({ messages: nextMessages, memorySummary: "", memoryThrough: 0 }).catch(reason => setStorageError(reason?.message || "Could not save this chat in browser storage."));
+  }
+
   async function regenerateMessage(messageId) {
     if (busy || !account || !memoryLoaded || blockDuringCooldown()) return;
     const index = messages.findIndex(message => message.id === messageId);
@@ -1272,6 +1374,7 @@ export default function TempAIChatPage() {
     if (!chatId || summaryInFlightRef.current.has(chatId)) return;
     let record = activeChatRef.current?.id === chatId ? activeChatRef.current : await storeRef.current.get(String(account?.id ?? account?.username ?? ""), chatId);
     if (!record) return;
+    const sourceUpdatedAt = Number(record.updatedAt) || 0;
     const start = Math.max(0, Math.min(record.messages.length, Number(record.memoryThrough) || 0));
     const pending = record.messages.slice(start).filter(message => !message.superseded && ["user", "assistant"].includes(message.role) && String(message.content || "").trim());
     const pendingChars = pending.reduce((total, message) => total + String(message.content || "").length, 0);
@@ -1299,7 +1402,7 @@ export default function TempAIChatPage() {
       const data = await response.json().catch(() => ({}));
       if (!response.ok || typeof data.summary !== "string") throw new Error(data.error || "Saved chat memory could not be updated.");
       const latest = activeChatRef.current?.id === chatId ? activeChatRef.current : await storeRef.current.get(owner, chatId);
-      if (!latest) return;
+      if (!latest || (Number(latest.updatedAt) || 0) !== sourceUpdatedAt) return;
       const updated = { ...latest, memorySummary: data.summary.slice(0, 12_000), memoryThrough: Math.max(latest.memoryThrough || 0, end), updatedAt: Date.now() };
       const saved = await storeRef.current.save(updated);
       if (activeChatRef.current?.id === chatId) activeChatRef.current = saved;
@@ -1426,10 +1529,11 @@ export default function TempAIChatPage() {
               hasRetryRequest={hasRetryRequest} showInlineRetry={hasRetryRequest && !error}
               retryDisabled={hasRetryRequest && (busy || retrySeconds > 0)}
               retryLabel={hasRetryRequest && retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}
-              regenerateDisabled={canRegenerate && busy}
+              regenerateDisabled={canRegenerate && busy} editingDisabled={busy || !memoryLoaded}
               onOpenFileLink={openSavedFile} onPreviewArtifact={setPreviewArtifact}
               onDownloadArtifact={downloadArtifact} onDownloadSvgPng={downloadSvgPng}
-              onReadAloud={readAloud} onRetry={invokeRetryLastRequest} onRegenerate={invokeRegenerateMessage} />;
+              onReadAloud={readAloud} onRetry={invokeRetryLastRequest} onRegenerate={invokeRegenerateMessage}
+              onSaveEdit={saveEditedMessage} onSwitchVersion={changeTurnVersion} />;
           })}
         </div>}
         {visibleNotice && <div className={`temp-ai-notice is-${visibleNoticeType}`} role={error ? "alert" : "status"}>
@@ -1440,13 +1544,15 @@ export default function TempAIChatPage() {
         <form className="temp-ai-composer" onSubmit={sendMessage}>
           <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
             onChange={event => setDraft(event.target.value)}
-            onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(event); } }} />
-          <div className="temp-ai-composer-footer"><span>Enter to send · Shift+Enter for a new line</span><span>{draft.length.toLocaleString()} / 8,000</span>
-            <label className="temp-ai-memory-limit"><span>Memory:</span><select aria-label="Memory limit" title="Default number of messages or saved chats to recall" value={memoryLimit} onChange={event => changeMemoryLimit(event.target.value)}>
-              {MEMORY_LIMIT_OPTIONS.map(limit => <option key={limit} value={limit}>{limit}</option>)}<option value="all">All</option>
-            </select><span>msgs</span></label>
+            onKeyDown={event => {
+              if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
+                event.preventDefault();
+                sendMessage(event);
+              }
+            }} />
+          <div className="temp-ai-composer-footer"><span>Enter for a new line · Click Send (or Ctrl+Enter) to send</span><span>{draft.length.toLocaleString()} / 8,000</span>
             {busy && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
-            <button type="submit" disabled={!draft.trim() || !memoryLoaded || busy || retrySeconds > 0}>Send <b>↑</b></button>
+            <button type="submit" className="temp-ai-send-button" disabled={!draft.trim() || !memoryLoaded || busy || retrySeconds > 0}>Send <b>↑</b></button>
           </div>
         </form>
         <p className="temp-ai-disclaimer">Chats are saved in this browser · powered by AI · verify important information.</p>
