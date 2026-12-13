@@ -1221,7 +1221,13 @@ export default function TempAIChatPage() {
               reasoningActive: requestActive && currentTimeline.at(-1)?.type === "thinking",
             }));
           } else if (event.type === "reset") {
-            markTimelineAfter(event.scope === "request" ? requestStartTimelineIds : checkpointTimelineIds);
+            if (event.scope === "provider") {
+              currentTimeline = currentTimeline.filter(block => checkpointTimelineIds.has(block.id));
+              timelineChars = currentTimeline.reduce((total, block) => total + (typeof block.text === "string" ? block.text.length : 0), 0);
+              closeTimelinePhase();
+            } else {
+              markTimelineAfter(event.scope === "request" ? requestStartTimelineIds : checkpointTimelineIds);
+            }
             currentContent = event.scope === "request" ? requestStartContent : checkpointContent;
             currentReasoningText = event.scope === "request" ? requestStartReasoningText : checkpointReasoningText;
             updateMessage(assistantMessage.id, message => ({

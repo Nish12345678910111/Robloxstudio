@@ -287,6 +287,22 @@ test("the 200 added tools use distinct category workspaces, modern media preview
   assert.match(styles, /\.ndx-user-developer-layout/);
 });
 
+test("tool result routing is wired into both standard result panels and carries local text or files across routes", () => {
+  const page = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
+  const workspaces = read("../cloudflare-pages/src/shared/NishDevToolsWorkspaces.jsx");
+  const router = read("../cloudflare-pages/src/shared/ToolOutputRouter.jsx");
+  const styles = read("../cloudflare-pages/src/shared/nishdevtools.css");
+  assert.match(page, /createNishDevToolRoutePayload\(output\)/);
+  assert.match(page, /pendingOutputRouteRef\.current = \{ slug: destination\.slug, payload \}/);
+  assert.match(page, /pendingRoute\.payload\.files/);
+  assert.match(page, /onRouteOutput=\{routeOutputToTool\}/);
+  assert.match(workspaces, /<ToolOutputRouter currentTool=\{tool\} result=\{result\} onRoute=\{onRouteOutput\}/);
+  assert.match(router, /Search \$\{options\.length\} tools/);
+  assert.match(router, /The result stays on this device/);
+  assert.doesNotMatch(router, /fetch\(|XMLHttpRequest|navigator\.sendBeacon/);
+  assert.match(styles, /\.nd-output-router-controls/);
+});
+
 test("DevTools workspace selectors use the searchable custom popup rather than native select elements", () => {
   const sources = [
     read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx"),

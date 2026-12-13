@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { byteLength, formatBytes, runNishDevTool } from "./nish-devtools-core.js";
+import ToolOutputRouter from "./ToolOutputRouter.jsx";
 
 export function useObjectUrl(file) {
   const [url, setUrl] = useState("");
@@ -219,7 +220,7 @@ export function VisualWorkspace({ tool, files, inputRef, acceptFiles, removeFile
   </div>;
 }
 
-export function QrWorkspace({ input, onInputChange, options, controls, error, result, onRun, onDownload, working, onClear }) {
+export function QrWorkspace({ tool, input, onInputChange, options, controls, error, result, onRun, onDownload, onRouteOutput, disabled = false, working, onClear }) {
   const canvasRef = useRef(null); const [previewError, setPreviewError] = useState("");
   useEffect(() => {
     let active = true;
@@ -242,7 +243,7 @@ export function QrWorkspace({ input, onInputChange, options, controls, error, re
       {controls}<div className="nd-action-row"><button type="button" className="nd-run-button" onClick={onRun} disabled={working || !input.trim()}><span>▦</span>{working ? "Creating…" : "Export QR code"}<span aria-hidden="true">→</span></button><button type="button" className="nd-quiet-button" onClick={onClear}>Clear</button></div>
       {(error || previewError) && <p className="nd-inline-message is-error" role="alert">{error || previewError}</p>}
     </section>
-    <section className="nd-panel nd-output-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Live preview</span><h2>QR code</h2></div><span className="nd-size">{options.format || "PNG"} · {options.size || 512}px</span></div><div className="nd-qr-preview"><canvas ref={canvasRef} width="512" height="512" aria-label="Live QR code preview" />{!input.trim() && <span>Enter text or a URL to generate your preview.</span>}</div><p className="nd-qr-hint">Scannable preview updates as you type. Export as {options.format || "PNG"} when ready.</p>{result && <div className="nd-qr-export"><span><b>{result.filename}</b><small>{formatBytes(result.blob?.size || 0)} · generated locally</small></span><button type="button" className="nd-run-button" onClick={onDownload}>Download QR</button></div>}</section>
+    <section className="nd-panel nd-output-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Live preview</span><h2>QR code</h2></div><span className="nd-size">{options.format || "PNG"} · {options.size || 512}px</span></div><div className="nd-qr-preview"><canvas ref={canvasRef} width="512" height="512" aria-label="Live QR code preview" />{!input.trim() && <span>Enter text or a URL to generate your preview.</span>}</div><p className="nd-qr-hint">Scannable preview updates as you type. Export as {options.format || "PNG"} when ready.</p>{result && <div className="nd-qr-export"><span><b>{result.filename}</b><small>{formatBytes(result.blob?.size || 0)} · generated locally</small></span><button type="button" className="nd-run-button" onClick={onDownload}>Download QR</button></div>}<ToolOutputRouter currentTool={tool} result={result} onRoute={onRouteOutput} disabled={disabled || working} /></section>
   </div>;
 }
 
@@ -321,13 +322,14 @@ function highlightText(value, json = false) {
   })}</code></pre>;
 }
 
-export function CodeOutput({ tool, result, previewUrl, onCopy, onDownload, onSwap }) {
+export function CodeOutput({ tool, result, previewUrl, onCopy, onDownload, onSwap, onRouteOutput, disabled = false }) {
   return <section className="nd-panel nd-output-panel nd-code-output-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>Live result</h2></div>{result && <span className="nd-size">{formatBytes(result.blob?.size ?? byteLength(result.text || ""))}</span>}</div>
     {result?.text ? <div className="nd-code-output-wrap"><div className="nd-code-output-toolbar"><span>{result.filename || "output.txt"}</span><span>{result.mediaType || "text/plain"}</span></div>{result.previewHtml ? <iframe className="nd-preview-frame" title="Sanitized local preview" sandbox="" srcDoc={result.previewHtml} /> : highlightText(result.text, /json|jwt|user-agent|regex|certificate/i.test(tool.slug) || /json/i.test(result.mediaType || ""))}</div>
       : result?.blob && previewUrl ? <div className="nd-preview-wrap"><img className="nd-preview-image" src={previewUrl} alt={`Preview of ${result.filename}`} /></div>
         : <div className="nd-preview-empty nd-code-empty"><span>↻</span><b>Results update as you type</b><small>Conversion errors are shown inline. Upload a file or enter text to begin.</small></div>}
     {result?.text && <div className="nd-code-result-details"><span>{result.filename}</span><span>{formatBytes(byteLength(result.text))} output</span>{tool.slug === "json-formatter" && <span>{(result.text.match(/[{}\[\]]/g) || []).length} structural tokens</span>}{tool.slug === "word-counter" && <span>{result.text.split("\n").slice(0, 2).join(" · ")}</span>}</div>}
     <div className="nd-output-actions"><button type="button" onClick={onCopy} disabled={!result?.text}>Copy Result</button><button type="button" onClick={onDownload} disabled={!result?.blob}>Download</button><button type="button" onClick={onSwap} disabled={!result}>Swap</button></div>
+    <ToolOutputRouter currentTool={tool} result={result} onRoute={onRouteOutput} disabled={disabled} />
   </section>;
 }
 

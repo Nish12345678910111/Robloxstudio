@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { PDFDocument } from "pdf-lib";
 import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
@@ -168,6 +169,8 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   const resetHandler = page.slice(resetStart, resetEnd);
   assert.ok(resetStart >= 0 && resetEnd > resetStart);
   assert.match(resetHandler, /timeline: currentTimeline/);
+  assert.match(resetHandler, /if \(event\.scope === "provider"\)/);
+  assert.match(resetHandler, /currentTimeline = currentTimeline\.filter\(block => checkpointTimelineIds\.has\(block\.id\)\)/);
   assert.match(resetHandler, /markTimelineAfter\(event\.scope === "request" \? requestStartTimelineIds : checkpointTimelineIds\)/);
   assert.match(resetHandler, /reasoningActive: requestActive && currentTimeline\.at\(-1\)\?\.type === "thinking"/);
   assert.doesNotMatch(resetHandler, /setError|setRetryRequest|interrupted|reasoningActive: false/);
@@ -2570,7 +2573,9 @@ test("AI silently falls through the ordered free-model pool before the next conf
     "meta/muse-ember-1.1:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free",
   ]);
   assert.match(output, /Hello from the fallback\./);
-  assert.ok(events.some(event => event.type === "reset"));
+  const providerResets = events.filter(event => event.type === "reset");
+  assert.equal(providerResets.length, 7);
+  assert.ok(providerResets.every(event => event.scope === "provider"));
   assert.equal(events.some(event => event.type === "error"), false);
   assert.equal(events.at(-1).type, "done");
   assert.doesNotMatch(output, /provider internal failure|HTTP 429|HTTP 404|openrouter-test-secret|groq-test-secret|source/);
@@ -2783,6 +2788,7 @@ test("a provider response body that stalls mid-stream is cancelled by its timeou
   const recovery = events.filter(event => ["content", "reset", "done"].includes(event.type));
   assert.equal(requests, 2);
   assert.deepEqual(recovery.map(event => event.type), ["content", "reset", "content", "done"]);
+  assert.equal(recovery[1].scope, "provider");
   assert.equal(recovery[0].delta, "Discard this stalled fragment.");
   assert.equal(recovery[2].delta, "The fallback answered.");
 });
@@ -2871,11 +2877,47 @@ test("a partial failed stream is reset before the next provider response is stre
   const events = serverEvents(await response.text());
   const recovery = events.filter(event => ["content", "reset", "done"].includes(event.type));
   assert.deepEqual(recovery.map(event => event.type), ["content", "reset", "content", "done"]);
+  assert.equal(recovery[1].scope, "provider");
   assert.equal(recovery[0].delta, "Discard this incomplete fragment.");
   assert.equal(recovery[2].delta, "Complete replacement answer.");
 });
 
-test("provider failures stay silent through every configured model, then expose only the terminal upstream diagnostic", async () => {
+test("failed provider diagnostics are cancelled immediately before silent model fallback", async () => {
+  let requests = 0;
+  let diagnosticCancelled = false;
+  let diagnosticDrained = false;
+  let diagnosticTimer;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { GROQ_API_KEY: "groq-diagnostic-key" },
+    fetchImpl: async () => {
+      requests++;
+      if (requests === 1) return new Response(new ReadableStream({
+        start(stream) {
+          diagnosticTimer = setTimeout(() => {
+            diagnosticDrained = true;
+            stream.enqueue(new TextEncoder().encode("private provider diagnostic"));
+            stream.close();
+          }, 80);
+        },
+        cancel() { diagnosticCancelled = true; clearTimeout(diagnosticTimer); },
+      }), { status: 400 });
+      if (requests === 2) return new Response("retry rejected", { status: 503 });
+      return upstreamSse([{ choices: [{ delta: { content: "The fallback succeeded." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(requests, 3);
+  assert.equal(diagnosticCancelled, true);
+  assert.equal(diagnosticDrained, false);
+  assert.match(output, /The fallback succeeded\./);
+  assert.doesNotMatch(output, /private provider diagnostic|retry rejected|groq-diagnostic-key/);
+  assert.equal(events.filter(event => event.type === "reset").length, 1);
+  assert.ok(events.filter(event => event.type === "reset").every(event => event.scope === "provider"));
+});
+
+test("provider failures stay silent through every configured model and expose only a generic terminal error", async () => {
   const env = {
     GROQ_API_KEY: "groq-test-secret",
     CEREBRAS_API_KEY: "cerebras-test-secret",
@@ -2887,7 +2929,7 @@ test("provider failures stay silent through every configured model, then expose 
   const candidateChain = configuredAIProviders(env, new Map());
   const attempts = [];
   const upstreamReason = "The upstream model is temporarily disabled for this account. Diagnostic credential: legacy-test-secret.";
-  const finalReason = "The upstream model is temporarily disabled for this account. Diagnostic credential: [redacted].";
+  const finalReason = "The AI provider returned a server error (HTTP 502). Please try again.";
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env,
@@ -2918,6 +2960,10 @@ test("provider failures stay silent through every configured model, then expose 
     reason: "upstream_server_error",
     status: 502,
   }]);
+  const resets = events.filter(event => event.type === "reset");
+  assert.equal(resets.length, candidateChain.length);
+  assert.ok(resets.every(event => event.scope === "provider"));
+  assert.doesNotMatch(output, /upstream model is temporarily disabled|Diagnostic credential|provider internal failure/);
   assert.doesNotMatch(output, /groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret/);
 });
 
@@ -3250,6 +3296,26 @@ test("styled PDF workspace previews use theme colors and render ASCII/Unicode ch
   assert.match(styles, /\.workspace-pdf-page\.is-theme-dark \.workspace-pdf-table th[\s\S]*?background:var\(--pdf-surface\);color:var\(--pdf-text\)/);
   assert.match(styles, /\.workspace-pdf-callout\{border-color:var\(--pdf-border,#d6deeb\);background:var\(--pdf-surface,#eff6ff\)\}/);
   assert.match(styles, /\.workspace-pdf-chart-row>div\{background:var\(--pdf-surface,#e2e8f0\)\}/);
+});
+
+test("PDF text keeps WinAnsi characters and represents unsupported Unicode code points without lossy question marks", async () => {
+  const source = "Café — नमस्ते, 世界 😀";
+  const execution = await runToolCall("create_pdf_file", {
+    filename: "unicode-safe", title: "Unicode-safe output",
+    blocks: [{ type: "paragraph", text: source }],
+  });
+  const artifact = execution.artifact;
+  const bytes = Buffer.from(artifact.content, "base64");
+  const pdf = bytes.toString("latin1");
+  const parsed = await PDFDocument.load(bytes);
+  assert.equal(parsed.getPageCount(), 1, "the escaped Unicode PDF remains a valid one-page document");
+  assert.equal(artifact.previewSpec.blocks[0].text, source, "the styled preview sidecar retains the original Unicode text");
+  const renderedText = [...pdf.matchAll(/<([0-9a-f]+)> Tj/g)].map(match => Buffer.from(match[1], "hex").toString("latin1")).join(" ");
+  assert.ok(renderedText.includes(`Café ${String.fromCharCode(0x97)}`), "Latin text and supported WinAnsi punctuation keep their glyphs");
+  assert.ok(renderedText.includes("[U+0928][U+092E][U+0938][U+094D][U+0924][U+0947]"), "Devanagari code points remain visible and exact in the PDF");
+  assert.ok(renderedText.includes("[U+4E16][U+754C]"), "CJK code points remain visible and exact in the PDF");
+  assert.ok(renderedText.includes("[U+01F600]"), "supplementary emoji code points use a six-digit Unicode escape");
+  assert.doesNotMatch(renderedText, /\[U\+[0-9A-F]{4,6}\]\?/);
 });
 
 test("designed PDFs contain colored vector layout, structured content, and a durable preview spec", async () => {

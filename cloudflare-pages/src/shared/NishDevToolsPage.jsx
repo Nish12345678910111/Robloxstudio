@@ -10,6 +10,8 @@ import NishDevToolsExpandedWorkspace from "./NishDevToolsExpandedWorkspaces.jsx"
 import NishDevToolsToolGuide from "./NishDevToolsToolGuide.jsx";
 import NishDevToolsReplacementWorkspace from "./NishDevToolsReplacementWorkspace.jsx";
 import ToolSelectPopup from "./ToolSelectPopup.jsx";
+import ToolOutputRouter from "./ToolOutputRouter.jsx";
+import { createNishDevToolRoutePayload } from "./nish-devtools-output-routing.js";
 import { REPLACEMENT_TOOL_SLUGS } from "./nish-devtools-replacement-processor.js";
 import "./nishdevtools.css";
 
@@ -500,8 +502,8 @@ function OutputPreview({ result, previewUrl, onCopy }) {
   return <div className="nd-preview-empty"><span>✓</span><b>{result.filename}</b><small>{result.text || "Output is ready to download."}</small></div>;
 }
 
-function ResultPanel({ result, previewUrl, sizeComparison, currentOutputBytes, onCopy, onDownload, onSwap, onClear, title = "Result & Download", allowSwap = false }) {
-  return <section className="nd-panel nd-output-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>{title}</h2></div>{result && <span className="nd-size">{formatBytes(currentOutputBytes)}</span>}</div><p className="nd-size-comparison">{sizeComparison}</p><div className="nd-preview-wrap"><OutputPreview result={result} previewUrl={previewUrl} onCopy={onCopy} /></div><div className="nd-output-actions"><button type="button" onClick={onCopy} disabled={!result?.text}>Copy Result</button><button type="button" onClick={onDownload} disabled={!result?.blob}>Download</button>{allowSwap && <button type="button" onClick={onSwap} disabled={!result}>Swap</button>}<button type="button" onClick={onClear}>Clear</button></div></section>;
+function ResultPanel({ tool, result, previewUrl, sizeComparison, currentOutputBytes, onCopy, onDownload, onSwap, onClear, onRouteOutput, disabled = false, title = "Result & Download", allowSwap = false }) {
+  return <section className="nd-panel nd-output-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>{title}</h2></div>{result && <span className="nd-size">{formatBytes(currentOutputBytes)}</span>}</div><p className="nd-size-comparison">{sizeComparison}</p><div className="nd-preview-wrap"><OutputPreview result={result} previewUrl={previewUrl} onCopy={onCopy} /></div><div className="nd-output-actions"><button type="button" onClick={onCopy} disabled={!result?.text}>Copy Result</button><button type="button" onClick={onDownload} disabled={!result?.blob}>Download</button>{allowSwap && <button type="button" onClick={onSwap} disabled={!result}>Swap</button>}<button type="button" onClick={onClear}>Clear</button></div><ToolOutputRouter currentTool={tool} result={result} onRoute={onRouteOutput} disabled={disabled} /></section>;
 }
 
 export default function NishDevToolsPage() {
@@ -529,6 +531,7 @@ export default function NishDevToolsPage() {
   const visualizerRef = useRef(null);
   const cameraPreviewRef = useRef(null);
   const animationFrameRef = useRef(0);
+  const pendingOutputRouteRef = useRef(null);
   const tool = NISH_DEVTOOL_BY_SLUG.get(slug) || null;
 
   const visibleTools = useMemo(() => NISH_DEVTOOLS.filter(item => {
@@ -558,7 +561,22 @@ export default function NishDevToolsPage() {
   usePageMeta(pageMetadata);
 
   useEffect(() => {
-    setInput(""); setFiles([]); setOptions(makeOptions(tool)); setResult(null); setError(""); setNotice(""); setSampleNote(""); setWorking(false);
+    const pendingRoute = pendingOutputRouteRef.current;
+    if (pendingRoute?.slug === slug) {
+      pendingOutputRouteRef.current = null;
+      setInput(pendingRoute.payload.input);
+      setFiles(pendingRoute.payload.files);
+      setOptions(makeOptions(tool));
+      setResult(null);
+      setError("");
+      setNotice(`Loaded ${pendingRoute.payload.filename} into ${tool?.title || "the selected tool"}. Review the input, then run the tool.`);
+      setSampleNote("");
+      setWorking(false);
+      setInteractionReset(value => value + 1);
+    } else {
+      pendingOutputRouteRef.current = null;
+      setInput(""); setFiles([]); setOptions(makeOptions(tool)); setResult(null); setError(""); setNotice(""); setSampleNote(""); setWorking(false);
+    }
     if (fileInputRef.current) fileInputRef.current.value = "";
   }, [slug]);
 
@@ -639,6 +657,26 @@ export default function NishDevToolsPage() {
     setDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
+
+  const routeOutputToTool = useCallback((destinationSlug, output) => {
+    const destination = NISH_DEVTOOL_BY_SLUG.get(String(destinationSlug || ""));
+    if (!destination) { setError("Choose a valid Nish DevTool route for this output."); return; }
+    let payload;
+    try { payload = createNishDevToolRoutePayload(output); }
+    catch (reason) { setError(reason?.message || "This result could not be routed to another tool."); return; }
+    if (destination.slug === slug) {
+      setInput(payload.input);
+      setFiles(payload.files);
+      setOptions(makeOptions(destination));
+      setResult(null); setError(""); setSampleNote("");
+      setNotice(`Loaded ${payload.filename} into ${destination.title}. Review the input, then run the tool.`);
+      setInteractionReset(value => value + 1);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    pendingOutputRouteRef.current = { slug: destination.slug, payload };
+    navigate(destination.slug);
+  }, [navigate, slug]);
 
   const setOption = (key, value) => {
     setOptions(current => {
@@ -819,7 +857,7 @@ export default function NishDevToolsPage() {
     : "Your result will appear here after you run the tool.";
 
   const controls = (tool?.controls || []).length > 0 ? <div className="nd-controls-grid">{tool.controls.map(control => <InputControl key={control.key} control={control} value={options[control.key] ?? control.initial} onChange={value => setOption(control.key, value)} />)}</div> : null;
-  const outputPanel = tool?.category === "Games & Fun" ? null : <ResultPanel result={result} previewUrl={previewUrl} sizeComparison={sizeComparison} currentOutputBytes={currentOutputBytes} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} onClear={clear} />;
+  const outputPanel = tool?.category === "Games & Fun" ? null : <ResultPanel tool={tool} result={result} previewUrl={previewUrl} sizeComparison={sizeComparison} currentOutputBytes={currentOutputBytes} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} onClear={clear} onRouteOutput={routeOutputToTool} disabled={working || recording} />;
   const updateInput = value => { setInput(value); setError(""); setResult(null); };
   const onFrameCapture = ({ blob, time }) => {
     const filename = `video-frame-${Math.max(0, Number(time) || 0).toFixed(2)}s.png`;
@@ -888,10 +926,10 @@ export default function NishDevToolsPage() {
         </div> : REPLACEMENT_TOOL_SLUGS.has(tool.slug) ? <NishDevToolsReplacementWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} onRun={() => void run()} onClear={clear} working={working} error={error} result={result} outputPanel={outputPanel} onLocalResult={output => { setResult(output); setError(""); setNotice(`${output.filename || "Local result"} created · ${formatBytes(output.blob?.size ?? byteLength(output.text || ""))}`); }} />
           : tool.userToolGroup && tool.interactive ? <div className="nd-workspace-grid nd-widget-workspace"><section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>Use this interactive tool</h2></div><span className="nd-browser-note"><i /> Runs locally</span></div><InteractiveToolPanel key={tool.slug} tool={tool} input={input} onInputChange={updateInput} options={options} onResult={output => { setResult(output); setNotice(`${output.filename} created locally · ${formatBytes(output.blob?.size || 0)}`); }} resetKey={interactionReset} />{controls}<div className="nd-action-row"><button type="button" className="nd-quiet-button" onClick={clear} disabled={recording || working}>Clear</button></div></section>{outputPanel}</div>
           : tool.workspace ? <NishDevToolsExpandedWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} onRun={() => void run()} onClear={clear} working={working} error={error} outputPanel={outputPanel} onFrameCapture={onFrameCapture} />
-          : tool.slug === "qr-generator" ? <QrWorkspace input={input} onInputChange={updateInput} options={options} controls={controls} error={error} result={result} onRun={() => void run()} onDownload={downloadOutput} working={working} onClear={clear} />
+          : tool.slug === "qr-generator" ? <QrWorkspace tool={tool} input={input} onInputChange={updateInput} options={options} controls={controls} error={error} result={result} onRun={() => void run()} onDownload={downloadOutput} onRouteOutput={routeOutputToTool} disabled={working || recording} working={working} onClear={clear} />
           : isStyleTool ? <div className="nd-workspace-grid nd-style-workspace">
             <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>Type your text</h2></div><span className="nd-size">{formatBytes(byteLength(input))}</span></div><label className="nd-editor-label" htmlFor="nd-input"><span>Text to style</span><span>{input.length} characters</span></label><textarea id="nd-input" className="nd-editor nd-style-input" value={input} onChange={event => updateInput(event.target.value)} placeholder={tool.placeholder || "Type something to see the styles update instantly…"} spellCheck="false" />{controls}<div className="nd-action-row"><button type="button" className="nd-run-button" onClick={() => void run()} disabled={working}><span>{working ? "◌" : "✧"}</span>{working ? "Updating…" : "Refresh styles"}<ArrowIcon /></button><button type="button" className="nd-quiet-button" onClick={clear}>Clear</button></div>{error && <p className="nd-inline-message is-error" role="alert">{error}</p>}</section>
-            <section className="nd-panel nd-output-panel nd-style-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>Copy-ready style gallery</h2></div>{result?.styleResults && <span className="nd-size">{result.styleResults.length} styles</span>}</div><StyleGallery result={result} input={input} onCopy={value => copyText(value, "Style")} /></section>
+            <section className="nd-panel nd-output-panel nd-style-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>Copy-ready style gallery</h2></div>{result?.styleResults && <span className="nd-size">{result.styleResults.length} styles</span>}</div><StyleGallery result={result} input={input} onCopy={value => copyText(value, "Style")} /><ToolOutputRouter currentTool={tool} result={result} onRoute={routeOutputToTool} disabled={working || recording} /></section>
           </div>
           : isMediaTool ? <MediaWorkspace tool={tool} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} controls={controls} working={working} onRun={() => void run()} onClear={clear} outputPanel={outputPanel} onFrameCapture={onFrameCapture} />
             : isVisualTool ? <VisualWorkspace tool={tool} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} controls={controls} working={working} onRun={() => void run()} onClear={clear} outputPanel={outputPanel} />
@@ -900,7 +938,7 @@ export default function NishDevToolsPage() {
                   <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.interactive ? "Use this interactive tool" : "Live calculator"}</h2></div>{tool.interactive && <span className="nd-browser-note"><i /> Runs locally</span>}</div><InteractiveToolPanel key={tool.slug} tool={tool} input={input} onInputChange={updateInput} options={options} onResult={output => { setResult(output); setNotice(`${output.filename} created locally · ${formatBytes(output.blob?.size || 0)}`); }} resetKey={interactionReset} />{controls}{["color-converter", "css-gradient-glass", "chmod-calculator"].includes(tool.slug) ? <div className="nd-action-row"><button type="button" className="nd-run-button" onClick={() => void run()} disabled={working}><span>{working ? "◌" : "▶"}</span>{working ? "Working…" : "Export result"}<ArrowIcon /></button><button type="button" className="nd-quiet-button" onClick={clear}>Clear</button></div> : <div className="nd-action-row"><button type="button" className="nd-quiet-button" onClick={clear} disabled={recording || working}>Clear</button></div>}</section>
                   {outputPanel}
                 </div>
-                  : <CodeWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} controls={controls} result={result} error={error} working={working} onRun={() => void run()} onClear={clear} outputPanel={<CodeOutput tool={tool} result={result} previewUrl={previewUrl} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} />} />}
+                  : <CodeWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} controls={controls} result={result} error={error} working={working} onRun={() => void run()} onClear={clear} outputPanel={<CodeOutput tool={tool} result={result} previewUrl={previewUrl} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} onRouteOutput={routeOutputToTool} disabled={working || recording} />} />}
         {working && <p className="nd-progress-note"><span className="nd-spinner" /> Working in your browser…</p>}
         {error && !isStyleTool && tool.slug !== "qr-generator" && !isWidgetTool && <p className="nd-inline-message is-error" role="alert">{error}</p>}
         {notice && !error && <p className="nd-inline-message is-success" role="status">{notice}</p>}
