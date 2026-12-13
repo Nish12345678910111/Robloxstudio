@@ -1,3 +1,5 @@
+import { createBrowserWorkspaceStore, MAX_LOCAL_WORKSPACE_BYTES } from "./nish-ai-workspace-storage.js";
+
 const DB_NAME = "nish-ai-chat-browser";
 const DB_VERSION = 1;
 const OBJECT_STORE = "chats";
@@ -221,7 +223,14 @@ function transactionComplete(transaction) {
 export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, storage = safeStorage() } = {}) {
   let databasePromise = null;
   const memoryFallback = new Map();
+  const workspaceStore = createBrowserWorkspaceStore({ indexedDBImpl, storage });
   const prefix = `${STORAGE_PREFIX}:`;
+
+  async function hydrateWorkspace(record, accountId) {
+    const normalized = normalizeChatRecord(record, accountId);
+    const workspaceFiles = await workspaceStore.load(normalized.id, normalized.workspaceFiles);
+    return { ...normalized, workspaceFiles };
+  }
 
   function openDatabase() {
     if (!indexedDBImpl) return Promise.resolve(null);
@@ -291,10 +300,13 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
         const transaction = database.transaction(OBJECT_STORE, "readonly");
         const records = await requestResult(transaction.objectStore(OBJECT_STORE).index("accountId").getAll(owner));
         await transactionComplete(transaction);
-        return records.map(record => normalizeChatRecord(record, owner)).sort((a, b) => b.updatedAt - a.updatedAt);
+        const hydrated = await Promise.all(records.map(record => hydrateWorkspace(record, owner)));
+        return hydrated.sort((a, b) => b.updatedAt - a.updatedAt);
       }
     } catch {}
-    return getFallbackIndex(owner).map(id => readFallback(owner, id)).filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt);
+    const fallback = getFallbackIndex(owner).map(id => readFallback(owner, id)).filter(Boolean);
+    const hydrated = await Promise.all(fallback.map(record => hydrateWorkspace(record, owner)));
+    return hydrated.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   async function get(accountId, chatId) {
@@ -307,26 +319,29 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
         const transaction = database.transaction(OBJECT_STORE, "readonly");
         const record = await requestResult(transaction.objectStore(OBJECT_STORE).get(id));
         await transactionComplete(transaction);
-        return record?.accountId === owner ? normalizeChatRecord(record, owner) : null;
+        return record?.accountId === owner ? hydrateWorkspace(record, owner) : null;
       }
     } catch {}
-    return readFallback(owner, id);
+    const record = readFallback(owner, id);
+    return record ? hydrateWorkspace(record, owner) : null;
   }
 
   async function save(chat) {
     const record = normalizeChatRecord(chat, chat?.accountId);
+    await workspaceStore.save(record.id, record.workspaceFiles);
+    const chatRecord = normalizeChatRecord({ ...record, workspaceFiles: [] }, record.accountId);
     try {
       const database = await openDatabase();
       if (database) {
         const transaction = database.transaction(OBJECT_STORE, "readwrite");
-        transaction.objectStore(OBJECT_STORE).put(record);
+        transaction.objectStore(OBJECT_STORE).put(chatRecord);
         await transactionComplete(transaction);
         return record;
       }
     } catch (error) {
       if (!storage) throw new Error(`Could not save this chat in your browser: ${error?.message || "storage failed"}`);
     }
-    try { saveFallback(record); return record; }
+    try { saveFallback(chatRecord); return record; }
     catch (error) { throw new Error(`Could not save this chat in your browser: ${error?.message || "storage is full"}`); }
   }
 
@@ -345,6 +360,7 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
       }
     } catch {}
     memoryFallback.delete(id);
+    await workspaceStore.remove(id);
     if (storage) {
       try {
         storage.removeItem(chatKey(owner, id));
@@ -394,4 +410,4 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
   return { list, get, save, remove, getActiveChatId, setActiveChatId, migrateLegacySession };
 }
 
-export const CHAT_STORE_LIMITS = Object.freeze({ MAX_TITLE_CHARS, MAX_PINNED_FILES, MAX_PINNED_CHARS, MAX_WORKSPACE_FILES, MAX_WORKSPACE_CHARS });
+export const CHAT_STORE_LIMITS = Object.freeze({ MAX_TITLE_CHARS, MAX_PINNED_FILES, MAX_PINNED_CHARS, MAX_WORKSPACE_FILES, MAX_WORKSPACE_CHARS, MAX_LOCAL_WORKSPACE_BYTES });

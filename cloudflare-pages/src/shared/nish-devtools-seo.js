@@ -1,6 +1,8 @@
+import { NISH_DEVTOOLS } from "./nish-devtools-catalog.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "./nish-devtools-documents.js";
 
 export const NISH_DEVTOOLS_SITE_ORIGIN = "https://nishproductions.pages.dev";
+export const NISH_DEVTOOLS_TOOL_COUNT = NISH_DEVTOOLS.length;
 const DEVTOOLS_ROOT = `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`;
 
 function breadcrumbSchema(items) {
@@ -16,7 +18,7 @@ function breadcrumbSchema(items) {
 }
 
 const HUB_METADATA = Object.freeze({
-  title: "Nish DevTools | 565 Free Online Browser Tools",
+  title: `Nish DevTools | ${NISH_DEVTOOLS_TOOL_COUNT} Free Online Browser Tools`,
   description: "Find free online browser tools for text, code, video, audio, images, PDF, security, and data. Convert files privately on your device.",
   keywords: ["free online tools", "browser tools", "developer tools", "text tools", "video tools", "audio tools", "image tools", "PDF tools"],
   canonical: `${DEVTOOLS_ROOT}`,
@@ -30,7 +32,7 @@ const HUB_METADATA = Object.freeze({
 });
 
 const DOCUMENTS_HUB_METADATA = Object.freeze({
-  title: "Nish DevTools Tool Documents | Guides for 565 Browser Tools",
+  title: `Nish DevTools Tool Documents | Guides for ${NISH_DEVTOOL_DOCUMENTS.length} Browser Tools`,
   description: "Search the Nish DevTools guide library for tool purposes, features, steps, use cases, categories, and related browser-local tools.",
   keywords: ["Nish DevTools documentation", "browser tool guides", "tool instructions", "online tool help", "developer tool documentation"],
   canonical: `${DEVTOOLS_ROOT}/tool-documents`,

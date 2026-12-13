@@ -8,7 +8,7 @@ function ControlField({ tool, control, options, setOption, disabled = false }) {
   if (control.type === "checkbox") return <label className="ndx-control ndx-checkbox" htmlFor={id}><span>{control.label}</span><input id={id} type="checkbox" checked={Boolean(value)} onChange={event => setOption(control.key, event.target.checked)} /><i aria-hidden="true" /></label>;
   if (control.type === "select") return <label className="ndx-control" htmlFor={id}><span>{control.label}</span><select id={id} value={String(value)} disabled={disabled} onChange={event => setOption(control.key, event.target.value)}>{control.values.map(item => <option key={item} value={item}>{item}</option>)}</select></label>;
   if (control.type === "textarea") return <label className="ndx-control ndx-control-wide" htmlFor={id}><span>{control.label}</span><textarea id={id} rows={4} value={String(value)} onChange={event => setOption(control.key, event.target.value)} spellCheck="false" /></label>;
-  const type = ["color", "date", "time", "password", "range"].includes(control.type) ? control.type : control.type === "number" ? "number" : "text";
+  const type = ["color", "date", "datetime-local", "time", "password", "range"].includes(control.type) ? control.type : control.type === "number" ? "number" : "text";
   return <label className={`ndx-control${type === "range" ? " ndx-range-control" : ""}`} htmlFor={id}><span>{control.label}{type === "range" && <output>{value}</output>}</span><input id={id} type={type} value={String(value)} min={control.min} max={control.max} step={control.step} autoComplete={type === "password" ? "new-password" : undefined} onChange={event => setOption(control.key, ["number", "range"].includes(type) ? Number(event.target.value) : event.target.value)} /></label>;
 }
 
@@ -166,6 +166,18 @@ function mixColor(color, other, amount) {
 function DesignPreview({ tool, options }) {
   const slug = tool.slug; const a = options.startColor || options.baseColor || options.primary || "#536dfe"; const b = options.endColor || options.secondary || "#ff7a59"; const accent = options.accent || options.highlightColor || "#ffb84d";
   const swatches = useMemo(() => Array.from({ length: Math.max(3, Math.min(15, Number(options.steps || 7))) }, (_, index, all) => mixColor(options.baseColor || a, index < all.length / 2 ? "#ffffff" : "#000000", index < all.length / 2 ? .42 * (1 - index / (all.length / 2)) : .52 * ((index - all.length / 2 + 1) / (all.length / 2)))), [a, options.baseColor, options.steps]);
+  if (slug === "css-glassmorphism-neumorphism") {
+    const radius = Math.max(0, Math.min(80, Number(options.radius) || 24)), depth = Math.max(1, Math.min(40, Number(options.depth) || 12));
+    const neumorphic = options.style === "Neumorphism";
+    return <div className="ndx-style-card-stage" style={{ background: `linear-gradient(135deg, ${options.background || "#dce6f8"}, ${options.accent || "#536dfe"})` }}><div style={neumorphic ? { background: options.surface || "#ffffff", borderRadius: radius, boxShadow: `${depth}px ${depth}px ${depth*2}px #aab5c8, -${depth}px -${depth}px ${depth*2}px #ffffff` } : { background: `color-mix(in srgb, ${options.surface || "#ffffff"} 38%, transparent)`, border: "1px solid rgba(255,255,255,.7)", borderRadius: radius, backdropFilter: `blur(${Math.max(0,Math.min(40,Number(options.blur)||0))}px)`, boxShadow: `0 ${depth}px ${depth*3}px rgba(20,35,70,.2)` }}><b>{options.style || "Glassmorphism"} card</b><span>Adjust the controls to preview the surface.</span></div></div>;
+  }
+  if (slug === "svg-wave-divider-maker") {
+    const width = Math.max(200, Math.min(3000, Number(options.width) || 1200)), height = Math.max(40, Math.min(600, Number(options.height) || 180));
+    const amplitude = Math.max(0, Math.min(height * .45, Number(options.amplitude) || 48)), cycles = Math.max(1, Math.min(8, Number(options.frequency) || 2));
+    const points = Array.from({ length: 61 }, (_, index) => `${(index / 60 * width).toFixed(1)},${(height * .55 + Math.sin(index / 60 * Math.PI * 2 * cycles) * amplitude).toFixed(1)}`);
+    const path = `M0 ${height} L${points.join(" L")} L${width} ${height} Z`;
+    return <div className="ndx-svg-preview"><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Generated SVG wave divider"><rect width={width} height={height} fill={options.background || "#ffffff"} /><path d={path} fill={options.fill || "#536dfe"} /></svg></div>;
+  }
   if (["color-shades-generator", "color-tint-shade-mixer", "design-system-color-scale", "gradient-palette-maker", "brand-color-planner", "contrast-pair-finder", "palette-contrast-matrix", "web-safe-color-browser"].includes(slug)) return <div className="ndx-color-board">{slug === "contrast-pair-finder" ? <div className="ndx-contrast-preview" style={{ color: options.foreground, background: options.background }}><b>Sample text</b><span>{contrastRatio(options.foreground || "#111827", options.background || "#ffffff").toFixed(2)}:1 contrast ratio</span></div> : slug === "gradient-palette-maker" ? <div className="ndx-gradient-bar" style={{ background: `linear-gradient(90deg, ${a}, ${b})` }} /> : null}<div className="ndx-swatch-grid">{(slug === "brand-color-planner" ? [options.primary, options.secondary, options.accent, options.neutral] : slug === "gradient-palette-maker" ? Array.from({ length: Number(options.steps || 7) }, (_, i, list) => mixColor(a, b, i / (list.length - 1))) : slug === "color-tint-shade-mixer" ? [mixColor(a, "#ffffff", Number(options.mix || 25) / 100), a, mixColor(a, "#000000", Number(options.mix || 25) / 100)] : swatches).filter(Boolean).map((swatch, index) => <button key={`${swatch}-${index}`} type="button" title={`Copy ${swatch}`} onClick={() => void navigator.clipboard?.writeText(swatch)}><i style={{ background: swatch }} /><span>{swatch}</span></button>)}</div></div>;
   if (slug === "css-grid-playground") return <div className="ndx-layout-preview ndx-grid-demo" style={{ gridTemplateColumns: `repeat(${Number(options.columns || 3)},1fr)`, gap: `${Number(options.gap || 12)}px`, alignItems: options.align || "stretch" }}>{Array.from({ length: Number(options.columns || 3) * 2 }, (_, i) => <i key={i}>{i + 1}</i>)}</div>;
   if (slug === "flexbox-playground") return <div className="ndx-layout-preview ndx-flex-demo" style={{ flexDirection: options.direction, justifyContent: options.justify, alignItems: options.align, flexWrap: options.wrap ? "wrap" : "nowrap" }}>{Array.from({ length: 5 }, (_, i) => <i key={i}>{i + 1}</i>)}</div>;
@@ -298,15 +310,25 @@ function calculatorText(slug, o = {}) {
     case "triangle-solver": { const a=num(o,"sideA",3), b=num(o,"sideB",4), c=Math.hypot(a,b); return `Hypotenuse: ${c}\nArea: ${a*b/2}\nAcute angle: ${(Math.atan2(a,b)*180/Math.PI).toFixed(2)}°`; }
     case "circle-calculator": { const r=num(o,"radius",5); return `Diameter: ${2*r}\nCircumference: ${(2*Math.PI*r).toFixed(4)}\nArea: ${(Math.PI*r*r).toFixed(4)}`; }
     case "room-paint-estimator": { const area=2*(num(o,"roomLength",5)+num(o,"roomWidth",4))*num(o,"roomHeight",2.8), liters=area*num(o,"coats",2)/Math.max(.1,num(o,"coverage",10)); return `Approx. wall area: ${area.toFixed(1)} m²\nEstimated paint: ${liters.toFixed(1)} L\nDoor and window area is not subtracted.`; }
+    case "scientific-calculator-pro": return "Enter an expression and press Evaluate to run the bounded math parser.";
+    case "age-exact-countdown-calc": { const birth=new Date(`${o.birthDate||"2000-01-01"}T00:00:00Z`), now=new Date(`${o.targetDate||new Date().toISOString().slice(0,10)}T00:00:00Z`); if(!Number.isFinite(birth.getTime())||!Number.isFinite(now.getTime())||birth>now)return "Choose valid dates; birth date must not be later than calculation date."; let years=now.getUTCFullYear()-birth.getUTCFullYear(), months=now.getUTCMonth()-birth.getUTCMonth(), days=now.getUTCDate()-birth.getUTCDate(); if(days<0){months--;days+=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),0)).getUTCDate();}if(months<0){years--;months+=12;}const next=new Date(Date.UTC(now.getUTCFullYear(),birth.getUTCMonth(),birth.getUTCDate()));if(next<=now)next.setUTCFullYear(next.getUTCFullYear()+1);return `Age: ${years} years, ${months} months, ${days} days\nDays until next birthday: ${Math.ceil((next-now)/86400000)}`; }
+    case "bmi-ideal-weight-calc": { const h=num(o,"heightCm",170)/100,w=num(o,"weightKg",68),bmi=w/(h*h);return `BMI estimate: ${bmi.toFixed(1)}\nCommon adult reference weight: ${(18.5*h*h).toFixed(1)}–${(24.9*h*h).toFixed(1)} kg\nNot medical advice.`; }
+    case "loan-emi-amortization-calc": { const p=num(o,"principal",250000), n=Math.max(1,num(o,"months",60)), r=num(o,"annualRate",8.5)/1200, pay=r?p*r*(1+r)**n/((1+r)**n-1):p/n;return `Monthly EMI: ${money(pay)}\nTotal paid: ${money(pay*n)}\nTotal interest: ${money(pay*n-p)}`; }
+    case "sip-mutual-fund-calc": { const monthly=num(o,"monthlyInvestment",5000),n=Math.max(1,num(o,"months",120)),annual=num(o,"annualReturn",12),step=num(o,"annualStepUp",0),r=(1+annual/100)**(1/12)-1;let future=0,invested=0,contribution=monthly;for(let month=1;month<=n;month++){if(month>1&&(month-1)%12===0)contribution*=1+step/100;future=(future+contribution)*(1+r);invested+=contribution;}return `Estimated future value: ${money(future)}\nTotal contributions: ${money(invested)}\nEstimated growth: ${money(future-invested)}\nIllustration only; not guaranteed.`; }
+    case "gst-vat-sales-tax-calc": { const amount=num(o,"amount",1000),rate=num(o,"taxRate",18)/100,inclusive=o.mode==="Tax included",net=inclusive?amount/(1+rate):amount,tax=inclusive?amount-net:amount*rate;return `Net amount: ${money(net)} ${o.currency||"INR"}\nTax: ${money(tax)} ${o.currency||"INR"}\nGross total: ${money(net+tax)} ${o.currency||"INR"}`; }
+    case "cgpa-gpa-percentage-calc": { const vals=String(o.marks||"85, 90, 78, 92").split(/[\s,;]+/).filter(Boolean).map(Number),max=num(o,"maximumMarks",100),scale=num(o,"gpaScale",10);if(!vals.length||vals.some(x=>!Number.isFinite(x)||x<0||x>max))return "Enter valid marks within the selected maximum.";const avg=vals.reduce((a,b)=>a+b,0)/vals.length,pct=avg/max*100,gpa=o.conversion==="CBSE-style (× 9.5)"?pct/9.5:pct/100*scale;return `Average: ${avg.toFixed(2)} / ${max}\nPercentage: ${pct.toFixed(2)}%\nEstimated GPA: ${Math.min(scale,gpa).toFixed(2)} / ${scale}\nInstitution rules differ.`; }
+    case "download-upload-time-calc": { const unit={MB:1e6,MiB:1024**2,GB:1e9,GiB:1024**3}[o.sizeUnit]||1e6,speedUnit={Mbps:1e6/8,"MB/s":1e6,"MiB/s":1024**2,Kbps:1000/8}[o.speedUnit]||125000,seconds=num(o,"fileSize",100)*unit/(num(o,"speed",50)*speedUnit);return `Ideal transfer time: ${Math.floor(seconds/86400)}d ${Math.floor(seconds%86400/3600)}h ${Math.floor(seconds%3600/60)}m ${Math.round(seconds%60)}s\nReal transfers may take longer.`; }
+    case "aspect-ratio-resolution-calc": { const [rw,rh]=String(o.ratio||"16:9").split(":").map(Number),width=num(o,"width",1920),height=num(o,"height",1080);if(!rw||!rh)return "Enter a ratio such as 16:9.";const calcH=o.solve!=="Width from height",w=calcH?width:height*rw/rh,h=calcH?width*rh/rw:height;return `Resolution: ${Math.round(w)} × ${Math.round(h)} px\nPixels: ${Math.round(w*h).toLocaleString()}`; }
     default: return "Adjust the fields to view the estimated result.";
   }
 }
 function reduceFraction(value) { const precision=10000; let n=Math.round(value*precision), d=precision; const gcd=(a,b)=>b?gcd(b,a%b):Math.abs(a); const g=gcd(n,d)||1; return `${n/g}/${d/g}`; }
 function CalculatorWorkspace(props) {
-  const { tool, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const { tool, input = "", onInputChange, options, setOption, onRun, onClear, working, error, outputPanel } = props;
   const output = calculatorText(tool.slug, options);
   const metrics = output.split(/\n/).map(line => line.trim()).filter(Boolean);
-  return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title="Adjust the values" badge="Live result" /><p className="ndx-description">{tool.description}</p><Controls tool={tool} options={options} setOption={setOption} /><div className="ndx-calculator-result" aria-live="polite"><span>RESULT</span>{metrics.map((line, index) => { const split=line.indexOf(":"); return <div key={`${index}-${line}`}><small>{split>0?line.slice(0,split):`Detail ${index+1}`}</small><b>{split>0?line.slice(split+1).trim():line}</b></div>; })}</div><ActionButtons onRun={onRun} onClear={onClear} working={working} label="Save calculation" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Step 2" title="How the estimate works" /><div className="ndx-formula-card"><b>{tool.title}</b><p>{tool.notes}</p><small>Values are calculated locally and update as you change the fields.</small></div><div className="ndx-info-card"><span>✓</span><div><b>Private by design</b><small>No values are sent to a server.</small></div></div></Panel></div>;
+  const scientific = tool.slug === "scientific-calculator-pro";
+  return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title="Adjust the values" badge={scientific ? "Safe expression parser" : "Live result"} /><p className="ndx-description">{tool.description}</p>{scientific && <label className="ndx-document-input"><span>Arithmetic expression</span><input type="text" value={input} onChange={event => onInputChange(event.target.value)} placeholder="sin(30) + sqrt(16) / 2" autoComplete="off" spellCheck="false" /></label>}<Controls tool={tool} options={options} setOption={setOption} /><div className="ndx-calculator-result" aria-live="polite"><span>RESULT</span>{metrics.map((line, index) => { const split=line.indexOf(":"); return <div key={`${index}-${line}`}><small>{split>0?line.slice(0,split):`Detail ${index+1}`}</small><b>{split>0?line.slice(split+1).trim():line}</b></div>; })}</div><ActionButtons onRun={onRun} onClear={onClear} working={working} label={scientific ? "Evaluate expression" : "Save calculation"} /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Step 2" title="How the estimate works" /><div className="ndx-formula-card"><b>{tool.title}</b><p>{tool.notes}</p><small>{scientific ? "The expression parser allows a small set of arithmetic operators and math functions; it does not execute JavaScript." : "Values are calculated locally and update as you change the fields."}</small></div><div className="ndx-info-card"><span>✓</span><div><b>Private by design</b><small>No values are sent to a server.</small></div></div></Panel></div>;
 }
 
 function SecurityWorkspace(props) {
@@ -317,10 +339,100 @@ function SecurityWorkspace(props) {
 }
 
 function randomInt(max) { const values = new Uint32Array(1); crypto.getRandomValues(values); return values[0] % max; }
+function ReflexTestWorkspace(props) {
+  const { tool, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const targetRounds = Math.max(1, Math.min(10, Number(options.rounds) || 5));
+  const [phase, setPhase] = useState("ready");
+  const [times, setTimes] = useState([]);
+  const [falseStarts, setFalseStarts] = useState(0);
+  const [startedAt, setStartedAt] = useState(0);
+  const [message, setMessage] = useState("Press start, then tap only when the target turns green.");
+  const timeout = useRef(0);
+  useEffect(() => () => window.clearTimeout(timeout.current), []);
+  const startRound = () => {
+    window.clearTimeout(timeout.current);
+    setPhase("waiting");
+    setMessage(`Round ${times.length + 1} of ${targetRounds} · wait for green.`);
+    timeout.current = window.setTimeout(() => { setPhase("go"); setStartedAt(performance.now()); setMessage("GO — tap the green target!"); }, 900 + randomInt(2600));
+  };
+  const tapTarget = () => {
+    if (phase === "waiting") {
+      window.clearTimeout(timeout.current); setPhase("ready"); setFalseStarts(count => count + 1); setOption("falseStarts", falseStarts + 1); setMessage("False start — wait until the target turns green, then try again.");
+    } else if (phase === "go") {
+      const elapsed = Math.round(performance.now() - startedAt);
+      const next = [...times, elapsed]; setTimes(next); setOption("reactionTimes", next); setOption("bestMs", Math.min(...next)); setOption("averageMs", Math.round(next.reduce((sum, item) => sum + item, 0) / next.length));
+      setPhase("ready");
+      setMessage(next.length >= targetRounds ? `Finished · best ${Math.min(...next)} ms · average ${Math.round(next.reduce((sum, item) => sum + item, 0) / next.length)} ms · ${falseStarts} false starts.` : `Reaction time: ${elapsed} ms. Start the next round when ready.`);
+    }
+  };
+  const reset = () => { window.clearTimeout(timeout.current); setPhase("ready"); setTimes([]); setFalseStarts(0); setStartedAt(0); setMessage("Test reset. Ready for a fresh run."); onClear(); };
+  return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title={tool.title} badge="Local reflex test" /><p className="ndx-description">{tool.description}</p><Controls tool={tool} options={options} setOption={setOption} /><div className="ndx-game-score"><span>ROUND {Math.min(times.length + 1, targetRounds)} / {targetRounds}</span><b>{times.length ? `${times.at(-1)} ms` : "—"}</b></div><button type="button" className={`ndx-reaction-target is-${phase}`} disabled={phase === "ready" && times.length >= targetRounds} onClick={tapTarget} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); tapTarget(); } }} aria-label={phase === "go" ? "Tap now" : "Reaction test target"}>{phase === "go" ? "TAP NOW" : phase === "waiting" ? "WAIT…" : times.length >= targetRounds ? "COMPLETE" : "READY"}</button><div className="ndx-choice-row"><button type="button" className="nd-run-button" disabled={phase !== "ready" || times.length >= targetRounds} onClick={startRound}>{times.length ? "Start next round" : "Start test"}</button><button type="button" className="nd-quiet-button" onClick={reset}>Reset</button></div>{times.length > 0 && <p>Results: {times.map((value,index)=>`Round ${index+1}: ${value} ms`).join(" · ")}</p>}<p className="ndx-game-status" role="status">{message}</p><ActionButtons onRun={onRun} onClear={reset} working={working} label="Save test results" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Local" title="How the test works" /><div className="ndx-info-card"><span>01</span><div><b>Random delay</b><small>The green signal appears after a short randomized wait.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>False starts count</b><small>Early taps are recorded as false starts, not reaction times.</small></div></div></Panel></div>;
+}
+function TypingSpeedWorkspace(props) {
+  const { tool, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const duration = Math.max(15, Math.min(120, Number(options.duration) || 30));
+  const [prompt, setPrompt] = useState("");
+  const [typed, setTyped] = useState("");
+  const [secondsLeft, setSecondsLeft] = useState(duration);
+  const [active, setActive] = useState(false);
+  const [deadline, setDeadline] = useState(0);
+  const [message, setMessage] = useState("Start the test when ready.");
+  const typedRef = useRef("");
+  const setOptionRef = useRef(setOption);
+  setOptionRef.current = setOption;
+  const passage = options.difficulty === "Hard"
+    ? "Precise software engineering relies on careful measurement, clear assumptions, repeatable experiments, and thoughtful review of every edge case."
+    : options.difficulty === "Easy"
+      ? "Bright morning light filled the quiet room. A small bird rested near the open window."
+      : "A reliable tool should make complex tasks feel clear, keep useful controls within reach, and explain exactly what happens to the information you enter.";
+  const finish = (text, elapsedSeconds) => {
+    const correct = [...text].filter((character,index) => character === prompt[index]).length;
+    const accuracy = text.length ? Math.round(correct / text.length * 100) : 0;
+    const wpm = Math.round(correct / 5 / Math.max(1, elapsedSeconds) * 60);
+    setOptionRef.current("typingStats", { wpm, accuracy, correctCharacters: correct, totalCharacters: text.length });
+    setMessage(`Time's up · ${wpm} WPM · ${accuracy}% accuracy · ${correct} correct characters.`);
+  };
+  useEffect(() => {
+    if (!active) return undefined;
+    const id = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setSecondsLeft(left);
+      if (!left) { setActive(false); finish(typedRef.current, duration); }
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [active, deadline, duration]);
+  const start = () => {
+    setPrompt(passage); setTyped(""); typedRef.current = ""; setSecondsLeft(duration); setDeadline(Date.now() + duration * 1000); setActive(true); setMessage("Type the passage as accurately as you can.");
+  };
+  const changeTyped = value => { typedRef.current = value; setTyped(value); };
+  const reset = () => { setActive(false); setPrompt(""); changeTyped(""); setSecondsLeft(duration); setMessage("Test reset."); onClear(); };
+  const correctNow = [...typed].filter((character,index) => character === prompt[index]).length;
+  const accuracyNow = typed.length ? Math.round(correctNow / typed.length * 100) : 100;
+  return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title={tool.title} badge="Timed typing test" /><p className="ndx-description">{tool.description}</p><Controls tool={tool} options={options} setOption={setOption} /><div className="ndx-game-score"><span>TIME LEFT</span><b>{secondsLeft}s</b><span>ACCURACY</span><b>{accuracyNow}%</b></div><div className="ndx-game-card"><p className="ndx-game-prompt">{prompt || passage}</p><textarea rows={5} value={typed} onChange={event => changeTyped(event.target.value)} disabled={!active} placeholder="Start the timer, then type here…" spellCheck="false" /></div><div className="ndx-choice-row"><button type="button" className="nd-run-button" onClick={start}>{active ? "Restart test" : "Start timed test"}</button><button type="button" className="nd-quiet-button" onClick={reset}>Reset</button></div><p className="ndx-game-status" role="status">{message}</p><ActionButtons onRun={onRun} onClear={reset} working={working} label="Save typing results" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Local" title="Your typing stays here" /><div className="ndx-info-card"><span>01</span><div><b>WPM estimate</b><small>Correct characters are divided by five and normalized to one minute.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Accuracy</b><small>Compares each typed character with the prompt; no text is transmitted.</small></div></div></Panel></div>;
+}
+function WheelPickerWorkspace(props) {
+  const { tool, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const [spinning, setSpinning] = useState(false);
+  const [selected, setSelected] = useState("");
+  const spinTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(spinTimer.current), []);
+  const choices = String(options.choices || "").split(/\r?\n/).map(value => value.trim()).filter(Boolean).slice(0, 100);
+  const spin = () => {
+    if (!choices.length || spinning) return;
+    setSpinning(true); setSelected(""); setOption("result", "");
+    const picked = choices[randomInt(choices.length)];
+    spinTimer.current = window.setTimeout(() => { setSelected(picked); setOption("result", picked); setSpinning(false); }, Math.max(500, Math.min(12, Number(options.spinSeconds) || 4) * 350));
+  };
+  const reset = () => { window.clearTimeout(spinTimer.current); setSpinning(false); setSelected(""); setOption("result", ""); onClear(); };
+  return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title={tool.title} badge="Random pick in this browser" /><p className="ndx-description">{tool.description}</p><Controls tool={tool} options={options} setOption={setOption} /><div className={`ndx-wheel-result${spinning ? " is-spinning" : ""}`} aria-live="polite">{spinning ? "Spinning…" : selected || "Ready to choose"}</div><button type="button" className="nd-run-button" disabled={spinning || !choices.length} onClick={spin}>Spin the wheel</button><p>{choices.length} choices · {choices.join(" · ")}</p><ActionButtons onRun={onRun} onClear={reset} working={working} label="Save selected result" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Local" title="A fresh random selection" /><div className="ndx-info-card"><span>01</span><div><b>No network call</b><small>The wheel uses the browser's secure random number generator.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Review choices</b><small>Empty lines are ignored and at most 100 choices are used.</small></div></div></Panel></div>;
+}
 function GameWorkspace(props) {
   const { tool, options, setOption, onRun, onClear, working, error, outputPanel } = props;
   const [phase, setPhase] = useState("ready"); const [score, setScore] = useState(0); const [message, setMessage] = useState("Choose a challenge to begin."); const [answer, setAnswer] = useState(""); const [prompt, setPrompt] = useState(""); const [cards, setCards] = useState([]); const [board, setBoard] = useState([]); const [round, setRound] = useState(0); const [reactionStarted, setReactionStarted] = useState(0); const timerRef = useRef(0);
   useEffect(() => () => clearTimeout(timerRef.current), []);
+  if (tool.slug === "reaction-time-reflex-test") return <ReflexTestWorkspace {...props} />;
+  if (tool.slug === "typing-speed-wpm-test") return <TypingSpeedWorkspace {...props} />;
+  if (tool.slug === "wheel-spinner-random-picker") return <WheelPickerWorkspace {...props} />;
   const choosePrompt = () => { const list=["browser","garden","planet","window","puzzle","rhythm","canvas","journey","library","rainbow"]; const value=list[randomInt(list.length)]; setPrompt(value); setAnswer(""); setPhase("play"); setMessage("Type the prompt exactly as shown."); };
   const startReaction = () => { clearTimeout(timerRef.current); setPhase("waiting"); setMessage("Wait for the green signal…"); const delay=700+randomInt(2600); timerRef.current=setTimeout(()=>{setPhase("go");setReactionStarted(performance.now());setMessage("GO — tap the target!");},delay); };
   const clickReaction = () => { if(phase==="waiting"){clearTimeout(timerRef.current);setPhase("ready");setMessage("Too soon! Try again.");return;} if(phase==="go"){const ms=Math.round(performance.now()-reactionStarted);setScore(ms);setPhase("ready");setMessage(`Reaction time: ${ms} ms`);} };
@@ -348,13 +460,50 @@ function GameWorkspace(props) {
   return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title={tool.title} badge="Play in this tab" />{renderControls()}<div className="ndx-game-score"><span>SCORE</span><b>{score}</b></div>{game}<p className="ndx-game-status" aria-live="polite">{message}</p><ActionButtons onRun={onRun} onClear={()=>{setPhase("ready");setScore(0);setMessage("Game reset.");setBoard([]);setCards([]);onClear();}} working={working} label="Save result" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Local" title="A quick browser game" /><p className="ndx-description">{tool.description} Your score and random results stay in this tab.</p><div className="ndx-info-card"><span>✦</span><div><b>Ready when you are</b><small>Use the large controls to start, play, or reset.</small></div></div></Panel></div>;
 }
 
+function WorldClockWorkspace(props) {
+  const { tool, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const [now, setNow] = useState(Date.now());
+  const [stopwatchStart, setStopwatchStart] = useState(0);
+  const [stopwatchElapsed, setStopwatchElapsed] = useState(0);
+  const [timerRemaining, setTimerRemaining] = useState(Math.max(1, Number(options.timerSeconds) || 60));
+  const [timerRunning, setTimerRunning] = useState(false);
+  const timerDeadline = useRef(0);
+  useEffect(() => { const id = window.setInterval(() => setNow(Date.now()), 250); return () => window.clearInterval(id); }, []);
+  useEffect(() => {
+    if (!timerRunning) return undefined;
+    const id = window.setInterval(() => {
+      const second = Math.max(0, Math.ceil((timerDeadline.current - Date.now()) / 1000));
+      setTimerRemaining(second);
+      if (!second) setTimerRunning(false);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [timerRunning]);
+  const zones = String(options.timezones || "UTC").split(/\r?\n|,/).map(value => value.trim()).filter(Boolean).slice(0, 12);
+  const stopwatch = stopwatchStart ? stopwatchElapsed + (now - stopwatchStart) : stopwatchElapsed;
+  const displayDuration = value => `${String(Math.floor(value / 60000)).padStart(2,"0")}:${String(Math.floor(value % 60000 / 1000)).padStart(2,"0")}.${String(Math.floor(value % 1000 / 10)).padStart(2,"0")}`;
+  const resetTimer = () => { setTimerRunning(false); setTimerRemaining(Math.max(1, Number(options.timerSeconds) || 60)); timerDeadline.current = 0; };
+  const toggleTimer = () => {
+    if (timerRunning) {
+      setTimerRemaining(Math.max(0, Math.ceil((timerDeadline.current - Date.now()) / 1000)));
+      setTimerRunning(false);
+    } else {
+      const duration = timerRemaining > 0 ? timerRemaining : Math.max(1, Number(options.timerSeconds) || 60);
+      setTimerRemaining(duration);
+      timerDeadline.current = Date.now() + duration * 1000;
+      setTimerRunning(true);
+    }
+  };
+  return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title={tool.title} badge="Live in this browser" /><p className="ndx-description">{tool.description}</p><Controls tool={tool} options={options} setOption={setOption} /><div className="ndx-world-clock-list">{zones.map(zone => { let label; try { label = new Intl.DateTimeFormat(undefined,{timeZone:zone,dateStyle:"medium",timeStyle:"medium",timeZoneName:"short"}).format(now); } catch { label = "Invalid IANA timezone"; } return <div key={zone}><b>{zone}</b><span>{label}</span></div>; })}</div><div className="ndx-clock-tools"><section><small>STOPWATCH</small><b>{displayDuration(stopwatch)}</b><div className="ndx-choice-row"><button type="button" className="nd-run-button" onClick={() => { if (stopwatchStart) { setStopwatchElapsed(value => value + (Date.now() - stopwatchStart)); setStopwatchStart(0); } else setStopwatchStart(Date.now()); }}>{stopwatchStart ? "Pause" : stopwatchElapsed ? "Resume" : "Start"}</button><button type="button" className="nd-quiet-button" onClick={() => { setStopwatchStart(0); setStopwatchElapsed(0); }}>Reset</button></div></section><section><small>COUNTDOWN</small><b>{displayDuration(timerRemaining * 1000)}</b><div className="ndx-choice-row"><button type="button" className="nd-run-button" onClick={toggleTimer}>{timerRunning ? "Pause" : timerRemaining <= 0 ? "Done" : "Start"}</button><button type="button" className="nd-quiet-button" onClick={resetTimer}>Reset</button></div></section></div><ActionButtons onRun={onRun} onClear={() => { setStopwatchStart(0); setStopwatchElapsed(0); resetTimer(); onClear(); }} working={working} label="Save clock report" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Live" title="Time stays local" /><div className="ndx-info-card"><span>01</span><div><b>Timezone-aware</b><small>Each clock uses the browser's Intl timezone database.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Independent timers</b><small>Stopwatch and countdown controls run only while this page is open.</small></div></div></Panel></div>;
+}
+
 function PlannerWorkspace(props) {
   const { tool, options, setOption, onRun, onClear, working, error, outputPanel } = props;
   const [checked, setChecked] = useState({});
   const [activeDay, setActiveDay] = useState(0);
   const days=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
-  const lines=String(options.items||options.habits||options.topics||options.activities||options.milestones||options.tasks||options.stops||options.expenses||options.blocks||"").split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
   useEffect(()=>{setChecked({});setActiveDay(0);},[tool.slug]);
+  if (tool.slug === "world-clock-stopwatch-timer") return <WorldClockWorkspace {...props} />;
+  const lines=String(options.items||options.habits||options.topics||options.activities||options.milestones||options.tasks||options.stops||options.expenses||options.blocks||"").split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
   const preview=tool.slug==="eisenhower-priority-matrix"?<div className="ndx-matrix">{[["Do first","urgent"],["Schedule","important"],["Delegate","urgent"],["Consider later","neither"]].map(([title,key])=><section key={title}><b>{title}</b>{lines.filter((_,i)=>i%4===(key==="urgent"?0:key==="important"?1:key==="neither"?3:2)).map((item,i)=><span key={`${i}-${item}`}>{item}</span>)}</section>)}</div>:tool.slug==="habit-streak-tracker"?<div className="ndx-habit-grid"><span>Habit</span>{days.map(day=><span key={day}>{day}</span>)}{lines.map((habit,i)=><><b key={`h-${i}`}>{habit}</b>{days.map((day,d)=><button type="button" key={`${i}-${d}`} aria-label={`${habit}, ${day}`} aria-pressed={Boolean(checked[`${i}-${d}`])} className={checked[`${i}-${d}`]?"is-done":""} onClick={()=>setChecked(current=>({...current,[`${i}-${d}`]:!current[`${i}-${d}`]}))}>✓</button>)}</>)}</div>:tool.slug==="mini-gantt-planner"?<div className="ndx-gantt">{lines.map((line,i)=>{const [name,duration]=line.split(",");return <div key={i}><span>{name}</span><i style={{width:`${Math.min(100,Math.max(8,Number(duration)||3)*8)}%`,marginLeft:`${i*4}%`}} /></div>})}</div>:tool.slug==="monthly-budget-planner"?<div className="ndx-budget-board"><strong>{Number(options.income||0).toLocaleString()}<small>monthly income</small></strong>{lines.map((line,i)=>{const [name,amount]=line.split(",");return <span key={i}>{name}<b>{Number(amount||0).toLocaleString()}</b></span>})}<strong className="ndx-budget-left">Remaining estimate <b>{(Number(options.income||0)-lines.reduce((sum,line)=>sum+(Number(line.split(",")[1])||0),0)).toLocaleString()}</b></strong></div>:<div className="ndx-planner-board">{lines.length?lines.map((item,index)=><label key={`${index}-${item}`} className={checked[index]?"is-complete":""}><input type="checkbox" checked={Boolean(checked[index])} onChange={event=>setChecked(current=>({...current,[index]:event.target.checked}))}/><span>{item}</span><small>{tool.slug.includes("meeting")?`${Math.max(5,Math.floor(Number(options.minutes||45)/Math.max(1,lines.length)))} min`:tool.slug.includes("meal")?days[index%7]:index+1}</small></label>):<p>Fill in the form fields to create a preview.</p>}</div>;
   return <div className="ndx-workspace-grid"><Panel><WorkspaceHeading title={tool.title} badge="Saved locally when exported" /><p className="ndx-description">{tool.description}</p><Controls tool={tool} options={options} setOption={setOption} /><div className="ndx-planner-visual"><div className="ndx-planner-topline"><b>{options.title||options.project||options.meeting||options.destination||tool.title}</b>{tool.slug.includes("weekly")&&<div>{days.map((day,index)=><button type="button" key={day} className={activeDay===index?"is-active":""} onClick={()=>setActiveDay(index)}>{day}</button>)}</div>}</div>{preview}</div><ActionButtons onRun={onRun} onClear={()=>{setChecked({});setActiveDay(0);onClear();}} working={working} label="Export plan" /><OutputRegion error={error} outputPanel={outputPanel} /></Panel><Panel className="ndx-secondary"><WorkspaceHeading step="Step 2" title="Your plan, your browser" /><div className="ndx-info-card"><span>01</span><div><b>Arrange the details</b><small>Use the purpose-built fields above to shape a plan.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Mark progress</b><small>Checklists and habit grids update interactively.</small></div></div><div className="ndx-info-card"><span>03</span><div><b>Export when ready</b><small>Save a local JSON summary to keep a copy.</small></div></div></Panel></div>;
 }
@@ -417,8 +566,64 @@ function DeviceWorkspace({ tool, options, setOption, onRun, onClear, working, er
   </div>;
 }
 
+const CODE_INPUTS = new Set([
+  "graphql-playground-client", "webhook-payload-inspector", "sql-table-er-diagrammer", "html-table-generator-editor",
+  "ascii-banner-figlet-maker", "markdown-table-of-contents", "scientific-calculator-pro",
+  "fancy-unicode-fonts-generator",
+]);
+const EXTERNAL_REQUEST_TOOLS = new Set([
+  "curl-runner-api-tester", "graphql-playground-client", "dns-whois-ssl-lookup",
+  "my-public-ip-network-info", "youtube-thumbnail-downloader",
+]);
+const INPUT_LABELS = {
+  "graphql-playground-client": "GraphQL query",
+  "webhook-payload-inspector": "Webhook JSON payload",
+  "sql-table-er-diagrammer": "SQL CREATE TABLE definitions",
+  "html-table-generator-editor": "CSV or JSON rows",
+  "ascii-banner-figlet-maker": "Text for the banner",
+  "markdown-table-of-contents": "Markdown document",
+  "scientific-calculator-pro": "Arithmetic expression",
+  "fancy-unicode-fonts-generator": "Text to style",
+};
+const INPUT_PLACEHOLDERS = {
+  "graphql-playground-client": "query Countries { countries { code name } }",
+  "webhook-payload-inspector": "{\n  \"type\": \"order.created\",\n  \"created_at\": \"2026-01-01T12:00:00Z\",\n  \"data\": {}\n}",
+  "sql-table-er-diagrammer": "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);",
+  "html-table-generator-editor": "name,email\nAda,ada@example.test",
+  "ascii-banner-figlet-maker": "NISH",
+  "markdown-table-of-contents": "# Guide\n\n## Getting started\n\n## Safety",
+  "scientific-calculator-pro": "sin(30) + sqrt(16) / 2",
+  "fancy-unicode-fonts-generator": "Hello world",
+};
+function CodeDataWorkspace(props) {
+  const { tool, input, onInputChange, files, inputRef, acceptFiles, removeFile, moveFile, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const takesInput = CODE_INPUTS.has(tool.slug);
+  const hasFileInput = ["graphql-playground-client", "webhook-payload-inspector", "sql-table-er-diagrammer", "html-table-generator-editor", "markdown-table-of-contents"].includes(tool.slug);
+  const isExternal = EXTERNAL_REQUEST_TOOLS.has(tool.slug);
+  const isSecretTool = ["jwt-generator-hs256-rs256", "oauth-pkce-code-generator", "ssh-ed25519-keygen-browser", "wifi-qr-code-printable"].includes(tool.slug);
+  return <div className="ndx-workspace-grid">
+    <Panel>
+      <WorkspaceHeading title={tool.title} badge={isExternal ? "Public network request" : isSecretTool ? "Sensitive values stay in this tab" : "Runs in this browser"} />
+      <p className="ndx-description">{tool.description}</p>
+      {hasFileInput && <FileDropzone files={files} accept={tool.accept} multiple={tool.multiple} inputRef={inputRef} onAccept={acceptFiles} onRemove={removeFile} onMove={moveFile} />}
+      {takesInput && <label className="ndx-document-input"><span>{INPUT_LABELS[tool.slug]}</span><textarea rows={tool.slug === "markdown-table-of-contents" || tool.slug === "sql-table-er-diagrammer" ? 8 : 6} value={input} onChange={event => onInputChange(event.target.value)} placeholder={INPUT_PLACEHOLDERS[tool.slug]} spellCheck="false" autoComplete="off" /></label>}
+      <Controls tool={tool} options={options} setOption={setOption} />
+      {isExternal && <p className="ndx-safety-note">This tool sends the URL, domain, or lookup request you choose to a public service. Responses are untrusted and may be blocked by browser CORS rules. No credentials are included.</p>}
+      {tool.slug === "browser-terminal-cmd-runner" && <p className="ndx-safety-note">This is a small in-memory command simulator, not a shell. It cannot access your device, operating system, network, or files outside the JSON workspace.</p>}
+      {tool.slug === "wifi-qr-code-printable" && <p className="ndx-safety-note">The generated QR code contains your Wi-Fi password. Only print or share the result with people you trust.</p>}
+      <ActionButtons onRun={onRun} onClear={onClear} working={working} label={isExternal ? "Run public lookup" : "Create locally"} />
+      <OutputRegion error={error} outputPanel={outputPanel} />
+    </Panel>
+    <Panel className="ndx-secondary">
+      <WorkspaceHeading step={isExternal ? "Network" : "Local"} title={isExternal ? "Review before running" : "Your data stays in this tab"} />
+      {isExternal ? <><div className="ndx-info-card"><span>01</span><div><b>Request is explicit</b><small>Only the public URL or lookup value in this form is sent.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Responses are untrusted</b><small>Review results as external data; some APIs disable browser access.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Process locally</b><small>Text and generated files are handled by this browser tab.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Export only when ready</b><small>Download or copy the result after checking it.</small></div></div></>}
+    </Panel>
+  </div>;
+}
+
 export default function NishDevToolsExpandedWorkspace(props) {
   switch (props.tool?.workspace) {
+    case "code": case "text": return <CodeDataWorkspace {...props} />;
     case "image": return <ImageWorkspace {...props} />;
     case "design": return <DesignWorkspace {...props} />;
     case "document": return <DocumentWorkspace {...props} />;

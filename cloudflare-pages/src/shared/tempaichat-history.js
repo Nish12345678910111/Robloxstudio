@@ -8,7 +8,7 @@ const SESSION_STORAGE_PREFIX = "nish-tempaichat-session-v1";
 const TOOL_NAMES = new Set([
   "search_web", "calculate", "convert_units", "get_current_time", "create_text_file",
   "create_pdf_file", "create_json_file", "create_csv_file", "create_svg_image",
-  "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker", "image_generate",
+  "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker",
   "image_ocr", "image_convert", "qr", "chart", "mermaid", "zip", "pdf", "youtube", "wiki",
   "weather", "currency", "game_lookup", "tts", "set_chat_title", "run_virtual_cli",
   "verify_output", "queue_agent_steps", "pin_files_to_context",

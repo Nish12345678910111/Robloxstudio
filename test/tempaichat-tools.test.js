@@ -15,7 +15,7 @@ import {
 
 const TOOL_IDS = [
   "web_search", "fetch_url_markdown", "api_test", "javascript_sandbox",
-  "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker", "image_generate", "image_ocr",
+  "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker", "image_ocr",
   "image_convert", "qr", "chart", "mermaid", "zip", "pdf", "youtube", "wiki", "weather", "currency", "game_lookup", "tts",
 ];
 
@@ -77,7 +77,7 @@ function mockPdfRuntime() {
   };
 }
 
-test("Browser utility registry exposes 23 tools with descriptions and categories", () => {
+test("Browser utility registry exposes the non-Pollinations tools with descriptions and categories", () => {
   assert.deepEqual(TEMP_AI_CLIENT_TOOLS.map(tool => tool.id), TOOL_IDS);
   assert.ok(TEMP_AI_CLIENT_TOOLS.every(tool => tool.label && tool.description && tool.category));
 });
@@ -272,21 +272,9 @@ test("local OCR and image-conversion tools return text and resized image files",
   await assert.rejects(pending, /cancelled/);
 });
 
-test("image generation uses a bounded raster response and returns a downloadable artifact", async t => {
-  let requested;
-  mockFetch(t, async (input, options) => {
-    requested = { url: new URL(input), options };
-    return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } });
-  });
-  const result = await runBrowserTool("image_generate", { prompt: "A paper-cut city garden", width: 768, height: 512 });
-  assert.equal(requested.url.hostname, "image.pollinations.ai");
-  assert.match(requested.url.pathname, /A%20paper-cut%20city%20garden/);
-  assert.equal(requested.url.searchParams.get("width"), "768");
-  assert.equal(requested.url.searchParams.get("height"), "512");
-  assert.equal(requested.options.credentials, "omit");
-  assert.equal(result.artifacts[0].mediaType, "image/png");
-  assert.equal(result.artifacts[0].size, 4);
-  assert.equal(result.artifacts[0].encoding, "base64");
+test("legacy Pollinations raster image generation is removed from browser tools", async () => {
+  assert.ok(!TEMP_AI_CLIENT_TOOLS.some(tool => tool.id === "image_generate"));
+  await assert.rejects(runBrowserTool("image_generate", { prompt: "A paper-cut city garden" }), /not available/);
 });
 
 test("QR, chart, Mermaid, and ZIP browser tools create sandboxed download artifacts", async () => {

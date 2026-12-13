@@ -8,6 +8,7 @@ import { runExpandedDocumentTool } from "./nish-devtools-expanded-documents.js";
 import { runExpandedSecurityTool } from "./nish-devtools-expanded-security.js";
 import { runExpandedDeviceTool, runExpandedGameTool, runExpandedPlannerTool } from "./nish-devtools-expanded-planning.js";
 import { runExpandedLocalMediaTool } from "./nish-devtools-expanded-local-media.js";
+import { runRequestedExpandedTool, REQUESTED_DEVTOOL_SLUGS } from "./nish-devtools-requested-tools.js";
 import { textResult } from "./nish-devtools-expanded-utils.js";
 import { REPLACEMENT_TOOL_SLUGS, runReplacementTool } from "./nish-devtools-replacement-processor.js";
 
@@ -42,6 +43,7 @@ export async function runExpandedNishDevTool(slug,input="",files=[],options={}){
   const tool=EXPANDED_NISH_DEVTOOL_BY_SLUG.get(slug);
   if(!tool)throw new Error(`Unknown expanded tool: ${slug}`);
   const fileList=asFiles(files),workspace=tool.workspace;
+  if(REQUESTED_DEVTOOL_SLUGS.has(slug))return runRequestedExpandedTool(slug,input,fileList,options,{signal:options?.signal});
   if(REPLACEMENT_TOOL_SLUGS.has(slug))return runReplacementTool(slug,input,fileList,options);
   if(TEXT_SLUGS.has(slug)||tool.category==="Text & Fonts")return runExpandedTextTool(slug,input,options);
   if(LOCAL_MEDIA_SLUGS.has(slug))return runExpandedLocalMediaTool(slug,input,fileList,options);

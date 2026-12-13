@@ -85,7 +85,7 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
 
   assert.equal(googleVerificationFile, "google-site-verification: google2cedf746eaf48156.html");
   assert.equal(googleVerificationCleanUrl, googleVerificationFile);
-  assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & 565+ Free Browser Tools");
+  assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & 600+ Free Browser Tools");
   assert.ok(seo.title.length <= 65);
   assert.ok(seo.description.length <= 160);
   assert.ok(seo.description.includes("Nish Chat"));
@@ -296,9 +296,9 @@ test("public home is indexable while Cloud Phone pages stay out of search result
 
 test("Cloudflare Deployment Directory lists Nish DevTools as the fourth published project", () => {
   assert.match(home, /name: "Nish DevTools"/);
-  assert.match(home, /category: "Captions · Video · Fonts · 565\+ Tools"/);
+  assert.match(home, /category: `Captions · Video · Fonts · \$\{NISH_DEVTOOLS_TOOL_COUNT\}\+ Tools`/);
   assert.match(home, /<h3>\{project\.name\}<\/h3>/);
-  assert.match(home, /Create captions, edit video, style text, format code, and use 565\+ browser-based tools with files kept on your device\./);
+  assert.match(home, /Create captions, edit video, style text, format code, and use \$\{NISH_DEVTOOLS_TOOL_COUNT\}\+ browser-based tools with files kept on your device\./);
   assert.match(home, /footLabel: "100% BROWSER-ONLY · ZERO SERVER"/);
   assert.match(home, /action: "Open Nish DevTools"/);
   assert.match(home, /href: cloudflareHref\("\/nishdevtools\/", deployment\)/);
