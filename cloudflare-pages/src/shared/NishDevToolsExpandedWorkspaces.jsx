@@ -621,7 +621,31 @@ function CodeDataWorkspace(props) {
   </div>;
 }
 
+function UserToolWorkspace(props) {
+  const { tool, input, onInputChange, files, inputRef, acceptFiles, removeFile, moveFile, options, setOption, onRun, onClear, working, error, outputPanel } = props;
+  const isDnsTool = tool.userToolProcessor === "url-dns-inspector";
+  const sendsDnsRequest = isDnsTool && String(options.lookup || "Inspect URL only").startsWith("Query public DNS");
+  const badge = sendsDnsRequest ? "Public DNS request" : isDnsTool ? "Local unless public DNS is selected" : "Runs locally in this browser";
+  return <div className="ndx-workspace-grid">
+    <Panel>
+      <WorkspaceHeading title={tool.title} badge={badge} />
+      <p className="ndx-description">{tool.description}</p>
+      <FileDropzone files={files} accept={tool.accept} multiple={tool.multiple} inputRef={inputRef} onAccept={acceptFiles} onRemove={removeFile} onMove={moveFile} />
+      <label className="ndx-document-input" htmlFor={`ndx-${tool.slug}-input`}><span>{tool.inputLabel || "Text or values"}</span><textarea id={`ndx-${tool.slug}-input`} rows={tool.userToolGroup === "video" ? 5 : 7} value={input} onChange={event => onInputChange(event.target.value)} placeholder={tool.placeholder} spellCheck="false" autoComplete="off" /></label>
+      <Controls tool={tool} options={options} setOption={setOption} />
+      {isDnsTool && <p className="ndx-safety-note">“Inspect URL only” stays in this tab. If you select a public DNS lookup and run it, only the hostname and record type are sent to Cloudflare's public DNS-over-HTTPS service; the URL path, query, fragment, and credentials are not sent. DNS answers are untrusted external data.</p>}
+      <ActionButtons onRun={onRun} onClear={onClear} working={working} label={tool.filesRequired && !files.length ? "Choose a local file" : sendsDnsRequest ? "Run public DNS lookup" : "Run locally"} disabled={tool.filesRequired && !files.length} />
+      <OutputRegion error={error} outputPanel={outputPanel} />
+    </Panel>
+    <Panel className="ndx-secondary">
+      <WorkspaceHeading step={sendsDnsRequest ? "Review" : "Local"} title={sendsDnsRequest ? "External lookup details" : "Your source stays here"} />
+      {sendsDnsRequest ? <><div className="ndx-info-card"><span>01</span><div><b>Only the public hostname is sent</b><small>The page, path, query, fragment, and URL credentials are not included in the DNS request.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Review untrusted answers</b><small>DNS records come from an external public service and are not verified by this tool.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Input is handled in this tab</b><small>The tool does not upload your selected file or pasted text.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Check assumptions</b><small>Review the tool description and settings before relying on a result.</small></div></div><div className="ndx-info-card"><span>03</span><div><b>Export a separate result</b><small>Your original input is not overwritten.</small></div></div></>}
+    </Panel>
+  </div>;
+}
+
 export default function NishDevToolsExpandedWorkspace(props) {
+  if (props.tool?.userToolGroup) return <UserToolWorkspace {...props} />;
   switch (props.tool?.workspace) {
     case "code": case "text": return <CodeDataWorkspace {...props} />;
     case "image": return <ImageWorkspace {...props} />;

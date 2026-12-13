@@ -85,7 +85,7 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
 
   assert.equal(googleVerificationFile, "google-site-verification: google2cedf746eaf48156.html");
   assert.equal(googleVerificationCleanUrl, googleVerificationFile);
-  assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & 600+ Free Browser Tools");
+  assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & 800+ Free Browser Tools");
   assert.ok(seo.title.length <= 65);
   assert.ok(seo.description.length <= 160);
   assert.ok(seo.description.includes("Nish Chat"));

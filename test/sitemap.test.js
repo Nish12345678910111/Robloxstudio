@@ -16,10 +16,10 @@ test("Cloudflare sitemap contains all public, tool, and tool-document routes exa
   const toolUrls = NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${encodeURIComponent(tool.slug)}`);
   const documentUrls = NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${encodeURIComponent(document.slug)}`);
 
-  assert.equal(NISH_DEVTOOLS.length, 600);
-  assert.equal(NISH_DEVTOOL_DOCUMENTS.length, 600);
-  assert.equal(urls.length, 8 + 600 + 600);
-  assert.equal(urls.length, 1_208);
+  assert.equal(NISH_DEVTOOLS.length, 800);
+  assert.equal(NISH_DEVTOOL_DOCUMENTS.length, 800);
+  assert.equal(urls.length, 8 + NISH_DEVTOOLS.length + NISH_DEVTOOL_DOCUMENTS.length);
+  assert.equal(urls.length, 1_608);
   assert.equal(new Set(urls).size, urls.length);
   assert.deepEqual(urls.slice(0, publicPaths.length), publicPaths.map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`));
   assert.deepEqual(urls.slice(publicPaths.length, publicPaths.length + toolUrls.length), toolUrls);

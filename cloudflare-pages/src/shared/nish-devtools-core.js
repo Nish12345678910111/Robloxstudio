@@ -1,5 +1,7 @@
-import { EXTRA_NISH_DEVTOOL_SLUGS, runExtraNishDevTool } from "./nish-devtools-extra.js";
+import { EXTRA_NISH_DEVTOOLS } from "./nish-devtools-extra-catalog.js";
+import { EXPANDED_NISH_DEVTOOL_SLUGS } from "./nish-devtools-expanded-catalog.js";
 
+const EXTRA_NISH_DEVTOOL_SLUGS = new Set([...EXTRA_NISH_DEVTOOLS.map(tool => tool.slug), ...EXPANDED_NISH_DEVTOOL_SLUGS]);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -901,7 +903,10 @@ function safeSvgText(value) {
 }
 
 export async function runNishDevTool(slug, input = "", files = [], options = {}) {
-  if (EXTRA_NISH_DEVTOOL_SLUGS.has(slug)) return runExtraNishDevTool(slug, input, files, options);
+  if (EXTRA_NISH_DEVTOOL_SLUGS.has(slug)) {
+    const { runExtraNishDevTool } = await import("./nish-devtools-extra.js");
+    return runExtraNishDevTool(slug, input, files, options);
+  }
   const fileList = (Array.isArray(files) ? files : files ? [files] : []).filter(Boolean);
   const file = fileList[0] || null;
   const source = await inputText(input, isTextFile(file) ? file : null);
