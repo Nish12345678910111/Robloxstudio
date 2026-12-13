@@ -12,6 +12,10 @@ export const NISH_DEVTOOLS_CATEGORIES = Object.freeze([
   "Games & Fun",
   "Planning & Productivity",
   "Device Tools",
+  "Video Editing & Motion",
+  "Media, Design & Visual Assets",
+  "Everyday Calculators & Text Tools",
+  "Developer & Coding Tools",
 ]);
 
 const tool = (slug, title, category, description, notes, options = {}) => ({
@@ -119,7 +123,10 @@ function toolCategory(slug) {
 }
 
 const EXPANDED_TOOL_SLUGS = new Set(NISH_DEVTOOLS_EXPANDED.map(item => item.slug));
-export const NISH_DEVTOOLS = Object.freeze([...CORE_NISH_DEVTOOLS, ...EXTRA_NISH_DEVTOOLS, ...NISH_DEVTOOLS_EXPANDED].map(item => Object.freeze({
+const allToolRows = [...CORE_NISH_DEVTOOLS, ...EXTRA_NISH_DEVTOOLS, ...NISH_DEVTOOLS_EXPANDED];
+const lastToolRowIndex = new Map();
+allToolRows.forEach((item, index) => lastToolRowIndex.set(item.slug, index));
+export const NISH_DEVTOOLS = Object.freeze(allToolRows.filter((item, index) => lastToolRowIndex.get(item.slug) === index).map(item => Object.freeze({
   ...item,
   category: EXPANDED_TOOL_SLUGS.has(item.slug) ? item.category : toolCategory(item.slug),
 })));

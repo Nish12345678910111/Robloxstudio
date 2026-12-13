@@ -71,13 +71,32 @@ function InputControl({ control, value, onChange }) {
   return <label className="nd-control" htmlFor={id}><span>{control.label}</span><input id={id} type={control.type === "number" ? "number" : "text"} value={String(value ?? "")} min={control.min} max={control.max} step={control.step} onChange={event => onChange(control.type === "number" ? Number(event.target.value) : event.target.value)} /></label>;
 }
 
+function parseWheelEntries(source, useWeights = false) {
+  return String(source || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const split = line.lastIndexOf("|");
+    const label = (split < 0 ? line : line.slice(0, split)).trim();
+    const rawWeight = split < 0 ? "" : line.slice(split + 1).trim();
+    const weight = useWeights && rawWeight ? Number(rawWeight) : 1;
+    return { label, weight, valid: Boolean(label) && Number.isFinite(weight) && weight > 0 };
+  });
+}
+
+function secureWheelSample() {
+  if (!globalThis.crypto?.getRandomValues) throw new Error("Secure browser randomness is unavailable.");
+  const words = new Uint32Array(2);
+  globalThis.crypto.getRandomValues(words);
+  return (words[0] * 0x20_0000 + (words[1] >>> 11)) / 0x20_0000_0000_0000;
+}
+
 function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, resetKey }) {
+  const initialTimerSeconds = tool.slug === "pomodoro-timer" ? Math.max(1, Number(options.focusMinutes || 25)) * 60 : tool.slug === "countdown-timer" ? Math.max(1, Number(options.durationSeconds || 60)) : 0;
   const [status, setStatus] = useState("Ready when you are.");
   const [running, setRunning] = useState(false);
   const [level, setLevel] = useState(0);
   const [tapCount, setTapCount] = useState(0);
   const [clickCount, setClickCount] = useState(0);
-  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(initialTimerSeconds);
+  const [timerPhase, setTimerPhase] = useState("focus");
   const [detectedKey, setDetectedKey] = useState("");
   const [pressedKeys, setPressedKeys] = useState([]);
   const [screenTestOpen, setScreenTestOpen] = useState(false);
@@ -97,6 +116,7 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
   const sourceRef = useRef(null);
   const meterFrameRef = useRef(0);
   const intervalRef = useRef(0);
+  const timerStateRef = useRef({ remaining: initialTimerSeconds, phase: "focus", mode: tool.slug });
   const timeoutRef = useRef(0);
   const startTimeRef = useRef(0);
   const tapsRef = useRef([]);
@@ -188,7 +208,7 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
     const context = audioContextRef.current; audioContextRef.current = null;
     if (context && context.state !== "closed") void context.close().catch(() => {});
     globalThis.speechSynthesis?.cancel?.();
-    setRunning(false); setLevel(0); setSecondsLeft(0); setClickCount(0); setTapCount(0); setPressedKeys([]); setDetectedKey(""); setScreenTestOpen(false); setStatus("Ready when you are."); setLaps([]); setWheelWinner(""); setWheelRotation(0); setWheelSpinning(false); setLiveToolText(""); setLiveToolError(""); setTotpCode(""); setTotpSeconds(0);
+    setRunning(false); setLevel(0); timerStateRef.current = { remaining: initialTimerSeconds, phase: "focus", mode: tool.slug }; setTimerPhase("focus"); setSecondsLeft(initialTimerSeconds); setClickCount(0); setTapCount(0); setPressedKeys([]); setDetectedKey(""); setScreenTestOpen(false); setStatus("Ready when you are."); setLaps([]); setWheelWinner(""); setWheelRotation(0); setWheelSpinning(false); setLiveToolText(""); setLiveToolError(""); setTotpCode(""); setTotpSeconds(0);
   }, [resetKey]);
 
   const startMicrophone = async () => {
@@ -258,11 +278,16 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
     } else setStatus("Keep tapping steadily to estimate the tempo.");
   };
   const spinWheel = () => {
-    const choices = input.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
-    if (choices.length < 2) { setStatus("Add at least two choices, one on each line."); return; }
-    const winner = choices[Math.floor(Math.random() * choices.length)];
+    const weighted = options.selectionMode === "Use weights from choice | weight lines";
+    const entries = parseWheelEntries(input, weighted);
+    if (entries.length < 2) { setStatus("Add at least two choices, one on each line."); return; }
+    if (entries.some(entry => !entry.valid)) { setStatus("Each choice needs a label and, when weighted mode is selected, a positive number after |."); return; }
+    const totalWeight = entries.reduce((total, entry) => total + entry.weight, 0);
+    const target = secureWheelSample() * totalWeight;
+    let cumulative = 0;
+    const winner = entries.find(entry => { cumulative += entry.weight; return target < cumulative; }) || entries.at(-1);
     setWheelWinner(""); setWheelSpinning(true); setWheelRotation(value => value + 1800 + Math.floor(Math.random() * 720)); setStatus("Spinning the wheel…");
-    window.setTimeout(() => { setWheelSpinning(false); setWheelWinner(winner); setStatus(`The wheel picked ${winner}.`); saveReport(`Wheel result: ${winner}\nChoices: ${choices.length}.`, "wheel-result.txt"); }, 1_800);
+    window.setTimeout(() => { setWheelSpinning(false); setWheelWinner(winner.label); setStatus(`The wheel picked ${winner.label}.`); saveReport(`Wheel result: ${winner.label}\nChoices: ${entries.length}\nSelection: ${weighted ? "weighted" : "equal chance"}.`, "wheel-result.txt"); }, 1_800);
   };
   const generateTone = async () => {
     setStatus("Generating a local audio tone…");
@@ -284,21 +309,51 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
   };
   const registerClick = () => { if (!running) return; countRef.current++; setClickCount(countRef.current); };
 
+  const timerMode = () => kind === "countdown" ? "countdown" : kind === "stopwatch" || options.timerMode === "Stopwatch" ? "stopwatch" : "pomodoro";
+  const configuredTimerSeconds = mode => mode === "countdown"
+    ? Math.max(1, Math.min(86_400, Number(options.durationSeconds || 60)))
+    : Math.max(1, Math.min(180, Number(options.focusMinutes || options.minutes || 25))) * 60;
+  useEffect(() => {
+    if (running || !["pomodoro", "countdown", "stopwatch"].includes(kind)) return;
+    const mode = timerMode(), phase = mode === "stopwatch" ? "stopwatch" : "focus", remaining = mode === "stopwatch" ? 0 : configuredTimerSeconds(mode);
+    timerStateRef.current = { mode, phase, remaining }; setTimerPhase(phase); setSecondsLeft(remaining);
+  }, [kind, options.focusMinutes, options.breakMinutes, options.durationSeconds, options.minutes, options.timerMode]);
   const startTimer = () => {
     if (running) return;
-    const mode = String(options.timerMode || "Focus"); const duration = mode === "Stopwatch" ? 0 : Math.max(1, Math.min(180, Number(options.minutes || 25))) * 60;
-    setSecondsLeft(duration); setLaps([]); setRunning(true); startTimeRef.current = Date.now(); setStatus(mode === "Stopwatch" ? "Stopwatch is running." : "Focus timer is running.");
-    let elapsed = 0;
+    const mode = timerMode(), previous = timerStateRef.current;
+    let phase = previous.mode === mode ? previous.phase : "focus";
+    let remaining = previous.mode === mode ? previous.remaining : 0;
+    if (mode === "stopwatch") { phase = "stopwatch"; }
+    else if (remaining <= 0) { phase = "focus"; remaining = configuredTimerSeconds(mode); }
+    timerStateRef.current = { mode, phase, remaining };
+    setTimerPhase(phase); setSecondsLeft(remaining); setRunning(true);
+    setStatus(mode === "stopwatch" ? "Stopwatch is running." : mode === "countdown" ? "Countdown is running." : phase === "break" ? "Break timer resumed." : "Focus timer is running.");
     intervalRef.current = window.setInterval(() => {
-      elapsed++; setSecondsLeft(mode === "Stopwatch" ? elapsed : Math.max(0, duration - elapsed));
-      if (mode !== "Stopwatch" && elapsed >= duration) {
-        clearInterval(intervalRef.current); intervalRef.current = 0; setRunning(false); setStatus("Focus session complete. Take a short break."); saveReport(`Focus timer finished\nSession length: ${duration / 60} minutes.`, "focus-session.txt");
+      const timer = timerStateRef.current;
+      if (timer.mode === "stopwatch") { timer.remaining += 1; setSecondsLeft(timer.remaining); return; }
+      if (timer.remaining > 1) { timer.remaining -= 1; setSecondsLeft(timer.remaining); return; }
+      if (timer.mode === "pomodoro" && timer.phase === "focus" && Number(options.breakMinutes) > 0) {
+        timer.phase = "break"; timer.remaining = Math.max(1, Math.min(60, Number(options.breakMinutes || 5))) * 60;
+        setTimerPhase("break"); setSecondsLeft(timer.remaining); setStatus("Focus session complete. Your break timer has started."); return;
       }
+      timer.remaining = 0; setSecondsLeft(0);
+      clearInterval(intervalRef.current); intervalRef.current = 0; setRunning(false);
+      if (timer.mode === "countdown") { setStatus("Countdown complete."); saveReport("Countdown complete.", "countdown-session.txt"); }
+      else if (timer.mode === "pomodoro") { setStatus("Focus and break session complete. Ready for another focus session."); saveReport(`Pomodoro session finished\nFocus: ${Number(options.focusMinutes || options.minutes || 25)} minutes\nBreak: ${Number(options.breakMinutes || 5)} minutes.`, "pomodoro-session.txt"); }
     }, 1_000);
   };
   const stopTimer = () => {
     if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = 0; }
-    setRunning(false); setStatus("Timer stopped.");
+    if (timerStateRef.current.mode === "stopwatch") {
+      const lapLines = laps.map((lap, index) => `Lap ${index + 1}: ${lap}`).join("\n");
+      saveReport([`Stopwatch time: ${formatClock(timerStateRef.current.remaining)}`, `Recorded laps: ${laps.length}`, lapLines].filter(Boolean).join("\n"), "stopwatch-laps.txt");
+    }
+    setRunning(false); setStatus("Timer paused.");
+  };
+  const resetTimer = () => {
+    if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = 0; }
+    const mode = timerMode(), phase = mode === "stopwatch" ? "stopwatch" : "focus", remaining = mode === "stopwatch" ? 0 : configuredTimerSeconds(mode);
+    timerStateRef.current = { mode, phase, remaining }; setTimerPhase(phase); setSecondsLeft(remaining); setLaps([]); setRunning(false); setStatus("Timer reset.");
   };
   const recordLap = () => { const lap = formatClock(secondsLeft); setLaps(current => [...current, lap]); setStatus(`Lap ${laps.length + 1} recorded at ${lap}.`); };
 
@@ -320,10 +375,13 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
   };
   const finishScreenTest = event => { if (event.key === "Escape") { event.preventDefault(); setScreenTestOpen(false); setStatus("Screen color check closed."); } else if (event.key === "ArrowRight" || event.key === " ") setScreenColorIndex(index => (index + 1) % colors.length); else if (event.key === "ArrowLeft") setScreenColorIndex(index => (index + colors.length - 1) % colors.length); };
 
-  const formatClock = value => `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
-  const wheelChoices = input.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  const formatClock = value => kind === "stopwatch" && options.timeFormat === "Seconds" ? `${value}s` : `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+  const wheelEntries = parseWheelEntries(input, options.selectionMode === "Use weights from choice | weight lines");
+  const wheelChoices = wheelEntries.map(entry => entry.label);
   const wheelColors = ["#5979e8", "#985fea", "#e67b6e", "#21a78c", "#d29a39", "#477fc9", "#d05c9f", "#56a463"];
-  const wheelGradient = wheelChoices.length ? `conic-gradient(${wheelChoices.map((_, index) => `${wheelColors[index % wheelColors.length]} ${index / wheelChoices.length * 100}% ${(index + 1) / wheelChoices.length * 100}%`).join(",")})` : "conic-gradient(#5979e8 0 50%, #985fea 50% 100%)";
+  const wheelWeights = wheelEntries.map(entry => entry.valid ? entry.weight : 1), wheelWeightTotal = wheelWeights.reduce((sum, weight) => sum + weight, 0) || 1;
+  let wheelCursor = 0;
+  const wheelGradient = wheelEntries.length ? `conic-gradient(${wheelEntries.map((_, index) => { const start = wheelCursor; wheelCursor += wheelWeights[index] / wheelWeightTotal * 100; return `${wheelColors[index % wheelColors.length]} ${start}% ${wheelCursor}%`; }).join(",")})` : "conic-gradient(#5979e8 0 50%, #985fea 50% 100%)";
   const liveColorHex = liveToolText.match(/HEX: (#[0-9a-f]{6})/i)?.[1] || "#5b7cfa";
   const glassColorA = /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(String(options.startColor || "")) ? options.startColor : "#5b7cfa";
   const glassColorB = /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(String(options.endColor || "")) ? options.endColor : "#8a52d4";
@@ -358,7 +416,8 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
       {liveToolError && <p className="nd-inline-message is-error" role="alert">{liveToolError}</p>}
     </>}
     {kind === "wheel" && <>
-      <label className="nd-editor-label" htmlFor="nd-input"><span>Choices · one per line</span><span>{wheelChoices.length} entries</span></label><textarea id="nd-input" className="nd-editor nd-wheel-input" value={input} onChange={event => { onInputChange(event.target.value); setWheelWinner(""); }} placeholder={"Pizza\nSushi\nTacos\nSurprise me"} />
+      <label className="nd-editor-label" htmlFor="nd-input"><span>Choices · one per line</span><span>{wheelChoices.length} entries</span></label><textarea id="nd-input" className="nd-editor nd-wheel-input" value={input} onChange={event => { onInputChange(event.target.value); setWheelWinner(""); }} placeholder={"Pizza\nSushi\nTacos"} />
+      <p className="nd-meter-copy">For weighted picks, choose “Use weights” below and enter one per line as <code>Choice | weight</code>.</p>
       <div className="nd-wheel-wrap"><span className="nd-wheel-pointer" aria-hidden="true">▼</span><div className={`nd-wheel${wheelSpinning ? " is-spinning" : ""}`} style={{ background: wheelGradient, transform: `rotate(${wheelRotation}deg)` }}><span>{wheelChoices.length ? `${wheelChoices.length} choices` : "Add choices"}</span></div></div>
       <button type="button" className="nd-run-button" onClick={spinWheel} disabled={wheelSpinning || wheelChoices.length < 2}>{wheelSpinning ? "Spinning…" : "Spin the wheel"}</button>
       {wheelWinner && <div className="nd-wheel-winner"><small>THE PICK IS</small><b>{wheelWinner}</b></div>}
@@ -387,8 +446,17 @@ function InteractiveToolPanel({ tool, input, onInputChange, options, onResult, r
       {running ? <button type="button" className="nd-mouse-target" onClick={registerClick}>Click here!</button> : <button type="button" className="nd-run-button" onClick={startMouseTest}>Start 5-second click test</button>}
     </>}
     {kind === "pomodoro" && <>
+      <div className="nd-interactive-readout"><b>{timerPhase === "break" ? "Break" : "Focus"}</b><span>{Number(options.focusMinutes || 25)} min focus · {Number(options.breakMinutes || 5)} min break</span></div>
       <div className="nd-timer-readout" aria-live="polite">{formatClock(secondsLeft)}</div>
-      <div className="nd-interactive-actions">{running ? <button type="button" className="nd-run-button is-recording" onClick={stopTimer}>Pause timer</button> : <button type="button" className="nd-run-button" onClick={startTimer}>{options.timerMode === "Stopwatch" ? "Start stopwatch" : "Start focus timer"}</button>}{running && options.timerMode === "Stopwatch" && <button type="button" className="nd-quiet-button" onClick={recordLap}>＋ Lap</button>}<button type="button" className="nd-quiet-button" onClick={() => { stopTimer(); const mode = String(options.timerMode || "Focus"); setSecondsLeft(mode === "Stopwatch" ? 0 : Math.max(1, Number(options.minutes || 25)) * 60); setLaps([]); setStatus("Timer reset."); }}>Reset</button></div>
+      <div className="nd-interactive-actions">{running ? <button type="button" className="nd-run-button is-recording" onClick={stopTimer}>Pause timer</button> : <button type="button" className="nd-run-button" onClick={startTimer}>{secondsLeft < configuredTimerSeconds("pomodoro") ? "Resume timer" : "Start focus timer"}</button>}<button type="button" className="nd-quiet-button" onClick={resetTimer}>Reset</button></div>
+    </>}
+    {kind === "countdown" && <>
+      <div className="nd-timer-readout" aria-live="polite">{formatClock(secondsLeft)}</div>
+      <div className="nd-interactive-actions">{running ? <button type="button" className="nd-run-button is-recording" onClick={stopTimer}>Pause countdown</button> : <button type="button" className="nd-run-button" onClick={startTimer}>{secondsLeft < configuredTimerSeconds("countdown") ? "Resume countdown" : secondsLeft === 0 ? "Start again" : "Start countdown"}</button>}<button type="button" className="nd-quiet-button" onClick={resetTimer}>Reset</button></div>
+    </>}
+    {kind === "stopwatch" && <>
+      <div className="nd-timer-readout" aria-live="polite">{formatClock(secondsLeft)}</div>
+      <div className="nd-interactive-actions">{running ? <button type="button" className="nd-run-button is-recording" onClick={stopTimer}>Stop &amp; save laps</button> : <button type="button" className="nd-run-button" onClick={startTimer}>{secondsLeft > 0 ? "Resume stopwatch" : "Start stopwatch"}</button>}{running && <button type="button" className="nd-quiet-button" onClick={recordLap}>＋ Lap</button>}<button type="button" className="nd-quiet-button" onClick={resetTimer}>Reset</button></div>
       {laps.length > 0 && <ol className="nd-lap-list" aria-label="Stopwatch laps">{laps.map((lap, index) => <li key={`${lap}-${index}`}><span>Lap {index + 1}</span><b>{lap}</b></li>)}</ol>}
     </>}
     {kind === "dead-pixel" && <>
@@ -455,6 +523,7 @@ export default function NishDevToolsPage() {
   const recorderRef = useRef(null);
   const captureRef = useRef(null);
   const visualizerRef = useRef(null);
+  const cameraPreviewRef = useRef(null);
   const animationFrameRef = useRef(0);
   const tool = NISH_DEVTOOL_BY_SLUG.get(slug) || null;
 
@@ -521,7 +590,7 @@ export default function NishDevToolsPage() {
 
   useEffect(() => {
     const active = captureRef.current;
-    if (!recording || tool?.capture !== "microphone" || !active?.stream || !visualizerRef.current) return undefined;
+    if (!recording || !["microphone", "camera"].includes(tool?.capture) || !active?.stream || !visualizerRef.current) return undefined;
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return undefined;
     const audioContext = new AudioContextClass();
@@ -549,6 +618,15 @@ export default function NishDevToolsPage() {
     draw();
     return () => { cancelAnimationFrame(animationFrameRef.current); source.disconnect(); void audioContext.close(); };
   }, [recording, tool]);
+
+  useEffect(() => {
+    const preview = cameraPreviewRef.current;
+    if (!preview) return undefined;
+    const stream = recording && tool?.capture === "camera" ? captureRef.current?.stream || null : null;
+    preview.srcObject = stream;
+    if (stream) void preview.play?.().catch(() => {});
+    return () => { if (preview.srcObject === stream) { preview.pause(); preview.srcObject = null; } };
+  }, [recording, tool?.capture]);
 
   const navigate = useCallback(nextSlug => {
     const destination = toolHref(nextSlug);
@@ -619,16 +697,19 @@ export default function NishDevToolsPage() {
     setError(""); setNotice(""); setResult(null);
     try {
       let stream;
+      const isScreen = tool.capture === "screen";
+      const isCamera = tool.capture === "camera";
+      const isVideoCapture = isScreen || isCamera;
       if (!navigator.mediaDevices) throw new Error("Browser media capture is unavailable on this page.");
-      if (tool.capture === "screen") {
+      if (isScreen) {
         if (!navigator.mediaDevices.getDisplayMedia) throw new Error("Screen capture is not supported in this browser.");
         stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: Boolean(options.includeAudio) });
       } else {
-        if (!navigator.mediaDevices.getUserMedia) throw new Error("Microphone capture is not supported in this browser.");
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!navigator.mediaDevices.getUserMedia) throw new Error(`${isCamera ? "Camera and microphone" : "Microphone"} capture is not supported in this browser.`);
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isCamera ? { facingMode: "user" } : false });
       }
       if (typeof MediaRecorder === "undefined") { for (const track of stream.getTracks()) track.stop(); throw new Error("MediaRecorder is not available in this browser."); }
-      const candidates = tool.capture === "screen"
+      const candidates = isVideoCapture
         ? ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
         : ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
       const mimeType = supportedRecorderMime(candidates);
@@ -639,11 +720,12 @@ export default function NishDevToolsPage() {
       recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
       recorder.onerror = () => { setError("The browser stopped recording because a media error occurred."); setRecording(false); };
       recorder.onstop = () => {
-        const type = recorder.mimeType || mimeType || (tool.capture === "screen" ? "video/webm" : "audio/webm");
+        const isVideoCapture = tool.capture === "screen" || tool.capture === "camera";
+        const type = recorder.mimeType || mimeType || (isVideoCapture ? "video/webm" : "audio/webm");
         const blob = new Blob(chunks, { type });
         const extension = type.includes("mp4") ? "mp4" : type.includes("ogg") ? "ogg" : "webm";
-        const filename = `${tool.capture === "screen" ? "screen-recording" : "voice-recording"}.${extension}`;
-        setResult({ blob, filename, mediaType: type, text: `Recorded locally · ${formatBytes(blob.size)} · ${formatElapsed(startedAt)} elapsed`, previewType: tool.capture === "screen" ? "video" : "audio" });
+        const filename = `${tool.capture === "screen" ? "screen-recording" : tool.capture === "camera" ? "webcam-recording" : "voice-recording"}.${extension}`;
+        setResult({ blob, filename, mediaType: type, text: `Recorded locally · ${formatBytes(blob.size)} · ${formatElapsed(startedAt)} elapsed`, previewType: isVideoCapture ? "video" : "audio" });
         setNotice(`${filename} created locally · ${formatBytes(blob.size)}`);
         for (const track of stream.getTracks()) track.stop();
         captureRef.current = null;
@@ -780,11 +862,12 @@ export default function NishDevToolsPage() {
         <p className="nd-tool-description">{tool.description}</p>
         <div className="nd-tool-document-link"><span>Tool #{toolDocument?.number || toolNumber} · {tool.category}</span><a href={documentHref(tool.slug)}>Open Tool Document <ArrowIcon /></a></div>
         {tool.capture ? <div className="nd-workspace-grid nd-capture-workspace">
-          <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.capture === "screen" ? "Screen & tab recorder" : "Microphone recorder"}</h2></div><span className={`nd-live-indicator${recording ? " is-live" : ""}`}>{recording ? "Recording" : "Ready"}</span></div>
-            <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Start recording, then choose a screen, window, or browser tab. The file is kept in this browser." : "Start recording to allow microphone access. A live waveform appears while you speak."}</p>{tool.capture === "microphone" && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div>
+          <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.capture === "screen" ? "Screen & tab recorder" : tool.capture === "camera" ? "Webcam recorder" : "Microphone recorder"}</h2></div><span className={`nd-live-indicator${recording ? " is-live" : ""}`}>{recording ? "Recording" : "Ready"}</span></div>
+            <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Start recording, then choose a screen, window, or browser tab. The file is kept in this browser." : tool.capture === "camera" ? "Start to grant camera and microphone access. Preview and recording stay in this browser; stop when you are done." : "Start recording to allow microphone access. A live waveform appears while you speak."}</p>{tool.capture === "camera" && <video ref={cameraPreviewRef} className="nd-camera-preview" autoPlay muted playsInline aria-label="Local webcam preview" />}{["microphone", "camera"].includes(tool.capture) && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div>
             {controls}<div className="nd-action-row">{recording ? <button type="button" className="nd-run-button is-recording" onClick={stopCapture}><span>■</span> Stop &amp; save <small>{formatElapsed(recordingStartedAt || clock)}</small></button> : <button type="button" className="nd-run-button" onClick={() => void startCapture()}><span>●</span> Start recording <ArrowIcon /></button>}</div>
           </section>{outputPanel}
         </div> : REPLACEMENT_TOOL_SLUGS.has(tool.slug) ? <NishDevToolsReplacementWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} onRun={() => void run()} onClear={clear} working={working} error={error} result={result} outputPanel={outputPanel} onLocalResult={output => { setResult(output); setError(""); setNotice(`${output.filename || "Local result"} created · ${formatBytes(output.blob?.size ?? byteLength(output.text || ""))}`); }} />
+          : tool.userToolGroup && tool.interactive ? <div className="nd-workspace-grid nd-widget-workspace"><section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>Use this interactive tool</h2></div><span className="nd-browser-note"><i /> Runs locally</span></div><InteractiveToolPanel key={tool.slug} tool={tool} input={input} onInputChange={updateInput} options={options} onResult={output => { setResult(output); setNotice(`${output.filename} created locally · ${formatBytes(output.blob?.size || 0)}`); }} resetKey={interactionReset} />{controls}<div className="nd-action-row"><button type="button" className="nd-quiet-button" onClick={clear} disabled={recording || working}>Clear</button></div></section>{outputPanel}</div>
           : tool.workspace ? <NishDevToolsExpandedWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} onRun={() => void run()} onClear={clear} working={working} error={error} outputPanel={outputPanel} onFrameCapture={onFrameCapture} />
           : tool.slug === "qr-generator" ? <QrWorkspace input={input} onInputChange={updateInput} options={options} controls={controls} error={error} result={result} onRun={() => void run()} onDownload={downloadOutput} working={working} onClear={clear} />
           : isStyleTool ? <div className="nd-workspace-grid nd-style-workspace">

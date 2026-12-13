@@ -5,6 +5,7 @@ import { EXPANDED_ROWS_D } from "./nish-devtools-expanded-rows-d.js";
 import { EXPANDED_ROWS_E } from "./nish-devtools-expanded-rows-e.js";
 import { EXPANDED_CONTROLS_D } from "./nish-devtools-expanded-controls-d.js";
 import { EXPANDED_CONTROLS_E } from "./nish-devtools-expanded-controls-e.js";
+import { REQUESTED_USER_DEVTOOLS } from "./nish-devtools-user-catalog.js";
 
 const select = (key, label, values, initial = values[0]) => ({ key, label, type: "select", values, initial });
 const number = (key, label, initial, min = 0, max = 1_000_000, step = 1) => ({ key, label, type: "number", initial, min, max, step });
@@ -324,10 +325,14 @@ const OUTPUT_EXTENSIONS = {
   "podcast-audiogram-wave-maker": "webm", "voice-recorder-trimmer-local": "wav", "youtube-chapter-timestamp-editor": "txt", "text-to-speech-reader-local": "txt", "websocket-sse-stream-tester": "json", "http-curl-har-inspector": "json", "sqlite-wasm-csv-query": "csv", "docker-compose-visual-builder": "yml", "github-actions-workflow-maker": "yml", "nginx-caddy-config-generator": "conf", "robots-llms-txt-generator": "txt", "jwt-debugger-signer": "txt", "web-crypto-hash-hmac": "txt", "rsa-ecdsa-keypair-generator": "zip", "uuid-ulid-nanoid-generator": "txt",
 };
 
-export const NISH_DEVTOOLS_EXPANDED = Object.freeze([...EXPANDED_ROWS_A, ...EXPANDED_ROWS_B, ...EXPANDED_ROWS_C, ...EXPANDED_ROWS_D, ...EXPANDED_ROWS_E].map(row => {
+const rawExpandedRows = [...EXPANDED_ROWS_A, ...EXPANDED_ROWS_B, ...EXPANDED_ROWS_C, ...EXPANDED_ROWS_D, ...EXPANDED_ROWS_E, ...REQUESTED_USER_DEVTOOLS];
+const lastExpandedRowIndex = new Map();
+rawExpandedRows.forEach((row, index) => lastExpandedRowIndex.set(row.slug, index));
+
+export const NISH_DEVTOOLS_EXPANDED = Object.freeze(rawExpandedRows.filter((row, index) => lastExpandedRowIndex.get(row.slug) === index).map(row => {
   const workspace = WORKSPACE_OVERRIDES.get(row.slug) || row.workspace;
-  const controls = SPECIAL_CONTROLS[row.slug] || [];
-  const accept = ACCEPT_OVERRIDES.get(row.slug) || defaultAccept(workspace);
+  const controls = SPECIAL_CONTROLS[row.slug] || row.controls || [];
+  const accept = ACCEPT_OVERRIDES.get(row.slug) || row.accept || defaultAccept(workspace);
   const categoryNotes = {
     "Text & Fonts": "Tip: Review the preview before copying styled text into another app.",
     "Code & Data": "Tip: This tool treats pasted content as data and never executes it.",
@@ -339,18 +344,23 @@ export const NISH_DEVTOOLS_EXPANDED = Object.freeze([...EXPANDED_ROWS_A, ...EXPA
     "Games & Fun": "Tip: Scores and random picks are generated locally in this tab.",
     "Planning & Productivity": "Tip: Plans are local to this browser and can be exported for safekeeping.",
     "Device Tools": "Tip: Measurements describe this browser and device; they do not change hardware settings.",
+    "Video Editing & Motion": "Tip: Media is decoded and processed in this tab. Use short clips on mobile and keep the original file.",
+    "Media, Design & Visual Assets": "Tip: Preview the local result before downloading; the original asset is never overwritten.",
+    "Everyday Calculators & Text Tools": "Tip: Results are local estimates. Check units and assumptions before relying on a calculation.",
+    "Developer & Coding Tools": "Tip: Input is treated as data. Sandboxed expression tools do not access the device or network.",
   }[row.category];
   return Object.freeze({
     ...row,
-    notes: categoryNotes,
+    notes: row.notes || categoryNotes || "Tip: Review the result before using it elsewhere.",
     workspace,
-    processor: row.slug,
-    extension: defaultExtension(workspace),
+    processor: row.processor || row.slug,
+    extension: OUTPUT_EXTENSIONS[row.slug] || row.extension || defaultExtension(workspace),
     accept,
-    multiple: MULTIPLE_FILES.has(row.slug),
-    capture: "",
+    multiple: row.multiple === true || MULTIPLE_FILES.has(row.slug),
+    capture: row.capture || "",
+    interactive: row.interactive || "",
     controls: Object.freeze(controls),
-    placeholder: `${row.title}: add the relevant content or choose a local file to get started.`,
+    placeholder: row.placeholder || `${row.title}: add the relevant content or choose a local file to get started.`,
   });
 }));
 

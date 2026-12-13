@@ -43,6 +43,14 @@ export async function runExpandedNishDevTool(slug,input="",files=[],options={}){
   const tool=EXPANDED_NISH_DEVTOOL_BY_SLUG.get(slug);
   if(!tool)throw new Error(`Unknown expanded tool: ${slug}`);
   const fileList=asFiles(files),workspace=tool.workspace;
+  if(tool.userToolGroup){
+    const processor=tool.userToolProcessor||tool.processor||slug;
+    if(tool.userToolGroup==="video"){const module=await import("./nish-devtools-user-av.js");return module.runUserMediaTool(processor,input,fileList,options);}
+    if(tool.userToolGroup==="design"){const module=await import("./nish-devtools-user-media.js");return module.runUserDesignTool(processor,input,fileList,options);}
+    if(tool.userToolGroup==="everyday"){const module=await import("./nish-devtools-user-everyday.js");return module.runUserEverydayTool(processor,input,options);}
+    if(tool.userToolGroup==="developer"){const module=await import("./nish-devtools-user-developer.js");return module.runUserDeveloperTool(processor,input,fileList,options);}
+    throw new Error(`Unknown draft tool group “${tool.userToolGroup}”.`);
+  }
   if(REQUESTED_DEVTOOL_SLUGS.has(slug))return runRequestedExpandedTool(slug,input,fileList,options,{signal:options?.signal});
   if(REPLACEMENT_TOOL_SLUGS.has(slug))return runReplacementTool(slug,input,fileList,options);
   if(TEXT_SLUGS.has(slug)||tool.category==="Text & Fonts")return runExpandedTextTool(slug,input,options);
