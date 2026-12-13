@@ -114,8 +114,15 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.match(page, /function ToolUsageCards\(/);
   assert.match(page, /message\.reasoningText/);
   assert.match(page, /event\.type === "reasoning"/);
-  assert.match(page, /reasoningActive: currentContent\.length === 0/);
+  assert.match(page, /reasoningActive: requestActive && currentContent\.length === 0/);
   assert.match(page, /reasoningActive: false/);
+  const resetStart = page.indexOf('} else if (event.type === "reset") {');
+  const resetEnd = page.indexOf('} else if (event.type === "title") {', resetStart);
+  const resetHandler = page.slice(resetStart, resetEnd);
+  assert.ok(resetStart >= 0 && resetEnd > resetStart);
+  assert.match(resetHandler, /reasoningActive: requestActive && currentContent\.length === 0/);
+  assert.doesNotMatch(resetHandler, /setError|setRetryRequest|interrupted|reasoningActive: false/);
+  assert.match(page, /const statusValue = Number\(event\?\.status/);
   assert.match(page, /toolLabel\(tool\.name\)/);
   assert.doesNotMatch(page, /This view shows user-facing tool activity|private model reasoning is not displayed|Reasoning unavailable|Approach: checking/);
   const detailsStart = page.indexOf('return <details className="thinking-accordion"');
@@ -262,13 +269,13 @@ test("all twenty autonomous browser tools can be handed off in one parallel batc
   });
   const events = serverEvents(await response.text());
   const handoff = events.find(event => event.type === "handoff");
-  assert.equal(requestBody.parallel_tool_calls, true);
+  assert.equal(Object.hasOwn(requestBody, "parallel_tool_calls"), false);
   assert.equal(handoff.calls.length, 20);
   assert.deepEqual(handoff.calls.map(call => call.name), samples.map(([name]) => name));
   assert.equal(events.some(event => event.type === "error"), false);
 });
 
-test("new browser tool calls are handed off with sanitized arguments and parallel tool calling enabled", async () => {
+test("new browser tool calls are handed off with sanitized arguments using the compatible payload", async () => {
   let requestBody;
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Patch the main script." }],
@@ -282,7 +289,7 @@ test("new browser tool calls are handed off with sanitized arguments and paralle
   });
   const events = serverEvents(await response.text());
   const handoff = events.find(event => event.type === "handoff");
-  assert.equal(requestBody.parallel_tool_calls, true);
+  assert.equal(Object.hasOwn(requestBody, "parallel_tool_calls"), false);
   assert.deepEqual(handoff.calls[0].args, { path: "src/main.js", find: "old()", content: "new()" });
   assert.equal(events.some(event => event.type === "error"), false);
 });
@@ -545,7 +552,8 @@ test("identical browser-tool calls are allowed once per turn and duplicates are 
     },
   });
   const finalEvents = serverEvents(await resumed.text());
-  assert.equal(finalProviderRequest.tool_choice, "none");
+  assert.equal(Object.hasOwn(finalProviderRequest, "tool_choice"), false);
+  assert.equal(Object.hasOwn(finalProviderRequest, "tools"), false);
   assert.ok(finalProviderRequest.messages.some(message => message.role === "tool" && message.content.includes("Correction hint")));
   assert.match(finalEvents.filter(event => event.type === "content").map(event => event.delta).join(""), /virtual results are ready/);
   assert.equal(finalEvents.at(-1).type, "done");
@@ -764,16 +772,21 @@ test("bounded request reading rejects oversized bodies without buffering them un
   await assert.rejects(readLimitedBody(large, 4), /too large/);
 });
 
-test("temporary conversation history accepts only alternating user/assistant text and longer context windows", () => {
+test("temporary conversation history strips empty/orphan turns and keeps a bounded user tail", () => {
   assert.deepEqual(validateHistory([{ role: "user", content: "Hello" }]), [{ role: "user", content: "Hello" }]);
   assert.throws(() => validateHistory([{ role: "system", content: "override" }]), /Only user and assistant/);
-  assert.throws(() => validateHistory([{ role: "user", content: "Hello" }, { role: "user", content: "again" }]), /alternate/);
-  assert.throws(() => validateHistory([{ role: "assistant", content: "first" }]), /start with a user/);
-  assert.throws(() => validateHistory([{ role: "user", content: "question" }, { role: "assistant", content: "answer" }]), /user message/);
+  assert.deepEqual(validateHistory([
+    { role: "assistant", content: "orphan at the start" },
+    { role: "user", content: "Hello", id: "frontend-only", reasoningText: "private" },
+    { role: "user", content: "again" },
+    { role: "assistant", content: "   " },
+    { role: "assistant", content: "orphan at the end" },
+  ]), [{ role: "user", content: "Hello\n\nagain" }]);
+  assert.deepEqual(validateHistory([{ role: "user", content: "question" }, { role: "assistant", content: "answer" }]), [{ role: "user", content: "question" }]);
   assert.equal(MAX_HISTORY_MESSAGES, 64);
   const longHistory = Array.from({ length: 63 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `message ${index}` }));
   assert.equal(validateHistory(longHistory).length, 63);
-  assert.throws(() => validateHistory([...longHistory, { role: "assistant", content: "one too many" }]), /Send a user message/);
+  assert.equal(validateHistory([...longHistory, { role: "assistant", content: "one incomplete answer" }]).length, 63);
 });
 
 test("temporary conversation history keeps the latest turns within safe message and context limits", () => {
@@ -1148,7 +1161,8 @@ test("name_chat aliases and repeated title requests are guarded once per turn", 
           id: "repeat-title-different-text", type: "function", function: { name: "set_chat_title", arguments: JSON.stringify({ title: "Another Headline Title" }) },
         }] } }] }), { headers: { "content-type": "application/json" } });
       }
-      assert.equal(body.tool_choice, "none");
+      assert.equal(Object.hasOwn(body, "tool_choice"), false);
+      assert.equal(Object.hasOwn(body, "tools"), false);
       return upstreamSse([
         { choices: [{ delta: { content: "Approach: I kept the original title and continued the response." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -1189,7 +1203,8 @@ test("first-turn current-news requests can title, search_web, and synthesize a c
           id: "news-search-call", type: "function", function: { name: "search_web", arguments: JSON.stringify({ query: "today's top news headlines news today" }) },
         }] } }] }), { headers: { "content-type": "application/json" } });
       }
-      assert.equal(body.tool_choice, "none");
+      assert.equal(Object.hasOwn(body, "tool_choice"), false);
+      assert.equal(Object.hasOwn(body, "tools"), false);
       const searchToolResult = body.messages.find(message => message.role === "tool" && message.tool_call_id === "news-search-call");
       assert.ok(searchToolResult, "final synthesis must receive the search_web result");
       const results = JSON.parse(searchToolResult.content).results;
@@ -1218,7 +1233,8 @@ test("first-turn current-news requests can title, search_web, and synthesize a c
   assert.equal(requests.length, 3);
   assert.equal(requests[0].tool_choice.function.name, "set_chat_title");
   assert.equal(requests[1].tool_choice, "auto");
-  assert.equal(requests[2].tool_choice, "none");
+  assert.equal(Object.hasOwn(requests[2], "tool_choice"), false);
+  assert.equal(Object.hasOwn(requests[2], "tools"), false);
   assert.match(searchQuery, /news/i);
   assert.equal(events.filter(event => event.type === "title").length, 1);
   assert.deepEqual(events.filter(event => event.type === "reasoning"), [
@@ -1288,7 +1304,8 @@ test("first-turn JavaScript workspace requests create the file after naming and 
     env: { BAZAARLINK_API_KEY: "workspace-script-test-key" },
     fetchImpl: async (_url, options) => {
       finalRequest = JSON.parse(options.body);
-      assert.equal(finalRequest.tool_choice, "none");
+      assert.equal(Object.hasOwn(finalRequest, "tool_choice"), false);
+      assert.equal(Object.hasOwn(finalRequest, "tools"), false);
       return upstreamSse([
         { choices: [{ delta: { content: "Approach: I created `src/hello.js` in your browser workspace. Run `node src/hello.js` there to print Hello, world!" }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -1338,11 +1355,112 @@ test("AI completion streams separate content events and never returns the server
   assert.doesNotMatch(output, /test-server-only-key/);
 });
 
-test("providers retry 400 and 422 responses once without reasoning controls", async () => {
+test("provider history is sanitized and orphaned tool calls/results are dropped with reasoning details retained", async () => {
+  let requestBody;
+  const response = await createAIStreamResponse({
+    messages: [
+      { role: "assistant", content: "orphan before the first user", reasoningText: "PRIVATE FRONTEND REASONING" },
+      { role: "user", content: "   ", id: "empty-user" },
+      { role: "user", content: "First request", id: "frontend-user-id", attachments: ["discard"] },
+      { role: "assistant", content: "", thinking: "discard" },
+      { role: "assistant", content: "Earlier answer", toolUsage: [{ state: "running" }] },
+      { role: "user", content: "Current request", selectedFiles: ["local/file.js"] },
+      { role: "assistant", content: "unfinished orphan at the end" },
+    ],
+    continuationMessages: [
+      {
+        role: "assistant", content: null, customFrontendField: "discard",
+        _reasoningProviderKey: "OPENROUTER_API_KEY",
+        reasoning_details: [{ type: "reasoning.text", id: "reasoning-1", text: "Keep this provider detail.", signature: "signed-detail" }],
+        tool_calls: [
+          { id: "paired-call", type: "function", extra: true, function: { name: "calculate", arguments: '{"expression":"2 + 2"}', custom: true } },
+          { id: "orphan-call", type: "function", function: { name: "calculate", arguments: '{"expression":"1 + 1"}' } },
+        ],
+      },
+      { role: "tool", tool_call_id: "paired-call", content: '{"expression":"2 + 2","result":4}', extra: "discard" },
+      { role: "tool", tool_call_id: "unmatched-result", content: "orphan result" },
+      { role: "assistant", content: "", customFrontendField: "discard" },
+    ],
+    env: { OPENROUTER_API_KEY: "history-sanitization-key" },
+    fetchImpl: async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Sanitized history accepted." } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(events.at(-1).type, "done");
+  assert.equal(requestBody.tool_choice, undefined);
+  assert.equal(requestBody.tools, undefined);
+  assert.deepEqual(requestBody.messages.filter(message => ["user", "assistant"].includes(message.role) && typeof message.content === "string").map(message => [message.role, message.content]), [
+    ["user", "First request"],
+    ["assistant", "Earlier answer"],
+    ["user", "Current request"],
+  ]);
+  const toolCallMessage = requestBody.messages.find(message => message.tool_calls);
+  assert.deepEqual(toolCallMessage.tool_calls, [{
+    id: "paired-call", type: "function", function: { name: "calculate", arguments: '{"expression":"2 + 2"}' },
+  }]);
+  assert.deepEqual(toolCallMessage.reasoning_details, [{ type: "reasoning.text", id: "reasoning-1", text: "Keep this provider detail.", signature: "signed-detail" }]);
+  assert.deepEqual(requestBody.messages.filter(message => message.role === "tool").map(message => ({ ...message })), [
+    { role: "tool", tool_call_id: "paired-call", content: '{"expression":"2 + 2","result":4}' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(requestBody), /PRIVATE FRONTEND REASONING|unfinished orphan|orphan result|customFrontendField|frontend-user-id|selectedFiles|toolUsage/);
+  assert.equal(requestBody.messages.some(message => Object.hasOwn(message, "_reasoningProviderKey")), false);
+});
+
+test("provider reasoning details survive a tool round-trip without being displayed as content", async () => {
+  const requests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Calculate two plus two." }],
+    env: { OPENROUTER_API_KEY: "reasoning-details-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      if (requests.length === 1) return upstreamSse([
+        { choices: [{ delta: { reasoning_details: [{ type: "reasoning.text", id: "detail-1", text: "checking the arithmetic " }] }, finish_reason: null }] },
+        { choices: [{ delta: { reasoning_details: [{ type: "reasoning.text", id: "detail-1", text: "before calling the tool", signature: "opaque-signature" }] }, finish_reason: null }] },
+        { choices: [{ delta: { tool_calls: [{ index: 0, id: "roundtrip-calc", type: "function", function: { name: "calculate", arguments: '{"expression":"2 + 2"}' } }] }, finish_reason: "tool_calls" }] },
+      ]);
+      return upstreamSse([{ choices: [{ delta: { content: "The answer is 4." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  const assistantToolCall = requests[1].messages.find(message => message.role === "assistant" && message.tool_calls);
+  assert.deepEqual(assistantToolCall.reasoning_details, [{
+    type: "reasoning.text", id: "detail-1", text: "checking the arithmetic before calling the tool", signature: "opaque-signature",
+  }]);
+  assert.equal(Object.hasOwn(assistantToolCall, "_reasoningProviderKey"), false);
+  assert.match(output, /The answer is 4\./);
+  assert.doesNotMatch(output, /checking the arithmetic|opaque-signature/);
+  assert.equal(serverEvents(output).at(-1).type, "done");
+});
+
+test("valid provider tool schemas are sent, and unnecessary controls are omitted", async () => {
+  let requestBody;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Explain briefly." }],
+    env: { BAZAARLINK_API_KEY: "schema-validation-key" },
+    fetchImpl: async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return upstreamSse([{ choices: [{ delta: { content: "Done." }, finish_reason: "stop" }] }]);
+    },
+  });
+  await response.text();
+  assert.equal(requestBody.tool_choice, "auto");
+  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - 1);
+  assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
+  assert.ok(requestBody.tools.some(tool => tool.function.name === "zip"));
+  assert.ok(requestBody.tools.every(tool => tool.type === "function" && tool.function.parameters.type === "object" && tool.function.parameters.additionalProperties === false));
+  for (const field of ["parallel_tool_calls", "reasoning_effort", "reasoning_format", "include_reasoning", "generationConfig"]) {
+    assert.equal(Object.hasOwn(requestBody, field), false, `${field} is not sent in the shared OpenAI-compatible request`);
+  }
+});
+
+test("HTTP 400 and 422 rejections retry the current candidate with a clean minimal payload", async () => {
   const cases = [
-    { key: "OPENROUTER_API_KEY", status: 400, field: "include_reasoning" },
-    { key: "GROQ_API_KEY", status: 422, field: "reasoning_format" },
-    { key: "GEMINI_API_KEY", status: 400, field: "generationConfig" },
+    { key: "OPENROUTER_API_KEY", status: 400 },
+    { key: "GROQ_API_KEY", status: 422 },
+    { key: "GEMINI_API_KEY", status: 400 },
   ];
   for (const providerCase of cases) {
     const attempts = [];
@@ -1360,30 +1478,74 @@ test("providers retry 400 and 422 responses once without reasoning controls", as
     const output = await response.text();
     assert.equal(attempts.length, 2, `${providerCase.key} should retry once on HTTP ${providerCase.status}`);
     assert.equal(attempts[0].url, attempts[1].url);
-    assert.equal(attempts[0].body[providerCase.field] !== undefined, true);
+    assert.equal(attempts[0].body.max_tokens, AI_MAX_COMPLETION_TOKENS);
+    assert.ok(Array.isArray(attempts[0].body.tools));
+    assert.equal(attempts[0].body.tool_choice, "auto");
     assert.deepEqual(attempts[1].body, {
       model: attempts[0].body.model,
       messages: attempts[0].body.messages,
       stream: true,
-      max_tokens: AI_MAX_COMPLETION_TOKENS,
-      tools: attempts[0].body.tools,
-      tool_choice: attempts[0].body.tool_choice,
-      parallel_tool_calls: true,
     });
     assert.match(output, /The retry succeeded\./);
     assert.doesNotMatch(output, /private upstream validation body|private-test-key/);
   }
 });
 
-test("a reasoning-flag rejection retries the primary model before ordered provider failover", async () => {
+test("a rejected forced-tool payload cannot become a false text-only success", async () => {
   const attempts = [];
   const response = await createAIStreamResponse({
-    messages: [{ role: "user", content: "Explain briefly." }],
-    env: { GROQ_API_KEY: "primary-reasoning-key", GEMINI_API_KEY: "fallback-key" },
+    messages: [{ role: "user", content: "Create a one-page checklist PDF." }],
+    env: { GROQ_API_KEY: "groq-required-tool-key", GEMINI_API_KEY: "gemini-required-tool-key" },
     fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
       attempts.push({ url: String(url), body });
-      if (attempts.length < 3) return new Response("unsupported reasoning parameter", { status: attempts.length === 1 ? 422 : 400 });
+      if (attempts.length === 1) return new Response("The provider rejected the tool payload.", { status: 400 });
+      if (attempts.length === 2) return upstreamSse([
+        { choices: [{ delta: { content: "The PDF is ready, although no file was created." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+      if (attempts.length === 3) return new Response(JSON.stringify({ choices: [{
+        finish_reason: "tool_calls",
+        message: { role: "assistant", tool_calls: [{
+          id: "required-checklist-pdf", type: "function",
+          function: { name: "create_pdf_file", arguments: JSON.stringify({ filename: "checklist.pdf", title: "Checklist", text: "1. Review the plan.\n2. Finish the task." }) },
+        }] },
+      }] }), { headers: { "content-type": "application/json" } });
+      return upstreamSse([
+        { choices: [{ delta: { content: "Approach: I created the checklist as a downloadable PDF. Your one-page checklist is ready." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.deepEqual(attempts.map(attempt => attempt.url), [
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
+  ]);
+  assert.deepEqual(attempts[0].body.tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+  assert.deepEqual(Object.keys(attempts[1].body).sort(), ["messages", "model", "stream"]);
+  assert.deepEqual(attempts[2].body.tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+  assert.equal(Object.hasOwn(attempts[3].body, "tools"), false);
+  assert.equal(Object.hasOwn(attempts[3].body, "tool_choice"), false);
+  const resetIndex = events.findIndex(event => event.type === "reset");
+  assert.ok(resetIndex > 0, "rejected text-only output is rolled back before trying the next provider");
+  assert.ok(events.slice(resetIndex + 1).some(event => event.type === "artifact" && event.artifact.filename === "checklist.pdf"));
+  assert.match(events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join(""), /Your one-page checklist is ready/);
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("a payload rejection retries the primary model minimally before ordered provider failover", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Explain briefly." }],
+    env: { GROQ_API_KEY: "primary-payload-key", GEMINI_API_KEY: "fallback-key" },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), body });
+      if (attempts.length < 3) return new Response("unsupported provider payload", { status: attempts.length === 1 ? 422 : 400 });
       return upstreamSse([{ choices: [{ delta: { content: "Fallback succeeded." }, finish_reason: "stop" }] }]);
     },
   });
@@ -1392,36 +1554,19 @@ test("a reasoning-flag rejection retries the primary model before ordered provid
   assert.equal(attempts[0].url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(attempts[1].url, attempts[0].url);
   assert.equal(attempts[2].url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
-  assert.equal(attempts[0].body.reasoning_format, "parsed");
-  assert.equal(Object.hasOwn(attempts[1].body, "reasoning_effort"), false);
-  assert.equal(Object.hasOwn(attempts[1].body, "reasoning_format"), false);
-  assert.equal(attempts[2].body.generationConfig.thinkingConfig.includeThoughts, true);
+  assert.deepEqual(Object.keys(attempts[1].body).sort(), ["messages", "model", "stream"]);
+  assert.equal(Object.hasOwn(attempts[0].body, "reasoning_effort"), false);
+  assert.equal(Object.hasOwn(attempts[2].body, "generationConfig"), false);
   assert.match(output, /Fallback succeeded\./);
-  assert.doesNotMatch(output, /unsupported reasoning parameter|primary-reasoning-key|fallback-key/);
+  assert.doesNotMatch(output, /unsupported provider payload|primary-payload-key|fallback-key/);
 });
 
-test("provider requests enable native reasoning with provider-specific parameters", async () => {
+test("provider requests use only common supported parameters and validated tool schemas", async () => {
   const cases = [
-    {
-      key: "OPENROUTER_API_KEY",
-      url: "https://openrouter.ai/api/v1/chat/completions",
-      expected: { include_reasoning: true },
-    },
-    {
-      key: "GROQ_API_KEY",
-      url: "https://api.groq.com/openai/v1/chat/completions",
-      expected: { reasoning_format: "parsed" },
-    },
-    {
-      key: "CEREBRAS_API_KEY",
-      url: "https://api.cerebras.ai/v1/chat/completions",
-      expected: { reasoning_format: "parsed" },
-    },
-    {
-      key: "GEMINI_API_KEY",
-      url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      expected: { generationConfig: { thinkingConfig: { includeThoughts: true } } },
-    },
+    { key: "OPENROUTER_API_KEY", url: "https://openrouter.ai/api/v1/chat/completions" },
+    { key: "GROQ_API_KEY", url: "https://api.groq.com/openai/v1/chat/completions" },
+    { key: "CEREBRAS_API_KEY", url: "https://api.cerebras.ai/v1/chat/completions" },
+    { key: "GEMINI_API_KEY", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" },
   ];
   for (const providerCase of cases) {
     let captured;
@@ -1435,11 +1580,13 @@ test("provider requests enable native reasoning with provider-specific parameter
     });
     await response.text();
     assert.equal(captured.url, providerCase.url);
-    assert.equal(captured.body.reasoning_effort, "low");
-    for (const [field, expected] of Object.entries(providerCase.expected)) assert.deepEqual(captured.body[field], expected);
-    for (const field of ["include_reasoning", "reasoning_format", "generationConfig"]) {
-      if (Object.hasOwn(providerCase.expected, field)) continue;
-      assert.equal(Object.hasOwn(captured.body, field), false, `${providerCase.key} should not send another provider's reasoning option ${field}`);
+    assert.equal(captured.body.model.length > 0, true);
+    assert.equal(captured.body.stream, true);
+    assert.equal(captured.body.max_tokens, AI_MAX_COMPLETION_TOKENS);
+    assert.equal(captured.body.tool_choice, "auto");
+    assert.ok(captured.body.tools.every(tool => tool.function.parameters.additionalProperties === false));
+    for (const field of ["reasoning_effort", "include_reasoning", "reasoning_format", "generationConfig", "parallel_tool_calls"]) {
+      assert.equal(Object.hasOwn(captured.body, field), false, `${providerCase.key} does not receive unsupported optional parameter ${field}`);
     }
   }
 });
@@ -1499,6 +1646,28 @@ test("configured provider priorities start with Groq, Cerebras, OpenRouter, Gemi
   ]);
 });
 
+test("configured model-backup aliases are deduplicated, sanitized, and bounded per provider", () => {
+  const backups = Array.from({ length: 10 }, (_unused, index) => `groq-backup-${index + 1}`);
+  const configured = configuredAIProviders({
+    GROQ_API_KEY: "groq",
+    GROQ_MODEL: "invalid model name",
+    GROQ_BACKUP_MODELS: `groq-alt-one; groq-alt-two\ngroq-alt-one, invalid model, ${backups.join(", ")}`,
+    CEREBRAS_API_KEY: "cerebras",
+    CEREBRAS_BACKUP_MODEL: "cerebras-alt",
+    OPENROUTER_API_KEY: "openrouter",
+    OPENROUTER_MODEL_BACKUPS: "router-alt-one, router-alt-two",
+  }, new Map());
+  assert.deepEqual(configured.filter(provider => provider.key === "GROQ_API_KEY").map(provider => provider.model), [
+    "qwen/qwen3-32b", "groq-alt-one", "groq-alt-two", ...backups.slice(0, 5),
+  ]);
+  assert.deepEqual(configured.filter(provider => provider.key === "CEREBRAS_API_KEY").map(provider => provider.model), [
+    "qwen-3-235b-a22b-instruct-2507", "cerebras-alt",
+  ]);
+  assert.deepEqual(configured.filter(provider => provider.key === "OPENROUTER_API_KEY").map(provider => provider.model), [
+    "deepseek/deepseek-r1:free", "router-alt-one", "router-alt-two",
+  ]);
+});
+
 test("AI prefers configured providers in order and streams a safe fallback without provider details", async () => {
   const attempts = [];
   const keys = {
@@ -1535,6 +1704,7 @@ test("AI prefers configured providers in order and streams a safe fallback witho
   assert.ok(attempts.every(attempt => attempt.body.stream === true));
   assert.match(output, /Hello from the fallback\./);
   assert.ok(events.some(event => event.type === "reset"));
+  assert.equal(events.some(event => event.type === "error"), false);
   assert.equal(events.at(-1).type, "done");
   assert.doesNotMatch(output, /provider internal failure|HTTP 429|groq-test-secret|cerebras-test-secret|source/);
 });
@@ -1589,6 +1759,38 @@ test("a configured primary model falls through ordered fast/free provider models
   ]);
   assert.match(output, /Gemini answered\./);
   assert.doesNotMatch(output, /rate limit|temporary server failure|free route busy|fallback-key/);
+});
+
+test("configured model backups run after a minimal 400 retry and before the next provider", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: {
+      GROQ_API_KEY: "groq-backup-key",
+      GROQ_MODEL: "groq-primary-model",
+      GROQ_BACKUP_MODELS: "groq-backup-one, groq-backup-two",
+      CEREBRAS_API_KEY: "cerebras-backup-key",
+    },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), body });
+      if (attempts.length === 1) return new Response(JSON.stringify({ error: { message: "Primary model payload rejected." } }), { status: 400, headers: { "content-type": "application/json" } });
+      if (attempts.length === 2) return new Response("Clean retry rejected.", { status: 400 });
+      if (attempts.length === 3) return new Response("Backup model credentials rejected.", { status: 401 });
+      if (attempts.length === 4) return new Response("Backup model not found.", { status: 404 });
+      return upstreamSse([{ choices: [{ delta: { content: "The next provider answered." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  assert.deepEqual(attempts.map(attempt => attempt.body.model), [
+    "groq-primary-model", "groq-primary-model", "groq-backup-one", "groq-backup-two", "qwen-3-235b-a22b-instruct-2507",
+  ]);
+  assert.deepEqual(Object.keys(attempts[1].body).sort(), ["messages", "model", "stream"]);
+  assert.equal(attempts[2].body.tool_choice, "auto");
+  assert.equal(attempts[3].body.tool_choice, "auto");
+  assert.match(output, /The next provider answered\./);
+  assert.equal(serverEvents(output).some(event => event.type === "error"), false);
+  assert.doesNotMatch(output, /Primary model payload rejected|Clean retry rejected|credentials rejected|not found/);
 });
 
 test("an all-open provider circuit probes the soonest-expiring configured service", async () => {
@@ -1662,6 +1864,7 @@ test("a stalled AI provider times out and silently fails over to the next config
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
   ]);
   assert.equal(events.some(event => event.type === "status"), false);
+  assert.equal(events.some(event => event.type === "error"), false);
   assert.doesNotMatch(output, /Trying another AI service|provider switch|failover/i);
   assert.ok(output.includes("The fallback answered."));
   assert.doesNotMatch(output, /stalled-primary|ready-fallback/);
@@ -1746,9 +1949,11 @@ test("a partial failed stream is reset before the next provider response is stre
   assert.equal(recovery[2].delta, "Complete replacement answer.");
 });
 
-test("provider failures remain private and all configured providers end with one generic error", async () => {
+test("provider failures stay silent through the full chain, then expose the exact terminal upstream diagnostic", async () => {
   const attempts = [];
-  const secrets = ["groq-private-error", "cerebras-private-error", "router-private-error", "gemini-private-error", "deepseek-private-error", "legacy-private-error"];
+  const secrets = ["groq-private-error", "cerebras-private-error", "router-private-error", "gemini-private-error", "deepseek-private-error"];
+  const upstreamReason = "The upstream model is temporarily disabled for this account. Diagnostic credential: legacy-test-secret.";
+  const finalReason = "The upstream model is temporarily disabled for this account. Diagnostic credential: [redacted].";
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env: {
@@ -1767,30 +1972,23 @@ test("provider failures remain private and all configured providers end with one
       if (attempts.length === 3) return new Response(secrets[2], { status: 403 });
       if (attempts.length === 4) return new Response(secrets[3], { status: 503 });
       if (attempts.length === 5) return new Response(secrets[4], { status: 500 });
-      if (attempts.length === 6) return new Response(secrets[5], { status: 502 });
+      if (attempts.length === 6) return new Response(JSON.stringify({ error: { message: upstreamReason, type: "upstream_error" } }), { status: 502, headers: { "content-type": "application/json" } });
       assert.fail("no provider should be attempted twice");
     },
   });
   const output = await response.text();
   const events = serverEvents(output);
   const errors = events.filter(event => event.type === "error");
-  assert.deepEqual(attempts, [
-    "https://api.groq.com/openai/v1/chat/completions",
-    "https://api.cerebras.ai/v1/chat/completions",
-    "https://openrouter.ai/api/v1/chat/completions",
-    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    "https://api.deepseek.com/chat/completions",
-    "https://api.bazaarlink.ai/v1/chat/completions",
-  ]);
+  assert.equal(attempts.length, 6);
   assert.deepEqual(errors, [{
     type: "error",
     error: "The AI service is temporarily unavailable. Please try again.",
     code: "AI_PROVIDER_FAILURE",
-    message: "The AI provider returned a server error (HTTP 502). Please try again.",
+    message: finalReason,
     reason: "upstream_server_error",
     status: 502,
   }]);
-  assert.doesNotMatch(output, /groq-private-error|cerebras-private-error|router-private-error|gemini-private-error|deepseek-private-error|legacy-private-error|groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret|source/);
+  assert.doesNotMatch(output, /groq-private-error|cerebras-private-error|router-private-error|gemini-private-error|deepseek-private-error|groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret/);
 });
 
 test("provider failover after a tool call keeps the existing tool result and capabilities", async () => {
@@ -1819,7 +2017,8 @@ test("provider failover after a tool call keeps the existing tool result and cap
   assert.equal(attempts[0].url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(attempts[1].url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(attempts[2].url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
-  assert.equal(attempts[1].body.tool_choice, "none");
+  assert.equal(Object.hasOwn(attempts[1].body, "tool_choice"), false);
+  assert.equal(Object.hasOwn(attempts[1].body, "tools"), false);
   const toolResult = attempts[2].body.messages.find(message => message.role === "tool");
   assert.deepEqual(JSON.parse(toolResult.content), { expression: "2 + 2", result: 4 });
   assert.ok(events.some(event => event.type === "tool" && event.name === "calculate" && event.state === "complete"));
@@ -1841,7 +2040,8 @@ test("a bounded final-synthesis retry returns assistant prose after an empty pos
         role: "assistant", tool_calls: [{ id: "calculate-final-fallback", type: "function", function: { name: "calculate", arguments: JSON.stringify({ expression: "2 + 2" }) } }],
       } }] }), { headers: { "content-type": "application/json" } });
       if (calls === 2) return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "" } }] }), { headers: { "content-type": "application/json" } });
-      assert.equal(body.tool_choice, "none");
+      assert.equal(Object.hasOwn(body, "tool_choice"), false);
+      assert.equal(Object.hasOwn(body, "tools"), false);
       return upstreamSse([
         { choices: [{ delta: { content: "Approach: the calculation tool returned 4. The answer is 4." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -1852,7 +2052,8 @@ test("a bounded final-synthesis retry returns assistant prose after an empty pos
   const events = serverEvents(output);
   const finalText = events.filter(event => event.type === "content").map(event => event.delta).join("");
   assert.equal(calls, 3);
-  assert.equal(requests[1].tool_choice, "none");
+  assert.equal(Object.hasOwn(requests[1], "tool_choice"), false);
+  assert.equal(Object.hasOwn(requests[1], "tools"), false);
   assert.match(requests[2].messages[0].content, /Final response after tool use/);
   assert.ok(requests[2].messages.some(message => message.role === "tool" && JSON.parse(message.content).result === 4));
   assert.match(finalText, /The answer is 4/);
@@ -2083,7 +2284,8 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
           { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
         ]);
       }
-      assert.equal(providerRequest.tool_choice, "none");
+      assert.equal(Object.hasOwn(providerRequest, "tool_choice"), false);
+      assert.equal(Object.hasOwn(providerRequest, "tools"), false);
       return upstreamSse([
         { choices: [{ delta: { content: "Approach: I prepared the checklist as a PDF." }, finish_reason: null }] },
         { choices: [{ delta: { content: " Your one-page PDF is ready to download." }, finish_reason: null }] },
