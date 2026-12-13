@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "./nish-devtools-catalog.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
 import { getNishDevToolSeo } from "./nish-devtools-seo.js";
+import { usePageMeta } from "./usePageMeta.js";
 import { CodeOutput, CodeWorkspace, DocumentWorkspace, MediaWorkspace, QrWorkspace, StyleGallery, VisualWorkspace } from "./NishDevToolsWorkspaces.jsx";
 import NishDevToolsExpandedWorkspace from "./NishDevToolsExpandedWorkspaces.jsx";
+import NishDevToolsReplacementWorkspace from "./NishDevToolsReplacementWorkspace.jsx";
+import { REPLACEMENT_TOOL_SLUGS } from "./nish-devtools-replacement-processor.js";
 import "./nishdevtools.css";
 
 const ROOT_PATH = "/nishdevtools";
@@ -460,55 +463,8 @@ export default function NishDevToolsPage() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  useEffect(() => {
-    const metadata = getNishDevToolSeo(tool);
-    const previousTitle = document.title;
-    const previousCanonical = document.head.querySelector('link[rel="canonical"]');
-    const oldCanonicalHref = previousCanonical?.href || "";
-    let canonical = previousCanonical;
-    if (!canonical) {
-      canonical = document.createElement("link");
-      canonical.rel = "canonical";
-      document.head.append(canonical);
-    }
-    canonical.href = metadata.canonical;
-
-    const changedMeta = [];
-    const tags = [
-      ["name", "description", metadata.description],
-      ["name", "keywords", metadata.keywords.join(", ")],
-      ["property", "og:title", metadata.title],
-      ["property", "og:description", metadata.description],
-      ["property", "og:type", "website"],
-      ["property", "og:url", metadata.canonical],
-      ["property", "og:site_name", "Nish DevTools"],
-      ["name", "twitter:card", "summary"],
-      ["name", "twitter:title", metadata.title],
-      ["name", "twitter:description", metadata.description],
-    ];
-    for (const [attribute, name, content] of tags) {
-      const selector = `meta[${attribute}="${name}"]`;
-      let element = document.head.querySelector(selector);
-      const created = !element;
-      if (!element) {
-        element = document.createElement("meta");
-        element.setAttribute(attribute, name);
-        document.head.append(element);
-      }
-      changedMeta.push({ element, created, content: element.content });
-      element.content = content;
-    }
-    document.title = metadata.title;
-    return () => {
-      document.title = previousTitle;
-      if (previousCanonical) previousCanonical.href = oldCanonicalHref;
-      else canonical?.remove();
-      for (const item of changedMeta.reverse()) {
-        if (item.created) item.element.remove();
-        else item.element.content = item.content;
-      }
-    };
-  }, [tool]);
+  const pageMetadata = useMemo(() => ({ ...getNishDevToolSeo(tool), siteName: "Nish DevTools" }), [tool]);
+  usePageMeta(pageMetadata);
 
   useEffect(() => {
     setInput(""); setFiles([]); setOptions(makeOptions(tool)); setResult(null); setError(""); setNotice(""); setWorking(false);
@@ -805,7 +761,8 @@ export default function NishDevToolsPage() {
             <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Start recording, then choose a screen, window, or browser tab. The file is kept in this browser." : "Start recording to allow microphone access. A live waveform appears while you speak."}</p>{tool.capture === "microphone" && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div>
             {controls}<div className="nd-action-row">{recording ? <button type="button" className="nd-run-button is-recording" onClick={stopCapture}><span>■</span> Stop &amp; save <small>{formatElapsed(recordingStartedAt || clock)}</small></button> : <button type="button" className="nd-run-button" onClick={() => void startCapture()}><span>●</span> Start recording <ArrowIcon /></button>}</div>
           </section>{outputPanel}
-        </div> : tool.workspace ? <NishDevToolsExpandedWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} onRun={() => void run()} onClear={clear} working={working} error={error} outputPanel={outputPanel} onFrameCapture={onFrameCapture} />
+        </div> : REPLACEMENT_TOOL_SLUGS.has(tool.slug) ? <NishDevToolsReplacementWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} onRun={() => void run()} onClear={clear} working={working} error={error} result={result} outputPanel={outputPanel} onLocalResult={output => { setResult(output); setError(""); setNotice(`${output.filename || "Local result"} created · ${formatBytes(output.blob?.size ?? byteLength(output.text || ""))}`); }} />
+          : tool.workspace ? <NishDevToolsExpandedWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} options={options} setOption={setOption} onRun={() => void run()} onClear={clear} working={working} error={error} outputPanel={outputPanel} onFrameCapture={onFrameCapture} />
           : tool.slug === "qr-generator" ? <QrWorkspace input={input} onInputChange={updateInput} options={options} controls={controls} error={error} result={result} onRun={() => void run()} onDownload={downloadOutput} working={working} onClear={clear} />
           : isStyleTool ? <div className="nd-workspace-grid nd-style-workspace">
             <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>Type your text</h2></div><span className="nd-size">{formatBytes(byteLength(input))}</span></div><label className="nd-editor-label" htmlFor="nd-input"><span>Text to style</span><span>{input.length} characters</span></label><textarea id="nd-input" className="nd-editor nd-style-input" value={input} onChange={event => updateInput(event.target.value)} placeholder={tool.placeholder || "Type something to see the styles update instantly…"} spellCheck="false" />{controls}<div className="nd-action-row"><button type="button" className="nd-run-button" onClick={() => void run()} disabled={working}><span>{working ? "◌" : "✧"}</span>{working ? "Updating…" : "Refresh styles"}<ArrowIcon /></button><button type="button" className="nd-quiet-button" onClick={clear}>Clear</button></div>{error && <p className="nd-inline-message is-error" role="alert">{error}</p>}</section>

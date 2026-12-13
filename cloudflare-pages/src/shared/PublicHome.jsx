@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { applyDocumentSeo } from "./document-seo.js";
+import { usePageMeta } from "./usePageMeta.js";
 import { CLOUDFLARE_HOME_SEO } from "./public-home-seo.js";
 
 const VERCEL_CLOUD_PHONE = "https://nishcloudphone.vercel.app";
@@ -176,10 +176,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
   const menuButtonRef = useRef(null);
   const drawerRef = useRef(null);
 
-  useEffect(() => {
-    if (deployment !== "cloudflare") return undefined;
-    return applyDocumentSeo(CLOUDFLARE_HOME_SEO);
-  }, [deployment]);
+  usePageMeta(deployment === "cloudflare" ? CLOUDFLARE_HOME_SEO : null);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
