@@ -59,6 +59,16 @@ const cleanAIChatTitle = value => {
 };
 const REQUEST_IDLE_TIMEOUT_MS = 45_000;
 const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
+const TOOL_PROGRESS_BANNERS = new Set([
+  "Setting a concise title for this chat.", "Searching the public web for recent, dated sources.",
+  "Running the requested command in the browser-only workspace.", "Preparing the requested file in the browser workspace.",
+  "Reading the requested browser workspace file.", "Searching the browser workspace files.",
+  "Inspecting the browser workspace.", "Preparing the requested browser workspace steps.",
+  "Creating the requested file artifact.", "Calculating the requested value.",
+  "Converting the requested units.", "Checking the requested time and timezone.",
+  "Looking through this browser's saved chat excerpts.", "Working on the requested tool step.",
+  ...[...CLIENT_TOOL_IDS].map(name => `Running ${name.replace(/[_-]+/g, " ")} in your browser.`),
+]);
 const FRIENDLY_TOOL_STATUS = Object.freeze({
   search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
   http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
@@ -112,18 +122,31 @@ function normalizeAssistantTimeline(value) {
   if (!Array.isArray(value)) return [];
   let remaining = 300_000;
   return value.slice(-100).flatMap((block, index) => {
-    if (!block || typeof block !== "object" || !["thinking", "answer"].includes(block.type) || typeof block.text !== "string" || remaining <= 0) return [];
+    if (!block || typeof block !== "object") return [];
+    const common = { id: String(block.id || `timeline-${index}`), ...(block.attemptId ? { attemptId: String(block.attemptId) } : {}), ...(block.status === "interrupted" ? { status: "interrupted" } : {}) };
+    if (block.type === "tool") {
+      const toolKey = String(block.toolKey || "");
+      return toolKey ? [{ ...common, type: "tool", toolKey }] : [];
+    }
+    if (!["thinking", "answer"].includes(block.type) || typeof block.text !== "string" || remaining <= 0) return [];
     const text = block.text.slice(0, Math.min(100_000, remaining));
     if (!text) return [];
     remaining -= text.length;
-    return [{ id: String(block.id || `timeline-${index}`), ...(block.attemptId ? { attemptId: String(block.attemptId) } : {}), type: block.type, text, ...(block.status === "interrupted" ? { status: "interrupted" } : {}) }];
+    return [{ ...common, type: block.type, text }];
   });
 }
 
-function markTimelineInterrupted(value) {
+function markTimelineInterrupted(value, attemptId = "") {
   const timeline = normalizeAssistantTimeline(value);
   if (!timeline.length) return timeline;
-  return timeline.map((block, index) => index === timeline.length - 1 ? { ...block, status: "interrupted" } : block);
+  const belongsToAttempt = block => !attemptId || block.attemptId === attemptId;
+  const findLastIndex = predicate => {
+    for (let index = timeline.length - 1; index >= 0; index--) if (predicate(timeline[index])) return index;
+    return -1;
+  };
+  let interruptedIndex = findLastIndex(block => block.type === "answer" && belongsToAttempt(block));
+  if (interruptedIndex < 0) interruptedIndex = findLastIndex(block => block.type === "thinking" && belongsToAttempt(block));
+  return interruptedIndex < 0 ? timeline : timeline.map((block, index) => index === interruptedIndex ? { ...block, status: "interrupted" } : block);
 }
 
 function stripSearchHtml(value) {
@@ -230,21 +253,40 @@ function ThinkingProcess({ text = "", active = false, label = "Thinking Process"
 
 function AssistantTimeline({ message, active = false, onOpenFileLink }) {
   const timeline = normalizeAssistantTimeline(message.timeline);
-  if (!timeline.length) return <>
+  const tools = Array.isArray(message.toolUsage) ? message.toolUsage : [];
+  const timelineToolKeys = new Set(timeline.filter(block => block.type === "tool").map(block => block.toolKey));
+  const legacyTools = tools.filter((tool, index) => !timelineToolKeys.has(String(tool.key || `${tool.name}-${index}`)));
+  const toolsByKey = new Map(tools.map((tool, index) => [String(tool.key || `${tool.name}-${index}`), tool]));
+  if (!timeline.length && !legacyTools.length) return <>
     <ThinkingProcess text={message.reasoningText} active={Boolean(message.reasoningActive && active)} />
     {message.content && <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />}
   </>;
   const phaseNumbers = { thinking: 0, answer: 0 };
-  return <div className="temp-ai-timeline" aria-label="Assistant response timeline">{timeline.map((block, index) => {
-    const phase = ++phaseNumbers[block.type];
-    const current = active && index === timeline.length - 1;
-    if (block.type === "thinking") return <ThinkingProcess key={block.id || `thinking-${index}`} text={block.text}
-      active={current} label={`Thinking Process · ${phase}`} status={block.status} />;
-    return <section key={block.id || `answer-${index}`} className={`temp-ai-answer-block${block.status === "interrupted" ? " is-interrupted" : ""}`}>
-      <header><span>Answer {phase}</span>{block.status === "interrupted" && <small>Interrupted attempt</small>}</header>
-      <MessageContent content={block.text} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />
-    </section>;
-  })}</div>;
+  const lastInterruptedAnswer = new Map();
+  timeline.forEach(block => {
+    if (block.type === "answer" && block.status === "interrupted") lastInterruptedAnswer.set(block.attemptId || "legacy", block.id);
+  });
+  const hasAnswer = timeline.some(block => block.type === "answer");
+  return <div className="temp-ai-timeline" aria-label="Assistant response timeline">
+    {legacyTools.length > 0 && <ToolUsageCards tools={legacyTools} />}
+    {timeline.map((block, index) => {
+      if (block.type === "tool") {
+        const tool = toolsByKey.get(block.toolKey);
+        return tool ? <div key={block.id || `tool-${index}`} className="temp-ai-timeline-tool"><ToolUsageCard tool={tool} /></div> : null;
+      }
+      const phase = ++phaseNumbers[block.type];
+      const current = active && index === timeline.length - 1;
+      if (block.type === "thinking") return <ThinkingProcess key={block.id || `thinking-${index}`} text={block.text}
+        active={current} label={`Thinking Process · ${phase}`} status={block.status} />;
+      const attemptKey = block.attemptId || "legacy";
+      const showInterrupted = block.status === "interrupted" && lastInterruptedAnswer.get(attemptKey) === block.id;
+      return <section key={block.id || `answer-${index}`} className={`temp-ai-answer-block${block.status === "interrupted" ? " is-interrupted" : ""}`}>
+        <header><span>Answer {phase}</span>{showInterrupted && <small>Interrupted attempt</small>}</header>
+        <MessageContent content={block.text} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />
+      </section>;
+    })}
+    {!hasAnswer && message.content && <section className="temp-ai-answer-block"><header><span>Answer</span></header><MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} /></section>}
+  </div>;
 }
 
 function CommandSlide({ tool }) {
@@ -270,22 +312,25 @@ function CommandSlide({ tool }) {
   </details>;
 }
 
+function ToolUsageCard({ tool }) {
+  const state = ["running", "complete", "failed"].includes(tool.state) ? tool.state : "complete";
+  const summary = String(tool.summary || tool.query || (state === "running" ? "Working…" : state === "failed" ? "No error summary was returned." : "Completed successfully."));
+  const command = String(tool.command || tool.query || "").trim() || "(no command provided)";
+  const searchResults = tool.name === "search_web" && Array.isArray(tool.results) ? tool.results.slice(0, 6) : [];
+  return <div className={`temp-ai-tool-card is-${state}`}>
+    <span className={`temp-ai-activity-mark is-${state}`} aria-hidden="true">{state === "running" ? "◌" : state === "failed" ? "!" : "✓"}</span>
+    <span className="temp-ai-activity-copy"><b>{toolLabel(tool.name)}</b><small>{summary}</small></span>
+    <span className="temp-ai-activity-state">{state === "running" ? "Running" : state === "failed" ? "Failed" : "Done"}</span>
+    {tool.name === "run_virtual_cli" && <CommandSlide tool={{ ...tool, command, state }} />}
+    {searchResults.length > 0 && <ul className="temp-ai-tool-results">{searchResults.map((result, resultIndex) => <li key={`${result.url}-${resultIndex}`}>
+      <a href={result.url} target="_blank" rel="noreferrer"><b>{result.title}</b><small>{[result.source, result.publishedAt ? new Date(result.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}</small>{result.snippet && <span>{result.snippet}</span>}</a>
+    </li>)}</ul>}
+  </div>;
+}
+
 function ToolUsageCards({ tools = [] }) {
   if (!Array.isArray(tools) || !tools.length) return null;
-  return <ol className="temp-ai-tool-cards" aria-label="Tool activity">{tools.map((tool, index) => {
-    const state = ["running", "complete", "failed"].includes(tool.state) ? tool.state : "complete";
-    const summary = String(tool.summary || tool.query || (state === "running" ? "Working…" : state === "failed" ? "No error summary was returned." : "Completed successfully."));
-    const searchResults = tool.name === "search_web" && Array.isArray(tool.results) ? tool.results.slice(0, 6) : [];
-    return <li className={`temp-ai-tool-card is-${state}`} key={tool.key || `${tool.name}-${index}`}>
-      <span className={`temp-ai-activity-mark is-${state}`} aria-hidden="true">{state === "running" ? "◌" : state === "failed" ? "!" : "✓"}</span>
-      <span className="temp-ai-activity-copy"><b>{toolLabel(tool.name)}</b><small>{summary}</small></span>
-      <span className="temp-ai-activity-state">{state === "running" ? "Running" : state === "failed" ? "Failed" : "Done"}</span>
-      {tool.name === "run_virtual_cli" && <CommandSlide tool={{ ...tool, state }} />}
-      {searchResults.length > 0 && <ul className="temp-ai-tool-results">{searchResults.map((result, resultIndex) => <li key={`${result.url}-${resultIndex}`}>
-        <a href={result.url} target="_blank" rel="noreferrer"><b>{result.title}</b><small>{[result.source, result.publishedAt ? new Date(result.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}</small>{result.snippet && <span>{result.snippet}</span>}</a>
-      </li>)}</ul>}
-    </li>;
-  })}</ol>;
+  return <ol className="temp-ai-tool-cards" aria-label="Tool activity">{tools.map((tool, index) => <li key={tool.key || `${tool.name}-${index}`}><ToolUsageCard tool={tool} /></li>)}</ol>;
 }
 
 const MessageBubble = memo(function MessageBubble({
@@ -350,7 +395,6 @@ const MessageBubble = memo(function MessageBubble({
     <div className="temp-ai-message-content">
       <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
       {message.role === "assistant" && isWorking && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
-      {message.role === "assistant" && <ToolUsageCards tools={message.toolUsage} />}
       {message.role === "assistant" && <AssistantTimeline message={message} active={isWorking} onOpenFileLink={onOpenFileLink} />}
       {editing ? <form className="temp-ai-message-edit" onSubmit={submitEdit}>
         <textarea aria-label="Edit your message" autoFocus maxLength={8_000} rows={3} value={editDraft} onChange={event => setEditDraft(event.target.value)} />
@@ -358,7 +402,7 @@ const MessageBubble = memo(function MessageBubble({
           <button type="submit" disabled={editingDisabled || !editDraft.trim()}>Save &amp; Submit</button>
           <button type="button" onClick={() => { setEditDraft(String(message.content || "")); setEditing(false); }}>Cancel</button>
         </div>
-      </form> : message.content && <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />}
+      </form> : message.role === "user" && message.content && <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />}
       {message.incomplete && <div className="temp-ai-incomplete" role="status">{message.incompleteReason === "text_file" ? "The text file was not finalized, so no download is available. Ask me to continue writing the file." : "The reply reached its output limit. Ask “continue” and I’ll pick up from here."}</div>}
       {message.role === "assistant" && message.interrupted && !isWorking && <div className="temp-ai-interrupted" role="status">
         <span>{hasRetryRequest ? "This reply was interrupted. Retry to continue it." : "This reply did not finish."}</span>
@@ -855,8 +899,9 @@ export default function TempAIChatPage() {
   }, [retryNotBefore]);
 
   function settleRunningTools(messageId, summary) {
+    const activeAttemptId = activeRequestRef.current?.assistantMessage?.id === messageId ? activeRequestRef.current.attemptId : "";
     setConversation(current => current.map(message => message.id === messageId
-      ? { ...message, interrupted: true, timeline: markTimelineInterrupted(message.timeline), toolUsage: (message.toolUsage || []).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary } : tool) }
+      ? { ...message, interrupted: true, timeline: markTimelineInterrupted(message.timeline, activeAttemptId), toolUsage: (message.toolUsage || []).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary } : tool) }
       : message));
   }
 
@@ -924,7 +969,7 @@ export default function TempAIChatPage() {
     const abort = new AbortController();
     const attemptId = makeId();
     abortRef.current = abort;
-    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle };
+    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, attemptId };
     setError(""); setRetryRequest(null); setBusy(true); setActiveAssistantId(assistantMessage.id);
     let streamError = "";
     let requestActive = true;
@@ -950,7 +995,7 @@ export default function TempAIChatPage() {
     let checkpointTimelineIds = new Set(requestStartTimelineIds);
     let activeTimelineType = "";
     let activeTimelineId = "";
-    let timelineChars = currentTimeline.reduce((total, block) => total + block.text.length, 0);
+    let timelineChars = currentTimeline.reduce((total, block) => total + (typeof block.text === "string" ? block.text.length : 0), 0);
     const requestPinnedFiles = Array.isArray(assistantMessage.pinnedFiles)
       ? pinnedFileReferences(assistantMessage.pinnedFiles)
       : pinnedFileReferences(activeChatRef.current?.pinnedFiles);
@@ -968,7 +1013,7 @@ export default function TempAIChatPage() {
         closeTimelinePhase();
         const next = [...currentTimeline, { id: makeId(), attemptId, type, text: "" }];
         currentTimeline = next.slice(-100);
-        timelineChars = currentTimeline.reduce((total, block) => total + block.text.length, 0);
+        timelineChars = currentTimeline.reduce((total, block) => total + (typeof block.text === "string" ? block.text.length : 0), 0);
         index = currentTimeline.length - 1;
         activeTimelineId = currentTimeline[index].id;
         activeTimelineType = type;
@@ -979,6 +1024,14 @@ export default function TempAIChatPage() {
       if (!blockText) return;
       currentTimeline = currentTimeline.map((entry, itemIndex) => itemIndex === index ? { ...entry, text: `${entry.text}${blockText}` } : entry);
       timelineChars += blockText.length;
+      updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline, pinnedFiles: requestPinnedFiles }));
+    };
+    const appendTimelineTool = toolKey => {
+      const id = `tool-phase-${toolKey}`;
+      if (currentTimeline.some(block => block.id === id)) return;
+      currentTimeline = [...currentTimeline, { id, type: "tool", attemptId, toolKey }].slice(-100);
+      timelineChars = currentTimeline.reduce((total, block) => total + (typeof block.text === "string" ? block.text.length : 0), 0);
+      closeTimelinePhase();
       updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline, pinnedFiles: requestPinnedFiles }));
     };
     const markTimelineAfter = baselineIds => {
@@ -992,7 +1045,7 @@ export default function TempAIChatPage() {
     }));
     const appendReasoningText = delta => {
       const addition = String(delta || "");
-      if (!addition || currentReasoningText.length >= 8_000) return;
+      if (!addition || TOOL_PROGRESS_BANNERS.has(addition.trim()) || currentReasoningText.length >= 8_000) return;
       currentReasoningText = `${currentReasoningText}${addition}`.slice(0, 8_000);
       appendTimelineText("thinking", addition);
       updateMessage(assistantMessage.id, message => ({
@@ -1014,8 +1067,9 @@ export default function TempAIChatPage() {
     const updateAIClientTool = (call, state, summary, query = "", details = {}) => {
       const id = Number(call.id);
       if (!Number.isSafeInteger(id)) return;
-      closeTimelinePhase();
       const key = `${attemptId}-${id}`;
+      if (state === "running") appendTimelineTool(key);
+      else closeTimelinePhase();
       updateMessage(assistantMessage.id, message => {
         const current = Array.isArray(message.toolUsage) ? message.toolUsage : [];
         const index = current.findIndex(tool => tool.key === key);
@@ -1134,6 +1188,7 @@ export default function TempAIChatPage() {
             const state = ["running", "complete", "failed"].includes(event.state) ? event.state : "running";
             const summary = typeof event.summary === "string" ? event.summary.slice(0, 120) : "";
             const key = `${attemptId}-${id}`;
+            if (state === "running") appendTimelineTool(key);
             updateMessage(assistantMessage.id, message => {
               const current = Array.isArray(message.toolUsage) ? message.toolUsage : [];
               const index = current.findIndex(tool => tool.key === key);
@@ -1148,6 +1203,7 @@ export default function TempAIChatPage() {
             const id = Number(event.id);
             if (!Number.isSafeInteger(id)) return;
             const key = `${attemptId}-${id}`;
+            appendTimelineTool(key);
             const query = typeof event.query === "string" ? event.query.slice(0, 240) : "";
             const results = safeSearchResults(event.results);
             updateMessage(assistantMessage.id, message => {
@@ -1231,11 +1287,17 @@ export default function TempAIChatPage() {
               await queueArtifactPersistence(assistantMessage.id, artifacts);
               if (result?.openPreview && artifacts.length) setPreviewArtifact(artifacts[0]);
               const content = String(result?.content || `${toolLabel(toolName)} completed.`).slice(0, 7_500);
+              const rawDiagnostic = String(result?.error || "").replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
+              const compactDiagnostic = rawDiagnostic.length > 600 ? `${rawDiagnostic.slice(0, 280)} … ${rawDiagnostic.slice(-280)}` : rawDiagnostic;
+              const failureContext = toolName === "run_virtual_cli"
+                ? [compactDiagnostic && `diagnostic: ${compactDiagnostic}`, result?.stdout && `stdout: ${String(result.stdout).slice(-160)}`, result?.stderr && `stderr: ${String(result.stderr).slice(-400)}`].filter(Boolean).join("\n").slice(0, 1_000)
+                : String(result?.error || content).slice(0, 1_000);
               return {
                 id: callId,
                 name: toolName,
                 ok: toolSucceeded,
-                ...(toolSucceeded ? { content } : { error: String(result?.error || content).slice(0, 1_000) }),
+                content,
+                ...(!toolSucceeded ? { error: failureContext || content } : {}),
                 summary,
                 artifacts: artifacts.map(artifact => ({ filename: artifact.filename, mediaType: artifact.mediaType, ...(Number.isFinite(Number(artifact.size)) ? { size: Number(artifact.size) } : {}) })),
               };

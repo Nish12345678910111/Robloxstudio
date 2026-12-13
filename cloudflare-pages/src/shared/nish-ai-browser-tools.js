@@ -149,9 +149,10 @@ export const EXTRA_BROWSER_TOOLS = [
     equals: stringProperty("Exact comparison value for filter.", 2_000),
     limit: { type: "integer", minimum: 1, maximum: 200 },
   }, ["input", "operation"]),
-  browserFunction("csv_analyze_convert", "Analyze or convert a bounded CSV dataset in the browser. Operations include a summary, CSV-to-JSON, JSON-to-CSV, and delimiter conversion. Formula-like cells are escaped in spreadsheet output.", {
+  browserFunction("csv_analyze_convert", "Analyze or convert a bounded CSV dataset locally in the browser. Operations: analyze, csv_to_json, json_to_csv, and convert_delimiter. CSV input and output delimiters can be comma, semicolon, pipe, or tab; formula-like values are escaped in spreadsheet output. Returns the output as a downloadable chat/workspace file.", {
     input: stringProperty("CSV or JSON source text, maximum 24,000 characters.", 24_000),
     operation: { type: "string", enum: ["analyze", "csv_to_json", "json_to_csv", "convert_delimiter"] },
+    inputDelimiter: { type: "string", enum: [",", "\\t", ";", "|"] },
     delimiter: { type: "string", enum: [",", "\\t", ";", "|"] },
   }, ["input", "operation"]),
   browserFunction("regex_test_extract", "Test a bounded regular expression in a short-lived, network-isolated Worker. Returns at most 100 matches and capture groups; input is treated as untrusted text.", {

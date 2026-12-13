@@ -174,10 +174,61 @@ function awkValue(expression, fields, variables, record) {
   return numericExpression(source, fields, variables, record);
 }
 
+function splitAwkLogical(source, operator) {
+  const parts = [];
+  let start = 0, depth = 0, quote = "", escaped = false;
+  for (let index = 0; index < source.length; index++) {
+    const character = source[index];
+    if (escaped) { escaped = false; continue; }
+    if (quote && character === "\\") { escaped = true; continue; }
+    if (quote) { if (character === quote) quote = ""; continue; }
+    if (character === '"' || character === "'") { quote = character; continue; }
+    if (character === "(") { depth++; continue; }
+    if (character === ")") { depth--; continue; }
+    if (depth === 0 && source.startsWith(operator, index)) {
+      parts.push(source.slice(start, index).trim());
+      start = index + operator.length;
+      index += operator.length - 1;
+    }
+  }
+  if (!parts.length) return [source.trim()];
+  parts.push(source.slice(start).trim());
+  if (parts.some(part => !part)) throw new Error("awk logical filters need a comparison on each side of && or ||.");
+  return parts;
+}
+
+function stripAwkOuterParens(source) {
+  let value = source.trim();
+  while (value.startsWith("(") && value.endsWith(")")) {
+    let depth = 0, quote = "", escaped = false, wrapsAll = true;
+    for (let index = 0; index < value.length; index++) {
+      const character = value[index];
+      if (escaped) { escaped = false; continue; }
+      if (quote && character === "\\") { escaped = true; continue; }
+      if (quote) { if (character === quote) quote = ""; continue; }
+      if (character === '"' || character === "'") { quote = character; continue; }
+      if (character === "(") depth++;
+      else if (character === ")") {
+        depth--;
+        if (depth === 0 && index !== value.length - 1) { wrapsAll = false; break; }
+        if (depth < 0) throw new Error("awk filter has unmatched parentheses.");
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
+
 function conditionMatches(pattern, fields, variables, record) {
-  if (!pattern) return true;
-  const match = pattern.match(/^(\$\d+|NR|NF|[A-Za-z_][A-Za-z0-9_]*)\s*(==|!=|>=|<=|>|<)\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([-+]?(?:\d+\.?\d*|\.\d+)))$/);
-  if (!match) throw new Error(`awk supports simple numeric/string field comparisons; cannot apply pattern ${JSON.stringify(pattern)}.`);
+  const source = stripAwkOuterParens(String(pattern || "").trim());
+  if (!source) return true;
+  const alternatives = splitAwkLogical(source, "||");
+  if (alternatives.length > 1) return alternatives.some(part => conditionMatches(part, fields, variables, record));
+  const conjunction = splitAwkLogical(source, "&&");
+  if (conjunction.length > 1) return conjunction.every(part => conditionMatches(part, fields, variables, record));
+  const match = source.match(/^(\$\d+|NR|NF|[A-Za-z_][A-Za-z0-9_]*)\s*(==|!=|>=|<=|>|<)\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([-+]?(?:\d+\.?\d*|\.\d+)))$/);
+  if (!match) throw new Error(`awk supports numeric/string comparisons joined by && or ||; cannot apply pattern ${JSON.stringify(source)}.`);
   const leftSource = match[1];
   const left = leftSource === "NR" ? variables.get("NR") : leftSource === "NF" ? variables.get("NF") : awkValue(leftSource, fields, variables, record);
   const operator = match[2];

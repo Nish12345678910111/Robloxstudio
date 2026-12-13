@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import {
   TEMP_AI_CLIENT_TOOLS,
   buildCsv,
@@ -205,6 +206,70 @@ test("Python and JavaScript runners pass bounded code to a cancelable isolated w
   assert.equal(javascript.summary, "JavaScript run complete");
   assert.equal(sessions.length, 2);
   assert.ok(sessions.every(worker => worker.terminated));
+});
+
+test("Python runner remains functional when its callback is serialized into the isolated frame", async () => {
+  // The iframe re-evaluates operation.toString() without its lexical closure; a minified free variable caused the reported "u is not defined" error.
+  let postedMessage;
+  let terminated = false;
+  const isolatedRunner = async (operation, input) => {
+    class FakeWorker {
+      postMessage(message) {
+        postedMessage = message;
+        queueMicrotask(() => this.onmessage?.({ data: {
+          __toolToken: input.resultToken,
+          ok: true,
+          output: "Python output",
+          returned: "",
+        } }));
+      }
+      terminate() { terminated = true; }
+    }
+    const detachedOperation = vm.runInNewContext(`(${operation.toString()})`, {
+      URL: { createObjectURL: () => "blob:python-test", revokeObjectURL() {} },
+      Blob: class FakeBlob {},
+      Worker: FakeWorker,
+    });
+    return detachedOperation(input);
+  };
+
+  const result = await runPythonInSandbox("print('hello')", { packages: ["pandas==2.2.3"], isolatedRunner });
+  assert.equal(result, "Python output");
+  assert.deepEqual(postedMessage.packages, ["pandas==2.2.3"]);
+  assert.equal(terminated, true);
+});
+
+test("Python worker errors preserve partial stdout and stderr diagnostics", async () => {
+  let terminated = false;
+  const traceback = ["Traceback (most recent call last):", "NameError: name 'u' is not defined"].join("\n");
+  const isolatedRunner = async (operation, input) => {
+    class FakeWorker {
+      postMessage() {
+        queueMicrotask(() => this.onmessage?.({ data: {
+          __toolToken: input.resultToken,
+          ok: false,
+          error: traceback,
+          output: "partial output",
+          stderr: "Python traceback",
+        } }));
+      }
+      terminate() { terminated = true; }
+    }
+    const detachedOperation = vm.runInNewContext(`(${operation.toString()})`, {
+      URL: { createObjectURL: () => "blob:python-error-test", revokeObjectURL() {} },
+      Blob: class FakeBlob {},
+      Worker: FakeWorker,
+    });
+    return detachedOperation(input);
+  };
+
+  await assert.rejects(runPythonInSandbox("print(u)", { isolatedRunner }), error => {
+    assert.equal(error.message, traceback);
+    assert.equal(error.stdout, "partial output");
+    assert.equal(error.stderr, "Python traceback");
+    return true;
+  });
+  assert.equal(terminated, true);
 });
 
 test("Pyodide workspace mode receives confined text inputs and returns collected UTF-8 workspace files", async () => {

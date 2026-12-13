@@ -133,7 +133,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.deepEqual(normalizeAIClientToolArguments("weather", { city: "Delhi", extra: "discard me" }), { city: "Delhi" });
 });
 
-test("Nish AI Chat shows tool activity first, preserves distinct response phases, and has four starters", () => {
+test("Nish AI Chat renders tool activity chronologically, preserves response phases, and has four starters", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   assert.match(page, /className="temp-ai-status-pill"/);
@@ -154,6 +154,10 @@ test("Nish AI Chat shows tool activity first, preserves distinct response phases
   assert.match(page, /const nextContent = stripToolMarkupForDisplay\(`\$\{currentContent\}\$\{contentDelta\}`\)/);
   assert.match(page, /appendTimelineText\("thinking", addition\)/);
   assert.match(page, /appendTimelineText\("answer", visibleDelta\)/);
+  assert.match(page, /const appendTimelineTool = toolKey =>/);
+  assert.match(page, /TOOL_PROGRESS_BANNERS\.has\(addition\.trim\(\)\)/);
+  assert.match(page, /block\.type === "tool"/);
+  assert.match(page, /<ToolUsageCard tool=\{tool\} \/>/);
   assert.match(page, /persistActiveChat\(\{ title, titleSource: "ai" \}\)/);
   assert.match(page, /temp-ai-current-title" title=\{activeChat\.title\}/);
   assert.match(page, /temp-ai-history-title">\{chat\.title/);
@@ -175,8 +179,13 @@ test("Nish AI Chat shows tool activity first, preserves distinct response phases
   assert.ok(detailsStart >= 0 && detailsEnd > detailsStart);
   assert.doesNotMatch(page.slice(detailsStart, detailsEnd), /ToolUsageCards|toolUsage|toolLabel/);
   const messageMarkup = page.slice(page.indexOf("const MessageBubble = memo(function MessageBubble"), page.indexOf("function retryAfterSeconds"));
-  assert.ok(messageMarkup.indexOf("<ToolUsageCards") < messageMarkup.indexOf("<AssistantTimeline"), "tool cards occupy a dedicated section above chronological thinking/answer phases");
-  assert.ok(messageMarkup.indexOf("<AssistantTimeline") < messageMarkup.indexOf("<MessageContent"));
+  assert.ok(messageMarkup.indexOf("<AssistantTimeline") < messageMarkup.indexOf("<MessageContent"), "assistant content is rendered through the unified chronological timeline");
+  assert.doesNotMatch(messageMarkup, /<ToolUsageCards/, "tool activity is no longer front-loaded outside the timeline");
+  const timelineMarkup = page.slice(page.indexOf("function AssistantTimeline("), page.indexOf("function CommandSlide("));
+  assert.match(timelineMarkup, /legacyTools\.length > 0 && <ToolUsageCards/);
+  assert.match(timelineMarkup, /<ToolUsageCard tool=\{tool\} \/>/);
+  assert.match(timelineMarkup, /lastInterruptedAnswer\.get\(attemptKey\) === block\.id/);
+  assert.match(page, /markTimelineInterrupted\(message\.timeline, activeAttemptId\)/);
   assert.match(page, /timeline: currentTimeline/);
   const retryStart = page.indexOf("async function retryLastRequest()");
   const retryEnd = page.indexOf("function clearChatView", retryStart);
@@ -192,6 +201,7 @@ test("assistant timeline persists each thinking and answer phase across tool fai
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const phases = [
     { id: "think-1", attemptId: "attempt-1", type: "thinking", text: "Inspecting the request." },
+    { id: "tool-1", attemptId: "attempt-1", type: "tool", toolKey: "attempt-1-search-1" },
     { id: "answer-1", attemptId: "attempt-1", type: "answer", text: "The first answer was incomplete.", status: "interrupted" },
     { id: "think-2", attemptId: "attempt-2", type: "thinking", text: "A command failed; checking a safe workaround." },
     { id: "answer-2", attemptId: "attempt-2", type: "answer", text: "The final answer uses the successful retry." },
@@ -199,28 +209,27 @@ test("assistant timeline persists each thinking and answer phase across tool fai
   const assistant = sanitizeStoredMessage({
     id: "timeline-assistant", role: "assistant", content: "The final answer uses the successful retry.", timeline: phases,
     toolUsage: [
+      { key: "attempt-1-search-1", name: "search_web", state: "complete", summary: "Example source" },
       { key: "failed-command", name: "run_virtual_cli", state: "failed", summary: "Missing file", command: "cat missing.txt", stdout: "", stderr: "No such file", exitCode: 1 },
       { key: "retried-command", name: "run_virtual_cli", state: "complete", summary: "Output ready", command: "echo recovered", stdout: "recovered", stderr: "", exitCode: 0 },
     ],
   });
-  assert.deepEqual(assistant.timeline.map(block => [block.type, block.text]), [
-    ["thinking", "Inspecting the request."],
-    ["answer", "The first answer was incomplete."],
-    ["thinking", "A command failed; checking a safe workaround."],
-    ["answer", "The final answer uses the successful retry."],
-  ]);
-  assert.equal(assistant.timeline[1].status, "interrupted");
-  assert.equal(assistant.toolUsage[0].stderr, "No such file");
-  assert.equal(assistant.toolUsage[1].stdout, "recovered");
+  assert.deepEqual(assistant.timeline.map(block => block.type), ["thinking", "tool", "answer", "thinking", "answer"]);
+  assert.equal(assistant.timeline[1].toolKey, "attempt-1-search-1");
+  assert.equal(assistant.timeline[2].text, "The first answer was incomplete.");
+  assert.equal(assistant.timeline[2].status, "interrupted");
+  assert.equal(assistant.toolUsage[1].stderr, "No such file");
+  assert.equal(assistant.toolUsage[2].stdout, "recovered");
   const store = createBrowserChatStore({ indexedDBImpl: null, storage: memoryStorage() });
   const chat = createChatRecord("timeline-owner", { id: "timeline-chat" });
   chat.messages = [{ id: "timeline-user", role: "user", content: "Run and explain." }, assistant];
   await store.save(chat);
   const restored = await store.get("timeline-owner", "timeline-chat");
   assert.deepEqual(restored.messages[1].timeline.map(block => block.id), phases.map(block => block.id));
-  assert.equal(restored.messages[1].timeline[2].text, phases[2].text);
-  assert.equal(restored.messages[1].toolUsage[0].exitCode, 1);
-  assert.equal(restored.messages[1].toolUsage[1].exitCode, 0);
+  assert.equal(restored.messages[1].timeline[1].toolKey, "attempt-1-search-1");
+  assert.equal(restored.messages[1].timeline[3].text, phases[3].text);
+  assert.equal(restored.messages[1].toolUsage[1].exitCode, 1);
+  assert.equal(restored.messages[1].toolUsage[2].exitCode, 0);
 
   const retryStart = page.indexOf("async function retryLastRequest()");
   const retryEnd = page.indexOf("function clearChatView", retryStart);
@@ -723,6 +732,47 @@ test("new browser tool calls are handed off with sanitized arguments using the c
   assert.equal(events.some(event => event.type === "error"), false);
 });
 
+test("csv_analyze_convert routes through the browser with bounded input/output delimiters", async () => {
+  const csv = ["\uFEFFname;score;formula", "Ada;4;=1+1", "Grace;8;ok"].join("\n");
+  const rawArgs = { input: csv, operation: "convert_delimiter", inputDelimiter: ";", delimiter: "|", unexpected: "discarded" };
+  const sanitized = sanitizeClientToolArguments("csv_analyze_convert", rawArgs, EXTRA_BROWSER_TOOLS);
+  assert.deepEqual({ ...sanitized }, { input: csv, operation: "convert_delimiter", inputDelimiter: ";", delimiter: "|" });
+
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Convert this semicolon CSV to pipe-separated output." }],
+    env: { BAZAARLINK_API_KEY: "csv-routing-key" },
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+      id: "csv-convert", type: "function", function: { name: "csv_analyze_convert", arguments: JSON.stringify(rawArgs) },
+    }] } }] }), { headers: { "content-type": "application/json" } }),
+  });
+  const events = serverEvents(await response.text());
+  const handoff = events.find(event => event.type === "handoff");
+  assert.deepEqual(handoff.calls[0].args, { input: csv, operation: "convert_delimiter", inputDelimiter: ";", delimiter: "|" });
+
+  const converted = await runBrowserTool(handoff.calls[0].name, handoff.calls[0].args);
+  assert.equal(converted.artifacts[0].filename, "csv-result.csv");
+  assert.equal(converted.artifacts[0].content, ['"name"|"score"|"formula"', '"Ada"|"4"|"\'=1+1"', '"Grace"|"8"|"ok"'].join("\r\n"));
+
+  const analysis = await runBrowserTool("csv_analyze_convert", { input: csv, operation: "analyze", inputDelimiter: ";" });
+  const summary = JSON.parse(analysis.artifacts[0].content);
+  assert.equal(summary.dataRows, 2);
+  assert.deepEqual(summary.columnStats.map(column => [column.column, column.nonEmpty, column.numeric]), [["name", 2, false], ["score", 2, true], ["formula", 2, false]]);
+
+  const jsonInput = JSON.stringify([{ name: "Ada", score: 4 }]);
+  const jsonCsv = await runBrowserTool("csv_analyze_convert", { input: jsonInput, operation: "json_to_csv", delimiter: "|" });
+  assert.equal(jsonCsv.artifacts[0].content, ['"name"|"score"', '"Ada"|"4"'].join("\r\n"));
+
+  const defaultDelimiterResponse = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Convert this JSON array into CSV." }],
+    env: { BAZAARLINK_API_KEY: "csv-default-key" },
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+      id: "csv-json-default", type: "function", function: { name: "csv_analyze_convert", arguments: JSON.stringify({ input: jsonInput, operation: "json_to_csv" }) },
+    }] } }] }), { headers: { "content-type": "application/json" } }),
+  });
+  const defaultHandoff = serverEvents(await defaultDelimiterResponse.text()).find(event => event.type === "handoff");
+  assert.deepEqual(defaultHandoff.calls[0].args, { input: jsonInput, operation: "json_to_csv", inputDelimiter: ",", delimiter: "," });
+});
+
 test("lightweight browser search and Markdown fetch each use one bounded public request", async () => {
   const requests = [];
   const search = await runBrowserTool("web_search", { query: "recent browser security" }, {
@@ -965,6 +1015,8 @@ test("safe awk field filters, accumulators, END printf, CSV separators, pipeline
   const csv = "id,status,ms\n1,200,10\n2,503,30\n3,503,50\n";
   assert.equal(runSafeAwk('$2 == 503 { count++; total += $3 } END { printf "count=%d mean=%.1f\\n", count, total / count }', csv, ","), "count=2 mean=40.0\n");
   assert.equal(runSafeAwk('$1 == "error" { print $2, $0 } END { printf "rows=%d\\n", NR }', "error failed disk full\nok ready\n"), "failed error failed disk full\nrows=2\n");
+  assert.equal(runSafeAwk('($2 == 503 || $2 == 200) && $3 >= 30 { print $1 }', csv, ","), "2\n3\n");
+  assert.equal(runSafeAwk('$1 == "a && b" { print $2 }', '"a && b",value\nother,row\n', ","), "value\n");
   assert.throws(() => runSafeAwk('BEGIN { system("id") }', "row\n"), /BEGIN is not supported/);
 
   let saved = [];
@@ -977,6 +1029,12 @@ test("safe awk field filters, accumulators, END printf, CSV separators, pipeline
   assert.notEqual(result.ok, false);
   assert.match(result.content, /count=2 mean=40\.0/);
   assert.equal(saved.find(file => file.filename === "stats.txt")?.content, "count=2 mean=40.0\n");
+
+  const shorthand = await runNishAIClientTool("run_virtual_cli", {
+    command: String.raw`cat report.csv | awk -F, '$2 == 503 && $3 >= 40 { print $1 }'`,
+  }, { workspaceId: "virtual-cli-awk-short-flag-test", workspaceFiles: [{ filename: "report.csv", content: csv }] });
+  assert.equal(shorthand.ok, undefined);
+  assert.equal(shorthand.stdout, "3\n");
 });
 
 test("python and python3 run isolated -c/scripts with CSV text I/O synced to the virtual workspace", async () => {
@@ -1025,12 +1083,36 @@ test("python and python3 run isolated -c/scripts with CSV text I/O synced to the
   assert.equal(saved.some(file => file.filename === "remove-me.csv"), false, "a Python-deleted text file is removed from the synced workspace");
 
   let inlineSource = "";
-  const inline = await runNishAIClientTool("run_virtual_cli", { command: "python -c 'print(6 * 7)'" }, {
+  const inline = await runNishAIClientTool("run_virtual_cli", { command: "python -u -c 'print(6 * 7)'" }, {
     workspaceId: "virtual-python-inline-test",
     runPython: async (source, options) => { inlineSource = source; assert.equal(options.workspaceMode, true); return { output: "42", files: {} }; },
   });
   assert.equal(inlineSource, "print(6 * 7)");
   assert.match(inline.content, /42/);
+
+  let unbufferedSource = "";
+  const unbuffered = await runNishAIClientTool("run_virtual_cli", { command: "python3 -u scripts/summarize.py" }, {
+    workspaceId: "virtual-python-unbuffered-test",
+    workspaceFiles: inputFiles,
+    runPython: async (source, options) => { unbufferedSource = source; assert.equal(options.workspaceMode, true); return { output: "unbuffered", files: options.input.files }; },
+  });
+  assert.equal(unbufferedSource, script);
+  assert.equal(unbuffered.exitCode, 0);
+  assert.equal(unbuffered.stdout, "unbuffered");
+
+  const pythonError = new Error("Traceback (most recent call last):\nNameError: name 'u' is not defined");
+  pythonError.stdout = "partial output";
+  pythonError.stderr = pythonError.message;
+  const failed = await runNishAIClientTool("run_virtual_cli", { command: "python -u -c 'print(u)'" }, {
+    workspaceId: "virtual-python-error-test",
+    runPython: async () => { throw pythonError; },
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.exitCode, 1);
+  assert.equal(failed.stdout, "partial output");
+  assert.match(failed.stderr, /NameError: name 'u' is not defined/);
+  assert.match(failed.content, /stdout:\npartial output/);
+  assert.match(failed.content, /stderr:\nTraceback/);
 });
 test("assistant browser-tool calls hand off to the client and resume with bounded untrusted results", async () => {
   let providerRequest;
