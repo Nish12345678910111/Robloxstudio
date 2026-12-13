@@ -36,9 +36,9 @@ test("account menu is available across all authenticated production areas", () =
   assert.match(menu, /Edit account/);
   assert.match(menu, /Log out everywhere/);
   assert.match(menu, /Delete account/);
-  assert.match(menu, /VERCEL_CLOUD_PHONE = "https:\/\/nishcloudphone\.vercel\.app"/);
+  assert.doesNotMatch(menu, /vercel\.app/i);
   assert.match(menu, /CLOUDFLARE_SITE = "https:\/\/nishproductions\.pages\.dev"/);
-  assert.match(menu, /href=\{VERCEL_CLOUD_PHONE\}/);
+  assert.match(menu, /href="\/cloudphone\/"/);
   assert.match(menu, /href=\{`\$\{CLOUDFLARE_SITE\}\/chat\/`\}/);
   assert.match(menu, /href=\{`\$\{CLOUDFLARE_SITE\}\/tempaichat\/`\}/);
   assert.match(menu, /currentPassword/);
@@ -46,7 +46,8 @@ test("account menu is available across all authenticated production areas", () =
   assert.match(phone, /<AccountMenu user=\{state\.user\}/);
   assert.match(chat, /<AccountMenu user=\{account\} currentProduct="Nish Chat"/);
   assert.match(ai, /<AccountMenu user=\{account\} currentProduct="Nish AI Chat"/);
-  assert.match(chat, /href=\{VERCEL_CLOUD_PHONE\}/);
+  assert.doesNotMatch(chat, /vercel\.app/i);
+  assert.match(chat, /href="\/cloudphone\/"/);
   assert.match(ai, /CLOUDFLARE_CHAT = "https:\/\/nishproductions\.pages\.dev\/chat\/"/);
   assert.match(ai, /href=\{CLOUDFLARE_CHAT\}/);
   assert.match(login, /productTitle === "Nish AI Chat" \? "\/tempaichat"/);

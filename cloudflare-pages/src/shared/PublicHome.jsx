@@ -5,7 +5,6 @@ import { usePageMeta } from "./usePageMeta.js";
 import { CLOUDFLARE_HOME_SEO } from "./public-home-seo.js";
 import { NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
 
-const VERCEL_CLOUD_PHONE = "https://nishcloudphone.vercel.app";
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
 
 function cloudflareHref(path, deployment) {
@@ -18,7 +17,7 @@ function getFeaturedProjects(deployment) {
       name: "Nish Cloud Phone",
       category: "Cloud Android · Browser",
       description: "Launch and manage a private cloud Android session right from your browser.",
-      href: VERCEL_CLOUD_PHONE,
+      href: cloudflareHref("/cloudphone/", deployment),
       action: "Open Cloud Phone",
       mark: "☁",
       tone: "blue",
@@ -238,9 +237,9 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <a href="#deployments">Projects</a>
           <a href={cloudflareHref("/chat/", deployment)}>Nish Chat</a>
           <a href={cloudflareHref("/tempaichat/", deployment)}>AI Chat</a>
-          <a href={VERCEL_CLOUD_PHONE}>Cloud Phone</a>
+          <a href={cloudflareHref("/cloudphone/", deployment)}>Cloud Phone</a>
         </nav>
-        <a className="np-header-cta" href={VERCEL_CLOUD_PHONE} aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
+        <a className="np-header-cta" href={cloudflareHref("/cloudphone/", deployment)} aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
         <button ref={menuButtonRef} className={`np-menu-button${menuOpen ? " is-open" : ""}`} type="button" aria-label={menuOpen ? "Close menu" : "Open menu"} aria-expanded={menuOpen} aria-controls="np-site-menu" onClick={() => setMenuOpen(open => !open)}>
           <span className="np-menu-glyph" aria-hidden="true"><i /><i /><i /></span>
           <span>{menuOpen ? "Close" : "Menu"}</span>

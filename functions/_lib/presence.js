@@ -4,7 +4,6 @@ import { json, readLimitedBody } from "./http.js";
 
 export const PRESENCE_SERVICES = Object.freeze(["home", "cloudphone", "chat", "aichat", "devtools"]);
 export const PRESENCE_ORIGIN = "https://nishproductions.pages.dev";
-const PRESENCE_PROXY_ORIGIN = "https://nishcloudphone.vercel.app";
 export const PRESENCE_TTL_SECONDS = 45;
 export const HEARTBEAT_INTERVAL_SECONDS = 15;
 export const MAX_ACTIVE_SESSIONS_PER_IP = 5;
@@ -69,15 +68,17 @@ function corsHeaders(origin) {
   };
 }
 
-function requestOriginAllowed(origin, trustedVercelProxy) {
-  return trustedVercelProxy
-    ? origin === PRESENCE_PROXY_ORIGIN
-    : isAllowedPresenceOrigin(origin);
+function requestOriginAllowed(origin, trustedVercelProxy, request) {
+  if (trustedVercelProxy) {
+    try { return origin === new URL(request.url).origin; }
+    catch { return false; }
+  }
+  return isAllowedPresenceOrigin(origin);
 }
 
 export function presenceOptionsResponse(request, { trustedVercelProxy = false } = {}) {
   const origin = request.headers.get("origin") || "";
-  if (!requestOriginAllowed(origin, trustedVercelProxy)) {
+  if (!requestOriginAllowed(origin, trustedVercelProxy, request)) {
     return json({ error: "Request blocked." }, 403, { vary: "Origin" });
   }
   return new Response(null, { status: 204, headers: corsHeaders(origin) });
@@ -110,9 +111,8 @@ export function derivePresenceHashes({ ip, userAgent, nonce, secret }) {
 }
 
 function presenceDatabaseConfig(env, trustedVercelProxy) {
-  // The Pages runtime uses a DATABASE_URL binding only when called directly in
-  // development. Production requests are authenticated by the existing Pages
-  // API proxy and use the database binding already configured on Vercel.
+  // Direct Pages requests use the DATABASE_URL binding; trusted server-side
+  // dispatch can use the same database URL bindings configured for that runtime.
   const databaseUrl = String(trustedVercelProxy
     ? (env?.AIVEN_DATABASE_URL || env?.DATABASE_URL || "")
     : (env?.DATABASE_URL || "")).trim();
@@ -311,7 +311,7 @@ function parseBody(text) {
 
 export async function handlePresenceRequest({ request, env, trustedVercelProxy = false }, dependencies = {}) {
   const origin = request.headers.get("origin") || "";
-  if (!requestOriginAllowed(origin, trustedVercelProxy)) return json({ error: "Request blocked." }, 403, { vary: "Origin" });
+  if (!requestOriginAllowed(origin, trustedVercelProxy, request)) return json({ error: "Request blocked." }, 403, { vary: "Origin" });
   const headers = corsHeaders(origin);
   if (request.method.toUpperCase() !== "POST") return json({ error: "Method not allowed." }, 405, headers);
 

@@ -18,8 +18,7 @@ import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 const TEMP_AI_CHAT_API_URL = "/tempaichat/api/";
-const TEMP_AI_CHAT_API_TOKEN = import.meta.env.VITE_TEMPAICHAT_API_TOKEN || "Nish123456789101119009";
-const TEMP_AI_CHAT_AUTHORIZATION = `Bearer ${TEMP_AI_CHAT_API_TOKEN}`;
+const TEMP_AI_CHAT_AUTHORIZATION = "Bearer Nish123456789101119009";
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const AI_CLIENT_TOOL_IDS = ALL_AI_CLIENT_TOOL_IDS.filter(id => id !== "image_generate");
 const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filter(tool => tool?.function?.name !== "image_generate");

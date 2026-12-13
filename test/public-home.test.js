@@ -29,15 +29,15 @@ const pageSources = [home, cloudflareRoutes, login, dashboard, phoneRoute, legal
 test("Vercel public home sends apps to their canonical deployments while Cloudflare stays same-origin", () => {
   assert.match(home, /id="np-hero-title"/);
   assert.match(home, /Your projects\.<br \/><em>One click away\.<\/em>/);
-  assert.match(home, /const VERCEL_CLOUD_PHONE = "https:\/\/nishcloudphone\.vercel\.app"/);
+  assert.doesNotMatch(home, /vercel\.app/i);
   assert.match(home, /const CLOUDFLARE_SITE = "https:\/\/nishproductions\.pages\.dev"/);
   assert.match(home, /function cloudflareHref\(path, deployment\)/);
   assert.match(home, /return deployment === "vercel" \? `\$\{CLOUDFLARE_SITE\}\$\{path\}` : path/);
   assert.match(home, /function getFeaturedProjects\(deployment\)/);
   assert.match(home, /export default function PublicHome\(\{ deployment = "cloudflare", presence = null \}\)/);
-  assert.match(home, /className="np-header-cta" href=\{VERCEL_CLOUD_PHONE\}/);
+  assert.match(home, /className="np-header-cta" href=\{cloudflareHref\("\/cloudphone\/", deployment\)\}/);
   assert.match(home, /href="#deployments">Explore projects/);
-  assert.match(home, /href: VERCEL_CLOUD_PHONE/);
+  assert.match(home, /href: cloudflareHref\("\/cloudphone\/", deployment\)/);
   assert.match(home, /href: cloudflareHref\("\/chat\/", deployment\)/);
   assert.match(home, /href: cloudflareHref\("\/tempaichat\/", deployment\)/);
   assert.match(home, /action: "Open Cloud Phone"/);
@@ -61,7 +61,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(home, /map\(\(project, index\) => <ProjectCard key=\{project\.name\} project=\{project\} index=\{index\} presence=\{deployment === "cloudflare" \? presence : null\} \/>\)/);
   assert.match(home, /href=\{cloudflareHref\("\/chat\/", deployment\)\}/);
   assert.match(home, /href=\{cloudflareHref\("\/tempaichat\/", deployment\)\}/);
-  assert.match(home, /href=\{VERCEL_CLOUD_PHONE\}/);
+  assert.match(home, /href=\{cloudflareHref\("\/cloudphone\/", deployment\)\}/);
   assert.doesNotMatch(homeStyles, /GitHub|github|Cloudflare|cloudflare|Vercel|vercel/i);
   assert.match(cloudflareShell, /Nish Cloud Phone — Android in your browser \| Nish Productions/);
   assert.match(homeMetadata, /Nish Cloud Phone — Android in your browser \| Nish Productions/);
