@@ -8,6 +8,7 @@ import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArgument
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "./nish-ai-virtual-tools.js";
 import { normalizeChatFileLink, resolveSavedChatFile } from "./nish-ai-chat-files.js";
 import { parseFencedBlocks } from "./tempaichat-markdown.js";
+import { stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
 import { buildConversationContext, buildConversationHistory } from "./tempaichat-history.js";
 import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
 import "./tempaichat.css";
@@ -159,7 +160,8 @@ function CodeBlock({ language, code }) {
 }
 
 function MessageContent({ content, onOpenFileLink }) {
-  return <div className="temp-ai-message-text">{parseFencedBlocks(content).map((block, index) => block.type === "code"
+  const safeContent = stripToolMarkupForDisplay(content);
+  return <div className="temp-ai-message-text">{parseFencedBlocks(safeContent).map((block, index) => block.type === "code"
     ? <CodeBlock key={`code-${index}`} language={block.language} code={block.text} />
     : <p key={`text-${index}`}>{linkedText(block.text, onOpenFileLink)}</p>)}</div>;
 }
@@ -754,7 +756,7 @@ export default function TempAIChatPage() {
           if (event.type === "reasoning" && typeof event.delta === "string") {
             appendReasoningText(event.delta);
           } else if (contentDelta !== null) {
-            currentContent += contentDelta;
+            currentContent = stripToolMarkupForDisplay(`${currentContent}${contentDelta}`);
             updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent, reasoningActive: false }));
           } else if (event.type === "checkpoint") {
             checkpointContent = currentContent;
@@ -773,9 +775,8 @@ export default function TempAIChatPage() {
               reasoningActive: requestActive && currentContent.length === 0,
             }));
           } else if (event.type === "title") {
-            if (generateTitle && activeChatRef.current?.titleSource !== "user") {
-              replaceActiveChat({ title: cleanAIChatTitle(event.title), titleSource: "ai" });
-            }
+            const title = cleanAIChatTitle(event.title);
+            if (title && activeChatRef.current) void persistActiveChat({ title, titleSource: "ai" }).catch(() => {});
           } else if (event.type === "tool") {
             const name = event.name;
             const id = Number(event.id);

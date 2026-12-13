@@ -144,7 +144,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.doesNotMatch(aiPage, /This view shows user-facing tool activity|private model reasoning is not displayed/);
   assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
   assert.doesNotMatch(aiPage, /Trying another AI service|provider timeout and fallback/);
-  assert.match(aiServer, /AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS = 12_000/);
+  assert.match(aiServer, /AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS = 12_000/);
   assert.match(aiServer, /AI_PROVIDER_IDLE_TIMEOUT_MS = 90_000/);
   assert.doesNotMatch(aiServer, /Trying another AI service|emitStatus/);
   assert.match(aiServer, /setInterval\(\(\) => \{\s*if \(!abort\.signal\.aborted\) emit\(controller, \{ type: "heartbeat" \}\);\s*\}, 10_000\)/);
