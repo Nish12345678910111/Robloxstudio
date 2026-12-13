@@ -87,14 +87,56 @@ function safeToolUsage(value) {
   if (!Array.isArray(value)) return [];
   return value.slice(-100).flatMap((tool, index) => {
     if (!tool || typeof tool !== "object" || typeof tool.name !== "string") return [];
-    return [{
+    const stored = {
       key: cleanText(String(tool.key || tool.id || index), 160),
       name: cleanText(tool.name, 80),
       state: ["running", "complete", "failed"].includes(tool.state) ? tool.state : "complete",
       summary: cleanText(tool.summary, 120),
       ...(typeof tool.query === "string" ? { query: cleanText(tool.query, 240) } : {}),
       ...(tool.name === "search_web" ? { results: safeResults(tool.results) } : {}),
-    }];
+    };
+    if (tool.name === "run_virtual_cli") {
+      stored.command = cleanText(tool.command ?? tool.query, 500);
+      stored.stdout = cleanText(tool.stdout, 20_000);
+      stored.stderr = cleanText(tool.stderr ?? tool.error, 10_000);
+      const exitCode = Number(tool.exitCode);
+      if (Number.isSafeInteger(exitCode)) stored.exitCode = exitCode;
+    }
+    return [stored];
+  });
+}
+
+function safeTimeline(value) {
+  if (!Array.isArray(value)) return [];
+  const blocks = [];
+  let totalChars = 0;
+  for (const [index, block] of value.slice(-100).entries()) {
+    if (!block || typeof block !== "object" || !["thinking", "answer"].includes(block.type) || typeof block.text !== "string") continue;
+    const remaining = 300_000 - totalChars;
+    if (remaining <= 0) break;
+    const text = cleanText(block.text, Math.min(100_000, remaining));
+    if (!text) continue;
+    const stored = {
+      id: cleanText(String(block.id || `timeline-${index}`), 160),
+      ...(typeof block.attemptId === "string" ? { attemptId: cleanText(block.attemptId, 160) } : {}),
+      type: block.type,
+      text,
+    };
+    if (block.status === "interrupted") stored.status = "interrupted";
+    blocks.push(stored);
+    totalChars += text.length;
+  }
+  return blocks;
+}
+
+function safePinnedFileRefs(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  return value.slice(0, MAX_PINNED_FILES).flatMap(file => {
+    const filename = safeFilePath(typeof file === "string" ? file : file?.filename || file?.path);
+    if (!filename || seen.has(filename) || typeof file === "object" && file?.isPinned === false) return [];
+    seen.add(filename);
+    return [{ filename, isPinned: true }];
   });
 }
 
@@ -107,6 +149,7 @@ function safeArtifacts(value) {
     const mediaType = cleanText(artifact.mediaType, 120).trim();
     if (!filename || !mediaType) return [];
     const stored = { id: cleanText(String(artifact.id || `file-${index}`), 160), filename, mediaType };
+    if (artifact.isPinned === true) stored.isPinned = true;
     if (typeof artifact.content === "string" && artifact.content.length <= MAX_STORED_ARTIFACT_CHARS) {
       stored.content = artifact.content;
       if (artifact.encoding === "base64") stored.encoding = "base64";
@@ -184,8 +227,12 @@ export function sanitizeStoredMessage(message, index = 0, { includeVersions = tr
   if (typeof message.regeneratedFrom === "string") stored.regeneratedFrom = cleanText(message.regeneratedFrom, 160);
   const toolUsage = safeToolUsage(message.toolUsage);
   const artifacts = safeArtifacts(message.artifacts);
+  const timeline = safeTimeline(message.timeline);
+  const pinnedFiles = safePinnedFileRefs(message.pinnedFiles);
   if (toolUsage.length) stored.toolUsage = toolUsage;
   if (artifacts.length) stored.artifacts = artifacts;
+  if (timeline.length) stored.timeline = timeline;
+  if (pinnedFiles.length) stored.pinnedFiles = pinnedFiles;
 
   if (includeVersions && message.role === "user" && Array.isArray(message.versions)) {
     const versions = message.versions.slice(0, MAX_STORED_TURN_VERSIONS).flatMap((version, versionIndex) => {
@@ -388,7 +435,7 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
         await transactionComplete(transaction);
       }
     } catch {}
-    memoryFallback.delete(id);
+    if (memoryFallback.get(id)?.accountId === owner) memoryFallback.delete(id);
     await workspaceStore.remove(id);
     if (storage) {
       try {
@@ -397,6 +444,46 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
       } catch {}
     }
     if (getActiveChatId(owner) === id) setActiveChatId(owner, "");
+  }
+
+  async function clear(accountId) {
+    const owner = String(accountId || "");
+    if (!owner) return { deleted: 0 };
+    const ids = new Set(getFallbackIndex(owner));
+    const accountChatPrefix = `${prefix}chat:${encodeURIComponent(owner)}:`;
+    if (storage && Number.isSafeInteger(Number(storage.length))) {
+      try {
+        for (let index = 0; index < Number(storage.length); index++) {
+          const key = storage.key?.(index);
+          if (!key?.startsWith(accountChatPrefix)) continue;
+          try { ids.add(decodeURIComponent(key.slice(accountChatPrefix.length))); } catch {}
+        }
+      } catch {}
+    }
+    for (const record of memoryFallback.values()) if (record?.accountId === owner) ids.add(record.id);
+    try {
+      const database = await openDatabase();
+      if (database) {
+        const transaction = database.transaction(OBJECT_STORE, "readonly");
+        const records = await requestResult(transaction.objectStore(OBJECT_STORE).index("accountId").getAll(owner));
+        await transactionComplete(transaction);
+        for (const record of records) if (record?.id) ids.add(record.id);
+      }
+    } catch {}
+    for (const id of ids) await remove(owner, id);
+    for (const [id, record] of memoryFallback) if (record?.accountId === owner) memoryFallback.delete(id);
+    if (storage) {
+      try {
+        for (let index = Number(storage.length) - 1; index >= 0; index--) {
+          const key = storage.key?.(index);
+          if (key === indexKey(owner) || key === activeKey(owner) || key?.startsWith(accountChatPrefix)) storage.removeItem(key);
+        }
+        storage.removeItem(indexKey(owner));
+        storage.removeItem(activeKey(owner));
+      } catch {}
+    }
+    setActiveChatId(owner, "");
+    return { deleted: ids.size };
   }
 
   function getActiveChatId(accountId) {
@@ -436,7 +523,7 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
     } catch { return null; }
   }
 
-  return { list, get, save, remove, getActiveChatId, setActiveChatId, migrateLegacySession };
+  return { list, get, save, remove, clear, getActiveChatId, setActiveChatId, migrateLegacySession };
 }
 
 export const CHAT_STORE_LIMITS = Object.freeze({ MAX_TITLE_CHARS, MAX_PINNED_FILES, MAX_PINNED_CHARS, MAX_WORKSPACE_FILES, MAX_WORKSPACE_CHARS, MAX_LOCAL_WORKSPACE_BYTES });

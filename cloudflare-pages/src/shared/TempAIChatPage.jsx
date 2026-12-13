@@ -6,7 +6,7 @@ import { runBrowserTool } from "./tempaichat-tools.js";
 import { AI_CLIENT_TOOLS as ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS, AI_CLIENT_TOOL_IDS as ALL_AI_CLIENT_TOOL_IDS } from "../../../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "./nish-ai-browser-tools.js";
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "./nish-ai-virtual-tools.js";
-import { normalizeChatFileLink, resolveSavedChatFile } from "./nish-ai-chat-files.js";
+import { filterPinnedChatArtifacts, normalizeChatFileLink, resolveSavedChatFile } from "./nish-ai-chat-files.js";
 import { parseFencedBlocks } from "./tempaichat-markdown.js";
 import { stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
 import { buildConversationContext, buildConversationHistory } from "./tempaichat-history.js";
@@ -75,6 +75,7 @@ const FRIENDLY_TOOL_STATUS = Object.freeze({
 function friendlyWorkingStatus(message) {
   const running = [...(message?.toolUsage || [])].reverse().find(item => item.state === "running");
   if (running) return FRIENDLY_TOOL_STATUS[running.name] || `${toolLabel(running.name)}…`;
+  if (message?.reasoningActive) return "Thinking…";
   return String(message?.content || "").trim() ? "Writing your answer…" : "Thinking…";
 }
 
@@ -93,6 +94,36 @@ function modelWorkspaceContext(value) {
     total += text.length;
   }
   return selected;
+}
+
+function pinnedFileReferences(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  return value.slice(0, 40).flatMap(file => {
+    const raw = typeof file === "string" ? file : file?.filename || file?.path;
+    const filename = normalizeChatFileLink(raw);
+    if (!filename || seen.has(filename) || typeof file === "object" && file?.isPinned === false) return [];
+    seen.add(filename);
+    return [{ filename, isPinned: true }];
+  });
+}
+
+function normalizeAssistantTimeline(value) {
+  if (!Array.isArray(value)) return [];
+  let remaining = 300_000;
+  return value.slice(-100).flatMap((block, index) => {
+    if (!block || typeof block !== "object" || !["thinking", "answer"].includes(block.type) || typeof block.text !== "string" || remaining <= 0) return [];
+    const text = block.text.slice(0, Math.min(100_000, remaining));
+    if (!text) return [];
+    remaining -= text.length;
+    return [{ id: String(block.id || `timeline-${index}`), ...(block.attemptId ? { attemptId: String(block.attemptId) } : {}), type: block.type, text, ...(block.status === "interrupted" ? { status: "interrupted" } : {}) }];
+  });
+}
+
+function markTimelineInterrupted(value) {
+  const timeline = normalizeAssistantTimeline(value);
+  if (!timeline.length) return timeline;
+  return timeline.map((block, index) => index === timeline.length - 1 ? { ...block, status: "interrupted" } : block);
 }
 
 function stripSearchHtml(value) {
@@ -171,7 +202,7 @@ function MessageContent({ content, onOpenFileLink }) {
     : <p key={`text-${index}`}>{linkedText(block.text, onOpenFileLink)}</p>)}</div>;
 }
 
-function ThinkingProcess({ text = "", active = false }) {
+function ThinkingProcess({ text = "", active = false, label = "Thinking Process", status = "" }) {
   const [expanded, setExpanded] = useState(active);
   const textScrollerRef = useRef(null);
   const followStreamRef = useRef(active);
@@ -192,8 +223,50 @@ function ThinkingProcess({ text = "", active = false }) {
     followStreamRef.current = distanceFromBottom <= 40;
   };
   return <details className={`thinking-accordion ${active ? "is-streaming" : "is-settled"}`} open={expanded} aria-busy={active} onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary><span>Thinking Process</span>{active && <small>Working…</small>}</summary>
+    <summary>{label === "Thinking Process" ? <span>Thinking Process</span> : <span>{label}</span>}{(active || status === "interrupted") && <small>{active ? "Working…" : "Interrupted"}</small>}</summary>
     <div className="thinking-accordion-text" ref={textScrollerRef} onScroll={handleThinkingScroll}><p>{text}</p></div>
+  </details>;
+}
+
+function AssistantTimeline({ message, active = false, onOpenFileLink }) {
+  const timeline = normalizeAssistantTimeline(message.timeline);
+  if (!timeline.length) return <>
+    <ThinkingProcess text={message.reasoningText} active={Boolean(message.reasoningActive && active)} />
+    {message.content && <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />}
+  </>;
+  const phaseNumbers = { thinking: 0, answer: 0 };
+  return <div className="temp-ai-timeline" aria-label="Assistant response timeline">{timeline.map((block, index) => {
+    const phase = ++phaseNumbers[block.type];
+    const current = active && index === timeline.length - 1;
+    if (block.type === "thinking") return <ThinkingProcess key={block.id || `thinking-${index}`} text={block.text}
+      active={current} label={`Thinking Process · ${phase}`} status={block.status} />;
+    return <section key={block.id || `answer-${index}`} className={`temp-ai-answer-block${block.status === "interrupted" ? " is-interrupted" : ""}`}>
+      <header><span>Answer {phase}</span>{block.status === "interrupted" && <small>Interrupted attempt</small>}</header>
+      <MessageContent content={block.text} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />
+    </section>;
+  })}</div>;
+}
+
+function CommandSlide({ tool }) {
+  const running = tool.state === "running";
+  const [expanded, setExpanded] = useState(running);
+  const wasRunningRef = useRef(running);
+  useEffect(() => {
+    if (running) setExpanded(true);
+    else if (wasRunningRef.current) setExpanded(false);
+    wasRunningRef.current = running;
+  }, [running]);
+  const exitCode = Number.isSafeInteger(Number(tool.exitCode)) ? Number(tool.exitCode) : null;
+  const errorText = String(tool.stderr || tool.error || "");
+  return <details className={`temp-ai-command-slide${running ? " is-running" : ""}`} open={expanded} aria-busy={running}
+    onToggle={event => setExpanded(running ? true : event.currentTarget.open)}>
+    <summary><span>CLI command</span><code>{tool.command || tool.query || "Command"}</code><small>{running ? "Running" : exitCode === null ? (tool.state === "failed" ? "Failed" : "Done") : `Exit ${exitCode}`}</small></summary>
+    <div className="temp-ai-command-output">
+      <section><h4>Exact command</h4><pre className="temp-ai-command-line">{tool.command || tool.query || ""}</pre></section>
+      <section><h4>stdout</h4><pre>{String(tool.stdout || "") || "(no output)"}</pre></section>
+      <section><h4>stderr / error</h4><pre>{errorText || "(none)"}</pre></section>
+      <section><h4>Exit status</h4><pre>{running ? "Running" : exitCode === null ? (tool.state === "failed" ? "Failed (status unavailable)" : "Unknown") : String(exitCode)}</pre></section>
+    </div>
   </details>;
 }
 
@@ -201,11 +274,13 @@ function ToolUsageCards({ tools = [] }) {
   if (!Array.isArray(tools) || !tools.length) return null;
   return <ol className="temp-ai-tool-cards" aria-label="Tool activity">{tools.map((tool, index) => {
     const state = ["running", "complete", "failed"].includes(tool.state) ? tool.state : "complete";
+    const summary = String(tool.summary || tool.query || (state === "running" ? "Working…" : state === "failed" ? "No error summary was returned." : "Completed successfully."));
     const searchResults = tool.name === "search_web" && Array.isArray(tool.results) ? tool.results.slice(0, 6) : [];
     return <li className={`temp-ai-tool-card is-${state}`} key={tool.key || `${tool.name}-${index}`}>
       <span className={`temp-ai-activity-mark is-${state}`} aria-hidden="true">{state === "running" ? "◌" : state === "failed" ? "!" : "✓"}</span>
-      <span className="temp-ai-activity-copy"><b>{toolLabel(tool.name)}</b>{(tool.summary || tool.query) && <small>{tool.summary || tool.query}</small>}</span>
-      <span className="temp-ai-activity-state">{state === "running" ? "In progress" : state === "failed" ? "Not completed" : "Done"}</span>
+      <span className="temp-ai-activity-copy"><b>{toolLabel(tool.name)}</b><small>{summary}</small></span>
+      <span className="temp-ai-activity-state">{state === "running" ? "Running" : state === "failed" ? "Failed" : "Done"}</span>
+      {tool.name === "run_virtual_cli" && <CommandSlide tool={{ ...tool, state }} />}
       {searchResults.length > 0 && <ul className="temp-ai-tool-results">{searchResults.map((result, resultIndex) => <li key={`${result.url}-${resultIndex}`}>
         <a href={result.url} target="_blank" rel="noreferrer"><b>{result.title}</b><small>{[result.source, result.publishedAt ? new Date(result.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}</small>{result.snippet && <span>{result.snippet}</span>}</a>
       </li>)}</ul>}
@@ -227,6 +302,7 @@ const MessageBubble = memo(function MessageBubble({
   const activeVersionIndex = Number.isSafeInteger(Number(message.activeVersionIndex))
     ? Math.max(0, Math.min(versions.length - 1, Number(message.activeVersionIndex)))
     : 0;
+  const fileCards = filterPinnedChatArtifacts(message.artifacts, message.pinnedFiles);
 
   useEffect(() => {
     if (!editing) setEditDraft(String(message.content || ""));
@@ -274,8 +350,8 @@ const MessageBubble = memo(function MessageBubble({
     <div className="temp-ai-message-content">
       <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
       {message.role === "assistant" && isWorking && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
-      {message.role === "assistant" && <ThinkingProcess text={message.reasoningText} active={Boolean(message.reasoningActive && isWorking)} />}
       {message.role === "assistant" && <ToolUsageCards tools={message.toolUsage} />}
+      {message.role === "assistant" && <AssistantTimeline message={message} active={isWorking} onOpenFileLink={onOpenFileLink} />}
       {editing ? <form className="temp-ai-message-edit" onSubmit={submitEdit}>
         <textarea aria-label="Edit your message" autoFocus maxLength={8_000} rows={3} value={editDraft} onChange={event => setEditDraft(event.target.value)} />
         <div className="temp-ai-message-edit-actions">
@@ -288,7 +364,7 @@ const MessageBubble = memo(function MessageBubble({
         <span>{hasRetryRequest ? "This reply was interrupted. Retry to continue it." : "This reply did not finish."}</span>
         {showInlineRetry && <button type="button" onClick={onRetry} disabled={retryDisabled}>{retryLabel}</button>}
       </div>}
-      {message.artifacts?.length > 0 && <div className="temp-ai-artifacts">{message.artifacts.map(artifact => <div className={`temp-ai-artifact${artifact.expired ? " is-expired" : ""}`} key={artifact.id}>
+      {fileCards.length > 0 && <div className="temp-ai-artifacts">{fileCards.map(artifact => <div className={`temp-ai-artifact${artifact.expired ? " is-expired" : ""}`} key={artifact.id}>
         <span aria-hidden="true">{artifact.mediaType?.startsWith("image/") ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : artifact.mediaType === "application/zip" ? "▣" : "▤"}</span>
         <div><b>{artifact.filename}</b><small>{artifact.expired ? "File content is unavailable in this chat" : `Saved in this browser · ${artifact.mediaType}`}</small></div>
         {!artifact.expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
@@ -491,6 +567,7 @@ export default function TempAIChatPage() {
   const [chatDialog, setChatDialog] = useState(null);
   const [chatTitleDraft, setChatTitleDraft] = useState("");
   const [storageError, setStorageError] = useState("");
+  const [storageCleaning, setStorageCleaning] = useState(false);
   const [memoryWarning, setMemoryWarning] = useState("");
   const [speakingMessageId, setSpeakingMessageId] = useState(null);
   const [error, setError] = useState("");
@@ -498,7 +575,12 @@ export default function TempAIChatPage() {
   const activeChatRef = useRef(null);
   const chatsRef = useRef([]);
   const persistTimerRef = useRef(null);
+  const suppressNextChatPersistRef = useRef(false);
+  const storageCleanupGenerationRef = useRef(0);
+  const storageCleaningRef = useRef(false);
   const summaryInFlightRef = useRef(new Set());
+  const summaryTasksRef = useRef(new Map());
+  const summaryAbortControllersRef = useRef(new Map());
   const abortRef = useRef(null);
   const activeRequestRef = useRef(null);
   const messagesRef = useRef([]);
@@ -654,6 +736,10 @@ export default function TempAIChatPage() {
 
   useEffect(() => {
     if (!memoryLoaded || !activeChatRef.current || activeChatRef.current.id !== activeChatId) return;
+    if (suppressNextChatPersistRef.current) {
+      suppressNextChatPersistRef.current = false;
+      return;
+    }
     const updated = { ...activeChatRef.current, messages, updatedAt: Date.now() };
     activeChatRef.current = updated;
     chatsRef.current = chatsRef.current.map(chat => chat.id === updated.id ? updated : chat).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -770,7 +856,7 @@ export default function TempAIChatPage() {
 
   function settleRunningTools(messageId, summary) {
     setConversation(current => current.map(message => message.id === messageId
-      ? { ...message, interrupted: true, toolUsage: (message.toolUsage || []).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary } : tool) }
+      ? { ...message, interrupted: true, timeline: markTimelineInterrupted(message.timeline), toolUsage: (message.toolUsage || []).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary } : tool) }
       : message));
   }
 
@@ -850,19 +936,69 @@ export default function TempAIChatPage() {
     let continuation = [];
     let clientToolResults = [];
     let currentContent = "";
-    const requestStartContent = currentContent;
-    let checkpointContent = "";
     let currentReasoningText = String(assistantMessage.reasoningText || "").slice(0, 8_000);
+    let currentTimeline = normalizeAssistantTimeline(assistantMessage.timeline);
+    if (!currentTimeline.length) {
+      if (currentReasoningText) currentTimeline.push({ id: makeId(), type: "thinking", text: currentReasoningText });
+      if (assistantMessage.content) currentTimeline.push({ id: makeId(), type: "answer", text: String(assistantMessage.content).slice(0, 100_000) });
+    }
+    const requestStartContent = currentContent;
     const requestStartReasoningText = currentReasoningText;
+    const requestStartTimelineIds = new Set(currentTimeline.map(block => block.id));
+    let checkpointContent = currentContent;
     let checkpointReasoningText = currentReasoningText;
+    let checkpointTimelineIds = new Set(requestStartTimelineIds);
+    let activeTimelineType = "";
+    let activeTimelineId = "";
+    let timelineChars = currentTimeline.reduce((total, block) => total + block.text.length, 0);
+    const requestPinnedFiles = Array.isArray(assistantMessage.pinnedFiles)
+      ? pinnedFileReferences(assistantMessage.pinnedFiles)
+      : pinnedFileReferences(activeChatRef.current?.pinnedFiles);
+    const closeTimelinePhase = () => {
+      activeTimelineType = "";
+      activeTimelineId = "";
+    };
+    const appendTimelineText = (type, rawText) => {
+      const addition = String(rawText || "");
+      if (!addition || !["thinking", "answer"].includes(type) || timelineChars >= 300_000) return;
+      const text = addition.slice(0, Math.min(100_000, 300_000 - timelineChars));
+      if (!text) return;
+      let index = activeTimelineId ? currentTimeline.findIndex(block => block.id === activeTimelineId) : -1;
+      if (index < 0 || activeTimelineType !== type || currentTimeline[index]?.status === "interrupted") {
+        closeTimelinePhase();
+        const next = [...currentTimeline, { id: makeId(), attemptId, type, text: "" }];
+        currentTimeline = next.slice(-100);
+        timelineChars = currentTimeline.reduce((total, block) => total + block.text.length, 0);
+        index = currentTimeline.length - 1;
+        activeTimelineId = currentTimeline[index].id;
+        activeTimelineType = type;
+      }
+      const block = currentTimeline[index];
+      const remaining = 100_000 - block.text.length;
+      const blockText = text.slice(0, Math.max(0, remaining));
+      if (!blockText) return;
+      currentTimeline = currentTimeline.map((entry, itemIndex) => itemIndex === index ? { ...entry, text: `${entry.text}${blockText}` } : entry);
+      timelineChars += blockText.length;
+      updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline, pinnedFiles: requestPinnedFiles }));
+    };
+    const markTimelineAfter = baselineIds => {
+      currentTimeline = currentTimeline.map(block => baselineIds.has(block.id) ? block : { ...block, status: "interrupted" });
+      closeTimelinePhase();
+    };
+    updateMessage(assistantMessage.id, message => ({
+      ...message,
+      ...(currentTimeline.length ? { timeline: currentTimeline } : {}),
+      pinnedFiles: requestPinnedFiles,
+    }));
     const appendReasoningText = delta => {
       const addition = String(delta || "");
       if (!addition || currentReasoningText.length >= 8_000) return;
       currentReasoningText = `${currentReasoningText}${addition}`.slice(0, 8_000);
+      appendTimelineText("thinking", addition);
       updateMessage(assistantMessage.id, message => ({
         ...message,
         reasoningText: currentReasoningText,
-        reasoningActive: currentContent.length === 0,
+        reasoningActive: true,
       }));
     };
     const abortForTimeout = message => {
@@ -875,14 +1011,19 @@ export default function TempAIChatPage() {
       idleTimer = window.setTimeout(() => abortForTimeout("No update arrived for a while, so the response stopped. Please retry."), REQUEST_IDLE_TIMEOUT_MS);
     };
     const totalTimer = window.setTimeout(() => abortForTimeout("This response timed out. Please try again."), REQUEST_TOTAL_TIMEOUT_MS);
-    const updateAIClientTool = (call, state, summary, query = "") => {
+    const updateAIClientTool = (call, state, summary, query = "", details = {}) => {
       const id = Number(call.id);
       if (!Number.isSafeInteger(id)) return;
+      closeTimelinePhase();
       const key = `${attemptId}-${id}`;
       updateMessage(assistantMessage.id, message => {
         const current = Array.isArray(message.toolUsage) ? message.toolUsage : [];
         const index = current.findIndex(tool => tool.key === key);
-        const tool = { key, name: call.name, state, summary: String(summary || "").slice(0, 120), ...(query ? { query: String(query).slice(0, 240) } : {}) };
+        const tool = {
+          key, name: call.name, state, summary: String(summary || "").slice(0, 120),
+          ...(query ? { query: String(query).slice(0, 240) } : {}),
+          ...(call.name === "run_virtual_cli" ? details : {}),
+        };
         return { ...message, toolUsage: index < 0 ? [...current, tool] : current.map((entry, itemIndex) => itemIndex === index ? { ...entry, ...tool } : entry) };
       });
     };
@@ -957,28 +1098,36 @@ export default function TempAIChatPage() {
           if (event.type === "reasoning" && typeof event.delta === "string") {
             appendReasoningText(event.delta);
           } else if (contentDelta !== null) {
-            currentContent = stripToolMarkupForDisplay(`${currentContent}${contentDelta}`);
+            const nextContent = stripToolMarkupForDisplay(`${currentContent}${contentDelta}`);
+            const visibleDelta = nextContent.startsWith(currentContent) ? nextContent.slice(currentContent.length) : nextContent;
+            currentContent = nextContent;
+            appendTimelineText("answer", visibleDelta);
             updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent, reasoningActive: false }));
           } else if (event.type === "checkpoint") {
+            closeTimelinePhase();
             checkpointContent = currentContent;
             checkpointReasoningText = currentReasoningText;
+            checkpointTimelineIds = new Set(currentTimeline.map(block => block.id));
             updateMessage(assistantMessage.id, message => ({
               ...message,
-              reasoningActive: requestActive && currentContent.length === 0,
+              reasoningActive: requestActive && currentTimeline.at(-1)?.type === "thinking",
             }));
           } else if (event.type === "reset") {
+            markTimelineAfter(event.scope === "request" ? requestStartTimelineIds : checkpointTimelineIds);
             currentContent = event.scope === "request" ? requestStartContent : checkpointContent;
             currentReasoningText = event.scope === "request" ? requestStartReasoningText : checkpointReasoningText;
             updateMessage(assistantMessage.id, message => ({
               ...message,
               content: currentContent,
               reasoningText: currentReasoningText,
-              reasoningActive: requestActive && currentContent.length === 0,
+              timeline: currentTimeline,
+              reasoningActive: requestActive && currentTimeline.at(-1)?.type === "thinking",
             }));
           } else if (event.type === "title") {
             const title = cleanAIChatTitle(event.title);
             if (title && activeChatRef.current) void persistActiveChat({ title, titleSource: "ai" }).catch(() => {});
           } else if (event.type === "tool") {
+            closeTimelinePhase();
             const name = event.name;
             const id = Number(event.id);
             if (!Number.isSafeInteger(id)) return;
@@ -995,6 +1144,7 @@ export default function TempAIChatPage() {
               return { ...message, toolUsage: next };
             });
           } else if (event.type === "tool_result" && event.name === "search_web") {
+            closeTimelinePhase();
             const id = Number(event.id);
             if (!Number.isSafeInteger(id)) return;
             const key = `${attemptId}-${id}`;
@@ -1009,15 +1159,19 @@ export default function TempAIChatPage() {
           } else if (event.type === "artifact" && event.artifact && typeof event.artifact.content === "string") {
             void queueArtifactPersistence(assistantMessage.id, [event.artifact]);
           } else if (event.type === "handoff") {
+            closeTimelinePhase();
             handoffEvent = event;
           } else if (event.type === "incomplete") {
+            closeTimelinePhase();
             const incompleteReason = event.reason === "text_file" ? "text_file" : "output_limit";
             updateMessage(assistantMessage.id, message => ({ ...message, incomplete: true, incompleteReason }));
           } else if (event.type === "error") {
+            closeTimelinePhase();
             requestActive = false;
             streamError = aiStreamErrorMessage(event);
             updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
           } else if (event.type === "done") {
+            closeTimelinePhase();
             requestActive = false;
             completed = true;
             updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
@@ -1039,7 +1193,8 @@ export default function TempAIChatPage() {
             }
             const toolArgs = sanitizeClientToolArguments(toolName, call.args, CLIENT_TOOL_DEFINITIONS);
             const query = String(toolArgs.command || toolArgs.url || toolArgs.path || toolArgs.prompt || toolArgs.city || toolArgs.term || toolArgs.query || toolArgs.text || toolArgs.filename || toolArgs.definition || toolArgs.steps?.map(step => step.filename).join(", ") || "").slice(0, 240);
-            updateAIClientTool(call, "running", "Working in your browser", query);
+            const commandDetails = toolName === "run_virtual_cli" ? { command: String(toolArgs.command || "").slice(0, 500), stdout: "", stderr: "" } : {};
+            updateAIClientTool(call, "running", "Working in your browser", query, commandDetails);
             const progressTimer = window.setInterval(resetIdleTimer, 10_000);
             try {
               const result = WORKSPACE_CLIENT_TOOL_IDS.has(toolName)
@@ -1062,7 +1217,17 @@ export default function TempAIChatPage() {
               const artifacts = Array.isArray(result?.artifacts) ? result.artifacts.slice(0, 12) : [];
               const toolSucceeded = result?.ok !== false;
               const summary = String(result?.summary || (toolSucceeded ? "Complete" : "Some steps failed")).slice(0, 120);
-              updateAIClientTool(call, toolSucceeded ? "complete" : "failed", summary, result?.query || query);
+              const finishedCommandDetails = toolName === "run_virtual_cli" ? {
+                command: String(toolArgs.command || "").slice(0, 500),
+                stdout: String(result?.stdout ?? result?.rawOutput ?? result?.content ?? "").slice(0, 20_000),
+                stderr: String(result?.stderr || result?.error || "").slice(0, 10_000),
+                exitCode: Number.isSafeInteger(Number(result?.exitCode)) ? Number(result.exitCode) : toolSucceeded ? 0 : 1,
+              } : {};
+              updateAIClientTool(call, toolSucceeded ? "complete" : "failed", summary, result?.query || query, finishedCommandDetails);
+              if (toolName === "pin_files_to_context") {
+                const pinnedFiles = pinnedFileReferences(activeChatRef.current?.pinnedFiles);
+                updateMessage(assistantMessage.id, message => ({ ...message, pinnedFiles }));
+              }
               await queueArtifactPersistence(assistantMessage.id, artifacts);
               if (result?.openPreview && artifacts.length) setPreviewArtifact(artifacts[0]);
               const content = String(result?.content || `${toolLabel(toolName)} completed.`).slice(0, 7_500);
@@ -1077,7 +1242,10 @@ export default function TempAIChatPage() {
             } catch (reason) {
               if (abort.signal.aborted || reason?.name === "AbortError") throw new DOMException("Request stopped.", "AbortError");
               const message = String(reason?.message || "The browser tool could not complete.").slice(0, 1_000);
-              updateAIClientTool(call, "failed", message, query);
+              const failedCommandDetails = toolName === "run_virtual_cli" ? {
+                command: String(toolArgs.command || "").slice(0, 500), stdout: "", stderr: message, exitCode: 1,
+              } : {};
+              updateAIClientTool(call, "failed", message, query, failedCommandDetails);
               return { id: callId, name: toolName, ok: false, error: message };
             } finally {
               window.clearInterval(progressTimer);
@@ -1109,7 +1277,8 @@ export default function TempAIChatPage() {
       return false;
     } catch (reason) {
       requestActive = false;
-      updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
+      markTimelineAfter(requestStartTimelineIds);
+      updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline, reasoningActive: false }));
       if (timeoutMessage) {
         setError(timeoutMessage);
         setRetryRequest({ history, assistantMessage, failureText, generateTitle });
@@ -1140,7 +1309,7 @@ export default function TempAIChatPage() {
   async function sendMessage(event) {
     event?.preventDefault?.();
     const content = draft.trim();
-    if (!content || busy || !account || !memoryLoaded) return;
+    if (!content || busy || storageCleaning || !account || !memoryLoaded) return;
     if (blockDuringCooldown()) return;
     if (content.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
     setDraft("");
@@ -1226,8 +1395,6 @@ export default function TempAIChatPage() {
       interrupted: false,
       incomplete: false,
       incompleteReason: "",
-      toolUsage: [],
-      artifacts: [],
     }));
     const assistantMessage = messagesRef.current.find(message => message.id === assistantId);
     if (!assistantMessage) {
@@ -1285,7 +1452,7 @@ export default function TempAIChatPage() {
   }
 
   async function createNewChat() {
-    if (busy || !account || !memoryLoaded) return;
+    if (busy || storageCleaning || !account || !memoryLoaded) return;
     const owner = String(account.id ?? account.username ?? "");
     const record = createChatRecord(owner);
     try { await storeRef.current.save(record); setStorageError(""); }
@@ -1346,6 +1513,57 @@ export default function TempAIChatPage() {
     }
   }
 
+  function askDeleteAllChats() {
+    setChatDialog({ type: "delete-all" });
+    setChatMenuId("");
+  }
+
+  async function deleteAllChats() {
+    if (!account || busy || chatDialog?.type !== "delete-all") return;
+    const owner = String(account.id ?? account.username ?? "");
+    const fresh = createChatRecord(owner);
+    setStorageCleaning(true);
+    storageCleaningRef.current = true;
+    storageCleanupGenerationRef.current++;
+    for (const controller of summaryAbortControllersRef.current.values()) controller.abort();
+    const pendingSummaries = [...summaryTasksRef.current.values()];
+    window.clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = null;
+    window.speechSynthesis?.cancel();
+    speechRef.current = null;
+    setSpeakingMessageId(null);
+    suppressNextChatPersistRef.current = true;
+    activeChatRef.current = fresh;
+    messagesRef.current = [];
+    chatsRef.current = [fresh];
+    resetMessageViewport();
+    setActiveChatId(fresh.id);
+    setChats([fresh]);
+    setMessages([]);
+    setDraft("");
+    setRetryRequest(null);
+    setError("");
+    setStorageError("");
+    setMemoryWarning("");
+    setActiveAssistantId(null);
+    setPreviewArtifact(null);
+    setChatMenuId("");
+    setChatDialog(null);
+    setSidebarOpen(false);
+    setMemoryLoaded(true);
+    textareaRef.current?.focus();
+    try {
+      await Promise.allSettled(pendingSummaries);
+      await storeRef.current.clear(owner);
+      setStorageError("All saved chats and browser workspace files for this account were removed.");
+    } catch (reason) {
+      setStorageError(reason?.message || "The chat view was reset, but some browser storage could not be cleared.");
+    } finally {
+      storageCleaningRef.current = false;
+      setStorageCleaning(false);
+    }
+  }
+
   function closeChat() {
     window.speechSynthesis?.cancel();
     speechRef.current = null;
@@ -1355,9 +1573,21 @@ export default function TempAIChatPage() {
   }
 
   async function maybeSummarizeChat(chatId) {
-    if (!chatId || summaryInFlightRef.current.has(chatId)) return;
+    if (!chatId || storageCleaningRef.current || summaryInFlightRef.current.has(chatId)) return Promise.resolve();
+    summaryInFlightRef.current.add(chatId);
+    const generation = storageCleanupGenerationRef.current;
+    let task;
+    task = Promise.resolve().then(() => summarizeChatRecord(chatId, generation)).finally(() => {
+      summaryInFlightRef.current.delete(chatId);
+      if (summaryTasksRef.current.get(chatId) === task) summaryTasksRef.current.delete(chatId);
+    });
+    summaryTasksRef.current.set(chatId, task);
+    return task;
+  }
+
+  async function summarizeChatRecord(chatId, generation) {
     let record = activeChatRef.current?.id === chatId ? activeChatRef.current : await storeRef.current.get(String(account?.id ?? account?.username ?? ""), chatId);
-    if (!record) return;
+    if (!record || generation !== storageCleanupGenerationRef.current) return;
     const sourceUpdatedAt = Number(record.updatedAt) || 0;
     const start = Math.max(0, Math.min(record.messages.length, Number(record.memoryThrough) || 0));
     const pending = record.messages.slice(start).filter(message => !message.superseded && ["user", "assistant"].includes(message.role) && String(message.content || "").trim());
@@ -1377,25 +1607,30 @@ export default function TempAIChatPage() {
     }
     if (!batch.length || end <= start) return;
     const owner = record.accountId;
-    summaryInFlightRef.current.add(chatId);
+    const summaryAbort = new AbortController();
+    summaryAbortControllersRef.current.set(chatId, summaryAbort);
     try {
       const response = await fetch("/api/ai-chat", {
-        method: "POST", cache: "no-store", headers: { "content-type": "application/json", accept: "application/json" },
+        method: "POST", cache: "no-store", signal: summaryAbort.signal, headers: { "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify({ action: "summarize", previousSummary: record.memorySummary || "", messages: batch }),
       });
       const data = await response.json().catch(() => ({}));
+      if (generation !== storageCleanupGenerationRef.current) return;
       if (!response.ok || typeof data.summary !== "string") throw new Error(data.error || "Saved chat memory could not be updated.");
       const latest = activeChatRef.current?.id === chatId ? activeChatRef.current : await storeRef.current.get(owner, chatId);
-      if (!latest || (Number(latest.updatedAt) || 0) !== sourceUpdatedAt) return;
+      if (generation !== storageCleanupGenerationRef.current || !latest || (Number(latest.updatedAt) || 0) !== sourceUpdatedAt) return;
       const updated = { ...latest, memorySummary: data.summary.slice(0, 12_000), memoryThrough: Math.max(latest.memoryThrough || 0, end), updatedAt: Date.now() };
       const saved = await storeRef.current.save(updated);
+      if (generation !== storageCleanupGenerationRef.current) return;
       if (activeChatRef.current?.id === chatId) activeChatRef.current = saved;
       chatsRef.current = chatsRef.current.map(chat => chat.id === chatId ? saved : chat).sort((a, b) => b.updatedAt - a.updatedAt);
       setChats(chatsRef.current);
       setMemoryWarning("");
     } catch (reason) {
-      setMemoryWarning(reason?.message || "Older chat context could not be summarized. Recent messages are still available.");
-    } finally { summaryInFlightRef.current.delete(chatId); }
+      if (generation === storageCleanupGenerationRef.current) setMemoryWarning(reason?.message || "Older chat context could not be summarized. Recent messages are still available.");
+    } finally {
+      if (summaryAbortControllersRef.current.get(chatId) === summaryAbort) summaryAbortControllersRef.current.delete(chatId);
+    }
   }
 
   const openSavedFile = useCallback((rawPath, messageId = "") => {
@@ -1471,7 +1706,7 @@ export default function TempAIChatPage() {
       {sidebarOpen && <button type="button" className="temp-ai-sidebar-scrim" aria-label="Close chat history" onClick={() => setSidebarOpen(false)} />}
       <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} role="dialog" aria-modal={sidebarOpen ? "true" : undefined} aria-label="Chat history">
         <div className="temp-ai-sidebar-heading"><div><b>Chat history</b><small>Saved in this browser</small></div><button type="button" className="temp-ai-sidebar-dismiss" aria-label="Close chat history" onClick={() => setSidebarOpen(false)}>×</button></div>
-        <button type="button" className="temp-ai-new" disabled={!memoryLoaded || busy} onClick={createNewChat}><span aria-hidden="true">＋</span> New chat</button>
+        <button type="button" className="temp-ai-new" disabled={!memoryLoaded || busy || storageCleaning} onClick={createNewChat}><span aria-hidden="true">＋</span> New chat</button>
         <div className="temp-ai-chat-list" aria-label="Saved chats">
           <h2>Recent</h2>
           {chats.length === 0 ? <p className="temp-ai-history-empty">No saved chats yet.</p> : chats.map(chat => {
@@ -1490,6 +1725,9 @@ export default function TempAIChatPage() {
             </div>;
           })}
         </div>
+        <button type="button" className="temp-ai-cleanup-storage" onClick={askDeleteAllChats} disabled={!memoryLoaded || busy || storageCleaning}>
+          <b>Delete All Chats</b><small>Clean up browser storage</small>
+        </button>
         <a className="temp-ai-sidebar-home" href="/home">← Home</a>
       </aside>
       <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">
@@ -1526,7 +1764,7 @@ export default function TempAIChatPage() {
           <button type="button" onClick={() => { setError(""); setRetryRequest(null); setStorageError(""); setMemoryWarning(""); }}>Dismiss</button>
         </div>}
         <form className="temp-ai-composer" onSubmit={sendMessage}>
-          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
+          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || storageCleaning || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : storageCleaning ? "Cleaning saved storage…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
@@ -1536,7 +1774,7 @@ export default function TempAIChatPage() {
             }} />
           <div className="temp-ai-composer-footer"><span>Enter for a new line · Click Send (or Ctrl+Enter) to send</span><span>{draft.length.toLocaleString()} / 8,000</span>
             {busy && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
-            <button type="submit" className="temp-ai-send-button" disabled={!draft.trim() || !memoryLoaded || busy || retrySeconds > 0}>Send <b>↑</b></button>
+            <button type="submit" className="temp-ai-send-button" disabled={!draft.trim() || !memoryLoaded || busy || storageCleaning || retrySeconds > 0}>Send <b>↑</b></button>
           </div>
         </form>
         <p className="temp-ai-disclaimer">Chats are saved in this browser · powered by AI · verify important information.</p>
@@ -1545,11 +1783,14 @@ export default function TempAIChatPage() {
     {previewArtifact && <WorkspaceFileViewerModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} onDownload={downloadArtifact} onDownloadSvgPng={downloadSvgPng} />}
     {chatDialog && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setChatDialog(null); }}>
       <section className="temp-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-dialog-title">
-        <header><div><small>{chatDialog.type === "rename" ? "CHAT SETTINGS" : "DELETE CHAT"}</small><h2 id="temp-ai-dialog-title">{chatDialog.type === "rename" ? "Rename conversation" : "Delete this chat?"}</h2></div><button type="button" aria-label="Close dialog" onClick={() => setChatDialog(null)}>×</button></header>
+        <header><div><small>{chatDialog.type === "rename" ? "CHAT SETTINGS" : chatDialog.type === "delete-all" ? "CLEAN UP STORAGE" : "DELETE CHAT"}</small><h2 id="temp-ai-dialog-title">{chatDialog.type === "rename" ? "Rename conversation" : chatDialog.type === "delete-all" ? "Delete all saved chats?" : "Delete this chat?"}</h2></div><button type="button" aria-label="Close dialog" onClick={() => setChatDialog(null)}>×</button></header>
         {chatDialog.type === "rename" ? <form onSubmit={event => { event.preventDefault(); void renameChat(); }}>
           <label htmlFor="temp-ai-chat-title">Chat name</label><input id="temp-ai-chat-title" autoFocus maxLength={72} value={chatTitleDraft} onChange={event => setChatTitleDraft(event.target.value)} placeholder="Give this chat a name" />
           <footer><button type="button" className="temp-ai-dialog-secondary" onClick={() => setChatDialog(null)}>Cancel</button><button type="submit" disabled={busy || !chatTitleDraft.trim()}>Save name</button></footer>
-        </form> : <>
+        </form> : chatDialog.type === "delete-all" ? <>
+          <p>All saved chats, pinned file context, and virtual workspace files for this account will be removed from this browser's localStorage and IndexedDB. This cannot be undone.</p>
+          <footer><button type="button" className="temp-ai-dialog-secondary" onClick={() => setChatDialog(null)}>Cancel</button><button type="button" className="is-danger" disabled={busy || storageCleaning} onClick={() => void deleteAllChats()}>Delete All Chats</button></footer>
+        </> : <>
           <p><b>{chatDialog.title || "This chat"}</b> will be removed from this browser. This cannot be undone.</p>
           <footer><button type="button" className="temp-ai-dialog-secondary" onClick={() => setChatDialog(null)}>Keep chat</button><button type="button" className="is-danger" disabled={busy} onClick={() => void deleteChat()}>Delete chat</button></footer>
         </>}

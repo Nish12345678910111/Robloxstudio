@@ -401,3 +401,43 @@
 @keyframes thinking-dot-pulse{0%,100%{opacity:.55;transform:scale(.86)}50%{opacity:1;transform:scale(1.12)}}
 @keyframes thinking-settle-in{from{opacity:.78;transform:translateY(2px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.thinking-accordion.is-streaming,.thinking-accordion.is-streaming>summary::after,.thinking-accordion.is-settled{animation:none}}
+
+/* Chronological assistant phases and expandable browser CLI output. */
+.temp-ai-timeline{display:grid;gap:7px;min-width:0;max-width:100%}
+.temp-ai-answer-block{min-width:0;max-width:100%;padding:9px 11px;border:1px solid rgba(129,140,206,.16);border-radius:11px;background:rgba(12,20,39,.42)}
+.temp-ai-answer-block>header{display:flex;align-items:center;gap:8px;margin-bottom:7px;color:#c4cee9;font-size:9px;font-weight:850}
+.temp-ai-answer-block>header small{margin-left:auto;color:#e6c98b;font-size:8px;font-weight:700}
+.temp-ai-answer-block.is-interrupted{border-color:rgba(199,168,104,.24);background:rgba(54,43,27,.16)}
+.temp-ai-tool-card .temp-ai-activity-copy small{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere;line-height:1.45}
+.temp-ai-command-slide{grid-column:1/-1;min-width:0;max-width:100%;overflow:hidden;border:1px solid rgba(142,157,216,.2);border-radius:9px;background:rgba(6,12,25,.48)}
+.temp-ai-command-slide.is-running{border-color:rgba(116,154,255,.4)}
+.temp-ai-command-slide>summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;padding:8px 9px;color:#becbf0;font-size:9px;font-weight:800;cursor:pointer;list-style:none}
+.temp-ai-command-slide>summary::-webkit-details-marker{display:none}
+.temp-ai-command-slide>summary::before{content:"›";color:#aaa4ff;font-size:15px;transition:transform .16s ease}
+.temp-ai-command-slide[open]>summary::before{transform:rotate(90deg)}
+.temp-ai-command-slide>summary code{min-width:0;max-width:100%;overflow:hidden;color:#dce5ff;font:9px/1.4 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}
+.temp-ai-command-slide>summary small{color:#8e9bb7;font-size:8px;white-space:nowrap}
+.temp-ai-command-output{display:grid;gap:8px;min-width:0;padding:0 9px 9px}
+.temp-ai-command-output section{min-width:0}
+.temp-ai-command-output h4{margin:0 0 4px;color:#93a3c3;font-size:8px;font-weight:850;letter-spacing:.04em;text-transform:uppercase}
+.temp-ai-command-output pre{max-width:100%;max-height:220px;overflow:auto;box-sizing:border-box;margin:0;padding:7px 8px;border-radius:7px;background:#070c18;color:#d6e0f8;font:9px/1.55 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.temp-ai-command-output pre.temp-ai-command-line{max-height:150px;white-space:pre;overflow-wrap:normal;word-break:normal}
+.temp-ai-cleanup-storage{display:grid;gap:3px;padding:9px 10px;border:1px solid rgba(245,119,136,.2);border-radius:10px;background:rgba(86,31,48,.12);color:#ffd7dc;text-align:left;cursor:pointer}
+.temp-ai-cleanup-storage b{font-size:9px;font-weight:850}
+.temp-ai-cleanup-storage small{color:#ad8c9c;font-size:8px}
+.temp-ai-cleanup-storage:hover:not(:disabled){border-color:rgba(245,119,136,.45);background:rgba(86,31,48,.24)}
+.temp-ai-cleanup-storage:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:768px){
+  .temp-ai-page{max-width:100%;overflow-x:hidden;box-sizing:border-box}
+  .temp-ai-layout,.temp-ai-chat,.temp-ai-messages,.temp-ai-message,.temp-ai-message-content,.temp-ai-timeline,.temp-ai-answer-block,.thinking-accordion,.thinking-accordion-text,.temp-ai-tool-cards,.temp-ai-tool-card,.temp-ai-command-slide,.temp-ai-command-output,.temp-ai-code-block,.temp-ai-artifacts,.temp-ai-artifact,.temp-ai-message-actions{box-sizing:border-box;max-width:100%;min-width:0}
+  .temp-ai-message{width:100%}
+  .temp-ai-message-content,.temp-ai-answer-block,.thinking-accordion-text,.temp-ai-artifact>div{overflow-wrap:anywhere;word-break:break-word}
+  .temp-ai-artifact{flex-wrap:wrap}
+  .temp-ai-tool-card,.temp-ai-command-slide{overflow-wrap:anywhere}
+  .temp-ai-code-block>pre,.temp-ai-command-output pre{max-width:100%;overflow-x:auto;box-sizing:border-box}
+  .temp-ai-code-block>pre{white-space:pre;overflow-wrap:normal;word-break:normal}
+  .temp-ai-command-output pre{white-space:pre-wrap;overflow-wrap:anywhere}
+  .temp-ai-command-output pre.temp-ai-command-line{white-space:pre;overflow-wrap:normal;word-break:normal}
+  .temp-ai-command-slide>summary{grid-template-columns:auto minmax(0,1fr);}
+  .temp-ai-command-slide>summary small{grid-column:2;justify-self:start}
+}

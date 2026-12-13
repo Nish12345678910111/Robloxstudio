@@ -1685,6 +1685,8 @@ async function runVirtualCli(args, context) {
     await externalSave?.(files);
   };
   const output = [];
+  const stdoutOutput = [];
+  const stderrOutput = [];
   const artifacts = [];
   const failures = [];
   let previousFailed = false;
@@ -1693,7 +1695,9 @@ async function runVirtualCli(args, context) {
     const segment = segments[segmentIndex];
     const commandName = segment.commands[0]?.[0] || "command";
     if (segmentIndex > 0 && segment.connectorBefore === "&&" && previousFailed) {
-      output.push(`Skipped ${commandName} because the previous command failed before &&.`);
+      const skipped = `Skipped ${commandName} because the previous command failed before &&.`;
+      output.push(skipped);
+      stderrOutput.push(skipped);
       continue;
     }
     if (segment.connectorBefore === ";") previousFailed = false;
@@ -1742,8 +1746,11 @@ async function runVirtualCli(args, context) {
         pipelineExitCode = 1;
       }
     }
+    if (rawOutput) stdoutOutput.push(rawOutput);
     if (!commandOk || pipelineExitCode !== 0) {
-      failures.push(pipelineError || `Command ${commandName} exited with status ${pipelineExitCode}.`);
+      const diagnostic = pipelineError || `Command ${commandName} exited with status ${pipelineExitCode}.`;
+      failures.push(diagnostic);
+      if (diagnostic) stderrOutput.push(diagnostic);
       previousFailed = true;
     } else previousFailed = false;
     const description = segment.commands.map(tokens => tokens[0]).join(" | ");
@@ -1755,6 +1762,8 @@ async function runVirtualCli(args, context) {
     ...(failures.length ? { ok: false, error: failures.at(-1), failures } : {}),
     content,
     rawOutput: output.join("\n\n"),
+    stdout: stdoutOutput.join("\n\n"),
+    stderr: stderrOutput.join("\n\n"),
     summary: failures.length ? `${failures.length} virtual command${failures.length === 1 ? "" : "s"} failed` : `${segments.length} virtual command${segments.length === 1 ? "" : "s"} completed`,
     query: args.command,
     exitCode: failures.length ? 1 : 0,

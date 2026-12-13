@@ -22,6 +22,22 @@ function safeArtifactPath(artifact) {
   try { return safeVirtualPath(artifact?.filename); } catch { return ""; }
 }
 
+function pinnedFilePath(file) {
+  const filename = typeof file === "string" ? file : file?.filename || file?.path;
+  if (typeof file === "object" && file?.isPinned === false) return "";
+  try { return safeVirtualPath(filename); } catch { return ""; }
+}
+
+/** Only expose message attachments that were explicitly pinned for that turn/context. */
+export function filterPinnedChatArtifacts(artifacts, pinnedFiles = []) {
+  const pinned = new Set((Array.isArray(pinnedFiles) ? pinnedFiles : []).map(pinnedFilePath).filter(Boolean));
+  return (Array.isArray(artifacts) ? artifacts : []).filter(artifact => {
+    if (!artifact || typeof artifact !== "object") return false;
+    const filename = safeArtifactPath(artifact);
+    return Boolean(filename && (artifact.isPinned === true || pinned.has(filename)));
+  });
+}
+
 function resolveArtifact(artifacts, requested) {
   const usable = artifacts.filter(artifact => artifact && !artifact.expired && typeof artifact.content === "string");
   return usable.find(artifact => safeArtifactPath(artifact) === requested)

@@ -8,8 +8,8 @@ import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveN
 import { createToolMarkupStreamParser, parseToolCallMarkup, stripToolMarkupForDisplay } from "../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "../cloudflare-pages/src/shared/nish-ai-virtual-tools.js";
 import { runSafeAwk } from "../cloudflare-pages/src/shared/nish-ai-virtual-awk.js";
-import { resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
-import { createBrowserChatStore, createChatRecord } from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
+import { filterPinnedChatArtifacts, resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
+import { createBrowserChatStore, createChatRecord, sanitizeStoredMessage } from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
 import { interactiveChartPreview, sanitizeInteractiveChart } from "../cloudflare-pages/src/shared/nish-ai-chart-preview.js";
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
@@ -133,13 +133,14 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.deepEqual(normalizeAIClientToolArguments("weather", { city: "Delhi", extra: "discard me" }), { city: "Delhi" });
 });
 
-test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure and has four starters", () => {
+test("Nish AI Chat shows tool activity first, preserves distinct response phases, and has four starters", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   assert.match(page, /className="temp-ai-status-pill"/);
   assert.match(page, /friendlyWorkingStatus\(message\)/);
-  assert.equal((page.match(/<span>Thinking Process<\/span>/g) || []).length, 1);
   assert.match(page, /function ThinkingProcess\(/);
+  assert.match(page, /function AssistantTimeline\(/);
+  assert.match(page, /const appendTimelineText = \(type, rawText\) =>/);
   assert.match(page, /scroller\.scrollTop = scroller\.scrollHeight/);
   assert.match(page, /distanceFromBottom = scroller\.scrollHeight - scroller\.clientHeight - scroller\.scrollTop/);
   assert.match(page, /followStreamRef\.current = distanceFromBottom <= 40/);
@@ -150,17 +151,21 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.match(page, /message\.reasoningText/);
   assert.match(page, /event\.type === "reasoning"/);
   assert.match(page, /stripToolMarkupForDisplay\(content\)/);
-  assert.match(page, /currentContent = stripToolMarkupForDisplay\(`\$\{currentContent\}\$\{contentDelta\}`\)/);
+  assert.match(page, /const nextContent = stripToolMarkupForDisplay\(`\$\{currentContent\}\$\{contentDelta\}`\)/);
+  assert.match(page, /appendTimelineText\("thinking", addition\)/);
+  assert.match(page, /appendTimelineText\("answer", visibleDelta\)/);
   assert.match(page, /persistActiveChat\(\{ title, titleSource: "ai" \}\)/);
   assert.match(page, /temp-ai-current-title" title=\{activeChat\.title\}/);
   assert.match(page, /temp-ai-history-title">\{chat\.title/);
-  assert.match(page, /reasoningActive: requestActive && currentContent\.length === 0/);
+  assert.match(page, /reasoningActive: requestActive && currentTimeline\.at\(-1\)\?\.type === "thinking"/);
   assert.match(page, /reasoningActive: false/);
   const resetStart = page.indexOf('} else if (event.type === "reset") {');
   const resetEnd = page.indexOf('} else if (event.type === "title") {', resetStart);
   const resetHandler = page.slice(resetStart, resetEnd);
   assert.ok(resetStart >= 0 && resetEnd > resetStart);
-  assert.match(resetHandler, /reasoningActive: requestActive && currentContent\.length === 0/);
+  assert.match(resetHandler, /timeline: currentTimeline/);
+  assert.match(resetHandler, /markTimelineAfter\(event\.scope === "request" \? requestStartTimelineIds : checkpointTimelineIds\)/);
+  assert.match(resetHandler, /reasoningActive: requestActive && currentTimeline\.at\(-1\)\?\.type === "thinking"/);
   assert.doesNotMatch(resetHandler, /setError|setRetryRequest|interrupted|reasoningActive: false/);
   assert.match(page, /const statusValue = Number\(event\?\.status/);
   assert.match(page, /toolLabel\(tool\.name\)/);
@@ -170,12 +175,113 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.ok(detailsStart >= 0 && detailsEnd > detailsStart);
   assert.doesNotMatch(page.slice(detailsStart, detailsEnd), /ToolUsageCards|toolUsage|toolLabel/);
   const messageMarkup = page.slice(page.indexOf("const MessageBubble = memo(function MessageBubble"), page.indexOf("function retryAfterSeconds"));
-  assert.ok(messageMarkup.indexOf("<ThinkingProcess") < messageMarkup.indexOf("<ToolUsageCards"));
-  assert.ok(messageMarkup.indexOf("<ToolUsageCards") < messageMarkup.indexOf("<MessageContent"));
+  assert.ok(messageMarkup.indexOf("<ToolUsageCards") < messageMarkup.indexOf("<AssistantTimeline"), "tool cards occupy a dedicated section above chronological thinking/answer phases");
+  assert.ok(messageMarkup.indexOf("<AssistantTimeline") < messageMarkup.indexOf("<MessageContent"));
+  assert.match(page, /timeline: currentTimeline/);
+  const retryStart = page.indexOf("async function retryLastRequest()");
+  const retryEnd = page.indexOf("function clearChatView", retryStart);
+  const retryFlow = page.slice(retryStart, retryEnd);
+  assert.doesNotMatch(retryFlow, /timeline: \[\]|toolUsage: \[\]|artifacts: \[\]/, "retry keeps prior phases, tool results, and attachments instead of erasing chronology");
   assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
   assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
   assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);
-  assert.equal(page.split('return <details className={`thinking-accordion').length - 1, 1, "there is one Thinking Process disclosure component");
+  assert.equal(page.split('return <details className={`thinking-accordion').length - 1, 1, "ThinkingProcess is a reusable disclosure rendered once per timeline phase");
+});
+
+test("assistant timeline persists each thinking and answer phase across tool failure and retry", async () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const phases = [
+    { id: "think-1", attemptId: "attempt-1", type: "thinking", text: "Inspecting the request." },
+    { id: "answer-1", attemptId: "attempt-1", type: "answer", text: "The first answer was incomplete.", status: "interrupted" },
+    { id: "think-2", attemptId: "attempt-2", type: "thinking", text: "A command failed; checking a safe workaround." },
+    { id: "answer-2", attemptId: "attempt-2", type: "answer", text: "The final answer uses the successful retry." },
+  ];
+  const assistant = sanitizeStoredMessage({
+    id: "timeline-assistant", role: "assistant", content: "The final answer uses the successful retry.", timeline: phases,
+    toolUsage: [
+      { key: "failed-command", name: "run_virtual_cli", state: "failed", summary: "Missing file", command: "cat missing.txt", stdout: "", stderr: "No such file", exitCode: 1 },
+      { key: "retried-command", name: "run_virtual_cli", state: "complete", summary: "Output ready", command: "echo recovered", stdout: "recovered", stderr: "", exitCode: 0 },
+    ],
+  });
+  assert.deepEqual(assistant.timeline.map(block => [block.type, block.text]), [
+    ["thinking", "Inspecting the request."],
+    ["answer", "The first answer was incomplete."],
+    ["thinking", "A command failed; checking a safe workaround."],
+    ["answer", "The final answer uses the successful retry."],
+  ]);
+  assert.equal(assistant.timeline[1].status, "interrupted");
+  assert.equal(assistant.toolUsage[0].stderr, "No such file");
+  assert.equal(assistant.toolUsage[1].stdout, "recovered");
+  const store = createBrowserChatStore({ indexedDBImpl: null, storage: memoryStorage() });
+  const chat = createChatRecord("timeline-owner", { id: "timeline-chat" });
+  chat.messages = [{ id: "timeline-user", role: "user", content: "Run and explain." }, assistant];
+  await store.save(chat);
+  const restored = await store.get("timeline-owner", "timeline-chat");
+  assert.deepEqual(restored.messages[1].timeline.map(block => block.id), phases.map(block => block.id));
+  assert.equal(restored.messages[1].timeline[2].text, phases[2].text);
+  assert.equal(restored.messages[1].toolUsage[0].exitCode, 1);
+  assert.equal(restored.messages[1].toolUsage[1].exitCode, 0);
+
+  const retryStart = page.indexOf("async function retryLastRequest()");
+  const retryEnd = page.indexOf("function clearChatView", retryStart);
+  const retry = page.slice(retryStart, retryEnd);
+  assert.match(retry, /reasoningText: ""/);
+  assert.doesNotMatch(retry, /timeline: \[\]|toolUsage: \[\]|artifacts: \[\]/);
+  assert.match(page, /markTimelineAfter\(requestStartTimelineIds\)/, "a failed attempt is retained and labeled interrupted before the next attempt is appended");
+  assert.match(page, /const currentTimeline =|let currentTimeline =/);
+  assert.match(page, /key=\{block\.id \|\| `thinking-\$\{index\}`\}/);
+  assert.match(page, /key=\{block\.id \|\| `answer-\$\{index\}`\}/);
+});
+
+test("virtual CLI details preserve exact command, stdout, stderr, exit status, and collapse after completion", async () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
+  const command = "echo before-failure; cat missing.txt";
+  const result = await runNishAIClientTool("run_virtual_cli", { command }, { workspaceId: "command-slide-test" });
+  assert.equal(result.query, command);
+  assert.equal(result.stdout, "before-failure\n");
+  assert.match(result.stderr, /missing\.txt/);
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.ok, false);
+
+  const commandBlock = page.slice(page.indexOf("function CommandSlide("), page.indexOf("function ToolUsageCards("));
+  assert.match(page, /tool\.name === "run_virtual_cli" && <CommandSlide/);
+  assert.match(commandBlock, /const \[expanded, setExpanded\] = useState\(running\)/);
+  assert.match(commandBlock, /if \(running\) setExpanded\(true\)/);
+  assert.match(commandBlock, /else if \(wasRunningRef\.current\) setExpanded\(false\)/);
+  assert.match(commandBlock, /onToggle=\{event => setExpanded\(running \? true : event\.currentTarget\.open\)\}/);
+  assert.match(commandBlock, /Exact command/);
+  assert.match(commandBlock, /tool\.stdout/);
+  assert.match(commandBlock, /tool\.stderr \|\| tool\.error/);
+  assert.match(commandBlock, /Exit status/);
+  assert.match(page, /stdout: String\(result\?\.stdout \?\? result\?\.rawOutput/);
+  assert.match(page, /stderr: String\(result\?\.stderr \|\| result\?\.error/);
+  assert.match(styles, /\.temp-ai-command-slide/);
+  assert.match(styles, /\.temp-ai-command-output pre\.temp-ai-command-line\{[^}]*white-space:pre/);
+});
+
+test("message attachment cards accept only pinned turn files and explicitly pinned artifacts", () => {
+  const artifacts = [
+    { id: "turn-pinned", filename: "src/main.js", mediaType: "text/javascript" },
+    { id: "flag-pinned", filename: "export.pdf", mediaType: "application/pdf", isPinned: true },
+    { id: "workspace-only", filename: "notes.txt", mediaType: "text/plain" },
+    { id: "explicitly-unpinned", filename: "other.js", mediaType: "text/javascript", isPinned: false },
+  ];
+  const visible = filterPinnedChatArtifacts(artifacts, [
+    { filename: "src/main.js", isPinned: true },
+    { filename: "other.js", isPinned: false },
+  ]);
+  assert.deepEqual(visible.map(file => file.id), ["turn-pinned", "flag-pinned"]);
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const bubble = page.slice(page.indexOf("const MessageBubble = memo(function MessageBubble"), page.indexOf("function retryAfterSeconds"));
+  const artifactQueueStart = page.indexOf("const queueArtifactPersistence =");
+  const artifactQueueEnd = page.indexOf("resetIdleTimer();", artifactQueueStart);
+  const artifactQueue = page.slice(artifactQueueStart, artifactQueueEnd);
+  assert.match(bubble, /filterPinnedChatArtifacts\(message\.artifacts, message\.pinnedFiles\)/);
+  assert.match(page, /pinnedFiles: requestPinnedFiles/);
+  assert.match(page, /if \(toolName === "pin_files_to_context"\)/);
+  assert.match(artifactQueue, /return \{ \.\.\.message, artifacts: next\.slice\(-12\) \}/);
+  assert.doesNotMatch(artifactQueue, /workspaceFiles\.map|artifacts:\s*\[\.\.\.activeChatRef\.current\?\.workspaceFiles/);
 });
 
 test("Nish AI Chat paginates eighty messages in batches of twenty-five and preserves scroll position", () => {
@@ -421,7 +527,7 @@ test("Nish AI Chat displays structured provider errors and retries the existing 
   const retryFlow = page.slice(retryStart, retryEnd);
   assert.ok(retryStart >= 0 && retryEnd > retryStart);
   assert.match(retryFlow, /updateMessage\(assistantId/);
-  assert.match(retryFlow, /toolUsage: \[\]/);
+  assert.doesNotMatch(retryFlow, /toolUsage: \[\]|timeline: \[\]|artifacts: \[\]/);
   assert.match(retryFlow, /await requestAssistant\(failed\.history, assistantMessage/);
   assert.doesNotMatch(retryFlow, /setConversation|setMessages|setConversation\(current => \[\.\.\.current, userMessage/);
 });
@@ -452,6 +558,57 @@ test("Nish AI Chat has a safe-area, viewport-fixed history drawer with chat-only
   assert.match(styles, /\.temp-ai-sidebar-home\{[^}]*margin-top:auto/);
   assert.match(styles, /@media\(max-width:560px\)/);
   assert.match(styles, /prefers-reduced-motion:reduce\).*\.temp-ai-page \.temp-ai-sidebar\{transition:none\}/);
+});
+
+test("sidebar cleanup confirms, clears current-account chat/workspace storage, and resets the active view", async () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const storage = memoryStorage();
+  const store = createBrowserChatStore({ indexedDBImpl: null, storage });
+  const chat = createChatRecord("cleanup-owner", { id: "cleanup-chat", title: "Old project" });
+  chat.pinnedFiles = [{ filename: "src/main.js", content: "pinned source" }];
+  chat.workspaceFiles = [{ filename: "src/main.js", content: "workspace source" }];
+  await store.save(chat);
+  const otherAccountChat = createChatRecord("other-owner", { id: "other-chat", title: "Keep this" });
+  otherAccountChat.workspaceFiles = [{ filename: "keep.txt", content: "other account" }];
+  await store.save(otherAccountChat);
+  store.setActiveChatId("cleanup-owner", "cleanup-chat");
+  store.setActiveChatId("other-owner", "other-chat");
+  assert.ok(storage.values.has("nish_ai_workspace_cleanup-chat"));
+
+  const cleared = await store.clear("cleanup-owner");
+  assert.deepEqual(cleared, { deleted: 1 });
+  assert.deepEqual(await store.list("cleanup-owner"), []);
+  assert.equal(store.getActiveChatId("cleanup-owner"), "");
+  assert.equal(storage.getItem("nish_ai_workspace_cleanup-chat"), null);
+  assert.equal(storage.values.has("nish-ai-chat-local-v1:chat:other-owner:other-chat"), true);
+  assert.equal((await store.get("other-owner", "other-chat")).workspaceFiles[0].content, "other account");
+  assert.equal(store.getActiveChatId("other-owner"), "other-chat");
+
+  assert.match(page, /className="temp-ai-cleanup-storage" onClick=\{askDeleteAllChats\}/);
+  assert.match(page, /setChatDialog\(\{ type: "delete-all" \}\)/);
+  assert.match(page, /localStorage and IndexedDB/);
+  assert.match(page, /await storeRef\.current\.clear\(owner\)/);
+  assert.match(page, /for \(const controller of summaryAbortControllersRef\.current\.values\(\)\) controller\.abort\(\)/);
+  assert.match(page, /await Promise\.allSettled\(pendingSummaries\)/);
+  assert.match(page, /suppressNextChatPersistRef\.current = true/);
+  assert.match(page, /setMessages\(\[\]\)/);
+  assert.match(page, /setRetryRequest\(null\)/);
+  assert.match(page, /onClick=\{\(\) => void deleteAllChats\(\)\}>Delete All Chats/);
+  assert.match(page, /setStorageCleaning\(false\)/);
+});
+
+test("mobile assistant, thinking, code, and CLI containers are bounded and keep code lines scrollable", () => {
+  const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
+  assert.match(styles, /@media\(max-width:768px\)\{/);
+  const mobile = styles.slice(styles.lastIndexOf("@media(max-width:768px)"));
+  for (const selector of [".temp-ai-message-content", ".temp-ai-timeline", ".thinking-accordion", ".temp-ai-command-slide", ".temp-ai-command-output", ".temp-ai-code-block"]) {
+    assert.ok(mobile.includes(selector), `${selector} has mobile overflow constraints`);
+  }
+  assert.match(mobile, /box-sizing:border-box;max-width:100%;min-width:0/);
+  assert.match(mobile, /overflow-wrap:anywhere;word-break:break-word/);
+  assert.match(mobile, /\.temp-ai-code-block>pre,\.temp-ai-command-output pre\{max-width:100%;overflow-x:auto;box-sizing:border-box\}/);
+  assert.match(mobile, /\.temp-ai-code-block>pre\{white-space:pre;overflow-wrap:normal;word-break:normal\}/);
+  assert.match(mobile, /\.temp-ai-command-output pre\.temp-ai-command-line\{white-space:pre;overflow-wrap:normal;word-break:normal\}/);
 });
 
 test("every assistant-callable browser tool has bounded argument normalization", () => {
