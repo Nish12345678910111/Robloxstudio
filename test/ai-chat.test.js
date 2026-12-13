@@ -110,17 +110,28 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.match(page, /className="temp-ai-status-pill"/);
   assert.match(page, /friendlyWorkingStatus\(message\)/);
   assert.equal((page.match(/<span>Thinking Process<\/span>/g) || []).length, 1);
-  assert.match(page, /function ActivityDetails\(/);
-  assert.match(page, /user-facing tool activity only; private model reasoning is not displayed/);
+  assert.match(page, /function ThinkingProcess\(/);
+  assert.match(page, /function ToolUsageCards\(/);
+  assert.match(page, /message\.reasoningText/);
+  assert.match(page, /event\.type === "reasoning"/);
+  assert.match(page, /reasoningActive: currentContent\.length === 0/);
+  assert.match(page, /reasoningActive: false/);
   assert.match(page, /toolLabel\(tool\.name\)/);
-  assert.doesNotMatch(page, /reasoningText|event\.type === "reasoning"/);
+  assert.doesNotMatch(page, /This view shows user-facing tool activity|private model reasoning is not displayed|Reasoning unavailable|Approach: checking/);
+  const detailsStart = page.indexOf('return <details className="thinking-accordion"');
+  const detailsEnd = page.indexOf("</details>;", detailsStart);
+  assert.ok(detailsStart >= 0 && detailsEnd > detailsStart);
+  assert.doesNotMatch(page.slice(detailsStart, detailsEnd), /ToolUsageCards|toolUsage|toolLabel/);
+  const messageMarkup = page.slice(page.indexOf("{messages.map(message => <article"), page.indexOf("<div ref={bottomRef} />"));
+  assert.ok(messageMarkup.indexOf("<ThinkingProcess") < messageMarkup.indexOf("<ToolUsageCards"));
+  assert.ok(messageMarkup.indexOf("<ToolUsageCards") < messageMarkup.indexOf("<MessageContent"));
   assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
   assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
   assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);
-  assert.equal((page.match(/className="temp-ai-reasoning"/g) || []).length, 1, "there is one Thinking Process dropdown component");
+  assert.equal((page.match(/className="thinking-accordion"/g) || []).length, 1, "there is one Thinking Process disclosure component");
 });
 
-test("Nish AI Chat history is a floating, dismissible drawer with new-chat, history, and product navigation", () => {
+test("Nish AI Chat has a safe-area, viewport-fixed history drawer with chat-only controls and Home", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
 
@@ -132,14 +143,18 @@ test("Nish AI Chat history is a floating, dismissible drawer with new-chat, hist
   assert.match(page, /role="dialog" aria-modal=\{sidebarOpen \? "true" : undefined\} aria-label="Chat history"/);
   assert.match(page, /className="temp-ai-new"[^>]*onClick=\{createNewChat\}/);
   assert.match(page, /className="temp-ai-chat-list" aria-label="Saved chats"/);
-  assert.match(page, /href="\/nishdevtools"/);
-  assert.match(page, /href="\/nishdevtools\/tool-documents"/);
-  assert.match(page, /href="\/home"/);
+  assert.match(page, /role="menuitem" onClick=\{\(\) => beginRenameChat\(chat\)\}>Rename/);
+  assert.match(page, /role="menuitem" className="is-danger" onClick=\{\(\) => askDeleteChat\(chat\)\}>Delete chat/);
+  assert.match(page, /className="temp-ai-sidebar-home" href="\/home">← Home/);
+  assert.doesNotMatch(page, /href="\/nishdevtools(?:\/tool-documents)?"|Export transcript|temp-ai-sidebar-note|temp-ai-sidebar-nav/);
   assert.match(page, /if \(event\.key === "Escape"\) setSidebarOpen\(false\)/);
-  assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar\{position:fixed/);
-  assert.match(styles, /\.temp-ai-page \.temp-ai-floating-toggle\{position:fixed/);
+  assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar\{position:fixed[^}]*z-index:1300/);
+  assert.match(styles, /\.temp-ai-page \.temp-ai-floating-toggle\{position:fixed[^}]*z-index:1200/);
   assert.match(styles, /\.temp-ai-hamburger i\{width:17px;height:2px/);
-  assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar-scrim\{position:fixed/);
+  assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar-scrim\{position:fixed[^}]*z-index:1290/);
+  assert.match(styles, /env\(safe-area-inset-top/);
+  assert.match(styles, /env\(safe-area-inset-left/);
+  assert.match(styles, /\.temp-ai-sidebar-home\{[^}]*margin-top:auto/);
   assert.match(styles, /@media\(max-width:560px\)/);
   assert.match(styles, /prefers-reduced-motion:reduce\).*\.temp-ai-page \.temp-ai-sidebar\{transition:none\}/);
 });
@@ -476,7 +491,7 @@ test("assistant browser-tool calls hand off to the client and resume with bounde
   assert.equal(resumedEvents.at(-1).type, "done");
 });
 
-test("the third identical browser-tool call is blocked with a correction hint before final synthesis", async () => {
+test("identical browser-tool calls are allowed once per turn and duplicates are blocked before final synthesis", async () => {
   let providerCalls = 0;
   const sameCall = index => ({
     id: `repeat-${index}`,
@@ -494,10 +509,10 @@ test("the third identical browser-tool call is blocked with a correction hint be
   const firstEvents = serverEvents(await first.text());
   const handoff = firstEvents.find(event => event.type === "handoff");
   assert.equal(providerCalls, 1);
-  assert.equal(handoff.calls.length, 2);
-  assert.equal(firstEvents.filter(event => event.type === "tool" && event.state === "failed").length, 1);
+  assert.equal(handoff.calls.length, 1);
+  assert.equal(firstEvents.filter(event => event.type === "tool" && event.state === "failed").length, 2);
   const blocked = handoff.continuation.find(message => message.role === "tool");
-  assert.match(blocked.content, /Identical tool call blocked after two attempts/);
+  assert.match(blocked.content, /Identical tool call blocked after one attempt/);
   assert.match(blocked.content, /Correction hint/);
 
   let finalProviderRequest;
@@ -1071,6 +1086,184 @@ test("the chat-naming tool is hidden after a custom title is set", async () => {
   assert.equal(ordinaryBody.tools.some(tool => tool.function.name === "set_chat_title"), false);
 });
 
+test("name_chat aliases and repeated title requests are guarded once per turn", async () => {
+  const requests = [];
+  let calls = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Find today's headlines." }],
+    generateTitle: true,
+    env: { BAZAARLINK_API_KEY: "title-loop-test-key" },
+    fetchImpl: async (_url, options) => {
+      calls++;
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      if (calls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "legacy-name-chat", type: "function", function: { name: "name_chat", arguments: JSON.stringify({ name: "Today's Headlines" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      if (calls === 2) {
+        assert.equal(body.tool_choice, "auto");
+        assert.equal(body.tools.some(tool => tool.function.name === "set_chat_title"), false);
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: "repeat-title-different-text", type: "function", function: { name: "set_chat_title", arguments: JSON.stringify({ title: "Another Headline Title" }) },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      assert.equal(body.tool_choice, "none");
+      return upstreamSse([
+        { choices: [{ delta: { content: "Approach: I kept the original title and continued the response." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(calls, 3);
+  assert.equal(requests[0].tool_choice.function.name, "set_chat_title");
+  assert.equal(events.filter(event => event.type === "title").length, 1);
+  assert.equal(events.find(event => event.type === "title").title, "Today's Headlines");
+  assert.ok(events.some(event => event.type === "tool" && event.name === "set_chat_title" && event.state === "failed"));
+  const secondTitleResult = requests[2].messages.find(message => message.role === "tool" && message.tool_call_id === "repeat-title-different-text");
+  assert.match(JSON.parse(secondTitleResult.content).error, /already been set for this turn/);
+  assert.match(output, /continued the response/);
+  assert.doesNotMatch(output, /couldn't generate a final answer after the tool calls/i);
+});
+
+test("first-turn current-news requests can title, search_web, and synthesize a cited answer", async () => {
+  const requests = [];
+  let searchQuery = "";
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Search today's top news headlines and include links to the sources." }],
+    generateTitle: true,
+    env: { BAZAARLINK_API_KEY: "current-news-test-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      if (requests.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "news-chat-title", type: "function", function: { name: "set_chat_title", arguments: JSON.stringify({ title: "Today's News Headlines" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      if (requests.length === 2) {
+        assert.equal(body.tool_choice, "auto");
+        assert.ok(body.tools.some(tool => tool.function.name === "search_web"));
+        assert.equal(body.tools.some(tool => tool.function.name === "set_chat_title"), false);
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: "news-search-call", type: "function", function: { name: "search_web", arguments: JSON.stringify({ query: "today's top news headlines news today" }) },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      assert.equal(body.tool_choice, "none");
+      const searchToolResult = body.messages.find(message => message.role === "tool" && message.tool_call_id === "news-search-call");
+      assert.ok(searchToolResult, "final synthesis must receive the search_web result");
+      const results = JSON.parse(searchToolResult.content).results;
+      assert.equal(results[0].url, "https://news.example.com/story");
+      assert.equal(results[0].publishedAt, "2026-12-12T08:30:00.000Z");
+      return upstreamSse([
+        { choices: [{ delta: { content: "Approach: I checked recent dated reports. The top report is today's lead story from Example News, published at 08:30 UTC: https://news.example.com/story" }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+    searchImpl: async query => {
+      searchQuery = query;
+      return [{
+        title: "Today's lead story",
+        url: "https://news.example.com/story",
+        snippet: "A dated report from today.",
+        source: "Example News",
+        provider: "Google News",
+        publishedAt: "2026-12-12T08:30:00.000Z",
+      }];
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  const finalText = events.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0].tool_choice.function.name, "set_chat_title");
+  assert.equal(requests[1].tool_choice, "auto");
+  assert.equal(requests[2].tool_choice, "none");
+  assert.match(searchQuery, /news/i);
+  assert.equal(events.filter(event => event.type === "title").length, 1);
+  assert.deepEqual(events.filter(event => event.type === "reasoning"), [
+    { type: "reasoning", delta: "Setting a concise title for this chat.\n" },
+    { type: "reasoning", delta: "Searching the public web for recent, dated sources.\n" },
+  ]);
+  assert.ok(events.some(event => event.type === "tool" && event.name === "search_web" && event.state === "complete"));
+  const searchResult = events.find(event => event.type === "tool_result" && event.name === "search_web");
+  assert.equal(searchResult.results[0].source, "Example News");
+  assert.match(finalText, /published at 08:30 UTC/);
+  assert.match(finalText, /https:\/\/news\.example\.com\/story/);
+  assert.doesNotMatch(finalText, /couldn't generate a final answer after the tool calls/i);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("first-turn JavaScript workspace requests create the file after naming and synthesize run instructions", async () => {
+  const source = "console.log('Hello, world!');\n";
+  const initialRequests = [];
+  const userMessage = "Create a small JavaScript script in this chat's browser workspace and explain how to run it.";
+  const initial = await createAIStreamResponse({
+    messages: [{ role: "user", content: userMessage }],
+    generateTitle: true,
+    env: { BAZAARLINK_API_KEY: "workspace-script-test-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      initialRequests.push(body);
+      if (initialRequests.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "script-chat-title", type: "function", function: { name: "set_chat_title", arguments: JSON.stringify({ title: "JavaScript Workspace Script" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      assert.equal(body.tool_choice, "auto");
+      assert.ok(body.tools.some(tool => tool.function.name === "create_workspace_file"));
+      assert.equal(body.tools.some(tool => tool.function.name === "set_chat_title"), false);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "create-script-workspace", type: "function", function: { name: "create_workspace_file", arguments: JSON.stringify({ path: "src/hello.js", content: source }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const initialEvents = serverEvents(await initial.text());
+  const handoff = initialEvents.find(event => event.type === "handoff");
+  assert.ok(handoff);
+  assert.equal(handoff.calls.length, 1);
+  assert.equal(handoff.calls[0].name, "create_workspace_file");
+  assert.equal(handoff.calls[0].args.path, "src/hello.js");
+  assert.deepEqual(initialEvents.filter(event => event.type === "title").map(event => event.title), ["JavaScript Workspace Script"]);
+
+  let savedWorkspace = [];
+  const browserResult = await runNishAIClientTool(handoff.calls[0].name, handoff.calls[0].args, {
+    workspaceFiles: savedWorkspace,
+    workspaceId: "first-turn-script-test",
+    saveWorkspace: async files => { savedWorkspace = structuredClone(files); },
+  });
+  assert.equal(savedWorkspace.find(file => file.filename === "src/hello.js")?.content, source);
+  assert.match(browserResult.content, /Created src\/hello\.js in this browser's virtual workspace/);
+
+  let finalRequest;
+  const resumed = await createAIStreamResponse({
+    messages: [{ role: "user", content: userMessage }],
+    continuation: handoff.continuation,
+    clientToolResults: [{
+      id: handoff.calls[0].callId,
+      name: handoff.calls[0].name,
+      ok: true,
+      content: browserResult.content,
+      summary: browserResult.summary,
+      artifacts: (browserResult.artifacts || []).map(artifact => ({ filename: artifact.filename, mediaType: artifact.mediaType, size: artifact.size })),
+    }],
+    env: { BAZAARLINK_API_KEY: "workspace-script-test-key" },
+    fetchImpl: async (_url, options) => {
+      finalRequest = JSON.parse(options.body);
+      assert.equal(finalRequest.tool_choice, "none");
+      return upstreamSse([
+        { choices: [{ delta: { content: "Approach: I created `src/hello.js` in your browser workspace. Run `node src/hello.js` there to print Hello, world!" }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const finalEvents = serverEvents(await resumed.text());
+  const clientToolMessage = finalRequest.messages.find(message => message.role === "tool" && message.tool_call_id === handoff.calls[0].callId);
+  assert.deepEqual(JSON.parse(clientToolMessage.content), { ok: true, content: browserResult.content, summary: browserResult.summary, files: [{ filename: "src/hello.js", mediaType: "text/javascript" }] });
+  const answer = finalEvents.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.match(answer, /src\/hello\.js/);
+  assert.match(answer, /node src\/hello\.js/);
+  assert.doesNotMatch(answer, /couldn't generate a final answer after the tool calls/i);
+  assert.equal(finalEvents.at(-1).type, "done");
+});
+
 test("SVG artifact sanitizer removes scripts, handlers, and external links", () => {
   const clean = sanitizeSvg('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" onload="alert(1)"><script>alert(1)</script><circle cx="50" cy="50" r="20" fill="#aabbcc" onclick="alert(2)"/><image href="https://bad.example/x.png"/></svg>');
   assert.match(clean, /<svg/);
@@ -1104,12 +1297,28 @@ test("AI completion streams separate content events and never returns the server
   assert.doesNotMatch(output, /test-server-only-key/);
 });
 
-test("provider requests never enable private-reasoning fields", async () => {
+test("provider requests enable native reasoning with provider-specific parameters", async () => {
   const cases = [
-    { key: "OPENROUTER_API_KEY", url: "https://openrouter.ai/api/v1/chat/completions" },
-    { key: "GROQ_API_KEY", url: "https://api.groq.com/openai/v1/chat/completions" },
-    { key: "CEREBRAS_API_KEY", url: "https://api.cerebras.ai/v1/chat/completions" },
-    { key: "GEMINI_API_KEY", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" },
+    {
+      key: "OPENROUTER_API_KEY",
+      url: "https://openrouter.ai/api/v1/chat/completions",
+      expected: { include_reasoning: true },
+    },
+    {
+      key: "GROQ_API_KEY",
+      url: "https://api.groq.com/openai/v1/chat/completions",
+      expected: { reasoning_format: "parsed" },
+    },
+    {
+      key: "CEREBRAS_API_KEY",
+      url: "https://api.cerebras.ai/v1/chat/completions",
+      expected: { reasoning_format: "parsed" },
+    },
+    {
+      key: "GEMINI_API_KEY",
+      url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      expected: { generationConfig: { thinkingConfig: { includeThoughts: true } } },
+    },
   ];
   for (const providerCase of cases) {
     let captured;
@@ -1124,8 +1333,10 @@ test("provider requests never enable private-reasoning fields", async () => {
     await response.text();
     assert.equal(captured.url, providerCase.url);
     assert.equal(captured.body.reasoning_effort, "low");
-    for (const field of ["include_reasoning", "reasoning", "reasoning_format", "thinkingConfig", "extra_body"]) {
-      assert.equal(Object.hasOwn(captured.body, field), false, `${providerCase.key} should not request private reasoning through ${field}`);
+    for (const [field, expected] of Object.entries(providerCase.expected)) assert.deepEqual(captured.body[field], expected);
+    for (const field of ["include_reasoning", "reasoning_format", "generationConfig"]) {
+      if (Object.hasOwn(providerCase.expected, field)) continue;
+      assert.equal(Object.hasOwn(captured.body, field), false, `${providerCase.key} should not send another provider's reasoning option ${field}`);
     }
   }
 });
@@ -1448,34 +1659,42 @@ test("provider failover after a tool call keeps the existing tool result and cap
   assert.equal(events.at(-1).type, "done");
 });
 
-test("a neutral non-empty final answer is synthesized when all providers fail after tools", async () => {
+test("a bounded final-synthesis retry returns assistant prose after an empty post-tool completion", async () => {
   let calls = 0;
-  let finalToolChoice;
+  const requests = [];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Calculate 2 plus 2." }],
     env: { BAZAARLINK_API_KEY: "fallback-test-key" },
     fetchImpl: async (_url, options) => {
       calls++;
       const body = JSON.parse(options.body);
+      requests.push(body);
       if (calls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
         role: "assistant", tool_calls: [{ id: "calculate-final-fallback", type: "function", function: { name: "calculate", arguments: JSON.stringify({ expression: "2 + 2" }) } }],
       } }] }), { headers: { "content-type": "application/json" } });
-      finalToolChoice = body.tool_choice;
-      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "" } }] }), { headers: { "content-type": "application/json" } });
+      if (calls === 2) return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "" } }] }), { headers: { "content-type": "application/json" } });
+      assert.equal(body.tool_choice, "none");
+      return upstreamSse([
+        { choices: [{ delta: { content: "Approach: the calculation tool returned 4. The answer is 4." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
     },
   });
   const output = await response.text();
   const events = serverEvents(output);
   const finalText = events.filter(event => event.type === "content").map(event => event.delta).join("");
-  assert.equal(calls, 2);
-  assert.equal(finalToolChoice, "none");
-  assert.match(finalText, /couldn't generate a final answer after the tool calls/i);
+  assert.equal(calls, 3);
+  assert.equal(requests[1].tool_choice, "none");
+  assert.match(requests[2].messages[0].content, /Final response after tool use/);
+  assert.ok(requests[2].messages.some(message => message.role === "tool" && JSON.parse(message.content).result === 4));
+  assert.match(finalText, /The answer is 4/);
+  assert.doesNotMatch(finalText, /couldn't generate a final answer after the tool calls/i);
   assert.ok(events.some(event => event.type === "tool" && event.name === "calculate" && event.state === "complete"));
   assert.equal(events.at(-1).type, "done");
   assert.equal(events.some(event => event.type === "error"), false);
 });
 
-test("JSON provider reasoning fields are discarded and never streamed to the client", async () => {
+test("JSON provider reasoning fields and inline think blocks stream separately from final content", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env: { BAZAARLINK_API_KEY: "test-key" },
@@ -1483,20 +1702,27 @@ test("JSON provider reasoning fields are discarded and never streamed to the cli
     fetchImpl: async () => new Response(JSON.stringify({
       choices: [{ finish_reason: "stop", message: {
         role: "assistant",
-        content: "Hello!",
-        reasoning_content: "PRIVATE JSON CHAIN OF THOUGHT MUST NEVER LEAVE THE SERVER.",
+        content: "Hello!<think>Inline JSON thought.</think> I am done.",
+        reasoning: "Provider JSON reasoning.",
+        reasoning_content: "Provider JSON reasoning content.",
       } }],
     }), { headers: { "content-type": "application/json" } }),
   });
   const output = await response.text();
   const events = serverEvents(output);
-  assert.deepEqual(events.filter(event => event.type === "reasoning"), []);
-  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Hello!");
-  assert.doesNotMatch(output, /PRIVATE JSON CHAIN OF THOUGHT MUST NEVER LEAVE THE SERVER/);
+  assert.deepEqual(events.filter(event => event.type === "reasoning").map(event => event.delta), [
+    "Provider JSON reasoning.",
+    "Provider JSON reasoning content.",
+    "Inline JSON thought.",
+  ]);
+  const finalContent = events.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.equal(finalContent, "Hello! I am done.");
+  assert.doesNotMatch(finalContent, /<\/?think>|Inline JSON thought/);
+  assert.doesNotMatch(output, /<\/?think>/);
   assert.equal(events.some(event => event.type === "status"), false);
 });
 
-test("streamed provider reasoning and split think tags are discarded while public content survives", async () => {
+test("streamed provider reasoning and split think tags stream separately while final content stays clean", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Explain the answer briefly." }],
     env: { BAZAARLINK_API_KEY: "test-key" },
@@ -1517,10 +1743,18 @@ test("streamed provider reasoning and split think tags are discarded while publi
   const events = serverEvents(output);
   assert.equal(events.some(event => event.type === "status"), false);
   assert.equal(events.some(event => event.type === "provider_activity"), false);
-  assert.deepEqual(events.filter(event => event.type === "reasoning"), []);
-  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "The answer is forty-two.  Done.");
+  assert.deepEqual(events.filter(event => event.type === "reasoning").map(event => event.delta), [
+    "PRIVATE STREAM REASONING A.",
+    "PRIVATE STREAM REASONING B.",
+    "PRIVATE TAGGED THOUGHT A.",
+    " PRIVATE TAGGED THOUGHT B.",
+    "PRIVATE SPLIT TAG THOUGHT",
+  ]);
+  const finalContent = events.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.equal(finalContent, "The answer is forty-two.  Done.");
+  assert.doesNotMatch(finalContent, /<\/?think>|PRIVATE TAGGED THOUGHT|PRIVATE SPLIT TAG THOUGHT/);
   assert.equal(events.some(event => event.type === "delta"), false);
-  assert.doesNotMatch(output, /PRIVATE STREAM REASONING|PRIVATE TAGGED THOUGHT|PRIVATE SPLIT TAG THOUGHT/);
+  assert.doesNotMatch(output, /<\/?think>/);
 });
 
 test("JSON function calls execute web search and emit allowlisted tool activity", async () => {
@@ -1574,9 +1808,10 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
   assert.match(output, /"name":"search_web","state":"running"/);
   assert.match(output, /"name":"search_web","state":"complete","summary":"Google News · 2 results"/);
   assert.match(output, /I found two recent public reports\./);
-  assert.equal(serverEvents(output).some(event => event.type === "reasoning"), false);
+  const reasoning = serverEvents(output).filter(event => event.type === "reasoning");
+  assert.deepEqual(reasoning, [{ type: "reasoning", delta: "Public reasoning for searching." }]);
   assert.match(output, /\"name\":\"search_web\",\"state\":\"running\"/);
-  assert.doesNotMatch(output, /Public reasoning for searching|High-level progress:/);
+  assert.doesNotMatch(output, /Searching the public web for recent, dated sources|High-level progress:/);
 });
 
 test("search failures are visible in tool activity without leaking provider errors", async () => {
