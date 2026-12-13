@@ -179,6 +179,9 @@ test("Cloudflare DevTools routes, search, category filters, page metadata, and i
   assert.match(routes, /NishDevToolsDocumentsPage route=\{documentRoute\}/);
   assert.match(page, /window\.history\.pushState/);
   assert.match(page, /nd-drawer-documents-link/);
+  assert.match(page, /nd-floating-drawer-toggle/);
+  assert.match(page, /title="Browse Tools"/);
+  assert.match(page, /className="nd-hamburger-lines" aria-hidden="true"><i \/><i \/><i \/>/);
   assert.match(page, /event\.key === "Escape"/);
   assert.match(page, /aria-modal=\{drawerOpen \? "true" : undefined\}/);
   assert.match(page, /Open Tool Document/);
@@ -192,6 +195,8 @@ test("Cloudflare DevTools routes, search, category filters, page metadata, and i
   assert.match(documentsPage, /Open Tool/);
   assert.match(styles, /\.nd-drawer-documents-link/);
   assert.match(styles, /\.nd-tool-document-link/);
+  assert.match(styles, /\.nd-floating-drawer-toggle\{position:fixed/);
+  assert.match(styles, /\.nd-hamburger-lines i\{width:18px;height:2px/);
   assert.match(page, /window\.history\.pushState/);
   assert.ok(page.includes("usePageMeta(pageMetadata)"));
   assert.ok(page.includes("getNishDevToolSeo(tool)"));

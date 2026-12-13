@@ -124,7 +124,9 @@ test("Nish AI Chat history is a floating, dismissible drawer with new-chat, hist
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
 
-  assert.match(page, /className="temp-ai-sidebar-toggle" aria-expanded=\{sidebarOpen\} aria-controls="temp-ai-sidebar"/);
+  assert.match(page, /className=\{`temp-ai-floating-toggle\$\{sidebarOpen \? " is-open" : ""\}`\}/);
+  assert.match(page, /aria-controls="temp-ai-sidebar" onClick=\{\(\) => setSidebarOpen\(open => !open\)\}/);
+  assert.match(page, /className="temp-ai-hamburger" aria-hidden="true"><i \/><i \/><i \/>/);
   assert.match(page, /className="temp-ai-sidebar-scrim" aria-label="Close chat history"/);
   assert.match(page, /className=\{`temp-ai-sidebar\$\{sidebarOpen \? " is-open" : ""\}`\}/);
   assert.match(page, /role="dialog" aria-modal=\{sidebarOpen \? "true" : undefined\} aria-label="Chat history"/);
@@ -135,7 +137,8 @@ test("Nish AI Chat history is a floating, dismissible drawer with new-chat, hist
   assert.match(page, /href="\/home"/);
   assert.match(page, /if \(event\.key === "Escape"\) setSidebarOpen\(false\)/);
   assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar\{position:fixed/);
-  assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar-toggle\{display:inline-flex/);
+  assert.match(styles, /\.temp-ai-page \.temp-ai-floating-toggle\{position:fixed/);
+  assert.match(styles, /\.temp-ai-hamburger i\{width:17px;height:2px/);
   assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar-scrim\{position:fixed/);
   assert.match(styles, /@media\(max-width:560px\)/);
   assert.match(styles, /prefers-reduced-motion:reduce\).*\.temp-ai-page \.temp-ai-sidebar\{transition:none\}/);
