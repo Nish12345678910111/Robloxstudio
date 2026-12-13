@@ -22,6 +22,7 @@ const TEXT_DOWNLOAD_TYPES = new Map([
   [".sql", "application/sql"], [".sh", "text/x-shellscript"], [".ts", "text/x-typescript"],
 ]);
 const VIRTUAL_DIRECTORIES = new Map();
+const VIRTUAL_CWD = new Map();
 const VIRTUAL_ENVIRONMENT = new Map();
 const VIRTUAL_INSTALLED_TOOLS = new Map();
 const TEXT_REPOSITORY_EXTENSIONS = new Set([".md", ".txt", ".json", ".csv", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".html", ".css", ".lua", ".luau", ".py", ".toml", ".yaml", ".yml", ".xml", ".svg", ".sh"]);
@@ -53,6 +54,42 @@ function resolveVirtualPathOrDirectory(value, files, directories) {
   const requested = safeVirtualPath(value);
   if (files.has(requested) || directories.has(requested)) return requested;
   return resolveVirtualPath(requested, files);
+}
+
+function virtualCwd(context) {
+  return VIRTUAL_CWD.get(String(context.workspaceId || "default").slice(0, 160)) || "";
+}
+
+function workingDirectoryPath(value, context, { allowRoot = false } = {}) {
+  const raw = String(value ?? "").trim().replaceAll("\\", "/");
+  if (!raw) throw new Error("Use a relative workspace path.");
+  if (raw === "/") return "";
+  if (raw === ".") return virtualCwd(context);
+  if (raw.startsWith("/")) return safeVirtualPath(raw);
+  const cwd = virtualCwd(context);
+  return safeVirtualPath(cwd ? `${cwd}/${raw}` : raw);
+}
+
+function cdDirectoryPath(value, context) {
+  const raw = String(value || "").trim().replaceAll("\\", "/");
+  if (!raw || raw === "/") return "";
+  const parts = raw.startsWith("/") ? [] : virtualCwd(context).split("/").filter(Boolean);
+  for (const part of raw.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) throw new Error("The browser workspace root cannot be escaped.");
+      parts.pop();
+      continue;
+    }
+    const safe = safeVirtualPath(part);
+    if (safe.includes("/")) throw new Error("Use one safe directory name at a time.");
+    parts.push(safe);
+  }
+  return parts.join("/");
+}
+
+function resolveWorkingFile(value, files, context) {
+  return resolveVirtualPath(workingDirectoryPath(value, context), files);
 }
 
 export function normalizeVirtualFiles(value) {
@@ -169,7 +206,12 @@ function parseVirtualCommand(command) {
   for (let index = 0; index < source.length; index++) {
     const character = source[index];
     if (escaping) { value += character; escaping = false; continue; }
-    if (character === "\\" && quote) { escaping = true; continue; }
+    if (character === "\\") {
+      if (quote === "'") { value += character; continue; }
+      if (quote === '"' && !["\\", '"', "$", "`"].includes(source[index + 1])) { value += character; continue; }
+      escaping = true;
+      continue;
+    }
     if (quote) {
       if (character === quote) quote = "";
       else value += character;
@@ -177,8 +219,6 @@ function parseVirtualCommand(command) {
     }
     if (character === "'" || character === '"') { quote = character; continue; }
     if (character === "$" || character === "`") throw new Error("Shell substitutions and backticks are disabled in the virtual CLI.");
-    if (character === "|") throw new Error("Pipelines are not supported; use safe virtual commands and redirection.");
-    if (character === "<") throw new Error("Input redirection is disabled in the virtual CLI.");
     if (character === "&") {
       flush();
       if (source[index + 1] !== "&") throw new Error("Use && for sequential conditional commands; background shell syntax is disabled.");
@@ -187,6 +227,8 @@ function parseVirtualCommand(command) {
       continue;
     }
     if (character === ";") { flush(); lexemes.push({ type: "separator", value: ";" }); continue; }
+    if (character === "|") { flush(); lexemes.push({ type: "pipe", value: "|" }); continue; }
+    if (character === "<") throw new Error("Input redirection is disabled in the virtual CLI.");
     if (character === ">") {
       flush();
       const append = source[index + 1] === ">";
@@ -201,48 +243,67 @@ function parseVirtualCommand(command) {
   flush();
 
   const segments = [];
+  let commands = [];
   let words = [];
   let redirect = null;
   let connectorBefore = "";
-  const finalize = () => {
+  let expectCommandAfterPipe = false;
+  let totalCommands = 0;
+  const finalizeCommand = () => {
     if (!words.length) throw new Error("Each virtual command needs a command name.");
     if (words.length > 16) throw new Error("Use no more than 15 arguments per virtual command.");
-    const segment = { tokens: words, connectorBefore };
-    if (redirect) {
-      if (!redirect.path) throw new Error("Redirection needs a safe workspace filename after > or >>.");
-      segment.redirect = { mode: redirect.mode, path: safeVirtualPath(redirect.path) };
-    }
-    segments.push(segment);
+    commands.push(words);
+    totalCommands++;
+    words = [];
+  };
+  const finalizeSegment = () => {
+    if (words.length) finalizeCommand();
+    if (!commands.length) throw new Error("Each virtual command needs a command name.");
+    if (redirect && !redirect.path) throw new Error("Redirection needs a safe workspace filename after > or >>.");
+    segments.push({ commands: commands.map(tokens => tokens.slice()), tokens: commands[0].slice(), connectorBefore, ...(redirect ? { redirect: { mode: redirect.mode, path: safeVirtualPath(redirect.path) } } : {}) });
+    commands = [];
     words = [];
     redirect = null;
   };
   for (const lexeme of lexemes) {
+    if (lexeme.type === "pipe") {
+      if (redirect) throw new Error("Output redirection must follow the final command in a pipeline.");
+      finalizeCommand();
+      expectCommandAfterPipe = true;
+      continue;
+    }
     if (lexeme.type === "separator") {
-      if (!words.length && !redirect && lexeme.value === ";" && segments.length && !connectorBefore) continue;
-      finalize();
+      if (expectCommandAfterPipe) throw new Error("A virtual pipeline needs a command after |.");
+      if (!words.length && !commands.length && !redirect) {
+        if (lexeme.value === ";" && segments.length && connectorBefore !== "&&") continue;
+        throw new Error("Every command separator must be followed by a command.");
+      }
+      finalizeSegment();
       connectorBefore = lexeme.value;
+      expectCommandAfterPipe = false;
       continue;
     }
     if (lexeme.type === "redirect") {
+      if (expectCommandAfterPipe) throw new Error("A virtual pipeline needs a command after |.");
       if (redirect) throw new Error("Use one > or >> redirect per virtual command.");
-      redirect = { mode: lexeme.value, path: "" };
+      redirect = { mode: lexeme.value, path: "", pathRead: false };
       continue;
     }
     if (redirect) {
-      if (redirect.path) throw new Error("Redirection must be the last part of each virtual command.");
-      redirect.path = lexeme.value;
-    } else words.push(lexeme.value);
+      if (!redirect.path) { redirect.path = lexeme.value; redirect.pathRead = true; }
+      else throw new Error("Redirection must be the last part of each virtual command.");
+    } else { words.push(lexeme.value); expectCommandAfterPipe = false; }
   }
-  if (words.length || redirect) finalize();
+  if (expectCommandAfterPipe) throw new Error("A virtual pipeline needs a command after |.");
+  if (words.length || commands.length || redirect) finalizeSegment();
   else if (connectorBefore === "&&") throw new Error("A trailing && needs another virtual command.");
   if (!segments.length) throw new Error("Enter at least one safe virtual command.");
-  if (segments.length > 12) throw new Error("A virtual command sequence can contain at most 12 commands.");
+  if (segments.length > 12 || totalCommands > 12) throw new Error("A virtual command sequence can contain at most 12 commands.");
   return segments;
 }
-
 function tokenizeCommand(command) {
   const segments = parseVirtualCommand(command);
-  if (segments.length !== 1 || segments[0].redirect) throw new Error("This operation accepts only one virtual command without redirection.");
+  if (segments.length !== 1 || segments[0].redirect || segments[0].commands.length !== 1) throw new Error("This operation accepts only one virtual command without redirection.");
   return segments[0].tokens;
 }
 
@@ -257,6 +318,26 @@ function virtualFileDisplay(filename, content) {
   const padding = encoded.match(/=+$/)?.[0].length || 0;
   const bytes = Math.max(0, Math.floor(encoded.length * 3 / 4) - padding);
   return `[${filename} is a saved binary artifact · approximately ${bytes.toLocaleString()} bytes · base64 content is not printed]`;
+}
+
+function virtualTextLines(source) {
+  const text = String(source ?? "");
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const trailingNewline = text.endsWith("\n") || text.endsWith("\r");
+  if (trailingNewline) lines.pop();
+  return { lines: text ? lines : [], trailingNewline };
+}
+
+function virtualLinesOutput(lines, trailingNewline = true) {
+  return `${lines.join("\n")}${trailingNewline && lines.length ? "\n" : ""}`;
+}
+
+function readCliOperand(filename, files, context, stdin) {
+  if (!filename) return String(stdin || "");
+  const resolved = resolveWorkingFile(filename, files, context);
+  const content = files.get(resolved);
+  if (content.startsWith("base64:")) throw new Error(`${resolved} is binary; use a safe base64 command to inspect it.`);
+  return content;
 }
 
 function listEntries(files, directory = "", directories = new Set()) {
@@ -472,8 +553,8 @@ function workspaceInstalledTools(context) {
 }
 
 const VIRTUAL_BUILTIN_COMMANDS = new Set([
-  "ls", "dir", "cat", "grep", "find", "mkdir", "rm", "unlink", "cp", "mv", "touch", "echo", "env", "export",
-  "curl", "wget", "git", "zip", "unzip", "jq", "which", "command", "apt", "apt-get", "apk", "brew",
+  "ls", "dir", "pwd", "cd", "cat", "head", "tail", "wc", "grep", "sed", "sort", "uniq", "find", "mkdir", "rm", "unlink", "cp", "mv", "touch", "echo", "printf", "env", "export",
+  "whoami", "uname", "date", "base64", "sha256sum", "curl", "wget", "git", "zip", "unzip", "jq", "which", "command", "apt", "apt-get", "apk", "brew",
   "node", "js", "javascript", "npm", "npx", "python", "python3", "pip", "pip3", "lua", "help",
 ]);
 
@@ -864,7 +945,7 @@ async function fetchPublicUrl(urlValue, { destination = "", files, context } = {
     return { output: `Saved HTTP ${response.status} response (${bytes.byteLength} bytes, ${mediaType || "unknown type"}) to ${filename}.`, filename, status: response.status };
   }
   if (binary) throw new Error("The response is binary. Use wget URL -O path to save it in the virtual workspace.");
-  return { output: `HTTP ${response.status}${mediaType ? ` · ${mediaType}` : ""}\n${displayText(text)}`, status: response.status };
+  return { output: `HTTP ${response.status}${mediaType ? ` · ${mediaType}` : ""}\n${displayText(text)}`, body: text, status: response.status, mediaType };
 }
 
 async function runCurlOrWget(command, tokens, files, context) {
@@ -888,8 +969,20 @@ async function runCurlOrWget(command, tokens, files, context) {
     const parsed = parseSafePublicUrl(url);
     outputPath = parsed.pathname.split("/").filter(Boolean).at(-1) || "download.txt";
   }
+  if (outputPath) outputPath = workingDirectoryPath(outputPath, context);
   const result = await fetchPublicUrl(url, { destination: outputPath, files, context });
-  return { content: result.output, summary: outputPath ? `Downloaded ${outputPath}` : `HTTP ${result.status}`, query: url };
+  const errorStatus = result.status >= 400;
+  return {
+    content: result.output,
+    rawOutput: outputPath ? "" : String(result.body || ""),
+    stdout: outputPath ? "" : String(result.body || ""),
+    stderr: outputPath ? result.output : errorStatus ? `curl: HTTP ${result.status}` : "",
+    exitCode: errorStatus ? 22 : 0,
+    ok: !errorStatus,
+    error: errorStatus ? `HTTP ${result.status}` : "",
+    summary: outputPath ? `Downloaded ${outputPath}` : `HTTP ${result.status}`,
+    query: url,
+  };
 }
 
 async function cloneGithubSnapshot(tokens, files, context) {
@@ -918,7 +1011,7 @@ async function cloneGithubSnapshot(tokens, files, context) {
   if (parts.length !== 2 || !/^[A-Za-z0-9_.-]{1,100}$/.test(parts[0]) || !/^[A-Za-z0-9_.-]{1,100}(?:\.git)?$/.test(parts[1])) throw new Error("Use a simple GitHub owner/repository URL.");
   const owner = parts[0];
   const repository = parts[1].replace(/\.git$/i, "");
-  const root = safeVirtualPath(destination || repository);
+  const root = workingDirectoryPath(destination || repository, context);
   const fetchJson = async url => {
     const { response, bytes } = await fetchBytes(url, {
       timeoutMs: 8_000, maxBytes: 600_000, signal: context.signal, redirect: "error", fetchImpl: context.fetchImpl || fetch,
@@ -980,25 +1073,25 @@ async function runPythonCommand(tokens, args, files, context) {
     const names = tokens.slice(2);
     if (!names.length || names.length > 10 || names.some(name => !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}(?:==[0-9][A-Za-z0-9.+_-]{0,40})?$/.test(name))) throw new Error("Use pip install with up to 10 simple public PyPI package names, optionally pinned with ==version.");
     const output = await context.runPython("print('Installed packages: " + names.join(", ").replace(/['\\\\]/g, "") + "')", { packages: names, signal: context.signal, timeoutMs: 120_000 });
-    return { content: `Pyodide package install completed in an isolated Worker.\n${displayText(output)}`, summary: `${names.length} Python package${names.length === 1 ? "" : "s"} installed`, query: names.join(", ") };
+    return { content: `Pyodide package install completed in an isolated Worker.\n${displayText(output)}`, rawOutput: String(output || ""), exitCode: 0, summary: `${names.length} Python package${names.length === 1 ? "" : "s"} installed`, query: names.join(", ") };
   }
   const path = args.path || tokens[1];
   let source = String(args.code || "");
   if (tokens[1] === "-c") source = tokens.slice(2).join(" ");
   else if (!source && path) {
-    const filename = resolveVirtualPath(path, files);
+    const filename = resolveWorkingFile(path, files, context);
     source = files.get(filename);
   }
   if (!source) throw new Error("Use python <file.py>, python -c 'print(1 + 1)', or supply code.");
   const output = await context.runPython(source, { input: { files: textFilesForPythonSandbox(files) }, signal: context.signal, timeoutMs: 90_000 });
-  return { content: `Python (Pyodide) ran in an isolated browser Worker.\n\n${displayText(output)}`, summary: "Python virtual-workspace script completed", query: path || "Python command" };
+  return { content: `Python (Pyodide) ran in an isolated browser Worker.\n\n${displayText(output)}`, rawOutput: String(output || ""), exitCode: 0, summary: "Python virtual-workspace script completed", query: path || "Python command" };
 }
 
 async function runWebContainerCommand(command, tokens, args, files, context, environment) {
   let commandArgs = tokens.slice(1);
   const sourcePath = args.path || "";
-  if (command === "node" && sourcePath && !commandArgs.length) commandArgs = [resolveVirtualPath(sourcePath, files)];
-  else if (command === "node" && commandArgs[0] && !commandArgs[0].startsWith("-")) commandArgs[0] = resolveVirtualPath(commandArgs[0], files);
+  if (command === "node" && sourcePath && !commandArgs.length) commandArgs = [resolveWorkingFile(sourcePath, files, context)];
+  else if (command === "node" && commandArgs[0] && !commandArgs[0].startsWith("-")) commandArgs[0] = resolveWorkingFile(commandArgs[0], files, context);
   const result = await context.runWebContainer(command, commandArgs, {
     files, workspaceId: context.workspaceId, environment: Object.fromEntries(environment), signal: context.signal,
     timeoutMs: command === "npm" && ["install", "i", "ci"].includes(commandArgs[0]) ? 120_000 : 30_000,
@@ -1008,7 +1101,8 @@ async function runWebContainerCommand(command, tokens, args, files, context, env
     await saveVirtualWorkspace(result.files, context);
   }
   const code = Number(result?.exitCode) || 0;
-  return { content: `Browser WebContainer · ${command} · exit ${code}\n${displayText(result?.output || "Command completed without output.")}`, summary: `${command} finished with exit ${code}`, query: [command, ...commandArgs].join(" ").slice(0, 240) };
+  const rawOutput = String(result?.output || "");
+  return { content: `Browser WebContainer · ${command} · exit ${code}\n${displayText(rawOutput || "Command completed without output.")}`, rawOutput, exitCode: code, ok: code === 0, error: code === 0 ? "" : `${command} exited with status ${code}.`, summary: `${command} finished with exit ${code}`, query: [command, ...commandArgs].join(" ").slice(0, 240) };
 }
 
 async function runVirtualShellScript(tokens, files, context) {
@@ -1027,10 +1121,10 @@ async function runVirtualShellScript(tokens, files, context) {
     workspaceFiles: [...files].map(([filename, content]) => ({ filename, content })),
     shellFallbackDepth: 1,
   });
-  return { ...result, rawOutput: result.content, summary: result.summary || "Safe browser shell fallback completed" };
+  return { ...result, rawOutput: result.rawOutput, summary: result.summary || "Safe browser shell fallback completed" };
 }
 
-async function runVirtualCliCommand(args, context, commandTokens) {
+async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
   const files = normalizeVirtualFiles(context.workspaceFiles);
   const additions = parseFileMap(args.files, "Virtual CLI files");
   for (const [filename, content] of additions) files.set(filename, content);
@@ -1043,60 +1137,89 @@ async function runVirtualCliCommand(args, context, commandTokens) {
   if (additions.size) await saveVirtualWorkspace(files, context);
   const tokens = commandTokens;
   const command = tokens[0].toLowerCase();
-  const path = args.path ? safeVirtualPath(args.path) : "";
+  const path = args.path ? String(args.path) : "";
+  const inputText = String(stdin ?? "");
   let output = "";
   let artifacts = [];
   let summary = "Virtual command complete";
   let commandOk = true;
   let commandError = "";
+  let commandExitCode = 0;
 
-  if (["ls", "dir"].includes(command)) {
-    const directory = path || tokens[1] || "";
+  if (command === "pwd") {
+    output = `/${virtualCwd(context)}`.replace(/^\/$/, "/");
+    summary = "Current virtual directory";
+  } else if (command === "cd") {
+    const operands = tokens.slice(1);
+    if (operands.length > 1) throw new Error("cd supports one virtual directory path.");
+    const directory = cdDirectoryPath(operands[0] || "/", context);
+    if (directory && !directories.has(directory) && ![...files.keys()].some(filename => filename.startsWith(`${directory}/`))) throw new Error(`Virtual directory not found: ${directory}`);
+    VIRTUAL_CWD.set(virtualWorkspaceKey(context), directory);
+    output = `/${directory}`.replace(/^\/$/, "/");
+    summary = `Changed virtual directory to ${output}`;
+  } else if (["ls", "dir"].includes(command)) {
+    const directory = path ? workingDirectoryPath(path, context, { allowRoot: true }) : (tokens[1] ? workingDirectoryPath(tokens[1], context, { allowRoot: true }) : virtualCwd(context));
     const entries = listEntries(files, directory, directories);
     output = entries.join("\n") || "The virtual workspace is empty.";
     summary = `${entries.length} virtual entr${entries.length === 1 ? "y" : "ies"}`;
   } else if (command === "cat") {
-    const paths = path ? [resolveVirtualPath(path, files)] : tokens.slice(1).map(filename => resolveVirtualPath(filename, files));
-    if (!paths.length) throw new Error("Use cat with one or more virtual file paths.");
-    output = paths.map(filename => paths.length > 1 ? `--- ${filename} ---\n${virtualFileDisplay(filename, files.get(filename))}` : virtualFileDisplay(filename, files.get(filename))).join("\n\n");
-    summary = `Read ${paths.length} virtual file${paths.length === 1 ? "" : "s"}`;
+    const paths = path ? [resolveWorkingFile(path, files, context)] : tokens.slice(1).map(filename => resolveWorkingFile(filename, files, context));
+    if (!paths.length) {
+      output = inputText;
+      summary = inputText ? "Passed virtual pipeline input" : "cat received no input";
+    } else {
+      output = paths.map(filename => paths.length > 1 ? `--- ${filename} ---\n${virtualFileDisplay(filename, files.get(filename))}` : virtualFileDisplay(filename, files.get(filename))).join("\n\n");
+      summary = `Read ${paths.length} virtual file${paths.length === 1 ? "" : "s"}`;
+    }
   } else if (command === "grep") {
     const options = tokens.slice(1);
     let ignoreCase = false;
     let lineNumbers = false;
     let listFiles = false;
-    while (options[0] && /^-[inl]+$/.test(options[0])) {
+    let countOnly = false;
+    let invert = false;
+    let wholeWord = false;
+    while (options[0] && /^-[inclvw]+$/.test(options[0])) {
       for (const flag of options.shift().slice(1)) {
         if (flag === "i") ignoreCase = true;
         if (flag === "n") lineNumbers = true;
         if (flag === "l") listFiles = true;
+        if (flag === "c") countOnly = true;
+        if (flag === "v") invert = true;
+        if (flag === "w") wholeWord = true;
       }
     }
     const query = safeTextValue(args.query || options.shift() || "", 240, "Literal grep query");
     if (args.query && options[0] === args.query) options.shift();
-    const requestedPaths = path ? [resolveVirtualPathOrDirectory(path, files, directories)] : options.map(filename => resolveVirtualPathOrDirectory(filename, files, directories));
-    const selected = [...files].filter(([filename]) => !requestedPaths.length || requestedPaths.some(target => filename === target || filename.startsWith(`${target}/`)));
+    const requestedPaths = path ? [resolveVirtualPathOrDirectory(workingDirectoryPath(path, context), files, directories)] : options.map(filename => resolveVirtualPathOrDirectory(workingDirectoryPath(filename, context), files, directories));
+    const selected = inputText && !requestedPaths.length
+      ? [["", inputText]]
+      : [...files].filter(([filename]) => !requestedPaths.length || requestedPaths.some(target => filename === target || filename.startsWith(`${target}/`)));
     const matches = [];
     for (const [filename, contents] of selected) {
       if (contents.startsWith("base64:")) continue;
-      let fileMatched = false;
+      const found = [];
       contents.split(/\r\n|\n|\r/).forEach((line, index) => {
         const haystack = ignoreCase ? line.toLowerCase() : line;
         const needle = ignoreCase ? query.toLowerCase() : query;
-        if (!haystack.includes(needle) || matches.length >= 100) return;
-        fileMatched = true;
-        matches.push(listFiles ? filename : `${filename}${lineNumbers ? `:${index + 1}` : ""}:${line}`);
+        const at = haystack.indexOf(needle);
+        const hasMatch = at >= 0 && (!wholeWord || (!/[\p{L}\p{N}_]/u.test(haystack[at - 1] || "") && !/[\p{L}\p{N}_]/u.test(haystack[at + needle.length] || "")));
+        if ((invert ? hasMatch : !hasMatch) || found.length >= 100) return;
+        found.push(lineNumbers ? `${filename ? `${filename}:` : ""}${index + 1}:${line}` : `${filename ? `${filename}:` : ""}${line}`);
       });
-      if (listFiles && fileMatched) matches.push(filename);
+      if (countOnly) matches.push(`${filename ? `${filename}:` : ""}${found.length}`);
+      else if (listFiles && found.length) matches.push(filename || "stdin");
+      else matches.push(...found);
     }
-    output = matches.join("\n") || `No matches for ${JSON.stringify(query)}.`;
-    summary = `${new Set(matches).size} grep match${matches.length === 1 ? "" : "es"}`;
+    output = matches.join("\n");
+    if (!matches.length) { commandOk = false; commandError = "No matches."; commandExitCode = 1; }
+    summary = `${matches.length} grep match${matches.length === 1 ? "" : "es"}`;
   } else if (command === "find") {
     const operands = tokens.slice(1);
-    let root = path || ".";
+    let root = path ? workingDirectoryPath(path, context, { allowRoot: true }) : virtualCwd(context);
     let namePattern = "";
     const rootIndex = operands.findIndex(token => !token.startsWith("-"));
-    if (!path && rootIndex >= 0) root = operands.splice(rootIndex, 1)[0];
+    if (!path && rootIndex >= 0) root = workingDirectoryPath(operands.splice(rootIndex, 1)[0], context, { allowRoot: true });
     while (operands.length) {
       const option = operands.shift();
       if (option === "-name") namePattern = operands.shift() || "";
@@ -1105,8 +1228,9 @@ async function runVirtualCliCommand(args, context, commandTokens) {
         if (!["f", "d"].includes(type)) throw new Error("find -type supports f (files) or d (directories) only.");
       } else throw new Error("find supports only a relative root and an optional -name glob; -exec and shell syntax are disabled.");
     }
-    if (root !== ".") root = safeVirtualPath(root);
-    const prefix = root === "." ? "" : `${root}/`;
+    if (root && root !== ".") root = safeVirtualPath(root);
+    if (root === ".") root = virtualCwd(context);
+    const prefix = root ? `${root}/` : "";
     const allPaths = [...files.keys(), ...directories].filter(value => !prefix || value === root || value.startsWith(prefix)).sort();
     const matcher = namePattern ? new RegExp(`^${namePattern.replace(/[.+^${}()|[\\]\\]/g, "\\\\$&").replaceAll("*", ".*").replaceAll("?", ".")}$`) : null;
     const results = allPaths.filter(value => !matcher || matcher.test(value.split("/").at(-1))).slice(0, 200);
@@ -1116,7 +1240,7 @@ async function runVirtualCliCommand(args, context, commandTokens) {
     const operands = tokens.slice(1).filter(token => token !== "-p" && token !== "--parents");
     if (!operands.length || tokens.slice(1).some(token => token.startsWith("-") && !["-p", "--parents"].includes(token))) throw new Error("mkdir supports one or more relative paths and optional -p.");
     for (const raw of operands) {
-      const directory = safeVirtualPath(raw);
+      const directory = workingDirectoryPath(raw, context);
       if (files.has(directory)) throw new Error(`${directory} is already a file.`);
       const parts = directory.split("/");
       for (let index = 1; index <= parts.length; index++) directories.add(parts.slice(0, index).join("/"));
@@ -1136,7 +1260,7 @@ async function runVirtualCliCommand(args, context, commandTokens) {
     const rawTargets = path ? [path] : operands;
     if (!rawTargets.length) throw new Error("Use rm with one or more virtual paths.");
     const targets = rawTargets.map(raw => {
-      const normalized = safeVirtualPath(raw);
+      const normalized = workingDirectoryPath(raw, context);
       if (files.has(normalized) || directories.has(normalized)) return normalized;
       try { return resolveVirtualPath(normalized, files); } catch (error) { if (force) return normalized; throw error; }
     });
@@ -1160,8 +1284,8 @@ async function runVirtualCliCommand(args, context, commandTokens) {
   } else if (["cp", "mv"].includes(command)) {
     const operands = tokens.slice(1);
     if (operands.length !== 2) throw new Error(`${command} supports one source file and one destination file only.`);
-    const source = resolveVirtualPath(operands[0], files);
-    const destination = safeVirtualPath(operands[1]);
+    const source = resolveWorkingFile(operands[0], files, context);
+    const destination = workingDirectoryPath(operands[1], context);
     const dest = directories.has(destination) ? `${destination}/${source.split("/").at(-1)}` : destination;
     if (files.has(dest) && dest !== source) throw new Error(`Virtual file already exists: ${dest}`);
     files.set(dest, files.get(source));
@@ -1177,11 +1301,176 @@ async function runVirtualCliCommand(args, context, commandTokens) {
     output = values.join(" ");
     if (newline) output += "\n";
     summary = "Printed virtual shell text";
+  } else if (command === "printf") {
+    const format = tokens[1];
+    if (format === undefined) throw new Error("printf needs a format string.");
+    const values = tokens.slice(2);
+    let valueIndex = 0;
+    output = "";
+    for (let index = 0; index < format.length; index++) {
+      const character = format[index];
+      if (character === "\\" && index + 1 < format.length) {
+        const escape = format[++index];
+        output += ({ n: "\n", r: "\r", t: "\t", "\\": "\\" })[escape] ?? escape;
+      } else if (character === "%") {
+        if (format[index + 1] === "%") { output += "%"; index++; continue; }
+        const specifier = format.slice(index).match(/^%(\d{0,3})(?:\.(\d{1,2}))?([sdfi])/);
+        if (!specifier) { output += "%"; continue; }
+        index += specifier[0].length - 1;
+        const value = values[valueIndex++] ?? "";
+        let rendered = specifier[3] === "s" ? String(value) : specifier[3] === "f" ? String(Number(value) || 0).split(".").slice(0, 2).join(".") : String(Math.trunc(Number(value) || 0));
+        if (specifier[2] !== undefined && specifier[3] === "f") rendered = (Number(value) || 0).toFixed(Number(specifier[2]));
+        output += rendered.padStart(Number(specifier[1]) || 0, " ");
+      } else output += character;
+      if (output.length > 24_000) throw new Error("printf output is limited to 24,000 characters.");
+    }
+    summary = "Printed formatted virtual shell text";
+  } else if (["head", "tail"].includes(command)) {
+    const operands = tokens.slice(1);
+    let count = 10;
+    if (operands[0] === "-n") { operands.shift(); count = Number(operands.shift()); }
+    else if (/^-\d+$/.test(operands[0] || "")) count = Number(operands.shift().slice(1));
+    else if (/^-n\d+$/.test(operands[0] || "")) count = Number(operands.shift().slice(2));
+    if (!Number.isInteger(count) || count < 0 || count > 10_000) throw new Error(`${command} line count must be between 0 and 10,000.`);
+    const filename = path || operands.shift();
+    if (operands.length) throw new Error(`${command} accepts one virtual file or pipeline input.`);
+    const source = readCliOperand(filename, files, context, inputText);
+    const parsed = virtualTextLines(source);
+    const selected = count === 0 ? [] : command === "head" ? parsed.lines.slice(0, count) : parsed.lines.slice(-count);
+    const trailingNewline = command === "head" ? selected.length > 0 && (selected.length < parsed.lines.length || parsed.trailingNewline) : parsed.trailingNewline;
+    output = virtualLinesOutput(selected, trailingNewline);
+    summary = `${command} returned ${selected.length} line${selected.length === 1 ? "" : "s"}`;
+  } else if (command === "wc") {
+    const operands = tokens.slice(1);
+    let flags = "";
+    if (operands[0]?.startsWith("-")) flags = operands.shift().slice(1);
+    if (flags && [...flags].some(flag => !"lwc".includes(flag))) throw new Error("wc supports -l, -w, and -c only.");
+    const targets = path ? [path] : operands;
+    const sources = targets.length ? targets.map(filename => [filename, readCliOperand(filename, files, context, "")]) : [["", inputText]];
+    const rows = sources.map(([filename, source]) => {
+      const lines = (String(source).match(/\n/g) || []).length;
+      const words = String(source).trim() ? String(source).trim().split(/\s+/).length : 0;
+      const bytes = new TextEncoder().encode(String(source)).byteLength;
+      const counts = flags ? [...new Set(flags)].map(flag => flag === "l" ? lines : flag === "w" ? words : bytes) : [lines, words, bytes];
+      return `${counts.join(" ")}${filename ? ` ${filename}` : ""}`;
+    });
+    output = rows.join("\n");
+    summary = `Counted ${sources.length} virtual input${sources.length === 1 ? "" : "s"}`;
+  } else if (command === "sed") {
+    const operands = tokens.slice(1);
+    if (operands[0] === "-n") operands.shift();
+    const expression = operands.shift() || "";
+    const filename = path || operands.shift();
+    if (operands.length || expression[0] !== "s" || !expression[1]) throw new Error("sed supports one literal substitution: sed 's/old/new/g' [file].");
+    const delimiter = expression[1], parts = [""];
+    let flags = "", escaped = false, closing = 0;
+    for (let index = 2; index < expression.length; index++) {
+      const character = expression[index];
+      if (escaped) { parts[parts.length - 1] += character === delimiter ? delimiter : `\\${character}`; escaped = false; continue; }
+      if (character === "\\") { escaped = true; continue; }
+      if (character === delimiter && closing < 2) { closing++; parts.push(""); continue; }
+      if (closing === 2) { flags += character; continue; }
+      parts[parts.length - 1] += character;
+    }
+    if (parts.length !== 3 || !parts[1] || [...flags].some(flag => flag !== "g")) throw new Error("sed substitution must include a nonempty literal search string and optional g flag.");
+    const source = readCliOperand(filename, files, context, inputText);
+    output = flags.includes("g") ? source.replaceAll(parts[0], parts[1]) : source.replace(parts[0], parts[1]);
+    summary = "Applied a safe literal sed substitution";
+  } else if (command === "sort") {
+    const operands = tokens.slice(1);
+    let reverse = false, numeric = false, unique = false;
+    while (operands[0]?.startsWith("-")) {
+      const option = operands.shift();
+      if (option.includes("r")) reverse = true;
+      if (option.includes("n")) numeric = true;
+      if (option.includes("u")) unique = true;
+      if ([...option.slice(1)].some(flag => !"rnu".includes(flag))) throw new Error("sort supports -r, -n, and -u only.");
+    }
+    const targets = path ? [path] : operands;
+    const source = targets.length ? targets.map(filename => readCliOperand(filename, files, context, "")).join("\n") : inputText;
+    const parsed = virtualTextLines(source);
+    let lines = parsed.lines.slice().sort((left, right) => numeric ? (Number(left) || 0) - (Number(right) || 0) : left.localeCompare(right));
+    if (reverse) lines.reverse();
+    if (unique) lines = lines.filter((line, index) => index === 0 || line !== lines[index - 1]);
+    output = virtualLinesOutput(lines, parsed.trailingNewline || lines.length > 0);
+    summary = `Sorted ${lines.length} virtual line${lines.length === 1 ? "" : "s"}`;
+  } else if (command === "uniq") {
+    const operands = tokens.slice(1);
+    let countMode = false, duplicatesOnly = false, uniqueOnly = false;
+    while (operands[0]?.startsWith("-")) {
+      const option = operands.shift();
+      if (option.includes("c")) countMode = true;
+      if (option.includes("d")) duplicatesOnly = true;
+      if (option.includes("u")) uniqueOnly = true;
+      if ([...option.slice(1)].some(flag => !"cdu".includes(flag))) throw new Error("uniq supports -c, -d, and -u only.");
+    }
+    const filename = path || operands.shift();
+    if (operands.length) throw new Error("uniq accepts one file or pipeline input.");
+    const source = readCliOperand(filename, files, context, inputText);
+    const parsed = virtualTextLines(source);
+    const groups = [];
+    for (const line of parsed.lines) {
+      const last = groups.at(-1);
+      if (last?.line === line) last.count++;
+      else groups.push({ line, count: 1 });
+    }
+    const selected = groups.filter(item => duplicatesOnly ? item.count > 1 : uniqueOnly ? item.count === 1 : true)
+      .map(item => countMode ? `${String(item.count).padStart(7)} ${item.line}` : item.line);
+    output = virtualLinesOutput(selected, parsed.trailingNewline || selected.length > 0);
+    summary = `uniq returned ${selected.length} line${selected.length === 1 ? "" : "s"}`;
+  } else if (command === "whoami") {
+    output = "nish-chat\n";
+    summary = "Virtual user";
+  } else if (command === "uname") {
+    const flags = tokens.slice(1);
+    output = flags.includes("-a") ? "Nish Browser Virtual CLI · isolated workspace · no host OS access\n" : "Nish Virtual Workspace\n";
+    summary = "Virtual system identity";
+  } else if (command === "date") {
+    const format = tokens[1]?.startsWith("+") ? tokens[1].slice(1) : "";
+    const now = new Date();
+    const values = { Y: String(now.getFullYear()), m: String(now.getMonth() + 1).padStart(2, "0"), d: String(now.getDate()).padStart(2, "0"), H: String(now.getHours()).padStart(2, "0"), M: String(now.getMinutes()).padStart(2, "0"), S: String(now.getSeconds()).padStart(2, "0"), F: now.toISOString().slice(0, 10), T: now.toTimeString().slice(0, 8), a: now.toLocaleDateString("en", { weekday: "short" }), b: now.toLocaleDateString("en", { month: "short" }), Z: Intl.DateTimeFormat().resolvedOptions().timeZone || "local" };
+    output = format ? format.replace(/%([YmdHMSFTabZ%])/g, (_, key) => key === "%" ? "%" : values[key] || "") + "\n" : `${now.toString()}\n`;
+    summary = "Browser-local date and time";
+  } else if (command === "base64") {
+    const operands = tokens.slice(1);
+    const decode = operands.includes("-d") || operands.includes("--decode");
+    const wrap = !operands.includes("-w0") && !operands.includes("--wrap=0");
+    for (let index = operands.length - 1; index >= 0; index--) if (["-d", "--decode", "-w0", "--wrap=0"].includes(operands[index])) operands.splice(index, 1);
+    const filename = path || operands.shift();
+    if (operands.length) throw new Error("base64 accepts one file or pipeline input.");
+    const rawSource = readCliOperand(filename, files, context, inputText);
+    const source = decode ? rawSource.replace(/\s+/g, "") : rawSource;
+    if (decode) {
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(source) || source.length % 4 === 1) throw new Error("base64 input is malformed.");
+      let bytes;
+      try { const binary = atob(source); bytes = Uint8Array.from(binary, character => character.charCodeAt(0)); }
+      catch { throw new Error("base64 input could not be decoded."); }
+      try { output = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+      catch { throw new Error("Decoded bytes are binary. Save a text result only; binary artifacts stay in the workspace as base64 files."); }
+    } else {
+      const bytes = new TextEncoder().encode(source);
+      let encoded = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""));
+      if (wrap) encoded = encoded.match(/.{1,76}/g)?.join("\n") || "";
+      output = `${encoded}\n`;
+    }
+    summary = decode ? "Decoded virtual base64 text" : "Encoded virtual base64 text";
+  } else if (command === "sha256sum") {
+    const operands = tokens.slice(1);
+    const targets = path ? [path] : operands;
+    const sources = targets.length ? targets.map(filename => [filename, readCliOperand(filename, files, context, "")]) : [["-", inputText]];
+    const results = [];
+    for (const [filename, source] of sources) {
+      const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+      const hex = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+      results.push(`${hex}  ${filename || "-"}`);
+    }
+    output = `${results.join("\n")}\n`;
+    summary = `Hashed ${sources.length} virtual input${sources.length === 1 ? "" : "s"}`;
   } else if (command === "touch") {
     const names = tokens.slice(1).filter(token => token !== "-c");
     if (!names.length) throw new Error("Use touch with one or more virtual-workspace file paths.");
     for (const rawName of names) {
-      const filename = safeVirtualPath(rawName);
+      const filename = workingDirectoryPath(rawName, context);
       if (!files.has(filename)) files.set(filename, "");
       const parts = filename.split("/");
       for (let index = 1; index < parts.length; index++) directories.add(parts.slice(0, index).join("/"));
@@ -1212,9 +1501,9 @@ async function runVirtualCliCommand(args, context, commandTokens) {
     }
     const selector = operands.shift() || ".";
     const filename = path || operands.shift();
-    if (operands.length) throw new Error("jq accepts one virtual JSON file.");
-    if (!filename) throw new Error("Use jq '.' <file.json>.");
-    const source = files.get(resolveVirtualPath(filename, files));
+    if (operands.length) throw new Error("jq accepts one virtual JSON file or pipeline input.");
+    const source = filename ? files.get(resolveWorkingFile(filename, files, context)) : inputText;
+    if (!source) throw new Error("Use jq '.' <file.json> or pipe JSON into jq.");
     let selected;
     try { selected = JSON.parse(source); } catch { throw new Error("jq input is not valid JSON."); }
     if (!/^(?:\.|(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[\d+\])*)$/.test(selector)) throw new Error("The virtual jq helper supports only safe dot properties and numeric array indexes.");
@@ -1238,7 +1527,10 @@ async function runVirtualCliCommand(args, context, commandTokens) {
     summary = `Environment variable ${match[1]} set`;
   } else if (["curl", "wget"].includes(command)) {
     const result = await runCurlOrWget(command, tokens, files, context);
-    output = result.content;
+    output = String(result.stdout ?? result.rawOutput ?? "");
+    commandError = String(result.stderr || "");
+    commandOk = result.ok !== false;
+    commandExitCode = Number(result.exitCode) || 0;
     summary = result.summary;
   } else if (command === "git") {
     if (tokens[1] !== "clone") throw new Error("The browser Git helper supports public GitHub git clone snapshots only; it has no credentials or push/write access.");
@@ -1246,7 +1538,7 @@ async function runVirtualCliCommand(args, context, commandTokens) {
     output = result.content;
     summary = result.summary;
   } else if (command === "zip") {
-    const filename = tokens[1] ? safeVirtualPath(tokens[1]) : "virtual-workspace.zip";
+    const filename = tokens[1] ? workingDirectoryPath(tokens[1], context) : workingDirectoryPath("virtual-workspace.zip", context);
     const sourceFiles = new Map([...files].filter(([, content]) => !content.startsWith("base64:")));
     const result = await makeZip(sourceFiles, filename, context);
     artifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
@@ -1269,11 +1561,11 @@ async function runVirtualCliCommand(args, context, commandTokens) {
     for (let index = 0; index < operands.length; index++) if (operands[index] === "-d") { destination = operands[index + 1] || ""; operands.splice(index, 2); break; }
     const archivePath = path || operands[0];
     if (!archivePath) throw new Error("Use unzip <archive.zip> [-d destination].");
-    const archiveName = safeVirtualPath(archivePath);
+    const archiveName = workingDirectoryPath(archivePath, context);
     const archive = files.get(archiveName);
     if (!archive || !archive.startsWith("base64:")) throw new Error(`${archiveName} is not a base64 ZIP created or downloaded inside the virtual workspace.`);
     const extracted = await context.unzipArchive(archive, { signal: context.signal });
-    const prefix = destination ? `${safeVirtualPath(destination)}/` : "";
+    const prefix = destination ? `${workingDirectoryPath(destination, context)}/` : "";
     for (const [relativePath, content] of extracted) {
       const filename = safeVirtualPath(`${prefix}${relativePath}`);
       if (files.has(filename)) throw new Error(`unzip would overwrite ${filename}; remove it or choose a different destination.`);
@@ -1286,53 +1578,67 @@ async function runVirtualCliCommand(args, context, commandTokens) {
     summary = `${extracted.length} ZIP files extracted`;
   } else if (["python", "python3", "pip", "pip3"].includes(command)) {
     const result = await runPythonCommand(tokens, args, files, context);
-    output = result.content;
+    output = String(result.rawOutput ?? result.content ?? "");
+    commandExitCode = Number(result.exitCode) || 0;
+    commandOk = result.ok !== false && commandExitCode === 0;
+    commandError = String(result.error || "");
     summary = result.summary;
   } else if (["bash", "sh"].includes(command)) {
     const result = await runVirtualShellScript(tokens, files, context);
-    output = result.content;
-    summary = result.summary;
-    commandOk = result.ok !== false;
+    output = String(result.rawOutput ?? result.content ?? "");
+    commandExitCode = Number(result.exitCode) || 0;
+    commandOk = result.ok !== false && commandExitCode === 0;
     commandError = String(result.error || "");
+    summary = result.summary;
   } else if (["npm", "npx"].includes(command) || command === "node" && webContainerSupported() && !args.code && !["-e", "--eval"].includes(tokens[1])) {
     if (!webContainerSupported()) throw new Error(`${command} needs the lazy in-browser WebContainer, which this browser does not support. Use safe in-memory commands and the isolated JavaScript/Python Worker fallbacks where available; no host shell is invoked.`);
     try {
       const result = await runWebContainerCommand(command, tokens, args, files, context, environment);
-      output = result.content;
+      output = String(result.rawOutput ?? "");
+      commandExitCode = Number(result.exitCode) || 0;
+      commandOk = result.ok !== false && commandExitCode === 0;
+      commandError = String(result.error || "");
       summary = result.summary;
     } catch (error) {
       if (command !== "node") throw error;
       const filename = path || tokens[1] || "";
-      const source = filename && !filename.startsWith("-") ? files.get(resolveVirtualPath(filename, files)) : "";
+      const source = filename && !filename.startsWith("-") ? files.get(resolveWorkingFile(filename, files, context)) : "";
       if (!source) throw error;
       const result = await context.runJavaScript(source, { input: { files: mapToObject(files) }, virtualNode: true, signal: context.signal, timeoutMs: 8_000 });
-      output = `WebContainer unavailable; JavaScript Worker fallback output:\n${result}`;
+      output = String(result || "");
       summary = "JavaScript Worker fallback completed";
     }
   } else if (command === "node" || ["js", "javascript"].includes(command)) {
     const inline = args.code || (["-e", "--eval"].includes(tokens[1]) ? tokens.slice(2).join(" ") : "");
     const rawFilename = path || (tokens[1] && !["-e", "--eval"].includes(tokens[1]) ? tokens[1] : "");
-    const filename = rawFilename ? resolveVirtualPath(rawFilename, files) : "";
+    const filename = rawFilename ? resolveWorkingFile(rawFilename, files, context) : "";
     const source = String(inline || (filename ? files.get(filename) : "") || "");
     if (!source) throw new Error("Provide JavaScript in code or name a JavaScript file in the virtual workspace.");
     const result = await context.runJavaScript(source, { input: { files: mapToObject(files) }, virtualNode: true, signal: context.signal, timeoutMs: 8_000 });
-    output = `JavaScript Worker fallback output:\n${result}`;
+    output = String(result || "");
     summary = command === "node" ? "JavaScript Worker fallback completed" : "JavaScript Worker completed";
   } else if (command === "lua") {
     const rawFilename = path || tokens[1] || "";
-    const filename = rawFilename ? resolveVirtualPath(rawFilename, files) : "";
+    const filename = rawFilename ? resolveWorkingFile(rawFilename, files, context) : "";
     const source = String(args.code || (filename ? files.get(filename) : "") || "");
     if (!source) throw new Error("Provide Lua in code or name a Lua file in the virtual workspace.");
     const result = await context.runLua(source, { input: { files: mapToObject(files) }, signal: context.signal, timeoutMs: 15_000 });
-    output = `Lua sandbox output:\n${result}`;
+    output = String(result || "");
     summary = "Lua virtual-workspace script completed";
   } else if (command === "help") {
-    output = "Browser virtual CLI supports safe sequential commands with && and ; plus > and >> redirection, all inside this chat's workspace. Instant in-memory tools: ls, cat, grep, find, mkdir, rm, cp, mv, touch, echo, curl, wget, git clone, zip, unzip, jq, env, export, and virtual apt/apk/brew package installs. Node/npm/npx use the lazy WebContainer when isolated cross-origin support is available; Node and bash/sh retain constrained in-browser fallbacks on mobile/Safari, and JavaScript/Python use isolated Workers. No device shell, backend, credentials, or API keys are provided.";
+    output = "Browser virtual CLI only operates on this chat's virtual workspace. It supports safe pipelines (|), sequential && and ;, and workspace-file output redirects (> and >>); shell expansion, background jobs, input redirects, and host/device shell access are blocked. In-memory commands include pwd, cd, ls, cat, head, tail, wc, literal grep, limited sed, sort, uniq, find, mkdir, rm, cp, mv, touch, echo, printf, date, whoami, uname, base64, sha256sum, jq, zip, unzip, public curl/wget, and read-only public GitHub clone. Python really runs in an isolated Pyodide Worker; JavaScript and Lua use isolated Workers, while node/npm/npx use a browser WebContainer only when supported. apt/apk/brew are simulations and do not install host packages. No device files, shell, credentials, or API keys are available.";
     summary = "Virtual CLI help";
   } else {
     throw new Error(`Unsupported virtual command ${JSON.stringify(tokens[0])}. Try help; the virtual CLI never accesses the host shell or device files.`);
   }
-  return { ...(commandOk ? {} : { ok: false, error: commandError || "The safe virtual shell script failed." }), content: `Browser virtual workspace · ${tokens[0]}\n\n${displayText(output)}`, rawOutput: String(output ?? ""), summary, query: args.command, artifacts };
+  return {
+    ...(commandOk ? {} : { ok: false, error: commandError || "The safe virtual command failed." }),
+    content: `Browser virtual workspace · ${tokens[0]}\n\n${displayText(output)}`,
+    rawOutput: String(output ?? ""),
+    stderr: commandOk ? "" : commandError,
+    exitCode: commandOk ? commandExitCode : commandExitCode || 1,
+    summary, query: args.command, artifacts,
+  };
 }
 
 async function runVirtualCli(args, context) {
@@ -1351,54 +1657,78 @@ async function runVirtualCli(args, context) {
   const failures = [];
   let previousFailed = false;
 
-  for (let index = 0; index < segments.length; index++) {
-    const segment = segments[index];
-    const commandName = segment.tokens[0];
-    if (index > 0 && segment.connectorBefore === "&&" && previousFailed) {
+  for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex++) {
+    const segment = segments[segmentIndex];
+    const commandName = segment.commands[0]?.[0] || "command";
+    if (segmentIndex > 0 && segment.connectorBefore === "&&" && previousFailed) {
       output.push(`Skipped ${commandName} because the previous command failed before &&.`);
       continue;
     }
     if (segment.connectorBefore === ";") previousFailed = false;
-    try {
-      const result = await runVirtualCliCommand({ ...args, command: segment.tokens.join(" "), files: index === 0 ? args.files : {} }, sharedContext, segment.tokens);
-      let redirected = "";
-      if (segment.redirect) {
-        const filename = segment.redirect.path;
+
+    let stdin = "";
+    let lastResult = null;
+    let pipelineError = "";
+    let pipelineExitCode = 0;
+    for (let commandIndex = 0; commandIndex < segment.commands.length; commandIndex++) {
+      const tokens = segment.commands[commandIndex];
+      const name = tokens[0];
+      try {
+        const result = await runVirtualCliCommand({ ...args, command: tokens.join(" "), files: segmentIndex === 0 && commandIndex === 0 ? args.files : {} }, sharedContext, tokens, stdin);
+        if (Array.isArray(result.artifacts)) artifacts.push(...result.artifacts);
+        stdin = String(result.rawOutput ?? "");
+        lastResult = result;
+        pipelineExitCode = Number(result.exitCode) || 0;
+        if (result.ok === false) pipelineError = String(result.error || `Command ${name} failed.`);
+        else if (commandIndex === segment.commands.length - 1) pipelineError = "";
+      } catch (error) {
+        const message = String(error?.message || "virtual command failed").slice(0, 500);
+        pipelineError = message;
+        pipelineExitCode = 1;
+        lastResult = { ok: false, error: message, rawOutput: "", artifacts: [] };
+        stdin = "";
+      }
+    }
+    const rawOutput = String(lastResult?.rawOutput ?? "");
+    const commandOk = lastResult?.ok !== false;
+    let redirectNotice = "";
+    if (segment.redirect) {
+      try {
+        const filename = workingDirectoryPath(segment.redirect.path, sharedContext);
         const files = normalizeVirtualFiles(sharedContext.workspaceFiles);
-        const content = String(result.rawOutput ?? "");
-        const next = segment.redirect.mode === ">>" ? `${files.get(filename) || ""}${content}` : content;
-        files.set(filename, next);
+        const previous = files.get(filename) || "";
+        const content = segment.redirect.mode === ">>" ? `${previous}${rawOutput}` : rawOutput;
+        files.set(filename, content);
         assertWorkspaceMap(files);
         const parts = filename.split("/");
         const directories = workspaceDirectorySet(sharedContext, files);
         for (let part = 1; part < parts.length; part++) directories.add(parts.slice(0, part).join("/"));
         await sharedContext.saveWorkspace([...files].map(([path, text]) => ({ filename: path, content: text })));
-        redirected = `Redirected output to ${filename} (${segment.redirect.mode}).`;
+        redirectNotice = `Redirected output to ${filename} (${segment.redirect.mode}).`;
+      } catch (error) {
+        pipelineError = String(error?.message || "Output redirection failed.").slice(0, 500);
+        pipelineExitCode = 1;
       }
-      if (Array.isArray(result.artifacts)) artifacts.push(...result.artifacts);
-      output.push(`${index + 1}. ${segment.tokens[0]}${segment.redirect ? ` → ${segment.redirect.path}` : ""}\n${redirected || String(result.rawOutput || result.summary || "Command completed.")}`);
-      if (result.ok === false) {
-        failures.push(String(result.error || `Command ${index + 1} (${commandName}) failed.`));
-        previousFailed = true;
-      } else previousFailed = false;
-    } catch (error) {
-      const message = String(error?.message || "virtual command failed").slice(0, 500);
-      const failure = `Command ${index + 1} (${commandName}) failed: ${message}`;
-      failures.push(failure);
-      output.push(failure);
-      previousFailed = true;
     }
+    if (!commandOk || pipelineExitCode !== 0) {
+      failures.push(pipelineError || `Command ${commandName} exited with status ${pipelineExitCode}.`);
+      previousFailed = true;
+    } else previousFailed = false;
+    const description = segment.commands.map(tokens => tokens[0]).join(" | ");
+    const displayOutput = redirectNotice || (rawOutput ? rawOutput : pipelineError ? `stderr: ${pipelineError}` : lastResult?.summary || "Command completed.");
+    output.push(`${segmentIndex + 1}. ${description}${segment.redirect ? ` → ${segment.redirect.path}` : ""}\n${displayOutput}`);
   }
   const content = `Browser virtual workspace · ${segments.length === 1 ? "command" : "command sequence"}\n\n${displayText(output.join("\n\n"))}`;
   return {
     ...(failures.length ? { ok: false, error: failures.at(-1), failures } : {}),
     content,
+    rawOutput: output.join("\n\n"),
     summary: failures.length ? `${failures.length} virtual command${failures.length === 1 ? "" : "s"} failed` : `${segments.length} virtual command${segments.length === 1 ? "" : "s"} completed`,
     query: args.command,
+    exitCode: failures.length ? 1 : 0,
     artifacts: artifacts.slice(0, 12),
   };
 }
-
 async function verifyOutput(args, context) {
   const files = normalizeVirtualFiles(context.workspaceFiles);
   let filename = "";

@@ -116,6 +116,12 @@ function safeArtifacts(value) {
       if (artifact.interactiveChart && typeof artifact.interactiveChart === "object" && JSON.stringify(artifact.interactiveChart).length <= 12_000) {
         stored.interactiveChart = artifact.interactiveChart;
       }
+      if (artifact.previewSpec && typeof artifact.previewSpec === "object") {
+        try {
+          const previewJson = JSON.stringify(artifact.previewSpec);
+          if (previewJson.length <= 180_000) stored.previewSpec = JSON.parse(previewJson);
+        } catch {}
+      }
       if (artifact.expired === true) stored.expired = true;
     } else stored.expired = true;
     return [stored];
