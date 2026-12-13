@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import {
   createAIConversationSummary,
   createAIStreamResponse,
+  configuredAIProviders,
   hasConfiguredAIProvider,
 } from "../api/ai-chat.js";
 import { clientIp, json, readLimitedBody } from "../_lib/http.js";
@@ -49,7 +50,7 @@ function checkRateLimit(buckets, key, maximum, now = Date.now()) {
 
 function corsHeaders(request) {
   const headers = new Headers({
-    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "Authorization, Content-Type",
     "access-control-max-age": "600",
   });
@@ -91,14 +92,20 @@ export function onRequestOptions({ request }) {
 }
 
 export async function onRequest({ request, env = {}, fetchImpl }) {
-  if (request.method.toUpperCase() === "OPTIONS") return onRequestOptions({ request });
+  const method = request.method.toUpperCase();
+  if (method === "OPTIONS") return onRequestOptions({ request });
 
   const expectedToken = String(env.TEMPAICHAT_API_TOKEN || DEFAULT_TEMPAICHAT_API_TOKEN);
   if (!matchesBearerToken(suppliedBearerToken(request), expectedToken)) {
     return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
   }
-  if (request.method.toUpperCase() !== "POST") {
-    return apiJson(request, { ok: false, error: "Method not allowed" }, 405, { allow: "POST, OPTIONS" });
+  if (method === "GET") {
+    const configuredProviders = [...new Set(configuredAIProviders(env)
+      .map(provider => provider.key.replace(/_API_KEY$/, "").toLowerCase()))];
+    return apiJson(request, { ok: true, configuredProviders, vercelReferences: 0 });
+  }
+  if (method !== "POST") {
+    return apiJson(request, { ok: false, error: "Method not allowed" }, 405, { allow: "GET, POST, OPTIONS" });
   }
   if (!hasConfiguredAIProvider(env)) {
     return apiJson(request, {

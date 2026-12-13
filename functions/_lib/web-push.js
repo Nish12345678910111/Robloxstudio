@@ -13,7 +13,7 @@ async function vapidToken(endpoint,env){
   const key=await crypto.subtle.importKey("jwk",jwk,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
   const origin=new URL(endpoint).origin,now=Math.floor(Date.now()/1000);
   const head=b64u(enc.encode(JSON.stringify({typ:"JWT",alg:"ES256"})));
-  const body=b64u(enc.encode(JSON.stringify({aud:origin,exp:now+43200,sub:String(env.VAPID_SUBJECT||"mailto:admin@nishcloudphone.vercel.app")})));
+  const body=b64u(enc.encode(JSON.stringify({aud:origin,exp:now+43200,sub:String(env.VAPID_SUBJECT||"mailto:admin@nishproductions.pages.dev")})));
   const input=head+"."+body;
   const sig=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,enc.encode(input)));
   return input+"."+b64u(sig);

@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import "./account-menu.css";
 
-const VERCEL_CLOUD_PHONE = "https://nishcloudphone.vercel.app";
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
 
 export default function AccountMenu({ user, currentProduct = "Cloud Phone" }) {
@@ -95,7 +94,7 @@ export default function AccountMenu({ user, currentProduct = "Cloud Phone" }) {
       <p className="account-menu-identity">@{user?.username} · users/{user?.numeric_id}</p>
       {error && !editing && <p className="account-menu-error" role="alert">{error}</p>}
       <nav className="account-menu-links" aria-label="Your Nish Productions apps">
-        <a href={VERCEL_CLOUD_PHONE}>☁ Cloud Phone</a><a href={`${CLOUDFLARE_SITE}/chat/`}>✦ Nish Chat</a><a href={`${CLOUDFLARE_SITE}/tempaichat/`}>✧ Nish AI Chat</a>
+        <a href="/cloudphone/">☁ Cloud Phone</a><a href={`${CLOUDFLARE_SITE}/chat/`}>✦ Nish Chat</a><a href={`${CLOUDFLARE_SITE}/tempaichat/`}>✧ Nish AI Chat</a>
       </nav>
       <button className="account-menu-action" type="button" onClick={() => { setEditing(true); setError(""); setName(user?.name || ""); setUsername(user?.username || ""); setCurrentPassword(""); setNewPassword(""); }}>
         Edit account
