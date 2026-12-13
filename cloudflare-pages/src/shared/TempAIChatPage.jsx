@@ -640,6 +640,7 @@ export default function TempAIChatPage() {
     activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle };
     setError(""); setRetryRequest(null); setBusy(true); setActiveAssistantId(assistantMessage.id);
     let streamError = "";
+    let requestActive = true;
     let completed = false;
     let handoffEvent = null;
     let artifactPersistence = Promise.resolve();
@@ -758,6 +759,10 @@ export default function TempAIChatPage() {
           } else if (event.type === "checkpoint") {
             checkpointContent = currentContent;
             checkpointReasoningText = currentReasoningText;
+            updateMessage(assistantMessage.id, message => ({
+              ...message,
+              reasoningActive: requestActive && currentContent.length === 0,
+            }));
           } else if (event.type === "reset") {
             currentContent = event.scope === "request" ? requestStartContent : checkpointContent;
             currentReasoningText = event.scope === "request" ? requestStartReasoningText : checkpointReasoningText;
@@ -765,7 +770,7 @@ export default function TempAIChatPage() {
               ...message,
               content: currentContent,
               reasoningText: currentReasoningText,
-              reasoningActive: false,
+              reasoningActive: requestActive && currentContent.length === 0,
             }));
           } else if (event.type === "title") {
             if (generateTitle && activeChatRef.current?.titleSource !== "user") {
@@ -807,9 +812,11 @@ export default function TempAIChatPage() {
             const incompleteReason = event.reason === "text_file" ? "text_file" : "output_limit";
             updateMessage(assistantMessage.id, message => ({ ...message, incomplete: true, incompleteReason }));
           } else if (event.type === "error") {
+            requestActive = false;
             streamError = aiStreamErrorMessage(event);
             updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
           } else if (event.type === "done") {
+            requestActive = false;
             completed = true;
             updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
           }
@@ -898,6 +905,7 @@ export default function TempAIChatPage() {
       }
       return false;
     } catch (reason) {
+      requestActive = false;
       updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
       if (timeoutMessage) {
         setError(timeoutMessage);
@@ -913,6 +921,7 @@ export default function TempAIChatPage() {
       }
       return false;
     } finally {
+      requestActive = false;
       window.clearTimeout(idleTimer);
       window.clearTimeout(totalTimer);
       if (abortRef.current === abort) {
