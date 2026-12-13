@@ -15,6 +15,8 @@ import { interactiveChartPreview, sanitizeInteractiveChart } from "../cloudflare
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
+import { onRequest as tempAIChatApi } from "../functions/tempaichat/api.js";
+import { onRequest as tempAIChatApiSlash, onRequestOptions as tempAIChatApiOptions } from "../functions/tempaichat/api/index.js";
 import { maxDuration as vercelMaxDuration } from "../app/api/[[...path]]/route.js";
 import { POST as vercelAiChatPost, maxDuration as vercelAiChatMaxDuration } from "../app/api/ai-chat/route.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
@@ -148,6 +150,7 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /is-streaming.*is-settled/);
   assert.match(styles, /thinking-accordion\.is-streaming/);
   assert.match(styles, /prefers-reduced-motion:reduce\)\{\.thinking-accordion\.is-streaming/);
+  assert.match(styles, /\.temp-ai-answer-block\{[^}]*padding:0;border:0;border-radius:0;background:transparent\}/);
   assert.match(page, /function ToolActivityGroup\(/);
   assert.match(page, /message\.reasoningText/);
   assert.match(page, /event\.type === "reasoning"/);
@@ -2527,6 +2530,70 @@ test("configured model-backup aliases are deduplicated, sanitized, and bounded p
   ]);
 });
 
+test("Cloudflare /tempaichat/api routes enforce bearer auth, answer preflight, and stream authenticated chat", async () => {
+  const origin = "https://nishproductions.pages.dev";
+  assert.equal(tempAIChatApi, tempAIChatApiSlash, "the slash and non-slash Pages handlers share the same implementation");
+  for (const [path, authorization] of [
+    ["/tempaichat/api/", ""],
+    ["/tempaichat/api", "Bearer wrong-token"],
+  ]) {
+    const unauthorized = await tempAIChatApi({
+      request: new Request(`${origin}${path}`, { method: "POST", headers: { ...(authorization ? { authorization } : {}), "content-type": "application/json" }, body: "{}" }),
+      env: {},
+    });
+    assert.equal(unauthorized.status, 401);
+    assert.deepEqual(await unauthorized.json(), { ok: false, error: "Unauthorized" });
+  }
+
+  const preflight = await tempAIChatApiOptions({ request: new Request(`${origin}/tempaichat/api/`, {
+    method: "OPTIONS",
+    headers: {
+      origin,
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "authorization,content-type",
+    },
+  }) });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+  assert.match(preflight.headers.get("access-control-allow-methods"), /POST/);
+  assert.match(preflight.headers.get("access-control-allow-headers"), /authorization/i);
+
+  const requestBody = JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] });
+  const runAuthenticated = async ({ path, token, envToken, ip }) => tempAIChatApi({
+    request: new Request(`${origin}${path}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "cf-connecting-ip": ip,
+      },
+      body: requestBody,
+    }),
+    env: { BAZAARLINK_API_KEY: "tempaichat-api-test-key", ...(envToken ? { TEMPAICHAT_API_TOKEN: envToken } : {}) },
+    fetchImpl: async () => upstreamSse([
+      { choices: [{ delta: { content: "Hello from the bearer API." }, finish_reason: null }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }] },
+    ]),
+  });
+  for (const response of [
+    await runAuthenticated({ path: "/tempaichat/api/", token: "Nish123456789101119009", ip: "203.0.113.111" }),
+    await runAuthenticated({ path: "/tempaichat/api", token: "runtime-override-token", envToken: "runtime-override-token", ip: "203.0.113.112" }),
+  ]) {
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /text\/event-stream/i);
+    const events = serverEvents(await response.text());
+    assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Hello from the bearer API/);
+    assert.equal(events.at(-1).type, "done");
+  }
+
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = "/tempaichat/api/";'));
+  assert.match(page, /VITE_TEMPAICHAT_API_TOKEN \|\| "Nish123456789101119009"/);
+  assert.equal((page.match(/fetch\(TEMP_AI_CHAT_API_URL/g) || []).length, 2, "streaming and summary requests use the bearer API");
+  assert.equal((page.match(/authorization: TEMP_AI_CHAT_AUTHORIZATION/g) || []).length, 2);
+  assert.ok(!page.includes('fetch("/api/ai-chat"'));
+});
+
 test("AI silently falls through the ordered free-model pool before the next configured provider", async () => {
   const attempts = [];
   const keys = {
@@ -2579,6 +2646,46 @@ test("AI silently falls through the ordered free-model pool before the next conf
   assert.equal(events.some(event => event.type === "error"), false);
   assert.equal(events.at(-1).type, "done");
   assert.doesNotMatch(output, /provider internal failure|HTTP 429|HTTP 404|openrouter-test-secret|groq-test-secret|source/);
+});
+
+test("404 model, 429 quota, and 503 provider failures silently reach the next configured provider", async () => {
+  const attempts = [];
+  const privateErrors = [
+    [404, "model-not-found: hidden-model-alpha"],
+    [429, "quota exceeded: account-private-quota"],
+    [503, "upstream maintenance: private-cluster-name"],
+  ];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Complete the workflow and summarize it." }],
+    env: { GROQ_API_KEY: "groq-private-key", CEREBRAS_API_KEY: "cerebras-private-key" },
+    providerHealthStore: new Map(),
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), model: body.model });
+      if (attempts.length <= privateErrors.length) {
+        const [status, diagnostic] = privateErrors[attempts.length - 1];
+        return new Response(JSON.stringify({ error: { message: diagnostic } }), { status, headers: { "content-type": "application/json", "retry-after": "1" } });
+      }
+      return upstreamSse([
+        { choices: [{ delta: { content: "All requested steps completed and verified." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.deepEqual(attempts.slice(0, 3), [
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b" },
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "qwen/qwen3-32b" },
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "llama-3.3-70b-versatile" },
+  ]);
+  assert.equal(attempts[3].url, "https://api.cerebras.ai/v1/chat/completions");
+  assert.equal(events.filter(event => event.type === "reset").length, 3);
+  assert.ok(events.filter(event => event.type === "reset").every(event => event.scope === "provider"));
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /All requested steps completed and verified/);
+  assert.equal(events.at(-1).type, "done");
+  assert.doesNotMatch(output, /model-not-found|hidden-model-alpha|quota exceeded|account-private-quota|upstream maintenance|private-cluster-name|groq-private-key|cerebras-private-key/);
 });
 
 test("a fallback provider can serve requests when the primary key is not configured", async () => {
@@ -3194,17 +3301,22 @@ test("search failures return a clean unavailable note and never leak source erro
     searchImpl: async () => { throw new Error("internal search host and credential details"); },
   });
   const output = await response.text();
-  assert.match(output, /"name":"search_web","state":"failed","summary":"Web search is temporarily unavailable; current information could not be verified\./);
+  assert.match(output, /"name":"search_web","state":"failed","summary":"Step failed; checking a corrected retry\./);
   assert.deepEqual(toolFailureResult, {
     ok: false,
     error: "Web search is temporarily unavailable; current information could not be verified.",
-    recovery: "Correct the specific issue in this diagnostic and retry this step once with changed arguments; keep any completed steps and continue the rest of the request.",
+    stderr: "",
+    hint: "Use another safe source or continue without unverified current information.",
+    recovery: "Inspect error and stderr, correct the command or arguments, and retry this step with materially changed inputs. Preserve completed work and continue all remaining steps within the 12-step limit.",
+    attempt: 1,
+    maxAttempts: 12,
+    retryable: true,
   });
   assert.match(output, /I couldn't verify current headlines/);
   assert.doesNotMatch(output, /internal search host and credential details/);
 });
 
-test("server tool diagnostics allow a corrected retry, then repeated failures stop with a clear fallback instruction", async () => {
+test("repeated server-tool failures get bounded diagnostics and recover to a complete final answer", async () => {
   const attempts = [];
   let providerCalls = 0;
   const response = await createAIStreamResponse({
@@ -3222,22 +3334,30 @@ test("server tool diagnostics allow a corrected retry, then repeated failures st
         const failed = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "timezone-fail-1").content);
         assert.equal(failed.ok, false);
         assert.match(failed.error, /valid IANA timezone/);
-        assert.match(failed.recovery, /retry this step once with changed arguments/);
+        assert.equal(failed.attempt, 1);
+        assert.equal(failed.maxAttempts, 12);
+        assert.equal(failed.retryable, true);
+        assert.match(failed.recovery, /retry this step with materially changed inputs/);
         return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
           id: "timezone-fail-2", type: "function", function: { name: "get_current_time", arguments: JSON.stringify({ timezone: "Another/Invalid" }) },
         }] } }] }), { headers: { "content-type": "application/json" } });
       }
       if (providerCalls === 3) {
         const failed = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "timezone-fail-2").content);
-        assert.match(failed.recovery, /failed 2 times this turn/);
+        assert.equal(failed.attempt, 2, "the same tool remains retryable after multiple distinct failures");
+        assert.equal(failed.retryable, true);
+        assert.match(failed.error, /valid IANA timezone/);
         return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
-          id: "timezone-retry-blocked", type: "function", function: { name: "get_current_time", arguments: JSON.stringify({ timezone: "Asia/Kolkata" }) },
+          id: "timezone-corrected", type: "function", function: { name: "get_current_time", arguments: JSON.stringify({ timezone: "Asia/Kolkata" }) },
         }] } }] }), { headers: { "content-type": "application/json" } });
       }
-      const blocked = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "timezone-retry-blocked").content);
-      assert.match(blocked.recovery, /Stop retrying it; switch to a safe supported workaround/);
+      const validResult = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "timezone-corrected").content);
+      assert.equal(validResult.ok, undefined, "successful server tools retain their result fields");
+      assert.equal(validResult.timezone, "Asia/Kolkata");
+      assert.equal(validResult.offset, "GMT+5:30");
       return upstreamSse([
-        { choices: [{ delta: { content: "I couldn't validate those timezone inputs, so I stopped retrying. Use UTC or a valid IANA zone such as Asia/Kolkata." }, finish_reason: null }] },
+        { choices: [{ delta: { content: "It is now " }, finish_reason: null }] },
+        { choices: [{ delta: { content: `${validResult.local} in Asia/Kolkata (UTC+05:30).` }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
       ]);
     },
@@ -3245,10 +3365,161 @@ test("server tool diagnostics allow a corrected retry, then repeated failures st
   const output = await response.text();
   const events = serverEvents(output);
   assert.equal(providerCalls, 4);
-  assert.equal(events.filter(event => event.type === "tool" && event.state === "failed").length, 3);
-  assert.ok(events.some(event => event.type === "tool" && String(event.summary || "").includes("valid IANA timezone")));
-  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Use UTC or a valid IANA zone/);
+  assert.equal(events.filter(event => event.type === "tool" && event.state === "failed").length, 2);
+  assert.equal(events.filter(event => event.type === "tool" && event.state === "complete").length, 1);
+  assert.ok(events.filter(event => event.type === "tool" && event.state === "failed").every(event => event.summary === "Step failed; checking a corrected retry."));
+  const finalAnswer = events.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.match(finalAnswer, /It is now .* in Asia\/Kolkata \(UTC\+05:30\)\./);
+  assert.doesNotMatch(finalAnswer, /valid IANA timezone|Invalid\/Zone|Another\/Invalid/);
   assert.equal(events.at(-1).type, "done");
+});
+
+test("a server tool remains retryable through twelve distinct failed attempts before clean synthesis", async () => {
+  let providerCalls = 0;
+  let finalRequest;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Find the valid timezone and report the local time." }],
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      providerCalls++;
+      if (providerCalls <= 12) {
+        if (providerCalls > 1) {
+          const previous = JSON.parse(request.messages.filter(message => message.role === "tool").at(-1).content);
+          assert.equal(previous.attempt, providerCalls - 1);
+          assert.equal(previous.maxAttempts, 12);
+          assert.equal(previous.retryable, true, `attempt ${providerCalls - 1} leaves room for recovery`);
+        }
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: `timezone-invalid-${providerCalls}`,
+          type: "function",
+          function: { name: "get_current_time", arguments: JSON.stringify({ timezone: `Invalid/Zone-${providerCalls}` }) },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      finalRequest = request;
+      const lastFailure = JSON.parse(request.messages.filter(message => message.role === "tool").at(-1).content);
+      assert.equal(lastFailure.attempt, 12);
+      assert.equal(lastFailure.maxAttempts, 12);
+      assert.equal(lastFailure.retryable, false);
+      assert.match(lastFailure.recovery, /reached the 12-step recovery limit/);
+      assert.match(lastFailure.hint, /reached the 12-step recovery limit/);
+      return upstreamSse([
+        { choices: [{ delta: { content: "I checked twelve distinct timezone candidates. " }, finish_reason: null }] },
+        { choices: [{ delta: { content: "None was valid, so I stopped safely and can continue once you provide a valid IANA timezone." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(providerCalls, 13, "twelve failed tool calls are followed by final synthesis");
+  assert.equal(finalRequest.messages.filter(message => message.role === "tool").length, 12);
+  assert.equal(events.filter(event => event.type === "tool" && event.state === "failed").length, 12);
+  const failedSteps = events.filter(event => event.type === "tool" && event.state === "failed");
+  assert.ok(failedSteps.slice(0, -1).every(event => event.summary === "Step failed; checking a corrected retry."));
+  assert.equal(failedSteps.at(-1).summary, "Recovery limit reached");
+  const finalAnswer = events.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.match(finalAnswer, /twelve distinct timezone candidates/);
+  assert.match(finalAnswer, /valid IANA timezone/);
+  assert.doesNotMatch(finalAnswer, /Invalid\/Zone/);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("a failed virtual CLI command and missing file feed bounded diagnostics into recovery and final synthesis", async () => {
+  const messages = [{ role: "user", content: "Find the application config file and tell me its setting." }];
+  const env = { BAZAARLINK_API_KEY: "test-key" };
+  const makeCall = (id, command) => ({
+    id,
+    type: "function",
+    function: { name: "run_virtual_cli", arguments: JSON.stringify({ command }) },
+  });
+
+  const first = await createAIStreamResponse({
+    messages,
+    env,
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+      role: "assistant", tool_calls: [makeCall("cli-missing-file", "cat src/config.js")],
+    } }] }), { headers: { "content-type": "application/json" } }),
+  });
+  const firstEvents = serverEvents(await first.text());
+  const firstHandoff = firstEvents.find(event => event.type === "handoff");
+  assert.ok(firstHandoff);
+  assert.equal(firstHandoff.calls[0].args.command, "cat src/config.js");
+
+  const missingFile = {
+    id: firstHandoff.calls[0].callId,
+    name: "run_virtual_cli",
+    ok: false,
+    content: "cat: src/config.js: No such file or directory",
+    error: "File not found: src/config.js",
+    stderr: "cat: src/config.js: No such file or directory",
+    hint: "Inspect the workspace tree and use the actual configuration file path.",
+  };
+  let recoveryRequest;
+  const recovered = await createAIStreamResponse({
+    messages,
+    continuation: firstHandoff.continuation,
+    clientToolResults: [missingFile],
+    env,
+    fetchImpl: async (_url, options) => {
+      recoveryRequest = JSON.parse(options.body);
+      const failed = JSON.parse(recoveryRequest.messages.find(message => message.role === "tool" && message.tool_call_id === missingFile.id).content);
+      assert.equal(failed.ok, false);
+      assert.equal(failed.error, "File not found: src/config.js");
+      assert.equal(failed.stderr, "cat: src/config.js: No such file or directory");
+      assert.equal(failed.hint, missingFile.hint);
+      assert.equal(failed.attempt, 1);
+      assert.equal(failed.maxAttempts, 12);
+      assert.equal(failed.retryable, true);
+      assert.match(failed.recovery, /correct the command or arguments/);
+      assert.equal(options.headers.authorization, "Bearer test-key");
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant", tool_calls: [makeCall("cli-corrected-workspace", "ls -la")],
+      } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const recoveredEvents = serverEvents(await recovered.text());
+  const secondHandoff = recoveredEvents.find(event => event.type === "handoff");
+  assert.ok(secondHandoff, "the structured missing-file diagnostic leads to a corrected CLI step");
+  assert.equal(secondHandoff.calls[0].args.command, "ls -la");
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  assert.match(page, /toolSucceeded \? String\(result\?\.summary \|\| "Complete"\)\.slice\(0, 120\) : "Step failed; checking a corrected retry\."/);
+  assert.equal(recoveredEvents.some(event => event.type === "error"), false);
+  assert.equal(recoveredEvents.some(event => event.type === "content" && /No such file|File not found/.test(event.delta)), false);
+
+  let finalRequest;
+  const final = await createAIStreamResponse({
+    messages,
+    continuation: secondHandoff.continuation,
+    clientToolResults: [{
+      id: secondHandoff.calls[0].callId,
+      name: "run_virtual_cli",
+      ok: true,
+      content: "src/config.json\npackage.json\n",
+      summary: "Workspace files listed",
+      stdout: "src/config.json\npackage.json\n",
+      stderr: "",
+      exitCode: 0,
+    }],
+    env,
+    fetchImpl: async (_url, options) => {
+      finalRequest = JSON.parse(options.body);
+      const results = finalRequest.messages.filter(message => message.role === "tool");
+      assert.equal(results.length, 2);
+      assert.match(results.find(message => message.tool_call_id === missingFile.id).content, /"stderr":"cat: src\/config.js: No such file or directory"/);
+      assert.match(results.find(message => message.tool_call_id === secondHandoff.calls[0].callId).content, /src\/config\.json/);
+      return upstreamSse([
+        { choices: [{ delta: { content: "The configuration file is `src/config.json`. " }, finish_reason: null }] },
+        { choices: [{ delta: { content: "I checked the workspace listing and did not change any files." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const finalEvents = serverEvents(await final.text());
+  const finalAnswer = finalEvents.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.match(finalAnswer, /`src\/config\.json`/);
+  assert.match(finalAnswer, /checked the workspace listing/);
+  assert.doesNotMatch(finalAnswer, /No such file or directory|File not found/);
+  assert.equal(finalEvents.at(-1).type, "done");
 });
 
 test("autonomous server-tool workflows continue for twelve bounded steps before final synthesis", async () => {
@@ -3425,7 +3696,10 @@ test("PDF theme colors reach headers and body blocks, checkbox markers retain st
   assert.equal(overflow.artifact, undefined);
   assert.equal(overflow.toolResult.ok, false);
   assert.match(overflow.toolResult.error, /does not fit on one page/);
-  assert.match(overflow.toolResult.recovery, /retry this step once with changed arguments/);
+  assert.match(overflow.toolResult.recovery, /retry this step with materially changed inputs/);
+  assert.equal(overflow.toolResult.attempt, 1);
+  assert.equal(overflow.toolResult.maxAttempts, 12);
+  assert.equal(overflow.toolResult.retryable, true);
   assert.ok(overflow.events.some(event => event.type === "tool" && event.name === "create_pdf_file" && event.state === "failed"));
 
   const paginated = await runToolCall("create_pdf_file", {

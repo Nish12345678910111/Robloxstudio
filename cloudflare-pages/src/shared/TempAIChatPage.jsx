@@ -17,6 +17,9 @@ import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
+const TEMP_AI_CHAT_API_URL = "/tempaichat/api/";
+const TEMP_AI_CHAT_API_TOKEN = import.meta.env.VITE_TEMPAICHAT_API_TOKEN || "Nish123456789101119009";
+const TEMP_AI_CHAT_AUTHORIZATION = `Bearer ${TEMP_AI_CHAT_API_TOKEN}`;
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const AI_CLIENT_TOOL_IDS = ALL_AI_CLIENT_TOOL_IDS.filter(id => id !== "image_generate");
 const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filter(tool => tool?.function?.name !== "image_generate");
@@ -1168,9 +1171,9 @@ export default function TempAIChatPage() {
         completed = false;
         handoffEvent = null;
         const modelWorkspaceFiles = modelWorkspaceContext(activeChatRef.current?.workspaceFiles || []);
-        const response = await fetch("/api/ai-chat", {
+        const response = await fetch(TEMP_AI_CHAT_API_URL, {
           method: "POST", cache: "no-store", signal: abort.signal,
-          headers: { "content-type": "application/json", accept: "text/event-stream" },
+          headers: { authorization: TEMP_AI_CHAT_AUTHORIZATION, "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
             currentHistoryIndex: requestCurrentHistoryIndex,
@@ -1333,7 +1336,7 @@ export default function TempAIChatPage() {
               if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
               const artifacts = Array.isArray(result?.artifacts) ? result.artifacts.slice(0, 12) : [];
               const toolSucceeded = result?.ok !== false;
-              const summary = String(result?.summary || (toolSucceeded ? "Complete" : "Some steps failed")).slice(0, 120);
+              const summary = toolSucceeded ? String(result?.summary || "Complete").slice(0, 120) : "Step failed; checking a corrected retry.";
               const finishedCommandDetails = toolName === "run_virtual_cli" ? {
                 command: String(toolArgs.command || "").slice(0, 500),
                 stdout: String(result?.stdout ?? result?.rawOutput ?? result?.content ?? "").slice(0, 20_000),
@@ -1348,17 +1351,15 @@ export default function TempAIChatPage() {
               await queueArtifactPersistence(assistantMessage.id, artifacts);
               if (result?.openPreview && artifacts.length) setPreviewArtifact(artifacts[0]);
               const content = String(result?.content || `${toolLabel(toolName)} completed.`).slice(0, 7_500);
-              const rawDiagnostic = String(result?.error || "").replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
-              const compactDiagnostic = rawDiagnostic.length > 600 ? `${rawDiagnostic.slice(0, 280)} … ${rawDiagnostic.slice(-280)}` : rawDiagnostic;
-              const failureContext = toolName === "run_virtual_cli"
-                ? [compactDiagnostic && `diagnostic: ${compactDiagnostic}`, result?.stdout && `stdout: ${String(result.stdout).slice(-160)}`, result?.stderr && `stderr: ${String(result.stderr).slice(-400)}`].filter(Boolean).join("\n").slice(0, 1_000)
-                : String(result?.error || content).slice(0, 1_000);
+              const failureError = String(result?.error || result?.summary || content || `${toolLabel(toolName)} failed.`).slice(0, 1_000);
+              const failureStderr = String(result?.stderr || "").slice(0, 2_400);
+              const failureHint = String(result?.hint || result?.recovery || "").slice(0, 600);
               return {
                 id: callId,
                 name: toolName,
                 ok: toolSucceeded,
                 content,
-                ...(!toolSucceeded ? { error: failureContext || content } : {}),
+                ...(!toolSucceeded ? { error: failureError, stderr: failureStderr, hint: failureHint } : {}),
                 summary,
                 artifacts: artifacts.map(artifact => ({ filename: artifact.filename, mediaType: artifact.mediaType, ...(Number.isFinite(Number(artifact.size)) ? { size: Number(artifact.size) } : {}) })),
               };
@@ -1368,8 +1369,8 @@ export default function TempAIChatPage() {
               const failedCommandDetails = toolName === "run_virtual_cli" ? {
                 command: String(toolArgs.command || "").slice(0, 500), stdout: "", stderr: message, exitCode: 1,
               } : {};
-              updateAIClientTool(call, "failed", message, query, failedCommandDetails);
-              return { id: callId, name: toolName, ok: false, error: message };
+              updateAIClientTool(call, "failed", "Step failed; checking a corrected retry.", query, failedCommandDetails);
+              return { id: callId, name: toolName, ok: false, error: message, stderr: failedCommandDetails.stderr || "", hint: "Correct the command or arguments and retry with changed inputs." };
             } finally {
               window.clearInterval(progressTimer);
             }
@@ -1767,8 +1768,8 @@ export default function TempAIChatPage() {
     const summaryAbort = new AbortController();
     summaryAbortControllersRef.current.set(chatId, summaryAbort);
     try {
-      const response = await fetch("/api/ai-chat", {
-        method: "POST", cache: "no-store", signal: summaryAbort.signal, headers: { "content-type": "application/json", accept: "application/json" },
+      const response = await fetch(TEMP_AI_CHAT_API_URL, {
+        method: "POST", cache: "no-store", signal: summaryAbort.signal, headers: { authorization: TEMP_AI_CHAT_AUTHORIZATION, "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify({ action: "summarize", previousSummary: record.memorySummary || "", messages: batch }),
       });
       const data = await response.json().catch(() => ({}));
