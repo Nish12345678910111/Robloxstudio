@@ -1,6 +1,8 @@
 import { EXTRA_NISH_DEVTOOLS } from "./nish-devtools-extra-catalog.js";
+import { EXPANDED_NISH_DEVTOOL_SLUGS } from "./nish-devtools-expanded-catalog.js";
+import { runExpandedNishDevTool } from "./nish-devtools-expanded-processor.js";
 
-export const EXTRA_NISH_DEVTOOL_SLUGS = new Set(EXTRA_NISH_DEVTOOLS.map(tool => tool.slug));
+export const EXTRA_NISH_DEVTOOL_SLUGS = new Set([...EXTRA_NISH_DEVTOOLS.map(tool => tool.slug), ...EXPANDED_NISH_DEVTOOL_SLUGS]);
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -629,14 +631,49 @@ function metronomeClickTrack(options) {
 }
 
 async function invoicePdf(options) {
-  const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib"); const document = await PDFDocument.create(); const page = document.addPage([595, 842]);
-  const regular = await document.embedFont(StandardFonts.Helvetica); const bold = await document.embedFont(StandardFonts.HelveticaBold);
-  const business = String(option(options, "business", "Your business")).slice(0, 100); const customer = String(option(options, "customer", "Customer")).slice(0, 100); const item = String(option(options, "item", "Service")).slice(0, 150); const quantity = Math.max(1, Number(option(options, "quantity", 1))); const price = Math.max(0, Number(option(options, "unitPrice", 50))); const currencyRaw = String(option(options, "currency", "INR")).slice(0, 6); const currency = /^[\x20-\x7e]{1,6}$/.test(currencyRaw) ? currencyRaw : "INR"; const total = quantity * price;
-  page.drawText("INVOICE / RECEIPT", { x: 48, y: 770, size: 24, font: bold, color: rgb(.14, .22, .42) }); page.drawText(business, { x: 48, y: 725, size: 16, font: bold }); page.drawText(`Prepared for: ${customer}`, { x: 48, y: 690, size: 12, font: regular });
-  page.drawText("Description", { x: 48, y: 620, size: 12, font: bold }); page.drawText("Qty", { x: 370, y: 620, size: 12, font: bold }); page.drawText("Unit price", { x: 420, y: 620, size: 12, font: bold }); page.drawText("Total", { x: 500, y: 620, size: 12, font: bold });
-  page.drawLine({ start: { x: 48, y: 606 }, end: { x: 545, y: 606 }, thickness: 1, color: rgb(.7, .74, .82) }); page.drawText(item, { x: 48, y: 580, size: 11, font: regular, maxWidth: 300 }); page.drawText(String(quantity), { x: 372, y: 580, size: 11, font: regular }); page.drawText(`${currency}${price.toFixed(2)}`, { x: 420, y: 580, size: 11, font: regular }); page.drawText(`${currency}${total.toFixed(2)}`, { x: 500, y: 580, size: 11, font: bold });
-  page.drawLine({ start: { x: 48, y: 550 }, end: { x: 545, y: 550 }, thickness: 1, color: rgb(.7, .74, .82) }); page.drawText(`Total due: ${currency}${total.toFixed(2)}`, { x: 360, y: 510, size: 16, font: bold, color: rgb(.14, .22, .42) }); page.drawText(`Created locally · ${new Date().toLocaleDateString()}`, { x: 48, y: 70, size: 9, font: regular, color: rgb(.4, .4, .4) });
-  const bytes = await document.save(); return blobResult(new Blob([bytes], { type: "application/pdf" }), "nish-invoice.pdf", "application/pdf", `Invoice created locally · total ${currency}${total.toFixed(2)}.`, { previewType: "pdf" });
+  const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
+  const document = await PDFDocument.create();
+  const regular = await document.embedFont(StandardFonts.Helvetica);
+  const bold = await document.embedFont(StandardFonts.HelveticaBold);
+  const business = String(option(options, "business", "Your business")).slice(0, 100);
+  const customer = String(option(options, "customer", "Customer")).slice(0, 100);
+  const currencyRaw = String(option(options, "currency", "INR")).slice(0, 6);
+  const currency = /^[\x20-\x7e]{1,6}$/.test(currencyRaw) ? currencyRaw : "INR";
+  const suppliedItems = Array.isArray(options.items) ? options.items : [];
+  const items = (suppliedItems.length ? suppliedItems : [{ description: option(options, "item", "Service"), quantity: option(options, "quantity", 1), unitPrice: option(options, "unitPrice", 50) }]).slice(0, 100).map((item, index) => ({
+    description: String(item.description ?? item.item ?? `Item ${index + 1}`).slice(0, 150),
+    quantity: Math.max(1, Number(item.quantity) || 1),
+    unitPrice: Math.max(0, Number(item.unitPrice ?? item.price) || 0),
+  }));
+  const total = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+  const itemsPerPage = 18;
+  const pageCount = Math.max(1, Math.ceil(items.length / itemsPerPage));
+  for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+    const page = document.addPage([595, 842]);
+    const pageItems = items.slice(pageIndex * itemsPerPage, (pageIndex + 1) * itemsPerPage);
+    page.drawText(pageIndex ? "INVOICE / RECEIPT · CONTINUED" : "INVOICE / RECEIPT", { x: 48, y: 770, size: 22, font: bold, color: rgb(.14, .22, .42) });
+    page.drawText(business, { x: 48, y: 728, size: 15, font: bold, maxWidth: 490 });
+    page.drawText(`Prepared for: ${customer}`, { x: 48, y: 697, size: 11, font: regular, maxWidth: 490 });
+    page.drawText("Description", { x: 48, y: 648, size: 10, font: bold });
+    page.drawText("Qty", { x: 355, y: 648, size: 10, font: bold });
+    page.drawText("Unit price", { x: 402, y: 648, size: 10, font: bold });
+    page.drawText("Total", { x: 493, y: 648, size: 10, font: bold });
+    page.drawLine({ start: { x: 48, y: 636 }, end: { x: 545, y: 636 }, thickness: 1, color: rgb(.7, .74, .82) });
+    pageItems.forEach((item, index) => {
+      const y = 608 - index * 27;
+      page.drawText(item.description || `Item ${pageIndex * itemsPerPage + index + 1}`, { x: 48, y, size: 10, font: regular, maxWidth: 292 });
+      page.drawText(String(item.quantity), { x: 355, y, size: 10, font: regular });
+      page.drawText(`${currency} ${item.unitPrice.toFixed(2)}`, { x: 402, y, size: 9, font: regular, maxWidth: 84 });
+      page.drawText(`${currency} ${(item.quantity * item.unitPrice).toFixed(2)}`, { x: 493, y, size: 9, font: bold, maxWidth: 72 });
+    });
+    const isLast = pageIndex === pageCount - 1;
+    const bottom = 608 - Math.max(0, pageItems.length - 1) * 27 - 16;
+    page.drawLine({ start: { x: 48, y: bottom }, end: { x: 545, y: bottom }, thickness: 1, color: rgb(.7, .74, .82) });
+    if (isLast) page.drawText(`Total due: ${currency} ${total.toFixed(2)}`, { x: 340, y: bottom - 34, size: 15, font: bold, color: rgb(.14, .22, .42) });
+    page.drawText(`Created locally · ${new Date().toLocaleDateString()} · Page ${pageIndex + 1} of ${pageCount}`, { x: 48, y: 52, size: 8, font: regular, color: rgb(.4, .4, .4) });
+  }
+  const bytes = await document.save();
+  return blobResult(new Blob([bytes], { type: "application/pdf" }), "nish-invoice.pdf", "application/pdf", `Invoice created locally · ${items.length} line item${items.length === 1 ? "" : "s"} · total ${currency} ${total.toFixed(2)}.`, { previewType: "pdf" });
 }
 
 async function localWebRtcCheck() {
@@ -650,9 +687,10 @@ async function localWebRtcCheck() {
   return textResult(JSON.stringify({ online, webrtc: "available", localAddresses: [...addresses] }, null, 2), "browser-connection.json", "application/json");
 }
 
-export async function runExtraNishDevTool(slug, input = "", files = [], options = {}) {
+async function runExtraNishDevToolInternal(slug, input = "", files = [], options = {}, skipExpanded = false) {
   if (!EXTRA_NISH_DEVTOOL_SLUGS.has(slug)) throw new Error("This tool is not available in the browser.");
   const fileList = (Array.isArray(files) ? files : files ? [files] : []).filter(Boolean); const file = fileList[0] || null; const source = await textOf(isTextFile(file) ? file : null, input);
+  if (!skipExpanded && EXPANDED_NISH_DEVTOOL_SLUGS.has(slug)) return runExpandedNishDevTool(slug, input, fileList, options);
   if (["fancy-font-generator", "gothic-fraktur-text", "cursive-script-text", "outline-bubble-text", "small-caps-generator", "zalgo-glitch-text", "upside-down-text", "aesthetic-vaporwave-text", "strikethrough-underline-text"].includes(slug)) {
     if (slug === "fancy-font-generator") return fancyResult(source, options);
     const group = slug === "gothic-fraktur-text" ? "Classic" : slug === "cursive-script-text" ? "Classic" : slug === "outline-bubble-text" ? "Outline & bubbles" : "Decorative";
@@ -819,6 +857,14 @@ export async function runExtraNishDevTool(slug, input = "", files = [], options 
     return textResult(`return ${toLua(json)}`, "converted-table.lua", "text/plain;charset=utf-8");
   }
   throw new Error("This tool is not available in the browser.");
+}
+
+export async function runExtraNishDevTool(slug, input = "", files = [], options = {}) {
+  return runExtraNishDevToolInternal(slug, input, files, options, false);
+}
+
+export async function runExpandedLegacyNishDevTool(slug, input = "", files = [], options = {}) {
+  return runExtraNishDevToolInternal(slug, input, files, options, true);
 }
 
 export const NISH_FANCY_FONT_STYLES = styles.map(([name]) => name);

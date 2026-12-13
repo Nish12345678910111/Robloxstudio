@@ -23,10 +23,12 @@
 /nishdevtools
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: credentialless
+  Permissions-Policy: camera=(self), microphone=(self), geolocation=()
 
 /nishdevtools/*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: credentialless
+  Permissions-Policy: camera=(self), microphone=(self), geolocation=()
 
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate

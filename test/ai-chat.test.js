@@ -104,14 +104,16 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.deepEqual(normalizeAIClientToolArguments("weather", { city: "Delhi", extra: "discard me" }), { city: "Delhi" });
 });
 
-test("Nish AI Chat uses plain working labels, one auto-closing Thinking Process, and four starters", () => {
+test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure and has four starters", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   assert.match(page, /className="temp-ai-status-pill"/);
   assert.match(page, /friendlyWorkingStatus\(message\)/);
   assert.equal((page.match(/<span>Thinking Process<\/span>/g) || []).length, 1);
-  assert.match(page, /if \(details && hasContent && !hadContent\) details\.open = false/);
-  assert.match(page, /if \(details && !hasContent && hadContent && isStreaming\) details\.open = true/);
+  assert.match(page, /function ActivityDetails\(/);
+  assert.match(page, /user-facing tool activity only; private model reasoning is not displayed/);
+  assert.match(page, /toolLabel\(tool\.name\)/);
+  assert.doesNotMatch(page, /reasoningText|event\.type === "reasoning"/);
   assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
   assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
   assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);
@@ -739,6 +741,21 @@ test("temporary conversation history keeps the latest turns within safe message 
   assert.deepEqual(validateHistory(withLongAnswer), withLongAnswer);
 });
 
+test("follow-up history excludes the browser-only reasoningText field", () => {
+  const privateText = "PRIVATE REASONING MUST NOT ENTER THE NEXT REQUEST";
+  const history = buildConversationHistory([
+    { role: "user", content: "First question" },
+    { role: "assistant", content: "A concise answer.", reasoningText: privateText },
+    { role: "user", content: "Follow-up question" },
+  ]);
+  assert.deepEqual(history, [
+    { role: "user", content: "First question" },
+    { role: "assistant", content: "A concise answer." },
+    { role: "user", content: "Follow-up question" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(history), /PRIVATE REASONING/);
+});
+
 test("Legacy tab transcripts retain bounded tool history without storing file contents", () => {
   assert.equal(getTemporarySessionKey({ id: "account 7" }), "nish-tempaichat-session-v1:account%207");
   assert.equal(getTemporarySessionKey({}), "");
@@ -1089,7 +1106,7 @@ test("provider requests never enable private-reasoning fields", async () => {
   }
 });
 
-test("the SSE response starts before waiting for the initial provider response", async () => {
+test("the SSE response starts before waiting for the initial provider response without synthetic reasoning text", async () => {
   let resolveProvider;
   let providerCalled = false;
   const providerResponse = new Promise(resolve => { resolveProvider = resolve; });
@@ -1109,12 +1126,12 @@ test("the SSE response starts before waiting for the initial provider response",
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let output = "";
-  while (!output.includes('"type":"reasoning"')) {
+  while (!output.includes('"type":"checkpoint"')) {
     const { value, done } = await reader.read();
     assert.equal(done, false, "the SSE response should start before the provider response resolves");
     output += decoder.decode(value, { stream: true });
   }
-  assert.match(output, /Reviewing your request and preparing a direct response/);
+  assert.doesNotMatch(output, /Reviewing your request and preparing a direct response|Private chain-of-thought is never displayed/);
 
   resolveProvider(new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The search request completed." } }] }), {
     headers: { "content-type": "application/json" },
@@ -1434,7 +1451,7 @@ test("a neutral non-empty final answer is synthesized when all providers fail af
   assert.equal(events.some(event => event.type === "error"), false);
 });
 
-test("JSON provider reasoning fields are discarded while safe progress remains available", async () => {
+test("JSON provider reasoning fields are discarded and never streamed to the client", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env: { BAZAARLINK_API_KEY: "test-key" },
@@ -1449,14 +1466,13 @@ test("JSON provider reasoning fields are discarded while safe progress remains a
   });
   const output = await response.text();
   const events = serverEvents(output);
-  const progress = events.filter(event => event.type === "reasoning").map(event => event.delta);
-  assert.deepEqual(progress, ["Reviewing your request and preparing a direct response. Private chain-of-thought is never displayed."]);
+  assert.deepEqual(events.filter(event => event.type === "reasoning"), []);
   assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Hello!");
   assert.doesNotMatch(output, /PRIVATE JSON CHAIN OF THOUGHT MUST NEVER LEAVE THE SERVER/);
   assert.equal(events.some(event => event.type === "status"), false);
 });
 
-test("streamed provider reasoning and split think tags are discarded", async () => {
+test("streamed provider reasoning and split think tags are discarded while public content survives", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Explain the answer briefly." }],
     env: { BAZAARLINK_API_KEY: "test-key" },
@@ -1477,9 +1493,7 @@ test("streamed provider reasoning and split think tags are discarded", async () 
   const events = serverEvents(output);
   assert.equal(events.some(event => event.type === "status"), false);
   assert.equal(events.some(event => event.type === "provider_activity"), false);
-  assert.deepEqual(events.filter(event => event.type === "reasoning").map(event => event.delta), [
-    "Reviewing your request and preparing a direct response. Private chain-of-thought is never displayed.",
-  ]);
+  assert.deepEqual(events.filter(event => event.type === "reasoning"), []);
   assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "The answer is forty-two.  Done.");
   assert.equal(events.some(event => event.type === "delta"), false);
   assert.doesNotMatch(output, /PRIVATE STREAM REASONING|PRIVATE TAGGED THOUGHT|PRIVATE SPLIT TAG THOUGHT/);
@@ -1536,9 +1550,9 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
   assert.match(output, /"name":"search_web","state":"running"/);
   assert.match(output, /"name":"search_web","state":"complete","summary":"Google News · 2 results"/);
   assert.match(output, /I found two recent public reports\./);
-  const progress = serverEvents(output).filter(event => event.type === "reasoning").map(event => event.delta);
-  assert.ok(progress.some(delta => delta.includes("High-level progress: searching the web")));
-  assert.doesNotMatch(output, /Public reasoning for searching/);
+  assert.equal(serverEvents(output).some(event => event.type === "reasoning"), false);
+  assert.match(output, /\"name\":\"search_web\",\"state\":\"running\"/);
+  assert.doesNotMatch(output, /Public reasoning for searching|High-level progress:/);
 });
 
 test("search failures are visible in tool activity without leaking provider errors", async () => {

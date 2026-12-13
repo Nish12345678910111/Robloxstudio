@@ -1,15 +1,36 @@
 export const NISH_DEVTOOLS_SITE_ORIGIN = "https://nishproductions.pages.dev";
 
 const HUB_METADATA = Object.freeze({
-  title: "Nish DevTools | 115 Free Online Browser Tools",
+  title: "Nish DevTools | 565 Free Online Browser Tools",
   description: "Find free online browser tools for text, code, video, audio, images, PDF, security, and data. Convert files privately on your device.",
   keywords: ["free online tools", "browser tools", "developer tools", "text tools", "video tools", "audio tools", "image tools", "PDF tools"],
-  canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/`,
+  canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`,
 });
 
 // Concise, search-friendly phrases for titles that have long catalog names.
 const PRIMARY_SEARCH_PHRASES = Object.freeze({
   base64: "Base64 Encoder & Decoder",
+  "hmac-generator": "HMAC Generator",
+  "chmod-octal-symbolic-calc": "Linux Chmod Calculator",
+  "coffee-tea-brew-timer": "Coffee & Tea Brew Timer",
+  "podcast-audiogram-wave-maker": "Podcast Audiogram Maker",
+  "wedding-event-budget-planner": "Event Budget Tracker",
+  "gift-wishlist-organizer": "Gift Wishlist Tracker",
+  "math-equation-grapher": "Math Function Grapher",
+  "word-cloud-visual-generator": "Word Cloud Generator",
+  "comparison-vs-table-card": "Product Comparison Card",
+  "svg-path-visualizer-optimizer": "SVG Path Optimizer",
+  "mockup-browser-window-framer": "Browser Mockup Generator",
+  "ascii-braille-image-art": "ASCII & Braille Art",
+  "resume-cv-clean-builder": "Resume & CV Builder",
+  "nginx-caddy-config-generator": "Nginx & Caddy Config",
+  "tsconfig-packagejson-builder": "TypeScript Config Builder",
+  "binary-hex-float-ieee754": "IEEE-754 Converter",
+  "endianness-bitwise-playground": "Bitwise & Endianness Tool",
+  "json-schema-validator-gen": "JSON Schema Validator",
+  "localstorage-indexeddb-inspector": "Browser Storage Inspector",
+  "ascii-table-control-chars": "ASCII Character Lookup",
+  "webrtc-mic-camera-diagnostics": "Webcam & Mic Test",
   "url-encoder": "URL Encoder & Decoder",
   "json-formatter": "JSON Formatter & Validator",
   "hash-generator": "SHA Hash Generator",

@@ -1,11 +1,17 @@
 import { EXTRA_NISH_DEVTOOLS } from "./nish-devtools-extra-catalog.js";
+import { NISH_DEVTOOLS_EXPANDED } from "./nish-devtools-expanded-catalog.js";
 
 export const NISH_DEVTOOLS_CATEGORIES = Object.freeze([
-  "Fonts & Text",
+  "Text & Fonts",
+  "Code & Data",
+  "Images & Design",
+  "PDF & Documents",
   "Video & Audio",
-  "Images & PDF",
-  "Dev & Code",
-  "Security & Tools",
+  "Calculators",
+  "Privacy & Security",
+  "Games & Fun",
+  "Planning & Productivity",
+  "Device Tools",
 ]);
 
 const tool = (slug, title, category, description, notes, options = {}) => ({
@@ -77,32 +83,44 @@ const CORE_NISH_DEVTOOLS = [
   tool("unit-converter", "Developer & Data Storage Unit Converter", "Generators & Converters", "Convert storage sizes, CSS lengths, time units, and network throughput units.", "Binary units use powers of 1024; decimal units use powers of 1000. Network rates are converted to bytes per second.", { extension: "txt", controls: [select("unitFamily", "Unit family", ["Storage (decimal)", "Storage (binary)", "CSS length", "Time", "Network speed"]), text("fromUnit", "From unit", "MB"), text("toUnit", "To unit", "MiB")] }),
 ];
 
-const FONT_TOOL_SLUGS = new Set([
+const TEXT_TOOL_SLUGS = new Set([
   "fancy-font-generator", "gothic-fraktur-text", "cursive-script-text", "outline-bubble-text", "small-caps-generator", "zalgo-glitch-text",
   "upside-down-text", "aesthetic-vaporwave-text", "strikethrough-underline-text", "ascii-banner-generator", "text-cleaner-normalizer",
-  "find-replace-batch", "line-sorter-deduper", "text-prefix-suffix", "morse-braille-translator", "word-counter",
+  "find-replace-batch", "line-sorter-deduper", "text-prefix-suffix", "morse-braille-translator", "word-counter", "case-converter", "lorem-ipsum",
 ]);
-const VIDEO_AUDIO_TOOL_SLUGS = new Set([
-  "screen-recorder", "voice-recorder", "tone-generator", "bpm-metronome", "mic-tester", "text-to-speech", "focus-sound-mixer",
-]);
-const IMAGE_PDF_TOOL_SLUGS = new Set([
+const MEDIA_TOOL_SLUGS = new Set(["screen-recorder", "voice-recorder", "tone-generator", "bpm-metronome", "mic-tester", "text-to-speech", "focus-sound-mixer"]);
+const IMAGE_TOOL_SLUGS = new Set([
   "svg-optimizer", "image-base64", "favicon-generator", "color-palette", "exif-remover", "image-compressor", "image-resizer", "image-converter",
-  "pdf-merger", "pdf-splitter", "images-to-pdf", "thumbnail-previewer", "image-blur-censor", "image-watermark", "meme-generator",
-  "sprite-sheet-cutter", "image-collage", "color-blindness-sim", "ascii-image-art", "pdf-rotator-reorder", "pdf-text-extractor", "pdf-watermark", "invoice-pdf-maker",
+  "thumbnail-previewer", "image-blur-censor", "image-watermark", "meme-generator", "sprite-sheet-cutter", "image-collage", "color-blindness-sim", "ascii-image-art",
+]);
+const DOCUMENT_TOOL_SLUGS = new Set(["pdf-merger", "pdf-splitter", "images-to-pdf", "pdf-rotator-reorder", "pdf-text-extractor", "pdf-watermark", "invoice-pdf-maker", "markdown-preview"]);
+const CALCULATOR_TOOL_SLUGS = new Set([
+  "timestamp-converter", "uuid-generator", "cron-parser", "chmod-calculator", "cidr-subnet", "date-diff-calc", "video-bitrate-calc", "dpi-print-calc", "unit-converter",
 ]);
 const SECURITY_TOOL_SLUGS = new Set([
-  "jwt-decoder", "hash-generator", "password-generator", "regex-tester", "chmod-calculator", "cidr-subnet", "rot13-cipher",
-  "mouse-cps-tester", "pomodoro-stopwatch", "dead-pixel-tester", "keyboard-tester", "date-diff-calc", "wheel-spinner", "file-encryptor",
-  "totp-authenticator", "ssl-cert-decoder", "ssh-key-generator", "network-webrtc-check", "data-uri-inspector", "utm-link-builder", "timezone-planner", "password-strength",
+  "jwt-decoder", "hash-generator", "password-generator", "regex-tester", "rot13-cipher", "file-encryptor", "totp-authenticator", "ssl-cert-decoder",
+  "ssh-key-generator", "network-webrtc-check", "data-uri-inspector", "password-strength",
 ]);
+const GAME_TOOL_SLUGS = new Set(["wheel-spinner"]);
+const PLANNER_TOOL_SLUGS = new Set(["pomodoro-stopwatch", "timezone-planner"]);
+const DEVICE_TOOL_SLUGS = new Set(["mouse-cps-tester", "dead-pixel-tester", "keyboard-tester", "mic-tester"]);
 
 function toolCategory(slug) {
-  if (FONT_TOOL_SLUGS.has(slug)) return "Fonts & Text";
-  if (VIDEO_AUDIO_TOOL_SLUGS.has(slug) || /^(?:video-|audio-)/.test(slug)) return "Video & Audio";
-  if (IMAGE_PDF_TOOL_SLUGS.has(slug) || /^(?:image-|pdf-)/.test(slug)) return "Images & PDF";
-  if (SECURITY_TOOL_SLUGS.has(slug)) return "Security & Tools";
-  return "Dev & Code";
+  if (TEXT_TOOL_SLUGS.has(slug) || /^(?:text-|word-|line-|case-)/.test(slug)) return "Text & Fonts";
+  if (MEDIA_TOOL_SLUGS.has(slug) || /^(?:video-|audio-)/.test(slug)) return "Video & Audio";
+  if (DOCUMENT_TOOL_SLUGS.has(slug) || /^(?:pdf-|invoice-)/.test(slug)) return "PDF & Documents";
+  if (IMAGE_TOOL_SLUGS.has(slug) || /^(?:image-|color-|svg-)/.test(slug)) return "Images & Design";
+  if (GAME_TOOL_SLUGS.has(slug)) return "Games & Fun";
+  if (PLANNER_TOOL_SLUGS.has(slug)) return "Planning & Productivity";
+  if (DEVICE_TOOL_SLUGS.has(slug)) return "Device Tools";
+  if (CALCULATOR_TOOL_SLUGS.has(slug) || /(?:-calc(?:ulator)?|^number-base$)/.test(slug)) return "Calculators";
+  if (SECURITY_TOOL_SLUGS.has(slug)) return "Privacy & Security";
+  return "Code & Data";
 }
 
-export const NISH_DEVTOOLS = Object.freeze([...CORE_NISH_DEVTOOLS, ...EXTRA_NISH_DEVTOOLS].map(item => Object.freeze({ ...item, category: toolCategory(item.slug) })));
+const EXPANDED_TOOL_SLUGS = new Set(NISH_DEVTOOLS_EXPANDED.map(item => item.slug));
+export const NISH_DEVTOOLS = Object.freeze([...CORE_NISH_DEVTOOLS, ...EXTRA_NISH_DEVTOOLS, ...NISH_DEVTOOLS_EXPANDED].map(item => Object.freeze({
+  ...item,
+  category: EXPANDED_TOOL_SLUGS.has(item.slug) ? item.category : toolCategory(item.slug),
+})));
 export const NISH_DEVTOOL_BY_SLUG = new Map(NISH_DEVTOOLS.map(item => [item.slug, item]));

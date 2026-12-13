@@ -1,8 +1,8 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
 
 export const CLOUDFLARE_HOME_SEO = Object.freeze({
-  title: "Nish Productions | Cloud Phone, Chat & 115 Free Browser Tools",
-  description: "Discover Nish Productions: launch Nish Cloud Phone, join Nish Chat, try Nish AI Chat, and explore 115 free browser tools from Nish DevTools.",
+  title: "Nish Productions | Cloud Phone, Chat & 565+ Free Browser Tools",
+  description: "Discover Nish Productions: launch Nish Cloud Phone, join Nish Chat, try Nish AI Chat, and explore 565+ free browser tools from Nish DevTools.",
   keywords: [
     "Nish Productions",
     "Nish Cloud Phone",

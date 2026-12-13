@@ -137,59 +137,6 @@ const enhancedExistingClientTools = AI_CLIENT_TOOLS.map(tool => {
 export const AI_CLIENT_TOOL_DEFINITIONS = [...enhancedExistingClientTools, ...EXTRA_BROWSER_TOOLS];
 export const AI_PROVIDER_TOOLS = [...AI_TOOLS, ...AI_CLIENT_TOOL_DEFINITIONS];
 
-const TOOL_ACTIVITY_LABELS = {
-  search_web: "Searching the web…",
-  calculate: "Calculating…",
-  convert_units: "Converting units…",
-  get_current_time: "Checking the time…",
-  set_chat_title: "Naming this chat…",
-  create_text_file: "Creating a file…",
-  create_pdf_file: "Creating a PDF…",
-  create_json_file: "Creating a JSON file…",
-  create_csv_file: "Creating a CSV file…",
-  create_svg_image: "Creating an SVG image…",
-  deep_scrape: "Scraping a webpage in your browser…",
-  bulk_links: "Extracting links in your browser…",
-  html_sandbox: "Building a sandboxed preview…",
-  python_runner: "Running Python in an isolated browser worker…",
-  js_worker: "Running JavaScript in an isolated browser worker…",
-  image_generate: "Generating an image…",
-  qr: "Creating a QR code…",
-  chart: "Rendering an interactive chart…",
-  mermaid: "Rendering a diagram…",
-  zip: "Bundling project files…",
-  youtube: "Looking up YouTube captions…",
-  wiki: "Looking up a public reference…",
-  weather: "Checking live weather…",
-  currency: "Checking exchange rates…",
-  game_lookup: "Looking up a public game profile…",
-  tts: "Reading text aloud…",
-  run_virtual_cli: "Running a virtual workspace command…",
-  verify_output: "Verifying the output…",
-  queue_agent_steps: "Working through the queued steps…",
-  pin_files_to_context: "Updating pinned chat context…",
-  web_search: "Searching public web results…",
-  fetch_url_markdown: "Fetching a webpage as Markdown…",
-  api_test: "Testing a public JSON API…",
-  javascript_sandbox: "Running isolated JavaScript…",
-  patch_virtual_file: "Patching one virtual-workspace file…",
-  inspect_workspace: "Inspecting the virtual workspace…",
-  export_virtual_file: "Preparing a virtual-file download…",
-  http_api_tester: "Testing a safe public JSON API…",
-  run_js_sandbox: "Running isolated JavaScript…",
-  create_workspace_file: "Creating a virtual-workspace file…",
-  patch_workspace_file: "Patching one virtual-workspace file…",
-  read_workspace_file: "Reading a virtual-workspace file…",
-  delete_workspace_file: "Deleting a virtual-workspace path…",
-  inspect_workspace_tree: "Inspecting the virtual-workspace tree…",
-  search_workspace_grep: "Searching virtual-workspace files…",
-  generate_downloadable_file: "Preparing a virtual download…",
-  format_and_lint_code: "Formatting and checking code…",
-  regex_tester_and_extractor: "Testing a bounded regular expression…",
-  json_csv_transformer: "Transforming a local JSON/CSV dataset…",
-  save_chat_memory_note: "Saving a browser-local chat note…",
-  get_current_datetime_tz: "Checking the current date and time…",
-};
 
 function toolUsageSummary(name, result, failed) {
   if (failed) return name === "search_web" ? "Search unavailable" : "Could not complete";
@@ -771,8 +718,8 @@ async function consumeCompletion(response, controller, signal, onActivity = () =
     completionText += delta;
     emit(controller, { type: "content", delta });
   };
-  // Provider reasoning and <think> payloads are intentionally discarded. The UI only receives
-  // explicit high-level progress summaries, never private chain-of-thought text.
+  // Provider reasoning and <think> payloads are deliberately discarded; only user-facing content
+  // and allowlisted tool activity may be streamed to the browser.
   const contentParser = createProviderContentParser(emitContent, () => {});
   if (!response.body) throw new Error("AI stream was empty.");
   if ((response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
@@ -1736,7 +1683,6 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
       }, 10_000);
       const emitArtifact = artifact => emit(controller, { type: "artifact", artifact });
       const emitTitle = title => emit(controller, { type: "title", title });
-      const emitReasoningSummary = text => emit(controller, { type: "reasoning", delta: text });
       let allowChatTitle = generateTitle;
       const requestCompletion = (contextMessages, toolChoice) => {
         emit(controller, { type: "checkpoint" });
@@ -1787,10 +1733,6 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
         let nextToolId = toolContext.reduce((total, message) => total + (Array.isArray(message.tool_calls) ? message.tool_calls.length : 0), 0);
         let handedOff = false;
 
-        // Keep the live Thinking Process view useful without ever forwarding private model reasoning.
-        emitReasoningSummary(toolContext.some(message => message.role === "tool")
-          ? "Reviewing the completed browser-tool results and preparing a direct response. Private chain-of-thought is never displayed."
-          : "Reviewing your request and preparing a direct response. Private chain-of-thought is never displayed.");
         // Return the SSE response before waiting for the first provider's first byte.
         let nextToolChoice = generateTitle ? pdfToolChoice : "auto";
         const hasCompletedBrowserTool = toolContext.some(message => message.role === "tool");
@@ -1819,8 +1761,6 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
             const name = toolCall.function.name;
             const id = ++nextToolId;
             const isBrowserTool = AI_EXTENDED_CLIENT_TOOL_NAMES.has(name);
-            const safeToolLabel = String(TOOL_ACTIVITY_LABELS[name] || "Using a tool").replace(/[.\u2026\s]+$/g, "");
-            emitReasoningSummary(`\nHigh-level progress: ${safeToolLabel.toLowerCase()} to help answer your request.`);
             emit(controller, { type: "tool", id, name, state: "running" });
             let toolResult = null;
             let failed = false;
