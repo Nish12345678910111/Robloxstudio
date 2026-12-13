@@ -21,8 +21,9 @@ const AI_PROVIDER_RATE_LIMIT_COOLDOWN_MS = 45_000;
 const AI_PROVIDER_AUTH_COOLDOWN_MS = 5 * 60_000;
 const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 52_000;
-const AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS = 5_500;
+const AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS = 12_000;
 const AI_PROVIDER_IDLE_TIMEOUT_MS = 90_000;
+const MAX_PROVIDER_SSE_EVENT_CHARS = 512_000;
 const MAX_MEMORY_SUMMARY_CHARS = 12_000;
 const MAX_PINNED_CONTEXT_CHARS = 24_000;
 const MAX_WORKSPACE_CONTEXT_CHARS = 24_000;
@@ -564,7 +565,7 @@ function providerScore(a, b, healthStore) {
 
 function orderHealthyProviders(providers, healthStore, now = Date.now()) {
   return providers.filter(provider => providerHealth(healthStore, provider.key).cooldownUntil <= now)
-    .sort((a, b) => providerScore(a, b, healthStore));
+    .sort((a, b) => a.priority - b.priority || providerScore(a, b, healthStore));
 }
 
 function selectProviderCandidates(providers, healthStore, now = Date.now()) {
@@ -633,12 +634,14 @@ async function* parseSse(body, signal, onActivity = () => {}) {
       buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
       let boundary;
       while ((boundary = buffer.search(/\r?\n\r?\n/)) >= 0) {
+        if (boundary > MAX_PROVIDER_SSE_EVENT_CHARS) throw new Error("AI provider sent an oversized stream event.");
         const eventText = buffer.slice(0, boundary);
         const sep = buffer.slice(boundary).match(/^\r?\n\r?\n/)[0];
         buffer = buffer.slice(boundary + sep.length);
         const data = eventText.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
         if (data) yield data;
       }
+      if (buffer.length > MAX_PROVIDER_SSE_EVENT_CHARS) throw new Error("AI provider sent an oversized stream event.");
       if (done) break;
     }
   } finally {
@@ -854,7 +857,6 @@ async function readLimitedText(response, maxBytes, signal, onActivity = () => {}
   return new TextDecoder().decode(bytes);
 }
 
-const SEARCH_ENDPOINTS = ["https://html.duckduckgo.com/html/"];
 const SEARCH_TIMEOUT_MS = 6_000;
 const NEWS_SEARCH_ENDPOINTS = [
   { provider: "Google News", url: "https://news.google.com/rss/search", hostAllowlist: new Set(["news.google.com", "google.com", "www.google.com"]) },
@@ -864,58 +866,6 @@ const NEWS_QUERY_INTENT = /\b(?:news|headlines?|latest|recent(?:ly)?|today|yeste
 function htmlAttribute(attributes, name) {
   const match = String(attributes).match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"));
   return match ? (match[1] ?? match[2] ?? match[3] ?? "") : "";
-}
-
-function parseDuckDuckGoResults(html, baseUrl) {
-  const results = [];
-  const seen = new Set();
-  const anchors = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
-  for (const match of html.matchAll(anchors)) {
-    const attributes = match[1];
-    const classNames = htmlAttribute(attributes, "class").split(/\s+/);
-    const relation = htmlAttribute(attributes, "rel").split(/\s+/);
-    const rawHref = htmlAttribute(attributes, "href");
-    if (!rawHref) continue;
-    try {
-      const linked = new URL(decodeHtml(rawHref), baseUrl);
-      const isWrappedDuckDuckGoResult = ["duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"].includes(linked.hostname) && linked.pathname.startsWith("/l/") && linked.searchParams.has("uddg");
-      if (!classNames.includes("result__a") && !classNames.includes("result-link") && !(relation.includes("nofollow") && isWrappedDuckDuckGoResult)) continue;
-      const destination = linked.searchParams.get("uddg");
-      const safe = new URL(destination || linked.href);
-      if (!["https:", "http:"].includes(safe.protocol) || safe.username || safe.password || seen.has(safe.href)) continue;
-      const title = stripHtml(match[2]).slice(0, 240);
-      if (!title) continue;
-      const index = match.index ?? 0;
-      const tail = html.slice(index, index + 4_000);
-      const snippetMatch = tail.match(/<([a-z][a-z0-9:-]*)\b(?=[^>]*\bclass=["'][^"']*\b(?:result__snippet|result-snippet)\b[^"']*["'])[^>]*>([\s\S]*?)<\/\1\s*>/i);
-      seen.add(safe.href);
-      results.push({ title, url: safe.href, snippet: snippetMatch ? stripHtml(snippetMatch[2]).slice(0, 420) : "" });
-      if (results.length >= 6) break;
-    } catch {}
-  }
-  return results;
-}
-
-function parseBingResults(html) {
-  const results = [];
-  const seen = new Set();
-  const blocks = /<li\b([^>]*)>([\s\S]*?)<\/li\s*>/gi;
-  for (const match of html.matchAll(blocks)) {
-    if (!htmlAttribute(match[1], "class").split(/\s+/).includes("b_algo")) continue;
-    const anchor = match[2].match(/<h2\b[^>]*>[\s\S]*?<a\b([^>]*)>([\s\S]*?)<\/a\s*>/i);
-    if (!anchor) continue;
-    try {
-      const destination = new URL(decodeHtml(htmlAttribute(anchor[1], "href")));
-      if (!["https:", "http:"].includes(destination.protocol) || destination.username || destination.password || seen.has(destination.href)) continue;
-      const title = stripHtml(anchor[2]).slice(0, 240);
-      if (!title) continue;
-      const snippetMatch = match[2].match(/<p\b[^>]*>([\s\S]*?)<\/p\s*>/i);
-      seen.add(destination.href);
-      results.push({ title, url: destination.href, snippet: snippetMatch ? stripHtml(snippetMatch[1]).slice(0, 420) : "" });
-      if (results.length >= 6) break;
-    } catch {}
-  }
-  return results;
 }
 
 function xmlTag(xml, name) {
@@ -1041,51 +991,9 @@ async function searchNewsEndpoint(endpoint, query, fetchImpl, requestSignal) {
         continue;
       }
       if (!response.ok) throw new Error("News search service unavailable.");
-      return parseNewsFeed(await readLimitedText(response, 420_000), endpoint.provider);
+      return parseNewsFeed(await readLimitedText(response, 420_000, controller.signal), endpoint.provider);
     }
     throw new Error("News search redirect limit reached.");
-  } finally {
-    clearTimeout(timeout);
-    requestSignal?.removeEventListener("abort", abortFromRequest);
-  }
-}
-
-async function searchEndpoint(endpoint, query, fetchImpl, requestSignal) {
-  let url = new URL(endpoint);
-  url.searchParams.set("q", query);
-  const controller = new AbortController();
-  const abortFromRequest = () => controller.abort(requestSignal?.reason);
-  if (requestSignal?.aborted) abortFromRequest();
-  else requestSignal?.addEventListener("abort", abortFromRequest, { once: true });
-  const timeout = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
-  const allowedRedirectHosts = new Set(["duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com", "bing.com", "www.bing.com"]);
-  try {
-    for (let redirects = 0; redirects <= 2; redirects++) {
-      const response = await fetchImpl(url, {
-        headers: {
-          accept: "text/html,application/xhtml+xml",
-          "accept-language": "en-US,en;q=0.9",
-          "user-agent": "NishProductionsAssistant/1.0",
-        },
-        redirect: "manual",
-        signal: controller.signal,
-      });
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get("location");
-        try { await response.body?.cancel(); } catch {}
-        if (!location || redirects === 2) throw new Error("Search service redirect was invalid.");
-        const nextUrl = new URL(location, url);
-        if (nextUrl.protocol !== "https:" || nextUrl.port || !allowedRedirectHosts.has(nextUrl.hostname) || nextUrl.username || nextUrl.password) {
-          throw new Error("Search service redirect was blocked.");
-        }
-        url = nextUrl;
-        continue;
-      }
-      if (!response.ok) throw new Error("Search service unavailable.");
-      const html = await readLimitedText(response, 420_000);
-      return url.hostname === "www.bing.com" ? parseBingResults(html) : parseDuckDuckGoResults(html, url);
-    }
-    throw new Error("Search service redirect limit reached.");
   } finally {
     clearTimeout(timeout);
     requestSignal?.removeEventListener("abort", abortFromRequest);
@@ -1111,7 +1019,7 @@ async function searchInstantAnswers(query, fetchImpl, requestSignal) {
       signal: controller.signal,
     });
     if (!response.ok) throw new Error("Search service unavailable.");
-    const payload = JSON.parse(await readLimitedText(response, 420_000));
+    const payload = JSON.parse(await readLimitedText(response, 420_000, controller.signal));
     const results = [];
     const seen = new Set();
     const add = (titleValue, urlValue, snippetValue = "") => {
@@ -1121,14 +1029,20 @@ async function searchInstantAnswers(query, fetchImpl, requestSignal) {
         const title = stripHtml(titleValue).slice(0, 240);
         if (!title) return;
         seen.add(destination.href);
-        results.push({ title, url: destination.href, snippet: stripHtml(snippetValue).slice(0, 420) });
+        results.push({ title, url: destination.href, snippet: stripHtml(snippetValue).slice(0, 420), provider: "DuckDuckGo" });
       } catch {}
     };
     if (payload.AbstractURL && payload.AbstractText) add(payload.Heading || payload.AbstractSource || "Search result", payload.AbstractURL, payload.AbstractText);
     if (payload.DefinitionURL && payload.Definition) add(payload.Heading || "Definition", payload.DefinitionURL, payload.Definition);
     const collect = (topic, depth = 0) => {
       if (!topic || depth > 3 || results.length >= 6) return;
-      if (Array.isArray(topic)) { for (const item of topic) collect(item, depth); return; }
+      if (Array.isArray(topic)) {
+        for (const item of topic) {
+          if (results.length >= 6) break;
+          collect(item, depth);
+        }
+        return;
+      }
       if (Array.isArray(topic.Topics)) collect(topic.Topics, depth + 1);
       if (topic.FirstURL && topic.Text) add(topic.Text.split(" - ")[0], topic.FirstURL, topic.Text);
       if (Array.isArray(topic.Results)) collect(topic.Results, depth + 1);
@@ -1142,20 +1056,166 @@ async function searchInstantAnswers(query, fetchImpl, requestSignal) {
   }
 }
 
+function configuredSearchAPI(env) {
+  const selected = String(env?.SEARCH_API_PROVIDER || "").trim().toLowerCase();
+  const genericKey = String(env?.SEARCH_API_KEY || "").trim();
+  const tavilyKey = String(env?.TAVILY_API_KEY || "").trim();
+  const braveKey = String(env?.BRAVE_SEARCH_API_KEY || env?.BRAVE_API_KEY || "").trim();
+  if (selected === "brave" && (braveKey || genericKey)) return { provider: "Brave Search", kind: "brave", apiKey: braveKey || genericKey };
+  if (selected === "tavily" && (tavilyKey || genericKey)) return { provider: "Tavily", kind: "tavily", apiKey: tavilyKey || genericKey };
+  if (!selected && tavilyKey) return { provider: "Tavily", kind: "tavily", apiKey: tavilyKey };
+  if (!selected && braveKey) return { provider: "Brave Search", kind: "brave", apiKey: braveKey };
+  if (!selected && genericKey) return { provider: "Tavily", kind: "tavily", apiKey: genericKey };
+  return null;
+}
+
+function normalizeExternalSearchResult(value, provider) {
+  try {
+    const destination = new URL(String(value?.url || value?.href || ""));
+    if (!["https:", "http:"].includes(destination.protocol) || destination.username || destination.password || destination.href.length > 2_000) return null;
+    const title = stripHtml(value?.title || "").slice(0, 240);
+    if (!title) return null;
+    return {
+      title,
+      url: destination.href,
+      snippet: stripHtml(value?.snippet || value?.description || value?.content || "").slice(0, 420),
+      provider,
+    };
+  } catch { return null; }
+}
+
+async function searchConfiguredAPI(config, query, fetchImpl, requestSignal) {
+  const controller = new AbortController();
+  const abortFromRequest = () => controller.abort(requestSignal?.reason);
+  if (requestSignal?.aborted) abortFromRequest();
+  else requestSignal?.addEventListener("abort", abortFromRequest, { once: true });
+  const timeout = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+  try {
+    let url;
+    let options;
+    if (config.kind === "brave") {
+      url = new URL("https://api.search.brave.com/res/v1/web/search");
+      url.searchParams.set("q", query);
+      url.searchParams.set("count", "6");
+      options = {
+        method: "GET",
+        headers: { accept: "application/json", "x-subscription-token": config.apiKey },
+        redirect: "error",
+        signal: controller.signal,
+      };
+    } else {
+      url = new URL("https://api.tavily.com/search");
+      options = {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        redirect: "error",
+        signal: controller.signal,
+        body: JSON.stringify({ api_key: config.apiKey, query, search_depth: "basic", max_results: 6, include_answer: false }),
+      };
+    }
+    const response = await fetchImpl(url, options);
+    if (!response.ok) throw new Error("Configured search provider returned an error.");
+    const payload = JSON.parse(await readLimitedText(response, 420_000, controller.signal));
+    const candidates = config.kind === "brave" ? payload?.web?.results : payload?.results;
+    return (Array.isArray(candidates) ? candidates : [])
+      .slice(0, 12)
+      .map(result => normalizeExternalSearchResult(result, config.provider))
+      .filter(Boolean)
+      .slice(0, 6);
+  } finally {
+    clearTimeout(timeout);
+    requestSignal?.removeEventListener("abort", abortFromRequest);
+  }
+}
+
+async function searchWikipedia(query, fetchImpl, requestSignal) {
+  const url = new URL("https://en.wikipedia.org/w/api.php");
+  url.searchParams.set("action", "query");
+  url.searchParams.set("generator", "search");
+  url.searchParams.set("gsrsearch", query);
+  url.searchParams.set("gsrnamespace", "0");
+  url.searchParams.set("gsrlimit", "6");
+  url.searchParams.set("prop", "extracts|info");
+  url.searchParams.set("exintro", "1");
+  url.searchParams.set("explaintext", "1");
+  url.searchParams.set("inprop", "url");
+  url.searchParams.set("format", "json");
+  url.searchParams.set("origin", "*");
+  const controller = new AbortController();
+  const abortFromRequest = () => controller.abort(requestSignal?.reason);
+  if (requestSignal?.aborted) abortFromRequest();
+  else requestSignal?.addEventListener("abort", abortFromRequest, { once: true });
+  const timeout = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(url, {
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error("Wikipedia search service unavailable.");
+    const payload = JSON.parse(await readLimitedText(response, 420_000, controller.signal));
+    const pageMap = payload?.query?.pages;
+    const pages = [];
+    if (pageMap && typeof pageMap === "object" && !Array.isArray(pageMap)) {
+      for (const key in pageMap) {
+        if (!Object.hasOwn(pageMap, key)) continue;
+        pages.push(pageMap[key]);
+        if (pages.length >= 12) break;
+      }
+    }
+    pages.sort((left, right) => (left?.index || 0) - (right?.index || 0));
+    const results = [];
+    for (const page of pages.slice(0, 12)) {
+      const fallbackUrl = `https://en.wikipedia.org/wiki/${encodeURIComponent(String(page?.title || "").replaceAll(" ", "_"))}`;
+      const result = normalizeExternalSearchResult({ title: page?.title, url: page?.fullurl || fallbackUrl, snippet: page?.extract }, "Wikipedia");
+      if (!result || new URL(result.url).hostname !== "en.wikipedia.org") continue;
+      results.push(result);
+      if (results.length >= 6) break;
+    }
+    return results;
+  } finally {
+    clearTimeout(timeout);
+    requestSignal?.removeEventListener("abort", abortFromRequest);
+  }
+}
+
+function mergeSearchResults(resultGroups) {
+  const results = [];
+  const seen = new Set();
+  for (const group of resultGroups) {
+    for (const result of group) {
+      if (!result || seen.has(result.url)) continue;
+      seen.add(result.url);
+      results.push(result);
+      if (results.length >= 6) return results;
+    }
+  }
+  return results;
+}
+
 export async function searchPublicWeb(query, fetchOrOptions = fetch) {
   const q = limitedText(query, 240, "Search query");
-  const fetchImpl = typeof fetchOrOptions === "function" ? fetchOrOptions : fetch;
-  const requestSignal = fetchOrOptions && typeof fetchOrOptions === "object" ? fetchOrOptions.signal : undefined;
+  const options = fetchOrOptions && typeof fetchOrOptions === "object" ? fetchOrOptions : {};
+  const fetchImpl = typeof fetchOrOptions === "function" ? fetchOrOptions : options.fetchImpl || fetch;
+  const requestSignal = options.signal;
+  const env = options.env || {};
   if (requestSignal?.aborted) throw new Error("Search was cancelled.");
   try {
+    const configuredAPI = configuredSearchAPI(env);
+    if (configuredAPI) return await searchConfiguredAPI(configuredAPI, q, fetchImpl, requestSignal);
     if (isNewsSearch(q)) {
       const endpoint = NEWS_SEARCH_ENDPOINTS[0];
       const results = await searchNewsEndpoint(endpoint, q, fetchImpl, requestSignal);
       return filterCurrentNews(results, q);
     }
-    // Keep search bounded to one provider so the six-second deadline is an
-    // actual end-to-end limit rather than a per-provider retry budget.
-    return await searchEndpoint(SEARCH_ENDPOINTS[0], q, fetchImpl, requestSignal);
+    const sources = await Promise.allSettled([
+      searchWikipedia(q, fetchImpl, requestSignal),
+      searchInstantAnswers(q, fetchImpl, requestSignal),
+    ]);
+    const results = mergeSearchResults(sources.map(source => source.status === "fulfilled" ? source.value : []));
+    if (results.length) return results;
+    if (sources.some(source => source.status === "rejected")) throw new Error("Search sources were unavailable.");
+    return [];
   } catch {
     if (requestSignal?.aborted) throw new Error("Search was cancelled.");
     throw new Error("Search service is temporarily unavailable.");
@@ -1462,11 +1522,11 @@ function restoreTextFileBuffers(messages) {
   return buffers;
 }
 
-async function executeTool(name, args, { emitArtifact, emitTitle, searchImpl, signal, textFileBuffers, allowChatTitle = false }) {
+async function executeTool(name, args, { emitArtifact, emitTitle, searchImpl, signal, textFileBuffers, env, allowChatTitle = false }) {
   if (signal?.aborted) throw new Error("Request was cancelled.");
   if (name === "search_web") {
     const query = limitedText(args.query, 240, "Search query");
-    const results = compactSearchResults(query, await searchImpl(query, { signal }));
+    const results = compactSearchResults(query, await searchImpl(query, { signal, env }));
     return results.length ? { query, results } : { query, results: [], note: "No search results were returned." };
   }
   if (name === "calculate") return { expression: limitedText(args.expression, 240, "Expression"), result: calculate(args.expression) };
@@ -1557,7 +1617,17 @@ function providerReasoningOptions(provider) {
   return {};
 }
 
-async function providerRequest(provider, messages, signal, fetchImpl, toolChoice, tools = AI_PROVIDER_TOOLS) {
+async function providerRequest(provider, messages, signal, fetchImpl, toolChoice, tools = AI_PROVIDER_TOOLS, includeReasoningFlags = true) {
+  const body = {
+    model: provider.model,
+    messages,
+    stream: true,
+    max_tokens: AI_MAX_COMPLETION_TOKENS,
+    tools,
+    tool_choice: toolChoice,
+    parallel_tool_calls: true,
+    ...(includeReasoningFlags ? { reasoning_effort: "low", ...providerReasoningOptions(provider) } : {}),
+  };
   return fetchImpl(provider.url, {
     method: "POST",
     redirect: "error",
@@ -1568,17 +1638,7 @@ async function providerRequest(provider, messages, signal, fetchImpl, toolChoice
       "content-type": "application/json",
       accept: "text/event-stream",
     },
-    body: JSON.stringify({
-      model: provider.model,
-      messages,
-      stream: true,
-      max_tokens: AI_MAX_COMPLETION_TOKENS,
-      tools,
-      tool_choice: toolChoice,
-      parallel_tool_calls: true,
-      reasoning_effort: "low",
-      ...providerReasoningOptions(provider),
-    }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -1649,8 +1709,34 @@ export async function createAIConversationSummary({ previousSummary = "", messag
   }
 }
 
+function providerFailureReason(status, timeoutReason) {
+  if (status === 429) return "rate_limited";
+  if (status === 401 || status === 403) return "authentication_failed";
+  if (status === 400 || status === 422) return "request_rejected";
+  if (timeoutReason?.code === "AI_PROVIDER_TIMEOUT") return "timeout";
+  if (status >= 500) return "upstream_server_error";
+  if (status > 0) return "upstream_http_error";
+  return "network_error";
+}
+
+function providerFailureMessage(failure) {
+  const status = Number.isSafeInteger(failure.status) && failure.status >= 100 && failure.status <= 599
+    ? ` (HTTP ${failure.status})` : "";
+  if (failure.reason === "rate_limited") return `The configured AI providers are rate-limited${status}. Please try again shortly.`;
+  if (failure.reason === "authentication_failed") return `The configured AI provider rejected its credentials${status}. Please contact support if this continues.`;
+  if (failure.reason === "request_rejected") return `The AI provider rejected this request${status}. Please try again.`;
+  if (failure.reason === "upstream_server_error") return `The AI provider returned a server error${status}. Please try again.`;
+  if (failure.reason === "upstream_http_error") return `The AI provider returned an unsuccessful response${status}. Please try again.`;
+  if (failure.reason === "timeout") return `The AI provider did not respond within ${Math.max(1, Math.round((failure.timeoutMs || AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS) / 1_000))} seconds. Please try again.`;
+  return "The configured AI providers could not be reached. Please try again.";
+}
+
 async function requestProviderCompletion({ providers, messages, controller, signal, fetchImpl, toolChoice, tools = AI_PROVIDER_TOOLS, healthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS }) {
-  const attemptProviders = selectProviderCandidates(providers, healthStore);
+  // configuredAIProviders already orders healthy providers before cooling ones. Keep
+  // every configured fallback in the attempt list so one open circuit cannot prevent
+  // the remaining credentials from being tried for this request.
+  const attemptProviders = providers;
+  let lastFailure = { reason: "network_error" };
   for (const provider of attemptProviders) {
     if (signal.aborted) throw signal.reason || new Error("Request was cancelled.");
     const attemptStartedAt = Date.now();
@@ -1664,7 +1750,12 @@ async function requestProviderCompletion({ providers, messages, controller, sign
     const armProviderTimeout = (timeoutMs, reason) => {
       if (providerAbort.signal.aborted) return;
       clearTimeout(timeout);
-      timeout = setTimeout(() => providerAbort.abort(new Error(reason)), timeoutMs);
+      timeout = setTimeout(() => {
+        const error = new Error(reason);
+        error.code = "AI_PROVIDER_TIMEOUT";
+        error.timeoutMs = timeoutMs;
+        providerAbort.abort(error);
+      }, timeoutMs);
     };
     const onProviderActivity = () => {
       if (!firstByteAt) firstByteAt = Date.now();
@@ -1674,6 +1765,12 @@ async function requestProviderCompletion({ providers, messages, controller, sign
     let response;
     try {
       response = await providerRequest(provider, messages, providerAbort.signal, fetchImpl, toolChoice, tools);
+      if (response.status === 400 || response.status === 422) {
+        // Some compatible APIs reject optional reasoning controls. Retry this exact
+        // request once with those controls removed before failing over to another key.
+        try { await response.body?.cancel(); } catch {}
+        response = await providerRequest(provider, messages, providerAbort.signal, fetchImpl, toolChoice, tools, false);
+      }
       if (!response.ok) {
         failedStatus = response.status;
         retryAfter = response.headers.get("retry-after") || "";
@@ -1689,6 +1786,12 @@ async function requestProviderCompletion({ providers, messages, controller, sign
     } catch (error) {
       cancelReadableQuietly(response?.body, providerAbort.signal.reason);
       if (signal.aborted) throw error;
+      const timeoutReason = providerAbort.signal.reason?.code === "AI_PROVIDER_TIMEOUT" ? providerAbort.signal.reason : null;
+      lastFailure = {
+        reason: providerFailureReason(failedStatus, timeoutReason),
+        ...(failedStatus ? { status: failedStatus } : {}),
+        ...(timeoutReason ? { timeoutMs: timeoutReason.timeoutMs } : {}),
+      };
       markProviderFailure(healthStore, provider, { status: failedStatus, retryAfter });
       // Discard partial output from this attempt without exposing provider-switch status.
       emit(controller, { type: "reset" });
@@ -1697,7 +1800,10 @@ async function requestProviderCompletion({ providers, messages, controller, sign
       signal.removeEventListener("abort", abortFromRequest);
     }
   }
-  throw new Error(AI_PROVIDER_FAILURE);
+  const failure = { ...lastFailure, message: providerFailureMessage(lastFailure) };
+  const error = new Error(AI_PROVIDER_FAILURE);
+  error.aiProviderFailure = failure;
+  throw error;
 }
 
 export async function createAIStreamResponse({ messages, continuation = [], clientToolResults = [], continuationMessages, memorySummary = "", memoryNotes = [], pinnedFiles = [], workspaceFiles = [], generateTitle = false, env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb, providerHealthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS }) {
@@ -1730,6 +1836,7 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
   const initialToolChoice = generateTitle ? titleToolChoice : pdfToolChoice;
   const stream = new ReadableStream({
     start(controller) {
+      emit(controller, { type: "heartbeat" });
       const heartbeat = setInterval(() => {
         if (!abort.signal.aborted) emit(controller, { type: "heartbeat" });
       }, 10_000);
@@ -1849,7 +1956,7 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
                 browserCalls.push({ id, callId: toolCall.id, name, args: toolArguments });
                 continue;
               } else {
-                toolResult = await executeTool(name, args, { emitArtifact, emitTitle, searchImpl, signal: abort.signal, textFileBuffers, allowChatTitle: titleAllowedForCall });
+                toolResult = await executeTool(name, args, { emitArtifact, emitTitle, searchImpl, signal: abort.signal, textFileBuffers, env, allowChatTitle: titleAllowedForCall });
                 failed = Boolean(toolResult?.error);
                 if (name === "search_web" && !failed) {
                   emit(controller, {
@@ -1866,7 +1973,7 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
               if (abort.signal.aborted) throw error;
               failed = true;
               const safeError = name === "search_web"
-                ? "Web search is temporarily unavailable. Tell the user that current facts could not be verified."
+                ? "Web search is temporarily unavailable; current information could not be verified."
                 : String(error?.message || "Tool failed.").slice(0, 240);
               resultText = JSON.stringify({ error: safeError });
             }
@@ -1904,8 +2011,18 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
           }
           emit(controller, { type: "done" });
         }
-      })().catch(() => {
-        if (!abort.signal.aborted) emit(controller, { type: "error", error: AI_PROVIDER_FAILURE });
+      })().catch(error => {
+        if (!abort.signal.aborted) {
+          const failure = error?.aiProviderFailure && typeof error.aiProviderFailure === "object" ? error.aiProviderFailure : null;
+          emit(controller, {
+            type: "error",
+            error: AI_PROVIDER_FAILURE,
+            code: failure ? "AI_PROVIDER_FAILURE" : "AI_REQUEST_FAILED",
+            message: typeof failure?.message === "string" ? failure.message : AI_PROVIDER_FAILURE,
+            reason: typeof failure?.reason === "string" ? failure.reason : "request_failed",
+            ...(Number.isSafeInteger(failure?.status) && failure.status >= 100 && failure.status <= 599 ? { status: failure.status } : {}),
+          });
+        }
       }).finally(() => {
         clearInterval(heartbeat);
         requestSignal?.removeEventListener("abort", abortFromRequest);
