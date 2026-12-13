@@ -173,11 +173,27 @@ function MessageContent({ content, onOpenFileLink }) {
 
 function ThinkingProcess({ text = "", active = false }) {
   const [expanded, setExpanded] = useState(active);
-  useEffect(() => { setExpanded(active); }, [active]);
+  const textScrollerRef = useRef(null);
+  const followStreamRef = useRef(active);
+  const previousActiveRef = useRef(active);
+  useEffect(() => {
+    if (active && !previousActiveRef.current) followStreamRef.current = true;
+    previousActiveRef.current = active;
+    setExpanded(active);
+  }, [active]);
+  useLayoutEffect(() => {
+    const scroller = textScrollerRef.current;
+    if (active && expanded && followStreamRef.current && scroller) scroller.scrollTop = scroller.scrollHeight;
+  }, [text, active, expanded]);
   if (!String(text).trim()) return null;
-  return <details className="thinking-accordion" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+  const handleThinkingScroll = event => {
+    const scroller = event.currentTarget;
+    const distanceFromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    followStreamRef.current = distanceFromBottom <= 40;
+  };
+  return <details className={`thinking-accordion ${active ? "is-streaming" : "is-settled"}`} open={expanded} aria-busy={active} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary><span>Thinking Process</span>{active && <small>Working…</small>}</summary>
-    <div className="thinking-accordion-text"><p>{text}</p></div>
+    <div className="thinking-accordion-text" ref={textScrollerRef} onScroll={handleThinkingScroll}><p>{text}</p></div>
   </details>;
 }
 

@@ -11,6 +11,7 @@ import {
   parsePdfPageSelection,
   parseYouTubeVideoId,
   runBrowserTool,
+  runPythonInSandbox,
 } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
 
 const TOOL_IDS = [
@@ -204,6 +205,50 @@ test("Python and JavaScript runners pass bounded code to a cancelable isolated w
   assert.equal(javascript.summary, "JavaScript run complete");
   assert.equal(sessions.length, 2);
   assert.ok(sessions.every(worker => worker.terminated));
+});
+
+test("Pyodide workspace mode receives confined text inputs and returns collected UTF-8 workspace files", async () => {
+  let postedMessage;
+  let workerSource;
+  const runner = async (operation, input, options) => {
+    assert.equal(options.timeoutMs, 90_000);
+    assert.deepEqual(options.scriptSources, ["https://cdn.jsdelivr.net"]);
+    assert.deepEqual(options.connectSources, ["https://cdn.jsdelivr.net"]);
+    assert.ok(input.sourceText.includes('const workspaceRoot = collectWorkspaceFiles ? "/nish-workspace" : ""'));
+    assert.match(input.sourceText, /TextDecoder\("utf-8", \{ fatal: true \}\)/);
+    workerSource = input.sourceText;
+    class FakeWorker {
+      constructor(url, workerOptions) { this.url = url; this.name = workerOptions.name; }
+      postMessage(message) {
+        postedMessage = message;
+        queueMicrotask(() => this.onmessage?.({ data: {
+          __toolToken: input.resultToken,
+          ok: true,
+          output: "created summary.json",
+          returned: "42",
+          workspaceFiles: Object.assign(Object.create(null), {
+            "scripts/run.py": "print('hello')",
+            "summary.json": '{"answer":42}',
+            "symbols.txt": "☐ ✓ — ×",
+          }),
+        } }));
+      }
+      terminate() {}
+    }
+    return withGlobalMocks({ Worker: FakeWorker }, () => operation(input));
+  };
+  const execution = await runPythonInSandbox("print(42)", {
+    input: { files: { "scripts/run.py": "print('hello')", "ignored.bin": "base64:AA==" } },
+    workspaceMode: true,
+    isolatedRunner: runner,
+  });
+  assert.equal(postedMessage.code, "print(42)");
+  assert.equal(postedMessage.workspaceMode, true);
+  assert.equal(postedMessage.input.files["scripts/run.py"], "print('hello')");
+  assert.equal(postedMessage.input.files["ignored.bin"], "base64:AA==");
+  assert.deepEqual(Object.keys(execution.files), ["scripts/run.py", "summary.json", "symbols.txt"]);
+  assert.equal(execution.output, "created summary.json");
+  assert.equal(workerSource.includes("sendResult({ __toolToken: resultToken, ok: true"), true);
 });
 
 test("local OCR and image-conversion tools return text and resized image files", async () => {

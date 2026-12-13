@@ -79,7 +79,12 @@ function PdfPreviewBlock({ block, accent, pageIndex, blockIndex }) {
   if (type === "divider") return <hr className="workspace-pdf-divider" key={`${pageIndex}-${blockIndex}`} />;
   if (type === "paragraph" || type === "text") return <p className="workspace-pdf-paragraph" key={`${pageIndex}-${blockIndex}`}>{text || title}</p>;
   if (type === "callout") return <aside className={`workspace-pdf-callout tone-${block.tone || "info"}`} style={{ "--pdf-accent": accent }} key={`${pageIndex}-${blockIndex}`}><b>{title || "Note"}</b><p>{text}</p></aside>;
-  if (["list", "checklist", "steps"].includes(type)) return <ul className={`workspace-pdf-list ${type}`} key={`${pageIndex}-${blockIndex}`}>{(block.items || []).map((item, index) => <li key={index}>{type === "checklist" ? <input type="checkbox" aria-label={`Checklist item ${index + 1}`} /> : <span className="workspace-pdf-bullet" style={{ "--pdf-accent": accent }}>{type === "steps" || block.ordered ? index + 1 : ""}</span>}<span>{item}</span></li>)}</ul>;
+  if (["list", "checklist", "steps"].includes(type)) return <ul className={`workspace-pdf-list ${type}`} key={`${pageIndex}-${blockIndex}`}>{(block.items || []).map((item, index) => {
+    const marker = String(item).match(/^\s*(?:\[([ xX])\]|([☐☑☒✓✔]))\s*/);
+    const checked = marker ? marker[1] ? marker[1].toLowerCase() === "x" : /[☑☒✓✔]/.test(marker[2]) : false;
+    const label = marker ? String(item).slice(marker[0].length) : item;
+    return <li key={index}>{type === "checklist" || marker ? <input type="checkbox" checked={checked} readOnly aria-label={`Checklist item ${index + 1}`} /> : <span className="workspace-pdf-bullet" style={{ "--pdf-accent": accent }}>{type === "steps" || block.ordered ? index + 1 : ""}</span>}<span>{label}</span></li>;
+  })}</ul>;
   if (type === "table") return <div className="workspace-pdf-table-wrap" key={`${pageIndex}-${blockIndex}`}><table className="workspace-pdf-table" style={{ "--pdf-accent": accent }}><thead><tr>{(block.headers || []).map((header, index) => <th key={index}>{header}</th>)}</tr></thead><tbody>{(block.rows || []).map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div>;
   if (type === "code") return <section className="workspace-pdf-code" key={`${pageIndex}-${blockIndex}`}><header>{block.language || "Code"}</header><pre>{block.code || text}</pre></section>;
   if (type === "kpi") return <div className="workspace-pdf-kpis" key={`${pageIndex}-${blockIndex}`}>{(block.metrics || []).map((metric, index) => <article key={index}><small>{metric.label}</small><b>{metric.value}</b>{metric.detail && <span>{metric.detail}</span>}</article>)}</div>;
@@ -94,8 +99,21 @@ function PdfPreviewBlock({ block, accent, pageIndex, blockIndex }) {
 
 function StyledPdfPreview({ spec, pageIndex, zoom }) {
   const pageBlocks = Array.isArray(spec?.pageBlocks?.[pageIndex]) ? spec.pageBlocks[pageIndex] : (spec?.blocks || []).map((_, index) => index);
-  const accent = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(String(spec?.accentColor || "")) ? spec.accentColor : "#1e3a8a";
-  return <article className="workspace-pdf-page" style={{ "--pdf-accent": accent, transform: `scale(${zoom})` }}>
+  const theme = ["light", "dark", "minimal-dark"].includes(spec?.theme) ? spec.theme : "light";
+  const dark = theme !== "light";
+  const color = (value, fallback) => /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(String(value || "")) ? value : fallback;
+  const accent = color(spec?.accentColor, dark ? "#38bdf8" : "#1e3a8a");
+  const pageStyle = {
+    "--pdf-accent": accent,
+    "--pdf-background": color(spec?.backgroundColor, dark ? "#0f172a" : "#ffffff"),
+    "--pdf-surface": color(spec?.surfaceColor, dark ? "#172033" : "#eff6ff"),
+    "--pdf-text": color(spec?.textColor, dark ? "#e2e8f0" : "#334155"),
+    "--pdf-muted": color(spec?.mutedColor, dark ? "#94a3b8" : "#64748b"),
+    "--pdf-border": color(spec?.borderColor, dark ? "#334155" : "#d6deeb"),
+    "--pdf-alternate": color(spec?.alternateColor, dark ? "#111827" : "#f8fafc"),
+    transform: `scale(${zoom})`,
+  };
+  return <article className={`workspace-pdf-page is-theme-${theme}`} style={pageStyle}>
     {pageIndex === 0 ? <header className="workspace-pdf-hero"><small>{spec?.brand || "Nish Productions"}</small><h1>{spec?.title || "PDF preview"}</h1>{spec?.subtitle && <p>{spec.subtitle}</p>}<span>{spec?.badge || "DESIGNED DOCUMENT"}</span></header> : <header className="workspace-pdf-running-header"><b>{spec?.brand || "Nish Productions"}</b><span>{spec?.title || "PDF preview"}</span></header>}
     {pageIndex === 0 && Object.keys(spec?.metadata || {}).length > 0 && <div className="workspace-pdf-metadata">{Object.entries(spec.metadata).map(([label, value]) => <div key={label}><small>{label}</small><b>{value}</b></div>)}</div>}
     <div className="workspace-pdf-blocks">{pageBlocks.map((index, blockIndex) => <PdfPreviewBlock key={`${index}-${blockIndex}`} block={spec?.blocks?.[index]} accent={accent} pageIndex={pageIndex} blockIndex={blockIndex} />)}</div>
