@@ -14,6 +14,7 @@ import { REPLACEMENT_TOOL_SLUGS } from "../cloudflare-pages/src/shared/nish-devt
 import { REQUESTED_USER_DEVTOOLS, REQUESTED_USER_DEVTOOL_GROUPS } from "../cloudflare-pages/src/shared/nish-devtools-user-catalog.js";
 import { runExpandedNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-expanded-processor.js";
 import { byteLength, bytesToBase64, formatBytes, runNishDevTool, sizeDelta } from "../cloudflare-pages/src/shared/nish-devtools-core.js";
+import { createNishDevToolRouteOptions, createNishDevToolRoutePayload } from "../cloudflare-pages/src/shared/nish-devtools-output-routing.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -78,6 +79,38 @@ test("Nish DevTools exposes all 800 unique browser-local tool routes and 200 req
   assert.match(extraCatalog, /Fonts & Text/);
   assert.match(extraCatalog, /tone-generator/);
   assert.match(extraCatalog, /lua-json-converter/);
+});
+
+test("DevTools output routing searches every other route and preserves text, SVG, and binary files safely", async () => {
+  const routeOptions = createNishDevToolRouteOptions(NISH_DEVTOOLS, "base64");
+  assert.equal(routeOptions.length, NISH_DEVTOOLS.length - 1);
+  assert.ok(routeOptions.every(option => option.value !== "base64"));
+  assert.ok(routeOptions.some(option => option.value === "video-trimmer" && /Video & Audio/.test(option.searchText)));
+  assert.ok(routeOptions.some(option => option.value === "json-formatter" && /JSON Formatter/.test(option.label)));
+
+  const textResult = await runNishDevTool("json-formatter", '{"name":"Ada"}', [], { mode: "Pretty print" });
+  const textRoute = createNishDevToolRoutePayload(textResult);
+  assert.equal(textRoute.kind, "text");
+  assert.equal(textRoute.input, textResult.text);
+  assert.deepEqual(textRoute.files, []);
+
+  const svgText = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4" /></svg>';
+  const svgRoute = createNishDevToolRoutePayload({
+    filename: "artwork.svg", mediaType: "image/svg+xml", text: svgText, blob: new Blob([svgText], { type: "image/svg+xml" }),
+  });
+  assert.equal(svgRoute.kind, "text");
+  assert.equal(svgRoute.input, svgText);
+
+  const bytes = Uint8Array.of(0, 1, 127, 255);
+  const binaryRoute = createNishDevToolRoutePayload({
+    filename: "reports/quarterly.pdf", mediaType: "application/pdf", text: "PDF created locally.", blob: new Blob([bytes], { type: "application/pdf" }),
+  });
+  assert.equal(binaryRoute.kind, "file");
+  assert.equal(binaryRoute.filename, "quarterly.pdf");
+  assert.equal(binaryRoute.files.length, 1);
+  assert.equal(binaryRoute.files[0].name, "quarterly.pdf");
+  assert.equal(binaryRoute.files[0].type, "application/pdf");
+  assert.deepEqual([...new Uint8Array(await binaryRoute.files[0].arrayBuffer())], [...bytes]);
 });
 
 test("all 800 tools have complete structured documentation, category groups, and nearby guides", () => {
