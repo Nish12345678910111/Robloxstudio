@@ -249,3 +249,12 @@
   .temp-ai-page .temp-ai-layout{grid-template-columns:minmax(0,1fr)}
 }
 @media(prefers-reduced-motion:reduce){.temp-ai-page .temp-ai-sidebar{transition:none}}
+
+/* Always-visible floating hamburger for chat history */
+.temp-ai-page .temp-ai-floating-toggle{position:fixed;top:14px;left:14px;z-index:1001;display:inline-flex;align-items:center;gap:9px;min-height:42px;padding:8px 11px;border:1px solid rgba(150,168,220,.28);border-radius:12px;background:linear-gradient(140deg,#18284a,#111c35);box-shadow:0 8px 24px rgba(0,0,0,.28);color:#e2eaff;font-size:10px;font-weight:850;cursor:pointer;transition:border-color .15s,background .15s,transform .15s}
+.temp-ai-page .temp-ai-floating-toggle:hover{border-color:rgba(167,177,255,.62);background:#1c2e53;transform:translateY(-1px)}
+.temp-ai-page .temp-ai-floating-toggle.is-open{border-color:rgba(167,177,255,.55)}
+.temp-ai-hamburger{width:17px;display:grid;gap:4px}.temp-ai-hamburger i{width:17px;height:2px;border-radius:2px;background:#cbd5ff}
+.temp-ai-page .temp-ai-brand{margin-left:80px}
+.temp-ai-page .temp-ai-floating-toggle:focus-visible{outline:2px solid #aeb7ff;outline-offset:3px}
+@media(max-width:560px){.temp-ai-page .temp-ai-floating-toggle{top:8px;left:8px;min-height:40px;padding:7px 9px;font-size:9px}.temp-ai-page .temp-ai-brand{margin-left:78px}}

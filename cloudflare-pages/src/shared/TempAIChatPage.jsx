@@ -1129,8 +1129,10 @@ export default function TempAIChatPage() {
   const visibleNoticeType = error ? "error" : storageError ? "warning" : "info";
   const activeChat = chats.find(chat => chat.id === activeChatId) || activeChatRef.current || { title: "New chat", pinnedFiles: [], workspaceFiles: [] };
   return <main className="temp-ai-page">
+    <button type="button" className={`temp-ai-floating-toggle${sidebarOpen ? " is-open" : ""}`} aria-label={sidebarOpen ? "Close chat history" : "Open chat history"} title="Chat history" aria-expanded={sidebarOpen} aria-controls="temp-ai-sidebar" onClick={() => setSidebarOpen(open => !open)}>
+      <span className="temp-ai-hamburger" aria-hidden="true"><i /><i /><i /></span><span>Chats</span>
+    </button>
     <header className="temp-ai-header">
-      <button type="button" className="temp-ai-sidebar-toggle" aria-expanded={sidebarOpen} aria-controls="temp-ai-sidebar" onClick={() => setSidebarOpen(true)}><span aria-hidden="true">☰</span><span>Chats</span></button>
       <a className="temp-ai-brand" href="/home"><span>✧</span><div><b>Nish AI Chat</b><small>NISH PRODUCTIONS</small></div></a>
       <div className="temp-ai-header-center"><span className="temp-ai-current-title" title={activeChat.title}>{activeChat.title}</span><span className="temp-ai-ephemeral">Saved on this browser</span></div>
       <div className="temp-ai-header-actions">

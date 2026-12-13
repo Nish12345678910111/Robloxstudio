@@ -750,18 +750,19 @@ export default function NishDevToolsPage() {
       <p className="nd-drawer-note">Your files stay in this browser.</p>
     </aside>
 
+    <button type="button" className={`nd-floating-drawer-toggle${drawerOpen ? " is-open" : ""}`} aria-label={drawerOpen ? "Close tool browser" : "Browse Tools"} title="Browse Tools" aria-controls="nd-tool-drawer" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>
+      <span className="nd-hamburger-lines" aria-hidden="true"><i /><i /><i /></span><span>Browse Tools</span>
+    </button>
+
     <main className="nd-main">
       <header className={`nd-topbar${detailRoute ? " is-tool-route" : " is-directory-route"}`}>
         {tool ? <>
           <button type="button" className="nd-all-tools-link" aria-label="← Back to All Tools" onClick={() => navigate("")}>← All Tools</button>
           <span className="nd-topbar-divider" aria-hidden="true">|</span>
           <b className="nd-route-title">{tool.title}</b>
-          <span className="nd-topbar-divider nd-route-divider" aria-hidden="true">|</span>
-          <button className="nd-menu-button" type="button" aria-controls="nd-tool-drawer" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>{drawerOpen ? "Close tools" : "Browse Tools"}</button>
         </> : <>
           <a className="nd-brand" href="/home"><span className="nd-brand-mark">N</span><b>Nish DevTools</b></a>
           <div className="nd-breadcrumb"><b>All {NISH_DEVTOOLS.length} tools</b></div>
-          <button className="nd-menu-button" type="button" aria-controls="nd-tool-drawer" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>{drawerOpen ? "Close list" : "Browse tools"}</button>
         </>}
       </header>
 
