@@ -4,6 +4,23 @@ export function applyDocumentSeo(metadata) {
   const previousTitle = document.title;
   const previousCanonical = document.head.querySelector('link[rel="canonical"]');
   const oldCanonicalHref = previousCanonical?.href || "";
+  const previousJsonLd = document.head.querySelector("script#nish-seo-jsonld[type=\"application/ld+json\"]");
+  const oldJsonLdText = previousJsonLd?.textContent || "";
+  let jsonLdScript = previousJsonLd;
+  let jsonLdCreated = false;
+  if (metadata.jsonLd) {
+    if (!jsonLdScript) {
+      jsonLdScript = document.createElement("script");
+      jsonLdScript.id = "nish-seo-jsonld";
+      jsonLdScript.type = "application/ld+json";
+      document.head.append(jsonLdScript);
+      jsonLdCreated = true;
+    }
+    jsonLdScript.textContent = JSON.stringify(metadata.jsonLd).replaceAll("<", "\\u003c");
+  } else if (jsonLdScript) {
+    jsonLdScript.remove();
+    jsonLdScript = null;
+  }
   let canonical = previousCanonical;
   if (!canonical) {
     canonical = document.createElement("link");
@@ -43,6 +60,10 @@ export function applyDocumentSeo(metadata) {
     document.title = previousTitle;
     if (previousCanonical) previousCanonical.href = oldCanonicalHref;
     else canonical?.remove();
+    if (previousJsonLd) {
+      previousJsonLd.textContent = oldJsonLdText;
+      if (!previousJsonLd.isConnected) document.head.append(previousJsonLd);
+    } else if (jsonLdCreated) jsonLdScript?.remove();
     for (const item of changedMeta.reverse()) {
       if (item.created) item.element.remove();
       else item.element.content = item.content;

@@ -466,6 +466,17 @@ export default function TempAIChatPage() {
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, busy]);
   useEffect(() => {
+    if (!sidebarOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeOnEscape = event => { if (event.key === "Escape") setSidebarOpen(false); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [sidebarOpen]);
+  useEffect(() => {
     if (!previewArtifact) { setPreviewUrl(""); return; }
     const url = URL.createObjectURL(artifactBlob(previewArtifact));
     setPreviewUrl(url);
@@ -1130,7 +1141,7 @@ export default function TempAIChatPage() {
     </header>
     <div className="temp-ai-layout">
       {sidebarOpen && <button type="button" className="temp-ai-sidebar-scrim" aria-label="Close chat history" onClick={() => setSidebarOpen(false)} />}
-      <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} aria-label="Chat history">
+      <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} role="dialog" aria-modal={sidebarOpen ? "true" : undefined} aria-label="Chat history">
         <div className="temp-ai-sidebar-heading"><div><b>Chat history</b><small>Saved in this browser</small></div><button type="button" className="temp-ai-sidebar-dismiss" aria-label="Close chat history" onClick={() => setSidebarOpen(false)}>×</button></div>
         <button type="button" className="temp-ai-new" disabled={!memoryLoaded || busy} onClick={createNewChat}><span aria-hidden="true">＋</span> New chat</button>
         <div className="temp-ai-chat-list" aria-label="Saved chats">
@@ -1152,6 +1163,11 @@ export default function TempAIChatPage() {
             </div>;
           })}
         </div>
+        <nav className="temp-ai-sidebar-nav" aria-label="Nish Productions navigation">
+          <a href="/nishdevtools"><span aria-hidden="true">⌘</span> Browse Nish DevTools</a>
+          <a href="/nishdevtools/tool-documents"><span aria-hidden="true">▤</span> Tool documents</a>
+          <a href="/home"><span aria-hidden="true">⌂</span> Nish Productions home</a>
+        </nav>
         <section className="temp-ai-sidebar-note"><b>Saved on this browser</b><p>Your conversations and created files stay with each chat. Clearing browser data removes them.</p></section>
       </aside>
       <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">

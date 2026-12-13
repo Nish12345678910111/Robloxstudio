@@ -5,6 +5,7 @@ const PUBLIC_PAGES = Object.freeze([
   ["/", "1.0"],
   ["/home", "0.9"],
   ["/nishdevtools", "0.9"],
+  ["/nishdevtools/tool-documents", "0.8"],
   ["/chat", "0.6"],
   ["/tempaichat", "0.6"],
   ["/terms", "0.3"],
@@ -18,7 +19,8 @@ export function renderNishSitemapXml(tools = NISH_DEVTOOLS, origin = NISH_DEVTOO
   if (!/^https?:$/.test(base.protocol) || base.username || base.password) throw new Error("The sitemap origin must be a public HTTP or HTTPS URL.");
   const publicUrls = PUBLIC_PAGES.map(([path, priority]) => [`${base.origin}${path}`, priority]);
   const toolUrls = tools.map(tool => [`${base.origin}/nishdevtools/${encodeURIComponent(tool.slug)}`, "0.7"]);
-  const entries = [...publicUrls, ...toolUrls];
+  const toolDocumentUrls = tools.map(tool => [`${base.origin}/nishdevtools/tool-documents/${encodeURIComponent(tool.slug)}`, "0.65"]);
+  const entries = [...publicUrls, ...toolUrls, ...toolDocumentUrls];
   const seen = new Set();
   for (const [url] of entries) {
     if (seen.has(url)) throw new Error(`Duplicate sitemap URL: ${url}`);

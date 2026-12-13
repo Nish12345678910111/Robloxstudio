@@ -5,7 +5,8 @@ import path from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { NISH_DEVTOOLS } from "./src/shared/nish-devtools-catalog.js";
 import { CLOUDFLARE_HOME_SEO } from "./src/shared/public-home-seo.js";
-import { getNishDevToolSeo } from "./src/shared/nish-devtools-seo.js";
+import { getNishDevToolSeo, getNishDevToolDocumentSeo } from "./src/shared/nish-devtools-seo.js";
+import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js";
 import { renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -36,7 +37,14 @@ function replaceCanonical(html, url) {
   return `${html.slice(0, start)}${tag}${html.slice(end + 1)}`;
 }
 
-function renderSeoHead(template, metadata, tool = null) {
+function replaceJsonLd(html, data) {
+  if (!data) return html;
+  const serialized = JSON.stringify(data).replaceAll("<", `${String.fromCharCode(92)}u003c`);
+  const tag = `<script id="nish-seo-jsonld" type="application/ld+json">${serialized}</script>`;
+  return html.replace("</head>", `  ${tag}\n</head>`);
+}
+
+function renderSeoHead(template, metadata, tool = null, toolDocument = null) {
   let html = template;
   const titleStart = html.indexOf("<title>");
   const titleEnd = html.indexOf("</title>", titleStart);
@@ -57,11 +65,26 @@ function renderSeoHead(template, metadata, tool = null) {
   ];
   for (const [attribute, name, content] of tags) html = replaceMetaTag(html, attribute, name, content);
   html = replaceCanonical(html, metadata.canonical);
+  html = replaceJsonLd(html, metadata.jsonLd);
   if (tool) {
     const fallback = `<noscript><main><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><p>${escapeHtml(tool.notes)}</p><a href="/nishdevtools">Browse all Nish DevTools</a></main></noscript>`;
     html = html.replace('<div id="root"></div>', `<div id="root"></div>${fallback}`);
+  } else if (toolDocument) {
+    const features = toolDocument.features.map(feature => `<li>${escapeHtml(feature)}</li>`).join("");
+    const steps = toolDocument.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("");
+    const fallback = `<noscript><main><p>Tool document #${toolDocument.number} · ${escapeHtml(toolDocument.category)}</p><h1>${escapeHtml(toolDocument.title)}</h1><p>${escapeHtml(toolDocument.purpose)}</p><h2>Features</h2><ul>${features}</ul><h2>How to use it</h2><ol>${steps}</ol><p>${escapeHtml(toolDocument.notes)}</p><a href="/nishdevtools/${encodeURIComponent(toolDocument.slug)}">Open Tool</a> · <a href="/nishdevtools/tool-documents">All tool documents</a></main></noscript>`;
+    html = html.replace('<div id="root"></div>', `<div id="root"></div>${fallback}`);
   }
   return html;
+}
+
+function renderDocumentsHubFallback() {
+  const categories = [...new Set(NISH_DEVTOOL_DOCUMENTS.map(document => document.category))];
+  const sections = categories.map(category => {
+    const links = NISH_DEVTOOL_DOCUMENTS.filter(document => document.category === category).map(document => `<li><a href="/nishdevtools/tool-documents/${encodeURIComponent(document.slug)}">Tool #${document.number}: ${escapeHtml(document.title)}</a> — ${escapeHtml(document.description)}</li>`).join("");
+    return `<section><h2>${escapeHtml(category)}</h2><ul>${links}</ul></section>`;
+  }).join("");
+  return `<noscript><main><p>Nish DevTools · Documentation</p><h1>Tool documents for ${NISH_DEVTOOL_DOCUMENTS.length} browser tools</h1><p>Browse purpose, features, instructions, use cases, and related documents for every Nish DevTool.</p>${sections}</main></noscript>`;
 }
 
 function staticToolSeoPages() {
@@ -76,9 +99,17 @@ function staticToolSeoPages() {
       const hubPath = path.join(outputDirectory, "nishdevtools", "index.html");
       await mkdir(path.dirname(hubPath), { recursive: true });
       await writeFile(hubPath, renderSeoHead(template, getNishDevToolSeo()), "utf8");
+      const documentHubPath = path.join(outputDirectory, "nishdevtools", "tool-documents.html");
+      const documentHubHtml = renderSeoHead(template, getNishDevToolDocumentSeo());
+      await writeFile(documentHubPath, documentHubHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderDocumentsHubFallback()}`), "utf8");
       for (const tool of NISH_DEVTOOLS) {
         const pagePath = path.join(outputDirectory, "nishdevtools", `${tool.slug}.html`);
         await writeFile(pagePath, renderSeoHead(template, getNishDevToolSeo(tool), tool), "utf8");
+      }
+      for (const document of NISH_DEVTOOL_DOCUMENTS) {
+        const pagePath = path.join(outputDirectory, "nishdevtools", "tool-documents", `${document.slug}.html`);
+        await mkdir(path.dirname(pagePath), { recursive: true });
+        await writeFile(pagePath, renderSeoHead(template, getNishDevToolDocumentSeo(document), null, document), "utf8");
       }
     },
   };

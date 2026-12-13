@@ -120,6 +120,27 @@ test("Nish AI Chat shows safe tool activity in one Thinking Process disclosure a
   assert.equal((page.match(/className="temp-ai-reasoning"/g) || []).length, 1, "there is one Thinking Process dropdown component");
 });
 
+test("Nish AI Chat history is a floating, dismissible drawer with new-chat, history, and product navigation", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
+
+  assert.match(page, /className="temp-ai-sidebar-toggle" aria-expanded=\{sidebarOpen\} aria-controls="temp-ai-sidebar"/);
+  assert.match(page, /className="temp-ai-sidebar-scrim" aria-label="Close chat history"/);
+  assert.match(page, /className=\{`temp-ai-sidebar\$\{sidebarOpen \? " is-open" : ""\}`\}/);
+  assert.match(page, /role="dialog" aria-modal=\{sidebarOpen \? "true" : undefined\} aria-label="Chat history"/);
+  assert.match(page, /className="temp-ai-new"[^>]*onClick=\{createNewChat\}/);
+  assert.match(page, /className="temp-ai-chat-list" aria-label="Saved chats"/);
+  assert.match(page, /href="\/nishdevtools"/);
+  assert.match(page, /href="\/nishdevtools\/tool-documents"/);
+  assert.match(page, /href="\/home"/);
+  assert.match(page, /if \(event\.key === "Escape"\) setSidebarOpen\(false\)/);
+  assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar\{position:fixed/);
+  assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar-toggle\{display:inline-flex/);
+  assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar-scrim\{position:fixed/);
+  assert.match(styles, /@media\(max-width:560px\)/);
+  assert.match(styles, /prefers-reduced-motion:reduce\).*\.temp-ai-page \.temp-ai-sidebar\{transition:none\}/);
+});
+
 test("every assistant-callable browser tool has bounded argument normalization", () => {
   const samples = {
     deep_scrape: { url: "https://example.com/article" },

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "./nish-devtools-catalog.js";
+import { NISH_DEVTOOL_DOCUMENT_BY_SLUG } from "./nish-devtools-documents.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
 import { getNishDevToolSeo } from "./nish-devtools-seo.js";
 import { usePageMeta } from "./usePageMeta.js";
@@ -39,6 +40,10 @@ function makeOptions(tool) {
 
 function toolHref(slug) {
   return slug ? `${ROOT_PATH}/${encodeURIComponent(slug)}` : `${ROOT_PATH}/`;
+}
+
+function documentHref(slug) {
+  return `${ROOT_PATH}/tool-documents/${encodeURIComponent(slug)}`;
 }
 
 function ArrowIcon() {
@@ -463,6 +468,18 @@ export default function NishDevToolsPage() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeOnEscape = event => { if (event.key === "Escape") setDrawerOpen(false); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [drawerOpen]);
+
   const pageMetadata = useMemo(() => ({ ...getNishDevToolSeo(tool), siteName: "Nish DevTools" }), [tool]);
   usePageMeta(pageMetadata);
 
@@ -709,6 +726,8 @@ export default function NishDevToolsPage() {
     setResult(output); setNotice(`${filename} created from the local video preview.`);
   };
   const detailRoute = Boolean(tool);
+  const toolNumber = tool ? NISH_DEVTOOLS.findIndex(item => item.slug === tool.slug) + 1 : 0;
+  const toolDocument = tool ? NISH_DEVTOOL_DOCUMENT_BY_SLUG.get(tool.slug) : null;
   const isStyleTool = tool && STYLE_TOOL_SLUGS.has(tool.slug);
   const isVisualTool = tool && VISUAL_TOOL_SLUGS.has(tool.slug);
   const isDocumentTool = tool && DOCUMENT_TOOL_SLUGS.has(tool.slug);
@@ -717,8 +736,9 @@ export default function NishDevToolsPage() {
 
   return <div className="nish-devtools">
     <button className={`nd-scrim${drawerOpen ? " is-open" : ""}`} type="button" aria-label="Close tool list" onClick={() => setDrawerOpen(false)} />
-    <aside id="nd-tool-drawer" className={`nd-sidebar${drawerOpen ? " is-open" : ""}`} aria-label="All Nish DevTools">
+    <aside id="nd-tool-drawer" className={`nd-sidebar${drawerOpen ? " is-open" : ""}`} role="dialog" aria-modal={drawerOpen ? "true" : undefined} aria-label="All Nish DevTools">
       <div className="nd-drawer-head"><div><b>All {NISH_DEVTOOLS.length} tools</b><small>Search or filter the complete directory</small></div><button type="button" aria-label="Close tool list" onClick={() => setDrawerOpen(false)}>×</button></div>
+      <a className="nd-drawer-documents-link" href={`${ROOT_PATH}/tool-documents`}><span aria-hidden="true">▤</span><span><b>Tool documents</b><small>Guides for all {NISH_DEVTOOLS.length} tools</small></span><span aria-hidden="true">↗</span></a>
       <label className="nd-search"><span aria-hidden="true">⌕</span><input aria-label="Search all tools" placeholder="Search tools…" value={search} onChange={event => setSearch(event.target.value)} /></label>
       <div className="nd-category-pills nd-drawer-categories" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
       <nav className="nd-tool-nav" aria-label="All browser tools">
@@ -756,6 +776,7 @@ export default function NishDevToolsPage() {
         {!visibleTools.length && <p className="nd-empty-search">No tools match your search. Try “Base64”, “video”, or “PDF”.</p>}
       </section> : <section className="nd-workspace">
         <p className="nd-tool-description">{tool.description}</p>
+        <div className="nd-tool-document-link"><span>Tool #{toolDocument?.number || toolNumber} · {tool.category}</span><a href={documentHref(tool.slug)}>Open Tool Document <ArrowIcon /></a></div>
         {tool.capture ? <div className="nd-workspace-grid nd-capture-workspace">
           <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.capture === "screen" ? "Screen & tab recorder" : "Microphone recorder"}</h2></div><span className={`nd-live-indicator${recording ? " is-live" : ""}`}>{recording ? "Recording" : "Ready"}</span></div>
             <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Start recording, then choose a screen, window, or browser tab. The file is kept in this browser." : "Start recording to allow microphone access. A live waveform appears while you speak."}</p>{tool.capture === "microphone" && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div>

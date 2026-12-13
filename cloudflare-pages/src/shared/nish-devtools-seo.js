@@ -1,10 +1,47 @@
+import { NISH_DEVTOOL_DOCUMENTS } from "./nish-devtools-documents.js";
+
 export const NISH_DEVTOOLS_SITE_ORIGIN = "https://nishproductions.pages.dev";
+const DEVTOOLS_ROOT = `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`;
+
+function breadcrumbSchema(items) {
+  return {
+    "@type": "BreadcrumbList",
+    itemListElement: items.map((item, index) => ({
+      "@type": "ListItem",
+      position: index + 1,
+      name: item.name,
+      item: item.url,
+    })),
+  };
+}
 
 const HUB_METADATA = Object.freeze({
   title: "Nish DevTools | 565 Free Online Browser Tools",
   description: "Find free online browser tools for text, code, video, audio, images, PDF, security, and data. Convert files privately on your device.",
   keywords: ["free online tools", "browser tools", "developer tools", "text tools", "video tools", "audio tools", "image tools", "PDF tools"],
-  canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`,
+  canonical: `${DEVTOOLS_ROOT}`,
+  jsonLd: Object.freeze({
+    "@context": "https://schema.org",
+    "@graph": [
+      { "@type": "CollectionPage", name: "Nish DevTools", description: "Free browser-based tools that run locally on your device.", url: `${DEVTOOLS_ROOT}` },
+      breadcrumbSchema([{ name: "Nish Productions", url: `${NISH_DEVTOOLS_SITE_ORIGIN}/home` }, { name: "Nish DevTools", url: `${DEVTOOLS_ROOT}` }]),
+    ],
+  }),
+});
+
+const DOCUMENTS_HUB_METADATA = Object.freeze({
+  title: "Nish DevTools Tool Documents | Guides for 565 Browser Tools",
+  description: "Search the Nish DevTools guide library for tool purposes, features, steps, use cases, categories, and related browser-local tools.",
+  keywords: ["Nish DevTools documentation", "browser tool guides", "tool instructions", "online tool help", "developer tool documentation"],
+  canonical: `${DEVTOOLS_ROOT}/tool-documents`,
+  jsonLd: Object.freeze({
+    "@context": "https://schema.org",
+    "@graph": [
+      { "@type": "CollectionPage", name: "Nish DevTools Tool Documents", description: "A searchable, category-grouped guide library for Nish DevTools.", url: `${DEVTOOLS_ROOT}/tool-documents` },
+      { "@type": "ItemList", name: "Nish DevTools tool document library", numberOfItems: NISH_DEVTOOL_DOCUMENTS.length, itemListElement: NISH_DEVTOOL_DOCUMENTS.map((document, index) => ({ "@type": "ListItem", position: index + 1, name: document.title, url: `${DEVTOOLS_ROOT}/tool-documents/${encodeURIComponent(document.slug)}` })) },
+      breadcrumbSchema([{ name: "Nish Productions", url: `${NISH_DEVTOOLS_SITE_ORIGIN}/home` }, { name: "Nish DevTools", url: DEVTOOLS_ROOT }, { name: "Tool Documents", url: `${DEVTOOLS_ROOT}/tool-documents` }]),
+    ],
+  }),
 });
 
 // Concise, search-friendly phrases for titles that have long catalog names.
@@ -196,10 +233,69 @@ export function getNishDevToolSeo(tool = null) {
     categoryKeyword,
     ...(SEARCH_ALIASES[tool.slug] || []),
   ]);
-  return Object.freeze({
-    title,
-    description,
-    keywords,
-    canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${encodeURIComponent(tool.slug)}`,
+  const canonical = `${DEVTOOLS_ROOT}/${encodeURIComponent(tool.slug)}`;
+  const guide = NISH_DEVTOOL_DOCUMENTS.find(document => document.slug === tool.slug);
+  const jsonLd = Object.freeze({
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        name: tool.title,
+        applicationCategory: "UtilitiesApplication",
+        operatingSystem: "Any modern web browser",
+        description: tool.description,
+        url: canonical,
+        isAccessibleForFree: true,
+        offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+        ...(guide ? { featureList: guide.features } : {}),
+      },
+      breadcrumbSchema([{ name: "Nish Productions", url: `${NISH_DEVTOOLS_SITE_ORIGIN}/home` }, { name: "Nish DevTools", url: DEVTOOLS_ROOT }, { name: tool.title, url: canonical }]),
+    ],
   });
+  return Object.freeze({ title, description, keywords, canonical, jsonLd });
+}
+
+export function getNishDevToolDocumentSeo(document = null) {
+  if (!document) return DOCUMENTS_HUB_METADATA;
+  const phrase = getToolSearchPhrase({ slug: document.slug, title: document.title });
+  const title = `${phrase} Guide | Nish DevTools`;
+  const description = shortenDescription(`How ${document.title} works: purpose, features, steps, use cases, and related tools. Runs locally in your browser.`);
+  const canonical = `${DEVTOOLS_ROOT}/tool-documents/${encodeURIComponent(document.slug)}`;
+  const keywords = uniqueKeywords([
+    `${phrase} guide`,
+    `how to use ${phrase.toLowerCase()}`,
+    `${String(document.slug).replaceAll("-", " ")} documentation`,
+    `${String(document.category || "browser").toLowerCase()} tool guide`,
+    "Nish DevTools documentation",
+  ]);
+  const jsonLd = Object.freeze({
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        headline: title,
+        name: document.title,
+        description,
+        articleSection: document.category,
+        keywords: keywords.join(", "),
+        url: canonical,
+        mainEntityOfPage: canonical,
+        author: { "@type": "Organization", name: "Nish Productions" },
+        publisher: { "@type": "Organization", name: "Nish Productions" },
+      },
+      {
+        "@type": "HowTo",
+        name: `How to use ${document.title}`,
+        description: document.purpose,
+        step: document.steps.map((text, index) => ({ "@type": "HowToStep", position: index + 1, name: `Step ${index + 1}`, text })),
+      },
+      breadcrumbSchema([
+        { name: "Nish Productions", url: `${NISH_DEVTOOLS_SITE_ORIGIN}/home` },
+        { name: "Nish DevTools", url: DEVTOOLS_ROOT },
+        { name: "Tool Documents", url: DOCUMENTS_HUB_METADATA.canonical },
+        { name: document.title, url: canonical },
+      ]),
+    ],
+  });
+  return Object.freeze({ title, description, keywords, canonical, jsonLd });
 }
