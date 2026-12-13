@@ -137,10 +137,11 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /event\.type === "title"/);
   assert.match(aiPage, /REQUEST_IDLE_TIMEOUT_MS = 45_000/);
   assert.match(aiPage, /REQUEST_TOTAL_TIMEOUT_MS = 270_000/);
-  assert.match(aiPage, /function ActivityDetails\(/);
+  assert.match(aiPage, /function ThinkingProcess\(/);
   assert.match(aiPage, /<span>Thinking Process<\/span>/);
-  assert.match(aiPage, /private model reasoning is not displayed/);
-  assert.doesNotMatch(aiPage, /reasoningText/);
+  assert.match(aiPage, /message\.reasoningText/);
+  assert.match(aiPage, /function ToolUsageCards\(/);
+  assert.doesNotMatch(aiPage, /This view shows user-facing tool activity|private model reasoning is not displayed/);
   assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
   assert.doesNotMatch(aiPage, /Trying another AI service|provider timeout and fallback/);
   assert.match(aiServer, /AI_PROVIDER_FIRST_BYTE_TIMEOUT_MS = 5_500/);
@@ -156,7 +157,10 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /mergeArtifactsIntoWorkspace/);
   assert.match(aiPage, /resolveSavedChatFile/);
   assert.doesNotMatch(aiServer, /High-level progress:|Reviewing your request and preparing a direct response/);
-  assert.match(aiServer, /Provider reasoning and <think> payloads are deliberately discarded/);
+  assert.match(aiServer, /function providerReasoningOptions\(provider\)/);
+  assert.match(aiServer, /typeof delta\?\.reasoning === "string"/);
+  assert.match(aiServer, /typeof delta\?\.reasoning_content === "string"/);
+  assert.match(aiServer, /MAX_PROVIDER_REASONING_CHARS = 8_000/);
   assert.match(aiPage, /temp-ai-status-pill/);
   assert.match(aiPage, /friendlyWorkingStatus\(message\)/);
   assert.doesNotMatch(aiPage, /temp-ai-tool-timeline|temp-ai-search-results/);
@@ -167,7 +171,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /role="dialog" aria-modal="true"/);
   assert.match(aiPage, /aria-label="Chat history"/);
   assert.match(aiPage, /currentProduct="Nish AI Chat"/);
-  assert.match(aiPage, /Your conversations and created files stay with each chat/);
+  assert.match(aiPage, /Your chat history stays saved on this browser/);
   assert.doesNotMatch(aiPage, /Generated downloads are temporary|may expire after refresh/);
   assert.doesNotMatch(aiPage, /TempAIChatTools|Open Browser Toolbox|sessionStorage\.getItem/);
   assert.match(aiStore, /indexedDBImpl = globalThis\.indexedDB/);
