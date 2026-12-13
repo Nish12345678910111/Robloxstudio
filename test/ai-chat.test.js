@@ -9,6 +9,7 @@ import { createToolMarkupStreamParser, parseToolCallMarkup, stripToolMarkupForDi
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "../cloudflare-pages/src/shared/nish-ai-virtual-tools.js";
 import { resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
 import { createBrowserChatStore, createChatRecord } from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
+import { interactiveChartPreview, sanitizeInteractiveChart } from "../cloudflare-pages/src/shared/nish-ai-chart-preview.js";
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
@@ -49,11 +50,12 @@ function serverEvents(output) {
   });
 }
 
-async function runToolCall(name, args, { generateTitle = false, messages = [{ role: "user", content: `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [] } = {}) {
+async function runToolCall(name, args, { generateTitle = false, messages = [{ role: "user", content: `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [] } = {}) {
   let providerCalls = 0;
   let continuedMessages = [];
   const response = await createAIStreamResponse({
     messages,
+    workspaceFiles,
     memoryLimit,
     currentHistoryIndex,
     savedChatsIndex,
@@ -101,7 +103,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "create_json_file", "create_csv_file", "create_svg_image"]);
+  assert.deepEqual(tools, ["search_web", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_svg_image"]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, ["text/plain", "text/markdown", "application/json", "text/html", "text/css", "text/javascript", "text/x-typescript", "text/jsx", "text/tsx", "application/xml", "text/yaml", "application/toml", "text/x-python", "text/x-java", "application/sql", "text/x-shellscript", "text/x-go", "text/x-rust", "text/x-c", "text/x-c++src"]);
@@ -119,6 +121,10 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /full current-chat history and compact saved-chat index arrive from the browser for this request only/);
   assert.match(AI_SYSTEM_PROMPT, /create_svg_image to make an original, self-contained SVG/);
   assert.match(AI_SYSTEM_PROMPT, /user requests a PDF deliverable.*MUST call create_pdf_file/);
+  assert.match(AI_SYSTEM_PROMPT, /structured design blocks for banners, metadata\/cards, section headings, callouts, checklists, tables, code, charts, and diagrams/);
+  assert.match(AI_SYSTEM_PROMPT, /SVG-to-PDF conversion, call svg_to_pdf/);
+  assert.match(AI_SYSTEM_PROMPT, /Never pretend to run Python, ReportLab, WeasyPrint, or external CLI libraries that do not exist in this browser sandbox/);
+  assert.match(AI_SYSTEM_PROMPT, /do not output ASCII checkbox glyphs when the PDF tool can draw boxes/);
   assert.match(AI_SYSTEM_PROMPT, /fenced Markdown code blocks with a language label/);
   assert.match(AI_SYSTEM_PROMPT, /For a large file, create the first chunk/);
   assert.throws(() => normalizeAIClientToolArguments("not_a_tool", {}), /Invalid browser-tool request/);
@@ -767,9 +773,27 @@ test("virtual CLI simulates apt installs and supports curl, command chains, and 
     command: "cat missing.txt && echo must-not-run ; echo recovery",
   }, { workspaceId: "virtual-cli-test", workspaceFiles });
   assert.equal(failedChain.ok, false);
+  assert.equal(failedChain.exitCode, 1);
   assert.match(failedChain.content, /Skipped echo because the previous command failed before &&/);
   assert.match(failedChain.content, /recovery/);
   assert.doesNotMatch(failedChain.content, /must-not-run/);
+});
+
+test("browser virtual CLI supports pipeline filters, printf, working directories, and safe paths", async () => {
+  let saved = [];
+  const result = await runNishAIClientTool("run_virtual_cli", {
+    command: 'mkdir -p reports && cd reports && printf "beta\\nalpha\\nbeta\\n" > list.txt && cat list.txt | sort | uniq -c && grep -nw beta list.txt && wc -l list.txt && pwd && base64 list.txt | base64 -d',
+  }, { workspaceId: "virtual-cli-pipeline-test", saveWorkspace: async files => { saved = structuredClone(files); } });
+  assert.notEqual(result.ok, false);
+  assert.match(result.content, /1\. mkdir/);
+  assert.match(result.content, /alpha/);
+  assert.match(result.content, /beta/);
+  assert.match(result.content, /2\s+beta/);
+  assert.match(result.content, /reports\/list\.txt/);
+  assert.match(result.content, /\/reports/);
+  assert.equal(saved.find(file => file.filename === "reports/list.txt").content, "beta\nalpha\nbeta\n");
+  await assert.rejects(runNishAIClientTool("run_virtual_cli", { command: "echo blocked & echo background" }, { workspaceId: "virtual-cli-pipeline-test" }), /Use &&/);
+  await assert.rejects(runNishAIClientTool("run_virtual_cli", { command: "cat file.txt |" }, { workspaceId: "virtual-cli-pipeline-test" }), /command after \|/);
 });
 
 test("assistant browser-tool calls hand off to the client and resume with bounded untrusted results", async () => {
@@ -1162,10 +1186,11 @@ test("generated text and binary artifacts survive a browser-chat reload and sand
   const artifacts = [
     { id: "js-artifact", filename: "js_project/index.js", mediaType: "text/javascript", content: "console.log('saved after reload')" },
     { id: "png-artifact", filename: "preview.png", mediaType: "image/png", encoding: "base64", content: "iVBORw0KGgo=", size: 8 },
-    { id: "pdf-artifact", filename: "guide.pdf", mediaType: "application/pdf", encoding: "base64", content: "JVBERi0xLjQ=", size: 8 },
+    { id: "pdf-artifact", filename: "guide.pdf", mediaType: "application/pdf", encoding: "base64", content: "JVBERi0xLjQ=", size: 8, previewSpec: { version: 1, kind: "nish-pdf-design", title: "Guide", brand: "Nish", accentColor: "#1e3a8a", pageCount: 1, pageBlocks: [[0]], metadata: {}, blocks: [{ type: "paragraph", text: "A previewable page." }] } },
+    { id: "pdf-design", filename: "guide.pdf.design.json", mediaType: "application/json", content: JSON.stringify({ version: 1, kind: "nish-pdf-design", title: "Guide", brand: "Nish", accentColor: "#1e3a8a", pageCount: 1, pageBlocks: [[0]], metadata: {}, blocks: [{ type: "paragraph", text: "A previewable page." }] }) },
   ];
   const synced = mergeArtifactsIntoWorkspace([], artifacts);
-  assert.deepEqual(synced.saved, ["js_project/index.js", "preview.png", "guide.pdf"]);
+  assert.deepEqual(synced.saved, ["js_project/index.js", "preview.png", "guide.pdf", "guide.pdf.design.json"]);
   chat.workspaceFiles = synced.files;
   chat.messages = [
     { id: "user-1", role: "user", content: "Create a small project and preview." },
@@ -1178,10 +1203,60 @@ test("generated text and binary artifacts survive a browser-chat reload and sand
   assert.equal(reloaded.messages[1].artifacts[0].content, artifacts[0].content);
   assert.equal(reloaded.messages[1].artifacts[1].encoding, "base64");
   assert.equal(reloaded.messages[1].artifacts[2].mediaType, "application/pdf");
+  assert.equal(reloaded.messages[1].artifacts[2].previewSpec.kind, "nish-pdf-design");
   assert.equal(reloaded.workspaceFiles.find(file => file.filename === "preview.png").content, "base64:iVBORw0KGgo=");
+  const workspacePdf = resolveSavedChatFile("guide.pdf", { workspaceFiles: reloaded.workspaceFiles });
+  assert.equal(workspacePdf.previewSpec.kind, "nish-pdf-design");
+  assert.equal(workspacePdf.previewSpec.blocks[0].text, "A previewable page.");
   assert.equal(resolveSavedChatFile("sandbox:/js_project/index.js", { messages: reloaded.messages, workspaceFiles: reloaded.workspaceFiles, messageId: "assistant-1" }).content, artifacts[0].content);
   assert.equal(resolveSavedChatFile("./index.js", { messages: reloaded.messages, workspaceFiles: reloaded.workspaceFiles, messageId: "assistant-1" }).filename, "js_project/index.js");
   assert.equal(resolveSavedChatFile("/preview.png", { messages: reloaded.messages, workspaceFiles: reloaded.workspaceFiles }).content, "iVBORw0KGgo=");
+});
+
+test("interactive chart artifact previews are bounded, escaped, and isolated from browser data sources", () => {
+  const payload = "</script><script>alert('chart injection')</script><img src=x onerror=alert(1)>";
+  const chart = {
+    type: "script",
+    title: payload,
+    data: {
+      labels: [payload, ...Array.from({ length: 105 }, (_, index) => `Category ${index}`)],
+      datasets: Array.from({ length: 10 }, (_, index) => ({
+        label: index === 0 ? payload : `Series ${index}`,
+        data: [1, "2", "not a number", {}, ...Array.from({ length: 105 }, (_, point) => point)],
+        backgroundColor: index === 0 ? 'red;url("https://evil.example")' : "#38bdf8",
+        borderColor: index === 0 ? ["#123456", "url(javascript:alert(1))"] : "#1e3a8a",
+        borderWidth: 99,
+        fill: false,
+      })),
+    },
+  };
+  const safe = sanitizeInteractiveChart(chart);
+  assert.equal(safe.type, "bar");
+  assert.equal(safe.title, payload);
+  assert.equal(safe.data.labels.length, 100);
+  assert.equal(safe.data.labels[0], payload);
+  assert.equal(safe.data.datasets.length, 8);
+  assert.deepEqual(safe.data.datasets[0].data.slice(0, 4), [1, 2, 0, 0]);
+  assert.equal(safe.data.datasets[0].data.length, 100);
+  assert.equal(safe.data.datasets[0].backgroundColor, "#3b82f6");
+  assert.deepEqual(safe.data.datasets[0].borderColor, ["#123456", "#64748b"]);
+  assert.equal(safe.data.datasets[0].borderWidth, 8);
+  assert.equal(safe.data.datasets[0].fill, false);
+
+  const document = interactiveChartPreview(chart);
+  assert.match(document, /default-src 'none'; script-src 'unsafe-inline' https:\/\/cdn\.jsdelivr\.net/);
+  assert.match(document, /connect-src 'none'/);
+  assert.match(document, /object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'/);
+  assert.match(document, /chart\.js@4\.4\.7\/dist\/chart\.umd\.min\.js/);
+  assert.ok(document.includes("\\u003c/script\\u003e"));
+  assert.doesNotMatch(document, /<img src=x|<script>alert\('chart injection'\)/i);
+  assert.doesNotMatch(document, /<\/script><script>alert/);
+
+  const viewer = readFileSync(new URL("../cloudflare-pages/src/shared/WorkspaceFileViewerModal.jsx", import.meta.url), "utf8");
+  assert.match(viewer, /sandbox="allow-scripts"/);
+  assert.doesNotMatch(viewer, /sandbox="[^"]*allow-same-origin/);
+  assert.match(viewer, /isInteractiveChart && mode === "chart"/);
+  assert.match(viewer, /!isInteractiveChart &&/);
 });
 
 test("interrupted session tool activity is restored as stopped instead of appearing to run forever", () => {
@@ -1372,7 +1447,7 @@ test("server time tools validate IANA timezones and report a readable error", as
   assert.match(empty.toolResult.offset, /^GMT(?:\+0)?$/);
 });
 
-test("all eleven server tools execute successfully and return usable results or artifacts", async () => {
+test("all server tools execute successfully and return usable results or artifacts", async () => {
   const exercises = [
     { name: "search_web", args: { query: "ordinary example query" }, verify: ({ toolResult }) => assert.deepEqual(toolResult.results, []) },
     { name: "calculate", args: { expression: "-2^2 + 6" }, verify: ({ toolResult }) => assert.equal(toolResult.result, 2) },
@@ -1401,6 +1476,12 @@ test("all eleven server tools execute successfully and return usable results or 
       assert.equal(artifact.mediaType, "application/pdf");
       assert.ok(Buffer.from(artifact.content, "base64").toString("ascii").startsWith("%PDF-1.4"));
     } },
+    { name: "svg_to_pdf", args: { filename: "brand-mark", title: "Brand Mark", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect x="4" y="4" width="112" height="72" fill="#1e3a8a"/><circle cx="60" cy="40" r="20" fill="#ffffff"/></svg>' }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "brand-mark.pdf");
+      assert.equal(artifact.mediaType, "application/pdf");
+      assert.equal(artifact.encoding, "base64");
+      assert.ok(Buffer.from(artifact.content, "base64").toString("ascii").startsWith("%PDF-1.4"));
+    } },
     { name: "create_json_file", args: { filename: "data", data: { source: "test", count: 2 } }, verify: ({ artifact }) => {
       assert.equal(artifact.filename, "data.json");
       assert.equal(artifact.mediaType, "application/json");
@@ -1424,7 +1505,7 @@ test("all eleven server tools execute successfully and return usable results or 
     assert.equal(execution.providerCalls, 2, `${exercise.name} should return control to the assistant`);
     assert.equal(execution.toolResult?.error, undefined, `${exercise.name} should not return an error`);
     assert.ok(execution.events.some(event => event.type === "tool" && event.name === exercise.name && event.state === "complete"), `${exercise.name} should report completion`);
-    if (exercise.name.startsWith("create_")) assert.ok(execution.artifact, `${exercise.name} should emit a downloadable artifact`);
+    if (exercise.name.startsWith("create_") || exercise.name === "svg_to_pdf") assert.ok(execution.artifact, `${exercise.name} should emit a downloadable artifact`);
     exercise.verify(execution);
   }
 });
@@ -1997,12 +2078,38 @@ test("provider requests use only common supported parameters and validated tool 
     assert.equal(captured.body.model.length > 0, true);
     assert.equal(captured.body.stream, true);
     assert.equal(captured.body.max_tokens, AI_MAX_COMPLETION_TOKENS);
+    assert.equal(captured.body.frequency_penalty, 0.45);
+    assert.equal(captured.body.presence_penalty, 0.25);
     assert.equal(captured.body.tool_choice, "auto");
     assert.ok(captured.body.tools.every(tool => tool.function.parameters.additionalProperties === false));
+    assert.ok(captured.body.tools.some(tool => tool.function.name === "create_pdf_file"), "the designed PDF tool schema is accepted by the provider adapter");
+    assert.ok(captured.body.tools.some(tool => tool.function.name === "svg_to_pdf"), "the SVG-to-PDF tool schema is accepted by the provider adapter");
     for (const field of ["reasoning_effort", "include_reasoning", "reasoning_format", "generationConfig", "parallel_tool_calls"]) {
       assert.equal(Object.hasOwn(captured.body, field), false, `${providerCase.key} does not receive unsupported optional parameter ${field}`);
     }
   }
+});
+
+test("a provider that rejects optional repetition penalties is retried once without them", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Explain briefly." }],
+    env: { BAZAARLINK_API_KEY: "penalty-retry-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push(body);
+      if (attempts.length === 1) return new Response(JSON.stringify({ error: { message: "Unsupported frequency_penalty" } }), { status: 400, headers: { "content-type": "application/json" } });
+      return upstreamSse([{ choices: [{ delta: { content: "Penalty-compatible completion." }, finish_reason: "stop" }] }]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].frequency_penalty, 0.45);
+  assert.equal(attempts[0].presence_penalty, 0.25);
+  assert.equal(Object.hasOwn(attempts[1], "frequency_penalty"), false);
+  assert.equal(Object.hasOwn(attempts[1], "presence_penalty"), false);
+  assert.equal(events.some(event => event.type === "error" || event.type === "reset"), false);
+  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Penalty-compatible completion.");
 });
 
 test("the SSE response starts before waiting for the initial provider response without synthetic reasoning text", async () => {
@@ -2201,7 +2308,7 @@ test("a configured OpenRouter model falls through its ordered free-model pool si
 
 test("HTTP 400, 402, 404, 500, 502, and 503 silently fall through the configured model pool", async () => {
   const attempts = [];
-  const statuses = [400, 402, 404, 500, 502, 503];
+  const statuses = [400, 400, 402, 404, 500, 502, 503];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env: {
@@ -2218,8 +2325,10 @@ test("HTTP 400, 402, 404, 500, 502, and 503 silently fall through the configured
   });
   const output = await response.text();
   assert.deepEqual(attempts.map(attempt => attempt.body.model), [
-    "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "groq-backup-one", "groq-backup-two", "groq-backup-three", "groq-backup-four",
+    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "groq-backup-one", "groq-backup-two", "groq-backup-three", "groq-backup-four",
   ]);
+  assert.equal(attempts[0].body.frequency_penalty, 0.45);
+  assert.equal(attempts[1].body.presence_penalty, undefined);
   assert.ok(attempts.every(attempt => attempt.url === "https://api.groq.com/openai/v1/chat/completions"));
   assert.ok(attempts.every(attempt => attempt.body.stream === true));
   assert.match(output, /The fallback model answered\./);
@@ -2384,6 +2493,42 @@ test("the provider idle timeout resets while a longer answer continues streaming
   assert.equal(requests, 1);
   assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "The answer starts, keeps streaming, and finishes beyond the original timeout.");
   assert.doesNotMatch(output, /Trying another AI service/);
+});
+
+test("streamed repetition breaker truncates repeated content and aborts the provider without failover", async () => {
+  const encode = value => new TextEncoder().encode(value);
+  const repeatedText = "A useful opening with original guidance. This repeated explanation should stop after enough exact duplicates. This repeated explanation should stop after enough exact duplicates. This repeated explanation should stop after enough exact duplicates.";
+  const health = new Map();
+  let providerCalls = 0;
+  let bodyCancelled = false;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Give me a useful explanation." }],
+    env: { BAZAARLINK_API_KEY: "repeat-test-key" },
+    providerHealthStore: health,
+    fetchImpl: async () => {
+      providerCalls++;
+      return new Response(new ReadableStream({
+        start(stream) {
+          stream.enqueue(encode(`data: ${JSON.stringify({ choices: [{ delta: { content: repeatedText }, finish_reason: null }] })}\n\n`));
+        },
+        cancel() { bodyCancelled = true; },
+      }), { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  const resetIndex = events.findIndex(event => event.type === "reset" && event.scope === "checkpoint");
+  assert.ok(resetIndex >= 0, "the browser is instructed to replace the repeated partial answer");
+  const visibleAfterReset = events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.equal(visibleAfterReset, "A useful opening with original guidance.");
+  assert.doesNotMatch(visibleAfterReset, /repeated explanation/);
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.equal(events.at(-1).type, "done");
+  assert.equal(providerCalls, 1, "a repetition stop is a successful completion, not a provider failure/failover");
+  assert.equal(bodyCancelled, true, "the streamed upstream response is cancelled immediately at the repetition cutoff");
+  const providerState = health.get("BAZAARLINK_API_KEY");
+  assert.equal(providerState.successes, 1);
+  assert.equal(providerState.failures, 0);
 });
 
 test("a partial failed stream is reset before the next provider response is streamed", async () => {
@@ -2686,6 +2831,82 @@ test("search failures return a clean unavailable note and never leak source erro
   assert.doesNotMatch(output, /internal search host and credential details/);
 });
 
+test("designed PDFs contain colored vector layout, structured content, and a durable preview spec", async () => {
+  const execution = await runToolCall("create_pdf_file", {
+    filename: "quarterly-plan",
+    title: "Quarterly Growth Plan",
+    subtitle: "A concise operational roadmap",
+    brand: "Nish Productions",
+    badge: "Q4 STRATEGY",
+    accentColor: "#ff3a8a",
+    metadata: { owner: "Growth Team", date: "2026-12-12", status: "Approved" },
+    blocks: [
+      { type: "heading", level: 1, text: "Priority Work" },
+      { type: "paragraph", text: "A measurable plan with clear ownership and decisions." },
+      { type: "callout", title: "Decision", text: "Prioritize reliable delivery before expanding scope.", tone: "success" },
+      { type: "checklist", items: ["[x] Confirm the launch owner", "Review the release checklist"] },
+      { type: "list", items: ["A vector bullet item"] },
+      { type: "table", headers: ["Task", "Owner"], rows: [["QA review", "Asha"], ["Release", "Ravi"]] },
+      { type: "code", language: "text", code: "release = approved" },
+      { type: "kpi", metrics: [{ label: "Target", value: "98%", detail: "on-time delivery" }] },
+      { type: "chart", title: "Progress", labels: ["Design", "Build"], values: [84, 62] },
+      { type: "diagram", title: "Workflow", nodes: ["Plan", "Build", "Review"] },
+    ],
+  });
+  const artifact = execution.artifact;
+  assert.equal(artifact.filename, "quarterly-plan.pdf");
+  assert.equal(artifact.mediaType, "application/pdf");
+  assert.equal(artifact.encoding, "base64");
+  assert.ok(artifact.previewSpec && artifact.previewSpec.kind === "nish-pdf-design");
+  assert.ok(artifact.previewSpec.blocks.some(block => block.type === "checklist"));
+  assert.ok(artifact.previewSpec.blocks.some(block => block.type === "table"));
+  assert.ok(artifact.previewSpec.blocks.some(block => block.type === "chart"));
+  assert.ok(artifact.previewSpec.pageBlocks.length >= 1);
+  const artifacts = execution.events.filter(event => event.type === "artifact").map(event => event.artifact);
+  assert.equal(artifacts.length, 2, "the PDF and its styled-preview sidecar are both emitted");
+  const sidecar = artifacts.find(item => item.filename === "quarterly-plan.pdf.design.json");
+  assert.equal(JSON.parse(sidecar.content).kind, "nish-pdf-design");
+  const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
+  assert.ok(pdf.startsWith("%PDF-1.4"));
+  assert.match(pdf, /1 0\.227 0\.541 rg/, "the selected accent is emitted as a PDF fill color");
+  assert.match(pdf, / re /, "cards and table cells are vector rectangles");
+  assert.match(pdf, / c h /, "round vector primitives are emitted for bullets and chart graphics");
+  for (const text of ["Quarterly Growth Plan", "Priority Work", "Decision", "Confirm the launch owner", "Task", "QA review", "release = approved", "Progress", "Plan"]) {
+    assert.ok(pdf.includes(`<${Buffer.from(text, "ascii").toString("hex")}> Tj`), `PDF content includes ${text}`);
+  }
+  assert.doesNotMatch(pdf, /\/Subtype \/Image\b/, "the design is drawn with vectors instead of a page screenshot");
+});
+
+test("svg_to_pdf converts a workspace SVG path into colored vector PDF content and preview metadata", async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect x="4" y="4" width="112" height="72" fill="#f97316"/><path d="M 20 40 L 60 12 L 100 40" fill="none" stroke="#1e3a8a" stroke-width="4"/><circle cx="104" cy="14" r="8" fill="#1e3a8a"/><text x="60" y="62" text-anchor="middle" font-size="12">Vector mark</text><script>bad()</script></svg>';
+  const execution = await runToolCall("svg_to_pdf", { filename: "converted-logo", title: "Converted Logo", path: "brand/logo.svg" }, {
+    workspaceFiles: [{ filename: "brand/logo.svg", content: svg }],
+  });
+  const artifact = execution.artifact;
+  assert.equal(artifact.filename, "converted-logo.pdf");
+  assert.equal(artifact.mediaType, "application/pdf");
+  assert.equal(artifact.encoding, "base64");
+  assert.equal(artifact.previewSpec.kind, "nish-pdf-svg");
+  assert.equal(artifact.previewSpec.sourceFilename, "brand/logo.svg");
+  assert.doesNotMatch(artifact.previewSpec.svg, /<script|bad\(\)/);
+  const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
+  assert.ok(pdf.startsWith("%PDF-1.4"));
+  assert.match(pdf, /0\.976 0\.451 0\.086 rg/);
+  assert.match(pdf, / 4 w /);
+  assert.match(pdf, / re /);
+  assert.match(pdf, / c /);
+  assert.ok(pdf.includes(`<${Buffer.from("Vector mark", "ascii").toString("hex")}> Tj`));
+  assert.doesNotMatch(pdf, /\/Subtype \/Image\b/);
+  const artifacts = execution.events.filter(event => event.type === "artifact").map(event => event.artifact);
+  assert.equal(artifacts.length, 2);
+  assert.equal(JSON.parse(artifacts.find(item => item.filename === "converted-logo.pdf.design.json").content).kind, "nish-pdf-svg");
+
+  const rawSvg = await runToolCall("svg_to_pdf", { filename: "raw-vector", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="16" fill="#16a34a"/></svg>' });
+  assert.equal(rawSvg.artifact.filename, "raw-vector.pdf");
+  assert.equal(rawSvg.artifact.previewSpec.kind, "nish-pdf-svg");
+  assert.match(Buffer.from(rawSvg.artifact.content, "base64").toString("ascii"), /0\.086 0\.639 0\.29 rg/);
+});
+
 test("PDF tool creates a downloadable, previewable PDF artifact", async () => {
   let callCount = 0;
   const response = await createAIStreamResponse({
@@ -2782,6 +3003,8 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
     ok: true,
     filename: "website-checklist.pdf",
     mediaType: "application/pdf",
+    pageCount: 1,
+    previewSpecFilename: "website-checklist.pdf.design.json",
     note: "The artifact was sent with this chat response and is saved in the browser chat when browser storage is available; it is not stored on the server.",
   });
   const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
@@ -2790,7 +3013,7 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
   assert.equal([...pdf.matchAll(/\/Type \/Page\b/g)].length, 1);
   assert.ok(pdf.includes(`<${Buffer.from("Verify the domain").toString("hex")}> Tj`));
   assert.deepEqual(events.filter(event => event.type === "tool").map(event => event.state), ["running", "complete"]);
-  assert.equal(events.filter(event => event.type === "artifact").length, 1);
+  assert.equal(events.filter(event => event.type === "artifact").length, 2);
   assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Approach: I prepared the checklist as a PDF. Your one-page PDF is ready to download.");
   assert.equal(events.at(-1).type, "done");
 });

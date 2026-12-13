@@ -13,6 +13,7 @@ import { buildConversationContext, buildConversationHistory } from "./tempaichat
 import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
 import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages } from "./nish-ai-chat-memory.js";
 import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versions.js";
+import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
@@ -273,7 +274,6 @@ const MessageBubble = memo(function MessageBubble({
       </div>}
       {message.artifacts?.length > 0 && <div className="temp-ai-artifacts">{message.artifacts.map(artifact => <div className={`temp-ai-artifact${artifact.expired ? " is-expired" : ""}`} key={artifact.id}>
         <span aria-hidden="true">{artifact.mediaType?.startsWith("image/") ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : artifact.mediaType === "application/zip" ? "▣" : "▤"}</span>
-        {!artifact.expired && artifact.mediaType === "image/svg+xml" && typeof artifact.content === "string" && artifact.content.length <= 1_500_000 && <button type="button" className="temp-ai-artifact-thumb" aria-label={`Preview ${artifact.filename}`} onClick={() => onPreviewArtifact(artifact)}><img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(artifact.content)}`} alt="" loading="lazy" /></button>}
         <div><b>{artifact.filename}</b><small>{artifact.expired ? "File content is unavailable in this chat" : `Saved in this browser · ${artifact.mediaType}`}</small></div>
         {!artifact.expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
       </div>)}</div>}
@@ -422,11 +422,6 @@ function downloadArtifact(artifact) {
   downloadBlob(artifactBlob(artifact), artifact.filename);
 }
 
-function svgPreviewUrl(artifact) {
-  if (artifact?.mediaType !== "image/svg+xml" || typeof artifact.content !== "string" || artifact.content.length > 1_500_000) return "";
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(artifact.content)}`;
-}
-
 async function svgArtifactToPng(artifact) {
   if (artifact?.mediaType !== "image/svg+xml" || typeof artifact.content !== "string" || artifact.content.length > 1_500_000) throw new Error("Choose an SVG artifact smaller than 1.5 MB.");
   const source = artifact.content;
@@ -459,20 +454,6 @@ async function svgArtifactToPng(artifact) {
   } finally { URL.revokeObjectURL(objectUrl); }
 }
 
-function isolatedHtmlPreview(content) {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>${content}</body></html>`;
-}
-
-function interactiveChartPreview(chart) {
-  const types = ["bar", "line", "pie", "doughnut", "radar"];
-  const type = types.includes(chart?.type) ? chart.type : "bar";
-  const labels = Array.isArray(chart?.data?.labels) ? chart.data.labels.slice(0, 100) : [];
-  const datasets = Array.isArray(chart?.data?.datasets) ? chart.data.datasets.slice(0, 8) : [];
-  const data = JSON.stringify({ type, title: String(chart?.title || "").slice(0, 120), data: { labels, datasets } })
-    .replace(/[<>&\u2028\u2029]/g, character => ({ "<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "\u2028": "\\u2028", "\u2029": "\\u2029" })[character]);
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{height:100%;margin:0}body{box-sizing:border-box;padding:14px;background:#fff;font-family:system-ui,sans-serif}.chart{height:100%;min-height:340px;position:relative}</style></head><body><div class="chart"><canvas id="chart" role="img" aria-label="Interactive ${type} chart"></canvas></div><script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" crossorigin="anonymous"></script><script>const spec=${data};if(window.Chart){new Chart(document.getElementById("chart"),{type:spec.type,data:spec.data,options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:true},title:{display:Boolean(spec.title),text:spec.title},tooltip:{enabled:true}},scales:["pie","doughnut","radar"].includes(spec.type)?undefined:{x:{ticks:{color:"#334155"}},y:{beginAtZero:true,ticks:{color:"#334155"}}}}})}else{document.body.textContent="The interactive chart could not load. Download the PNG file below."}</script></body></html>`;
-}
-
 export default function TempAIChatPage() {
   const [account, setAccount] = useState(null);
   const [checkingAccount, setCheckingAccount] = useState(true);
@@ -489,7 +470,6 @@ export default function TempAIChatPage() {
   const [retryNotBefore, setRetryNotBefore] = useState(0);
   const [retryCountdown, setRetryCountdown] = useState(0);
   const [previewArtifact, setPreviewArtifact] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [chatMenuId, setChatMenuId] = useState("");
   const [chatDialog, setChatDialog] = useState(null);
@@ -712,18 +692,6 @@ export default function TempAIChatPage() {
       window.removeEventListener("keydown", closeOnEscape);
     };
   }, [sidebarOpen]);
-  useEffect(() => {
-    if (!previewArtifact) { setPreviewUrl(""); return; }
-    const url = URL.createObjectURL(artifactBlob(previewArtifact));
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [previewArtifact]);
-  useEffect(() => {
-    if (!previewArtifact) return;
-    const closeOnEscape = event => { if (event.key === "Escape") setPreviewArtifact(null); };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [previewArtifact]);
   useEffect(() => () => { window.speechSynthesis?.cancel(); }, []);
   useEffect(() => {
     const endTemporaryPage = () => {
@@ -1558,20 +1526,7 @@ export default function TempAIChatPage() {
         <p className="temp-ai-disclaimer">Chats are saved in this browser · powered by AI · verify important information.</p>
       </section>
     </div>
-    {previewArtifact && <div className="temp-ai-preview-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setPreviewArtifact(null); }}>
-      <section className="temp-ai-preview-dialog" role="dialog" aria-modal="true" aria-label={`Preview ${previewArtifact.filename}`}>
-        <header><div><b>{previewArtifact.filename}</b><small>{previewArtifact.mediaType}</small></div><button type="button" aria-label="Close preview" onClick={() => setPreviewArtifact(null)}>×</button></header>
-        <div className="temp-ai-preview-content">
-          {previewArtifact.interactiveChart ? <iframe title={`Interactive ${previewArtifact.interactiveChart.type} chart preview`} sandbox="allow-scripts" srcDoc={interactiveChartPreview(previewArtifact.interactiveChart)} />
-            : !previewUrl ? <p>Preparing preview…</p> : previewArtifact.mediaType === "application/pdf" ? <iframe title={`PDF preview of ${previewArtifact.filename}`} src={previewUrl} />
-              : previewArtifact.mediaType?.startsWith("image/") ? <img src={previewUrl} alt={`Preview of ${previewArtifact.filename}`} />
-              : previewArtifact.mediaType === "text/html" ? <iframe title={`HTML preview of ${previewArtifact.filename}`} sandbox={previewArtifact.interactive ? "allow-scripts" : ""} srcDoc={previewArtifact.interactive ? previewArtifact.content : isolatedHtmlPreview(previewArtifact.content)} />
-                : previewArtifact.encoding !== "base64" ? <pre>{previewArtifact.content}</pre>
-                  : <p>This file type can be downloaded but does not have an inline preview.</p>}
-        </div>
-        <footer><button type="button" onClick={() => downloadArtifact(previewArtifact)}>{previewArtifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download file"}</button>{previewArtifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void downloadSvgPng(previewArtifact)}>Download PNG</button>}<button type="button" onClick={() => setPreviewArtifact(null)}>Close</button></footer>
-      </section>
-    </div>}
+    {previewArtifact && <WorkspaceFileViewerModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} onDownload={downloadArtifact} onDownloadSvgPng={downloadSvgPng} />}
     {chatDialog && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setChatDialog(null); }}>
       <section className="temp-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-dialog-title">
         <header><div><small>{chatDialog.type === "rename" ? "CHAT SETTINGS" : "DELETE CHAT"}</small><h2 id="temp-ai-dialog-title">{chatDialog.type === "rename" ? "Rename conversation" : "Delete this chat?"}</h2></div><button type="button" aria-label="Close dialog" onClick={() => setChatDialog(null)}>×</button></header>

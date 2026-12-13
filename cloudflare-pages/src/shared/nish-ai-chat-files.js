@@ -49,10 +49,20 @@ export function resolveSavedChatFile(value, { messages = [], workspaceFiles = []
     ...(currentMessage?.artifacts || []).slice().reverse(),
     ...messages.slice().reverse().filter(message => message.id !== messageId).flatMap(message => (message.artifacts || []).slice().reverse()),
   ];
-  const artifact = resolveArtifact(candidates, requested);
-  if (artifact) return artifact;
+  const savedArtifact = resolveArtifact(candidates, requested);
+  if (savedArtifact) return savedArtifact;
 
   const files = normalizeVirtualFiles(workspaceFiles);
   const filename = resolveVirtualPath(requested, files);
-  return artifactFromWorkspaceFile(filename, files.get(filename));
+  const artifact = artifactFromWorkspaceFile(filename, files.get(filename));
+  if (artifact.mediaType === "application/pdf") {
+    const sidecar = files.get(`${filename}.design.json`);
+    if (sidecar && !sidecar.startsWith("base64:")) {
+      try {
+        const previewSpec = JSON.parse(sidecar);
+        if (previewSpec && typeof previewSpec === "object" && ["nish-pdf-design", "nish-pdf-svg"].includes(previewSpec.kind)) artifact.previewSpec = previewSpec;
+      } catch {}
+    }
+  }
+  return artifact;
 }
