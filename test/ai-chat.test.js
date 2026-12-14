@@ -1,8 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
 import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
@@ -17,28 +15,12 @@ import { interactiveChartPreview, sanitizeInteractiveChart } from "../cloudflare
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
-import { onRequest as tempAIChatApi } from "../functions/tempaichat/api.js";
+import { onRequest as tempAIChatApi, resolveVercelAIUrl } from "../functions/tempaichat/api.js";
 import { onRequest as tempAIChatApiSlash, onRequestOptions as tempAIChatApiOptions } from "../functions/tempaichat/api/index.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
 import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 import { CHAT_MESSAGE_PAGE_SIZE, CURRENT_HISTORY_INDEX_MAX_BYTES, SAVED_CHATS_INDEX_MAX_BYTES, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, utf8ByteLength } from "../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
 import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } from "../cloudflare-pages/src/shared/nish-ai-chat-versions.js";
-
-const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-
-function readSourceTree(directory) {
-  const root = join(repositoryRoot, directory);
-  const files = [];
-  const visit = current => {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const path = join(current, entry.name);
-      if (entry.isDirectory()) visit(path);
-      else if (entry.isFile()) files.push(readFileSync(path, "utf8"));
-    }
-  };
-  visit(root);
-  return files.join("\n");
-}
 
 function createAIStreamResponse(options) {
   return createAIStreamResponseWithGlobalHealth({ ...options, providerHealthStore: options.providerHealthStore || new Map() });
@@ -61,6 +43,11 @@ function memoryStorage() {
 function upstreamSse(events) {
   const content = [...events.map(event => `data: ${JSON.stringify(event)}\n\n`), "data: [DONE]\n\n"].join("");
   return new Response(content, { headers: { "content-type": "text/event-stream" } });
+}
+
+function vercelEventStream(events) {
+  const content = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("");
+  return new Response(content, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
 }
 
 function serverEvents(output) {
@@ -2499,13 +2486,13 @@ test("the SSE response starts before waiting for the initial provider response w
   assert.match(output, /"type":"done"/);
 });
 
-test("configured provider priorities use OpenRouter free models, then Groq, Cerebras, Gemini, and legacy fallbacks", () => {
+test("configured provider priorities use OpenRouter, Groq, Cerebras, Gemini, OpenAI, and configured fallbacks", () => {
   const configured = configuredAIProviders({
     OPENROUTER_API_KEY: "openrouter", GROQ_API_KEY: "groq", CEREBRAS_API_KEY: "cerebras",
-    GEMINI_API_KEY: "gemini", DEEPSEEK_API_KEY: "deepseek", BAZAARLINK_API_KEY: "legacy",
+    GEMINI_API_KEY: "gemini", OPENAI_API_KEY: "openai", DEEPSEEK_API_KEY: "deepseek", BAZAARLINK_API_KEY: "legacy",
   }, new Map());
   assert.deepEqual([...new Set(configured.map(provider => provider.key))], [
-    "OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
+    "OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
   ]);
   assert.deepEqual(configured.filter(provider => provider.key === "OPENROUTER_API_KEY").map(provider => provider.model), [
     "openrouter/free",
@@ -2517,25 +2504,26 @@ test("configured provider priorities use OpenRouter free models, then Groq, Cere
     "google/gemma-4-26b-a4b-it:free",
   ]);
   assert.deepEqual(configured.filter(provider => provider.key === "GROQ_API_KEY").map(provider => provider.model), [
-    "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile",
+    "openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct",
   ]);
   assert.deepEqual(configured.filter(provider => provider.key === "CEREBRAS_API_KEY").map(provider => provider.model), ["qwen-3-32b", "llama-3.3-70b"]);
   assert.deepEqual(configured.filter(provider => provider.key === "GEMINI_API_KEY").map(provider => provider.model), ["gemini-2.5-flash", "gemini-2.5-flash-lite"]);
+  assert.deepEqual(configured.filter(provider => provider.key === "OPENAI_API_KEY").map(provider => provider.model), ["gpt-4o-mini"]);
 });
 
 test("configured model-backup aliases are deduplicated, sanitized, and bounded per provider", () => {
   const backups = Array.from({ length: 10 }, (_unused, index) => `groq-backup-${index + 1}`);
   const configured = configuredAIProviders({
     GROQ_API_KEY: "groq",
-    GROQ_MODEL: "invalid model name",
-    GROQ_BACKUP_MODELS: `groq-alt-one; groq-alt-two\ngroq-alt-one, invalid model, ${backups.join(", ")}`,
+    GROQ_MODEL: "llama-3.3-70b-versatile",
+    GROQ_BACKUP_MODELS: `groq-alt-one; groq-alt-two\ngroq-alt-one, invalid model, llama-3.3-70b-versatile, ${backups.join(", ")}`,
     CEREBRAS_API_KEY: "cerebras",
     CEREBRAS_BACKUP_MODEL: "cerebras-alt",
     OPENROUTER_API_KEY: "openrouter",
     OPENROUTER_MODEL_BACKUPS: "router-alt-one, router-alt-two",
   }, new Map());
   assert.deepEqual(configured.filter(provider => provider.key === "GROQ_API_KEY").map(provider => provider.model), [
-    "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "groq-alt-one", "groq-alt-two", ...backups.slice(0, 3),
+    "openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct", "groq-alt-one", "groq-alt-two", ...backups.slice(0, 3),
   ]);
   assert.deepEqual(configured.filter(provider => provider.key === "CEREBRAS_API_KEY").map(provider => provider.model), [
     "qwen-3-32b", "llama-3.3-70b", "cerebras-alt",
@@ -2546,9 +2534,111 @@ test("configured model-backup aliases are deduplicated, sanitized, and bounded p
   ]);
 });
 
-test("Cloudflare website and Functions contain no Vercel-host URLs", () => {
-  const source = `${readSourceTree("functions")}\n${readSourceTree("cloudflare-pages/src")}`;
-  assert.doesNotMatch(source, /vercel\.app/i);
+test("Cloudflare UI uses its relative AI endpoint while production API routes restore the Vercel relay", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const middleware = readFileSync(new URL("../functions/_middleware.js", import.meta.url), "utf8");
+  assert.match(page, /const TEMP_AI_CHAT_API_URL = "\/tempaichat\/api\/";/);
+  assert.match(middleware, /const VERCEL_API_ORIGIN = "https:\/\/nishcloudphone\.vercel\.app"/);
+  assert.match(middleware, /pathname === "\/api" \|\| pathname\.startsWith\("\/api\/"\)/);
+  assert.match(middleware, /headers\.set\("x-ncp-api-proxy", "cloudflare-pages"\)/);
+});
+
+test("TempAIChat resolves the configured Vercel endpoint and pins its exact trusted AI API route", () => {
+  assert.equal(resolveVercelAIUrl({}), "https://nishcloudphone.vercel.app/api/ai-chat");
+  assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://example.vercel.app" }), "https://example.vercel.app/api/ai-chat");
+  assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "example.vercel.app/api/ai-chat/" }), "https://example.vercel.app/api/ai-chat");
+  assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://example.vercel.app/anything" }), "");
+  assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://ai.nishproductions.example/api/ai-chat" }), "https://ai.nishproductions.example/api/ai-chat");
+  assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://localhost/api/ai-chat" }), "");
+  assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://192.168.1.5/api/ai-chat" }), "");
+  assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://user:password@example.vercel.app" }), "");
+});
+
+test("Cloudflare Vercel relay adds trusted auth, keeps streaming, and falls back to configured providers", async () => {
+  const token = "relay-test-bearer-token";
+  const connectionKey = "pages-to-vercel-key";
+  const responseEvents = [
+    { type: "content", delta: "Hello through Vercel." },
+    { type: "done" },
+  ];
+  const requests = [];
+  const requestBody = { messages: [{ role: "user", content: "Say hello" }] };
+  const response = await tempAIChatApi({
+    request: new Request("https://nishproductions.pages.dev/tempaichat/api", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        cookie: "ncp_session=verified-session-cookie",
+        "content-type": "application/json",
+        "cf-connecting-ip": "203.0.113.88",
+        "cf-ray": "private-cloudflare-ray",
+        host: "nishproductions.pages.dev",
+      },
+      body: JSON.stringify(requestBody),
+    }),
+    env: {
+      TEMPAICHAT_API_TOKEN: token,
+      DATABASE_CONNECTION_KEY: connectionKey,
+      VERCEL_AI_URL: "https://custom-project.vercel.app",
+      GROQ_API_KEY: "server-side-groq-secret",
+      OPENAI_API_KEY: "server-side-openai-secret",
+    },
+    fetchImpl: async (url, options) => {
+      requests.push({ url: String(url), options });
+      return vercelEventStream(responseEvents);
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(serverEvents(await response.text()), responseEvents);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "https://custom-project.vercel.app/api/ai-chat");
+  assert.equal(requests[0].options.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+  assert.equal(requests[0].options.headers.get("x-database-connection-key"), connectionKey);
+  assert.equal(requests[0].options.headers.get("x-ncp-ai-groq-key"), null, "provider credentials stay server-side in the Pages environment");
+  assert.equal(requests[0].options.headers.get("x-forwarded-for"), "203.0.113.88");
+  assert.equal(requests[0].options.headers.get("cf-ray"), null);
+  assert.equal(requests[0].options.headers.get("host"), null);
+  assert.equal(requests[0].options.headers.get("content-length"), null);
+  assert.equal(requests[0].options.headers.get("authorization"), null, "the Pages bearer credential is not forwarded to Vercel");
+  assert.equal(requests[0].options.headers.get("cookie"), "ncp_session=verified-session-cookie", "the shared Vercel auth session remains available to the AI route");
+
+  let fallbackAttempts = 0;
+  const fallback = await tempAIChatApi({
+    request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(requestBody),
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token, GROQ_API_KEY: "fallback-groq-secret" },
+    fetchImpl: async () => {
+      const index = fallbackAttempts++;
+      if (index === 0) throw new Error("private Vercel network error");
+      return upstreamSse([
+        { choices: [{ delta: { content: "Hello from direct fallback." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const fallbackOutput = await fallback.text();
+  assert.equal(fallback.status, 200);
+  assert.match(fallbackOutput, /Hello from direct fallback/);
+  assert.doesNotMatch(fallbackOutput, /private Vercel network error|fallback-groq-secret/);
+});
+
+test("TempAIChat Vercel relay failures stay generic when no direct provider is configured", async () => {
+  const response = await tempAIChatApi({
+    request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
+      method: "POST",
+      headers: { authorization: "Bearer Nish123456789101119009", "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
+    }),
+    env: {},
+    fetchImpl: async () => { throw new Error("private raw upstream detail"); },
+  });
+  assert.equal(response.status, 503);
+  const output = await response.text();
+  assert.match(JSON.parse(output).error, /temporarily unavailable/i);
+  assert.doesNotMatch(output, /private raw upstream detail/);
 });
 
 test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health, answer preflight, and stream authenticated chat", async () => {
@@ -2585,7 +2675,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   });
   const healthBody = await health.json();
   assert.equal(health.status, 200);
-  assert.deepEqual(healthBody, { ok: true, configuredProviders: ["groq"], vercelReferences: 0 });
+  assert.deepEqual(healthBody, { ok: true, configuredProviders: ["vercel", "groq"], vercelReferences: 1 });
   assert.doesNotMatch(JSON.stringify(healthBody), /secret|health-token/);
   assert.equal(healthOutboundRequests, 0);
   assert.match(health.headers.get("cache-control"), /no-store/);
@@ -2615,9 +2705,9 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
       body: requestBody,
     }),
     env: { BAZAARLINK_API_KEY: "tempaichat-api-test-key", ...(envToken ? { TEMPAICHAT_API_TOKEN: envToken } : {}) },
-    fetchImpl: async () => upstreamSse([
-      { choices: [{ delta: { content: "Hello from the bearer API." }, finish_reason: null }] },
-      { choices: [{ delta: {}, finish_reason: "stop" }] },
+    fetchImpl: async () => vercelEventStream([
+      { type: "content", delta: "Hello from the bearer API." },
+      { type: "done" },
     ]),
   });
   for (const response of [
@@ -2639,9 +2729,9 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   assert.ok(!page.includes('fetch("/api/ai-chat"'));
 });
 
-test("Cloudflare TempAIChat skips all providers without keys and makes no outbound fetch", async () => {
+test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Vercel failures generic", async () => {
   const token = "unconfigured-pages-api-token";
-  let outboundRequests = 0;
+  const urls = [];
   const requests = [
     {
       path: "/tempaichat/api/",
@@ -2666,16 +2756,23 @@ test("Cloudflare TempAIChat skips all providers without keys and makes no outbou
         body: JSON.stringify(item.body),
       }),
       env: { TEMPAICHAT_API_TOKEN: token },
-      fetchImpl: async () => { outboundRequests += 1; throw new Error("unconfigured provider must not be called"); },
+      fetchImpl: async url => {
+        urls.push(String(url));
+        return new Response(JSON.stringify({ error: { message: "private upstream diagnostic" } }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        });
+      },
     });
-    assert.equal(response.status, 503);
-    assert.deepEqual(await response.json(), {
-      ok: false,
-      error: "Nish AI Chat is currently unavailable. Please contact support.",
-      code: "AI_NOT_CONFIGURED",
-    });
+    assert.equal(response.status, 502);
+    const payload = await response.json();
+    assert.match(payload.error, /temporarily unavailable/i);
+    assert.doesNotMatch(JSON.stringify(payload), /private upstream diagnostic|API_NOT_CONFIGURED/);
   }
-  assert.equal(outboundRequests, 0);
+  assert.deepEqual(urls, [
+    "https://nishcloudphone.vercel.app/api/ai-chat",
+    "https://nishcloudphone.vercel.app/api/ai-chat",
+  ]);
 });
 
 test("Cloudflare TempAIChat calls Pages-configured providers directly and silently fails over", async () => {
@@ -2693,6 +2790,7 @@ test("Cloudflare TempAIChat calls Pages-configured providers directly and silent
     }),
     env: {
       TEMPAICHAT_API_TOKEN: token,
+      VERCEL_AI_URL: "https://invalid.vercel.app/not-an-api-route",
       GROQ_API_KEY: "cloudflare-groq-provider-secret",
       CEREBRAS_API_KEY: "cloudflare-cerebras-provider-secret",
     },
@@ -2719,7 +2817,7 @@ test("Cloudflare TempAIChat calls Pages-configured providers directly and silent
   assert.deepEqual(attempts, [
     { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b", authorization: "Bearer cloudflare-groq-provider-secret" },
     { url: "https://api.groq.com/openai/v1/chat/completions", model: "qwen/qwen3-32b", authorization: "Bearer cloudflare-groq-provider-secret" },
-    { url: "https://api.groq.com/openai/v1/chat/completions", model: "llama-3.3-70b-versatile", authorization: "Bearer cloudflare-groq-provider-secret" },
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "meta-llama/llama-4-scout-17b-16e-instruct", authorization: "Bearer cloudflare-groq-provider-secret" },
     { url: "https://api.cerebras.ai/v1/chat/completions", model: "qwen-3-32b", authorization: "Bearer cloudflare-cerebras-provider-secret" },
   ]);
   assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Cloudflare-configured fallback answered/);
@@ -2812,7 +2910,7 @@ test("404 model, 429 quota, and 503 provider failures silently reach the next co
   assert.deepEqual(attempts.slice(0, 3), [
     { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b" },
     { url: "https://api.groq.com/openai/v1/chat/completions", model: "qwen/qwen3-32b" },
-    { url: "https://api.groq.com/openai/v1/chat/completions", model: "llama-3.3-70b-versatile" },
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "meta-llama/llama-4-scout-17b-16e-instruct" },
   ]);
   assert.equal(attempts[3].url, "https://api.cerebras.ai/v1/chat/completions");
   assert.equal(events.filter(event => event.type === "reset").length, 3);
@@ -2893,7 +2991,7 @@ test("HTTP 400, 402, 404, 500, 502, and 503 silently fall through the configured
   });
   const output = await response.text();
   assert.deepEqual(attempts.map(attempt => attempt.body.model), [
-    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "groq-backup-one", "groq-backup-two", "groq-backup-three", "groq-backup-four",
+    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct", "groq-backup-one", "groq-backup-two", "groq-backup-three", "groq-backup-four",
   ]);
   assert.equal(attempts[0].body.frequency_penalty, 0.45);
   assert.equal(attempts[1].body.presence_penalty, undefined);
@@ -3240,7 +3338,7 @@ test("provider failover after a tool call keeps the existing tool result and cap
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
   ]);
   assert.deepEqual(attempts.map(attempt => attempt.body.model), [
-    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "gemini-2.5-flash",
+    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct", "gemini-2.5-flash",
   ]);
   for (const attempt of attempts.slice(1)) {
     assert.equal(attempt.body.tool_choice, "auto");

@@ -18,12 +18,13 @@ const OPENROUTER_FALLBACK_MODELS = Object.freeze([
 ]);
 const AI_PROVIDERS = [
   { key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_MODEL", backupModelsKey: "OPENROUTER_BACKUP_MODELS", url: "https://openrouter.ai/api/v1/chat/completions", model: "openrouter/free", modelPool: ["openrouter/free", ...OPENROUTER_FALLBACK_MODELS], priority: 0 },
-  { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b", modelPool: ["openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile"], priority: 1 },
+  { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b", modelPool: ["openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct"], priority: 1 },
   { key: "CEREBRAS_API_KEY", modelKey: "CEREBRAS_MODEL", backupModelsKey: "CEREBRAS_BACKUP_MODELS", url: "https://api.cerebras.ai/v1/chat/completions", model: "qwen-3-32b", modelPool: ["qwen-3-32b", "llama-3.3-70b"], priority: 2 },
   { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", backupModelsKey: "GEMINI_BACKUP_MODELS", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-2.5-flash", modelPool: ["gemini-2.5-flash", "gemini-2.5-flash-lite"], priority: 3 },
-  { key: "DEEPSEEK_API_KEY", modelKey: "DEEPSEEK_MODEL", backupModelsKey: "DEEPSEEK_BACKUP_MODELS", url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner", priority: 4 },
+  { key: "OPENAI_API_KEY", modelKey: "OPENAI_MODEL", backupModelsKey: "OPENAI_BACKUP_MODELS", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", priority: 4 },
+  { key: "DEEPSEEK_API_KEY", modelKey: "DEEPSEEK_MODEL", backupModelsKey: "DEEPSEEK_BACKUP_MODELS", url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner", priority: 5 },
   // Keep the configured legacy provider as a last-resort compatibility path.
-  { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", backupModelsKey: "BAZAARLINK_BACKUP_MODELS", url: "https://api.bazaarlink.ai/v1/chat/completions", model: AI_MODEL, priority: 5 },
+  { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", backupModelsKey: "BAZAARLINK_BACKUP_MODELS", url: "https://api.bazaarlink.ai/v1/chat/completions", model: AI_MODEL, priority: 6 },
 ];
 const AI_PROVIDER_HEALTH = new Map();
 const AI_PROVIDER_FAILURE_COOLDOWN_MS = 20_000;
@@ -831,8 +832,10 @@ function selectProviderCandidates(providers, healthStore, now = Date.now()) {
   }).slice(0, 1);
 }
 
+const DEPRECATED_AI_MODEL_IDS = new Set(["llama-3.3-70b-versatile"]);
+
 function configuredProviderModels(env, provider) {
-  const isValidModel = model => typeof model === "string" && model.length > 0 && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model);
+  const isValidModel = model => typeof model === "string" && model.length > 0 && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model) && !DEPRECATED_AI_MODEL_IDS.has(model);
   const requestedPrimary = String(env?.[provider.modelKey] || "").trim();
   const primary = isValidModel(requestedPrimary) ? requestedPrimary : provider.model;
   const providerPrefix = provider.key.replace(/_API_KEY$/, "");
@@ -846,7 +849,7 @@ function configuredProviderModels(env, provider) {
     if (typeof value !== "string") return [];
     return value.split(/[;,\n]/);
   }).map(value => String(value || "").trim()).filter(isValidModel);
-  const orderedPool = Array.isArray(provider.modelPool) ? provider.modelPool.filter(model => model !== primary) : [];
+  const orderedPool = Array.isArray(provider.modelPool) ? provider.modelPool.filter(model => model !== primary && isValidModel(model)) : [];
   return [...new Set([primary, ...orderedPool, ...backups])].slice(0, 8);
 }
 
