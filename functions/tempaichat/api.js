@@ -19,15 +19,6 @@ const REQUEST_WINDOW_MS = 60_000;
 const API_REQUESTS_PER_MINUTE = 48;
 const SUMMARY_REQUESTS_PER_MINUTE = 8;
 const PRODUCTION_ORIGIN = "https://nishproductions.pages.dev";
-const SAFE_PROVIDER_REASONS = new Set([
-  "authentication_failed",
-  "network_error",
-  "rate_limited",
-  "request_rejected",
-  "timeout",
-  "upstream_http_error",
-  "upstream_server_error",
-]);
 const encoder = new TextEncoder();
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
@@ -124,23 +115,19 @@ function rateLimitedResponse(request, retryAfterSeconds) {
   }, 429, { "retry-after": String(retryAfterSeconds) });
 }
 
-function unavailableResponse(request, reason = "network_error", status = 503) {
+function unavailableResponse(request, status = 503) {
   return apiJson(request, {
     ok: false,
     error: "Nish AI Chat is temporarily unavailable. Please try again.",
     code: "AI_PROVIDER_FAILURE",
-    reason: SAFE_PROVIDER_REASONS.has(reason) ? reason : "upstream_http_error",
   }, status);
 }
 
-function safeStreamError(reason = "network_error", status = 0) {
+function safeStreamError() {
   return {
     type: "error",
     error: "The AI service is temporarily unavailable. Please try again.",
     code: "AI_PROVIDER_FAILURE",
-    message: "The AI service is temporarily unavailable. Please try again.",
-    reason: SAFE_PROVIDER_REASONS.has(reason) ? reason : "upstream_http_error",
-    ...(Number.isSafeInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
   };
 }
 
@@ -189,6 +176,7 @@ function createVercelHeaders(request, env, endpoint, body) {
   const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
   if (connectionKey) {
     headers.set("x-ncp-api-proxy", "cloudflare-pages");
+    headers.set("x-ncp-tempaichat-proxy", "bearer-api");
     headers.set("x-database-connection-key", connectionKey);
   }
   return headers;
@@ -196,14 +184,10 @@ function createVercelHeaders(request, env, endpoint, body) {
 
 function createUpstreamSignal(request, initialTimeoutMs) {
   const controller = new AbortController();
-  let timedOut = false;
   let timeoutId;
   const armTimeout = timeoutMs => {
     clearTimeout(timeoutId);
-    timeoutId = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error("Vercel AI request timed out."));
-    }, timeoutMs);
+    timeoutId = setTimeout(() => controller.abort(new Error("Vercel AI request timed out.")), timeoutMs);
   };
   const abortFromClient = () => controller.abort(request.signal.reason || new Error("Request cancelled."));
   if (request.signal.aborted) abortFromClient();
@@ -218,7 +202,6 @@ function createUpstreamSignal(request, initialTimeoutMs) {
   };
   return {
     signal: controller.signal,
-    timedOut: () => timedOut,
     armTimeout,
     cleanup,
   };
@@ -226,7 +209,7 @@ function createUpstreamSignal(request, initialTimeoutMs) {
 
 async function fetchVercelAI({ request, env, body, fetchImpl }) {
   const endpoint = resolveVercelAIUrl(env);
-  if (!endpoint) return { failure: "network_error" };
+  if (!endpoint) return {};
   const upstreamSignal = createUpstreamSignal(request, VERCEL_RESPONSE_HEADERS_TIMEOUT_MS);
   try {
     const response = await fetchImpl(endpoint, {
@@ -241,13 +224,11 @@ async function fetchVercelAI({ request, env, body, fetchImpl }) {
       response,
       endpoint,
       cleanup: upstreamSignal.cleanup,
-      timedOut: upstreamSignal.timedOut,
     };
   } catch (error) {
-    const failure = upstreamSignal.timedOut() ? "timeout" : "network_error";
     upstreamSignal.cleanup();
     if (request.signal.aborted) throw error;
-    return { failure };
+    return {};
   }
 }
 
@@ -311,15 +292,15 @@ function directSummaryResponse({ request, env, body, fetchImpl }) {
   });
 }
 
-async function directFallbackResponse({ request, env, body, fetchImpl, reason = "network_error" }) {
-  if (!hasConfiguredAIProvider(env)) return unavailableResponse(request, reason, 503);
+async function directFallbackResponse({ request, env, body, fetchImpl }) {
+  if (!hasConfiguredAIProvider(env)) return unavailableResponse(request, 503);
   try {
     const response = body.action === "summarize"
       ? await directSummaryResponse({ request, env, body, fetchImpl })
       : await directChatResponse({ request, env, body, fetchImpl });
     return withCors(request, response);
   } catch {
-    return unavailableResponse(request, reason, 502);
+    return unavailableResponse(request, 502);
   }
 }
 
@@ -332,9 +313,9 @@ async function fallbackFromResponse({ request, env, body, fetchImpl, response, c
   await cancelQuietly(response.body);
   cleanup?.();
   if (hasConfiguredAIProvider(env) && shouldFallbackForStatus(status)) {
-    return directFallbackResponse({ request, env, body, fetchImpl, reason: status === 429 ? "rate_limited" : "upstream_server_error" });
+    return directFallbackResponse({ request, env, body, fetchImpl });
   }
-  return unavailableResponse(request, status === 429 ? "rate_limited" : "upstream_server_error", status >= 400 && status <= 599 ? 502 : 503);
+  return unavailableResponse(request, status >= 400 && status <= 599 ? 502 : 503);
 }
 
 async function pipeDirectStream(controller, { request, env, body, fetchImpl }) {
@@ -342,7 +323,7 @@ async function pipeDirectStream(controller, { request, env, body, fetchImpl }) {
     const response = await directChatResponse({ request, env, body, fetchImpl });
     if (response.status !== 200 || !response.body || !String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
       await cancelQuietly(response.body);
-      emitSseEvent(controller, safeStreamError("upstream_server_error", response.status));
+      emitSseEvent(controller, safeStreamError());
       return;
     }
     const reader = response.body.getReader();
@@ -354,11 +335,11 @@ async function pipeDirectStream(controller, { request, env, body, fetchImpl }) {
       }
     } finally { try { reader.releaseLock(); } catch {} }
   } catch {
-    if (!request.signal.aborted) emitSseEvent(controller, safeStreamError("network_error"));
+    if (!request.signal.aborted) emitSseEvent(controller, safeStreamError());
   }
 }
 
-function relayVercelStream({ request, env, body, fetchImpl, response, cleanup, timedOut }) {
+function relayVercelStream({ request, env, body, fetchImpl, response, cleanup }) {
   let reader;
   let finished = false;
   const stream = new ReadableStream({
@@ -374,7 +355,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup, t
           emitSseEvent(controller, { type: "reset", scope: "request" });
           await pipeDirectStream(controller, { request, env, body, fetchImpl });
         } else {
-          emitSseEvent(controller, safeStreamError("upstream_server_error", response.status));
+          emitSseEvent(controller, safeStreamError());
         }
         close();
         return;
@@ -395,7 +376,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup, t
             emitSseEvent(controller, { type: "reset", scope: "request" });
             await pipeDirectStream(controller, { request, env, body, fetchImpl });
           } else {
-            emitSseEvent(controller, safeStreamError(parsed.payload.reason, parsed.payload.status));
+            emitSseEvent(controller, safeStreamError());
           }
           return true;
         }
@@ -435,7 +416,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup, t
             emitSseEvent(controller, { type: "reset", scope: "request" });
             await pipeDirectStream(controller, { request, env, body, fetchImpl });
           } else {
-            emitSseEvent(controller, safeStreamError(timedOut?.() ? "timeout" : "network_error"));
+            emitSseEvent(controller, safeStreamError());
           }
         }
       } catch {
@@ -444,7 +425,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup, t
             emitSseEvent(controller, { type: "reset", scope: "request" });
             await pipeDirectStream(controller, { request, env, body, fetchImpl });
           } else {
-            emitSseEvent(controller, safeStreamError(timedOut?.() ? "timeout" : "network_error"));
+            emitSseEvent(controller, safeStreamError());
           }
         }
       } finally {
@@ -514,7 +495,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   const upstream = await fetchVercelAI({ request, env, body, fetchImpl });
   if (request.signal.aborted) return new Response(null, { status: 499 });
   if (!upstream.response) {
-    return directFallbackResponse({ request, env, body, fetchImpl, reason: upstream.failure || "network_error" });
+    return directFallbackResponse({ request, env, body, fetchImpl });
   }
   const response = upstream.response;
   if (!response.ok) return fallbackFromResponse({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup });
@@ -524,28 +505,28 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
       if (!String(response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
         await cancelQuietly(response.body);
         upstream.cleanup();
-        return directFallbackResponse({ request, env, body, fetchImpl, reason: "upstream_server_error" });
+        return directFallbackResponse({ request, env, body, fetchImpl });
       }
       const raw = await readResponseText(response);
       let payload;
       try { payload = JSON.parse(raw); } catch { payload = null; }
       if (!payload || typeof payload !== "object" || typeof payload.summary !== "string") {
         upstream.cleanup();
-        if (hasConfiguredAIProvider(env)) return directFallbackResponse({ request, env, body, fetchImpl, reason: "upstream_server_error" });
-        return unavailableResponse(request, "upstream_server_error", 502);
+        if (hasConfiguredAIProvider(env)) return directFallbackResponse({ request, env, body, fetchImpl });
+        return unavailableResponse(request, 502);
       }
       upstream.cleanup();
       return apiJson(request, { summary: payload.summary });
     } catch {
       upstream.cleanup();
-      return directFallbackResponse({ request, env, body, fetchImpl, reason: upstream.timedOut?.() ? "timeout" : "network_error" });
+      return directFallbackResponse({ request, env, body, fetchImpl });
     }
   }
 
   if (!String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
     await cancelQuietly(response.body);
     upstream.cleanup();
-    return directFallbackResponse({ request, env, body, fetchImpl, reason: "upstream_server_error" });
+    return directFallbackResponse({ request, env, body, fetchImpl });
   }
-  return relayVercelStream({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup, timedOut: upstream.timedOut });
+  return relayVercelStream({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup });
 }

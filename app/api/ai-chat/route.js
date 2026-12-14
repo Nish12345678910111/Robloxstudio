@@ -14,10 +14,14 @@ export async function POST(request) {
   const proxyMarker = request.headers.get("x-ncp-api-proxy");
   const trustedPagesProxy = proxyMarker === "cloudflare-pages" &&
     hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY);
+  const tempAIChatMarker = request.headers.get("x-ncp-tempaichat-proxy");
+  const trustedTempAIChat = trustedPagesProxy && tempAIChatMarker === "bearer-api";
   if (proxyMarker !== null && !trustedPagesProxy) return json({ error: "unauthorized" }, 401);
+  if (tempAIChatMarker !== null && !trustedTempAIChat) return json({ error: "unauthorized" }, 401);
 
   return aiChatPost({
     request,
     env: envWithTrustedAIProviderKeys(request, env, trustedPagesProxy),
+    trustedTempAIChat,
   });
 }

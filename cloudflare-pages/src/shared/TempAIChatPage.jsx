@@ -501,6 +501,7 @@ function retryAfterSeconds(value, now = Date.now()) {
 }
 
 function aiStreamErrorMessage(event) {
+  if (event?.code === "AI_PROVIDER_FAILURE") return "The AI service is temporarily unavailable. Please try again.";
   const message = typeof event?.message === "string" ? event.message.trim().slice(0, 420) : "";
   if (message && message !== "The AI service is temporarily unavailable. Please try again.") return message;
   const statusValue = Number(event?.status ?? event?.details?.status);
