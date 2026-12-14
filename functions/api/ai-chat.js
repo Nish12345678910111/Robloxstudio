@@ -1,4 +1,5 @@
 import { getUser } from "../_lib/auth.js";
+import { hasValidDatabaseConnectionKey } from "../_lib/connection-key.js";
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import { VPN_MSG, vpnBlocked } from "../_lib/netguard.js";
 import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOLS, AI_CLIENT_TOOL_NAMES as BASE_AI_CLIENT_TOOL_NAMES, normalizeAIClientToolArguments } from "../_lib/ai-client-tools.js";
@@ -869,6 +870,21 @@ export function getAIProviderHealthSnapshot(healthStore = AI_PROVIDER_HEALTH) {
     const state = healthStore.get(provider.key);
     return { key: provider.key, ...(state ? { ...state } : { firstByteLatencyMs: null, successes: 0, failures: 0, cooldownUntil: 0, lastStatus: 0 }) };
   });
+}
+
+export function configuredAIProviderNames(env) {
+  return AI_PROVIDERS.flatMap(provider => String(env?.[provider.key] || "").trim()
+    ? [provider.key.replace(/_API_KEY$/, "").toLowerCase()]
+    : []);
+}
+
+export function getTrustedAIProviderHealth({ request, env }) {
+  const proxyMarker = request.headers.get("x-ncp-api-proxy");
+  const trustedPagesProxy = proxyMarker === "cloudflare-pages" &&
+    hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), String(env?.DATABASE_CONNECTION_KEY || ""));
+  const trustedTempAIChat = trustedPagesProxy && request.headers.get("x-ncp-tempaichat-proxy") === "bearer-api";
+  if (!sameOrigin(request) || !trustedTempAIChat) return json({ error: "not found" }, 404);
+  return json({ ok: true, configuredProviders: configuredAIProviderNames(env) });
 }
 
 export function hasConfiguredAIProvider(env) {

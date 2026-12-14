@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
-import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
+import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
@@ -2522,6 +2522,10 @@ test("configured provider priorities use OpenRouter, Groq, Cerebras, Gemini, Ope
   assert.deepEqual([...new Set(configured.map(provider => provider.key))], [
     "OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
   ]);
+  assert.deepEqual(configuredAIProviderNames({
+    OPENROUTER_API_KEY: "openrouter", GROQ_API_KEY: "groq", CEREBRAS_API_KEY: "cerebras",
+    GEMINI_API_KEY: "gemini", OPENAI_API_KEY: "openai", DEEPSEEK_API_KEY: "deepseek", BAZAARLINK_API_KEY: "legacy",
+  }), ["openrouter", "groq", "cerebras", "gemini", "openai", "deepseek", "bazaarlink"]);
   assert.deepEqual(configured.filter(provider => provider.key === "OPENROUTER_API_KEY").map(provider => provider.model), [
     "openrouter/free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -2537,6 +2541,56 @@ test("configured provider priorities use OpenRouter, Groq, Cerebras, Gemini, Ope
   assert.deepEqual(configured.filter(provider => provider.key === "CEREBRAS_API_KEY").map(provider => provider.model), ["qwen-3-32b", "llama-3.3-70b"]);
   assert.deepEqual(configured.filter(provider => provider.key === "GEMINI_API_KEY").map(provider => provider.model), ["gemini-2.5-flash", "gemini-2.5-flash-lite"]);
   assert.deepEqual(configured.filter(provider => provider.key === "OPENAI_API_KEY").map(provider => provider.model), ["gpt-4o-mini"]);
+});
+
+test("Vercel provider health only exposes names to the key-verified TempAIChat Pages relay", async () => {
+  const origin = "https://nishcloudphone.vercel.app";
+  const connectionKey = "provider-health-connection-key";
+  const env = {
+    DATABASE_CONNECTION_KEY: connectionKey,
+    OPENROUTER_API_KEY: "private-openrouter-secret",
+    GROQ_API_KEY: "private-groq-secret",
+    GEMINI_API_KEY: "private-gemini-secret",
+  };
+  const makeRequest = (headers = {}) => new Request(`${origin}/api/ai-chat`, {
+    method: "GET",
+    headers: { origin, ...headers },
+  });
+
+  assert.equal((await getTrustedAIProviderHealth({ request: makeRequest(), env })).status, 404);
+  assert.equal((await getTrustedAIProviderHealth({
+    request: makeRequest({
+      "x-ncp-api-proxy": "cloudflare-pages",
+      "x-ncp-tempaichat-proxy": "bearer-api",
+      "x-database-connection-key": "wrong-key",
+    }),
+    env,
+  })).status, 404);
+  assert.equal((await getTrustedAIProviderHealth({
+    request: new Request("https://nishcloudphone.vercel.app/api/ai-chat", {
+      method: "GET",
+      headers: {
+        origin: "https://attacker.example",
+        "x-ncp-api-proxy": "cloudflare-pages",
+        "x-ncp-tempaichat-proxy": "bearer-api",
+        "x-database-connection-key": connectionKey,
+      },
+    }),
+    env,
+  })).status, 404);
+
+  const health = await getTrustedAIProviderHealth({
+    request: makeRequest({
+      "x-ncp-api-proxy": "cloudflare-pages",
+      "x-ncp-tempaichat-proxy": "bearer-api",
+      "x-database-connection-key": connectionKey,
+    }),
+    env,
+  });
+  assert.equal(health.status, 200);
+  const payload = await health.json();
+  assert.deepEqual(payload, { ok: true, configuredProviders: ["openrouter", "groq", "gemini"] });
+  assert.doesNotMatch(JSON.stringify(payload), /private-(?:openrouter|groq|gemini)-secret|connection-key/);
 });
 
 test("configured model-backup aliases are deduplicated, sanitized, and bounded per provider", () => {
@@ -2684,15 +2738,33 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
   });
   assert.equal(unauthorized.status, 401);
 
+  const connectionKey = "canonical-health-connection-key";
   const health = await nishAIChatApi({
     request: new Request(`${origin}/nishaichat/api/`, {
       method: "GET",
       headers: { authorization: `Bearer ${token}`, origin },
     }),
-    env: { TEMPAICHAT_API_TOKEN: token },
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: connectionKey, BAZAARLINK_API_KEY: "pages-bazaarlink-secret" },
+    fetchImpl: async (url, options) => {
+      assert.equal(String(url), "https://nishcloudphone.vercel.app/api/ai-chat");
+      assert.equal(options.method, "GET");
+      assert.equal(options.headers.get("origin"), "https://nishcloudphone.vercel.app");
+      assert.equal(options.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+      assert.equal(options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
+      assert.equal(options.headers.get("x-database-connection-key"), connectionKey);
+      return new Response(JSON.stringify({ ok: true, configuredProviders: ["openrouter", "groq", "gemini"] }), {
+        headers: { "content-type": "application/json" },
+      });
+    },
   });
   assert.equal(health.status, 200);
-  assert.deepEqual(await health.json(), { ok: true, configuredProviders: ["vercel"], vercelReferences: 1 });
+  assert.deepEqual(await health.json(), {
+    ok: true,
+    configuredProviders: ["openrouter", "groq", "gemini", "bazaarlink"],
+    providersByRuntime: { vercel: ["openrouter", "groq", "gemini"], pages: ["bazaarlink"] },
+    vercelConnected: true,
+    vercelReferences: 1,
+  });
 
   const preflight = await nishAIChatApiOptions({
     request: new Request(`${origin}/nishaichat/api/`, {
@@ -2755,20 +2827,57 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
 
   let healthOutboundRequests = 0;
   const healthToken = "health-token-secret";
+  const healthConnectionKey = "health-pages-to-vercel-key";
   const health = await tempAIChatApi({
     request: new Request(`${origin}/tempaichat/api/`, {
       method: "GET",
       headers: { authorization: `Bearer ${healthToken}`, origin },
     }),
-    env: { TEMPAICHAT_API_TOKEN: healthToken, GROQ_API_KEY: "health-groq-provider-secret" },
-    fetchImpl: async () => { healthOutboundRequests += 1; throw new Error("health must not contact a provider"); },
+    env: {
+      TEMPAICHAT_API_TOKEN: healthToken,
+      DATABASE_CONNECTION_KEY: healthConnectionKey,
+      GROQ_API_KEY: "health-groq-provider-secret",
+    },
+    fetchImpl: async (url, options) => {
+      healthOutboundRequests += 1;
+      assert.equal(String(url), "https://nishcloudphone.vercel.app/api/ai-chat");
+      assert.equal(options.method, "GET");
+      assert.equal(options.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+      assert.equal(options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
+      assert.equal(options.headers.get("x-database-connection-key"), healthConnectionKey);
+      return new Response(JSON.stringify({ ok: true, configuredProviders: ["openrouter", "gemini"] }), {
+        headers: { "content-type": "application/json" },
+      });
+    },
   });
   const healthBody = await health.json();
   assert.equal(health.status, 200);
-  assert.deepEqual(healthBody, { ok: true, configuredProviders: ["vercel", "groq"], vercelReferences: 1 });
-  assert.doesNotMatch(JSON.stringify(healthBody), /secret|health-token/);
-  assert.equal(healthOutboundRequests, 0);
+  assert.deepEqual(healthBody, {
+    ok: true,
+    configuredProviders: ["openrouter", "gemini", "groq"],
+    providersByRuntime: { vercel: ["openrouter", "gemini"], pages: ["groq"] },
+    vercelConnected: true,
+    vercelReferences: 1,
+  });
+  assert.doesNotMatch(JSON.stringify(healthBody), /secret|health-token|health-pages-to-vercel-key/);
+  assert.equal(healthOutboundRequests, 1, "health checks the protected Vercel relay but never calls an AI provider");
   assert.match(health.headers.get("cache-control"), /no-store/);
+
+  const disconnectedHealth = await tempAIChatApi({
+    request: new Request(`${origin}/tempaichat/api/`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${healthToken}`, origin },
+    }),
+    env: { TEMPAICHAT_API_TOKEN: healthToken },
+    fetchImpl: async () => { assert.fail("without the shared relay key, health must not contact Vercel"); },
+  });
+  assert.deepEqual(await disconnectedHealth.json(), {
+    ok: true,
+    configuredProviders: [],
+    providersByRuntime: { vercel: [], pages: [] },
+    vercelConnected: false,
+    vercelReferences: 1,
+  });
 
   const preflight = await tempAIChatApiOptions({ request: new Request(`${origin}/tempaichat/api/`, {
     method: "OPTIONS",

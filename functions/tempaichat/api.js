@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import {
   createAIConversationSummary,
   createAIStreamResponse,
-  configuredAIProviders,
+  configuredAIProviderNames,
   hasConfiguredAIProvider,
 } from "../api/ai-chat.js";
 import { clientIp, json, readLimitedBody } from "../_lib/http.js";
@@ -13,6 +13,7 @@ const VERCEL_AI_PATH = "/api/ai-chat";
 const MAX_REQUEST_BYTES = 512_000;
 const MAX_AUTH_TOKEN_LENGTH = 4_096;
 const VERCEL_RESPONSE_HEADERS_TIMEOUT_MS = 20_000;
+const VERCEL_HEALTH_TIMEOUT_MS = 8_000;
 const VERCEL_CHAT_RESPONSE_TIMEOUT_MS = 285_000;
 const VERCEL_SUMMARY_RESPONSE_TIMEOUT_MS = 270_000;
 const REQUEST_WINDOW_MS = 60_000;
@@ -20,6 +21,7 @@ const API_REQUESTS_PER_MINUTE = 48;
 const SUMMARY_REQUESTS_PER_MINUTE = 8;
 const PRODUCTION_ORIGIN = "https://nishproductions.pages.dev";
 const encoder = new TextEncoder();
+const SAFE_PROVIDER_NAMES = new Set(["openrouter", "groq", "cerebras", "gemini", "openai", "deepseek", "bazaarlink"]);
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
 
@@ -262,6 +264,40 @@ async function readResponseText(response, maxBytes = MAX_REQUEST_BYTES) {
   return new TextDecoder().decode(bytes);
 }
 
+async function fetchVercelProviderHealth(env, fetchImpl) {
+  const endpoint = resolveVercelAIUrl(env);
+  const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
+  if (!endpoint || !connectionKey) return { connected: false, providers: [] };
+
+  const headers = new Headers({
+    accept: "application/json",
+    origin: new URL(endpoint).origin,
+    "x-ncp-api-proxy": "cloudflare-pages",
+    "x-ncp-tempaichat-proxy": "bearer-api",
+    "x-database-connection-key": connectionKey,
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), VERCEL_HEALTH_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(endpoint, { method: "GET", headers, redirect: "manual", signal: controller.signal });
+    if (!response.ok) {
+      await cancelQuietly(response.body);
+      return { connected: false, providers: [] };
+    }
+    const payload = JSON.parse(await readResponseText(response, 16_384));
+    if (payload?.ok !== true || !Array.isArray(payload.configuredProviders)) {
+      return { connected: false, providers: [] };
+    }
+    const providers = [...new Set(payload.configuredProviders
+      .filter(name => typeof name === "string" && SAFE_PROVIDER_NAMES.has(name)))];
+    return { connected: true, providers };
+  } catch {
+    return { connected: false, providers: [] };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function directChatResponse({ request, env, body, fetchImpl }) {
   return createAIStreamResponse({
     messages: body.messages,
@@ -458,11 +494,18 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   }
   if (method === "GET") {
     const vercelConfigured = Boolean(resolveVercelAIUrl(env));
-    const configuredProviders = [...new Set([
-      ...(vercelConfigured ? ["vercel"] : []),
-      ...configuredAIProviders(env).map(provider => provider.key.replace(/_API_KEY$/, "").toLowerCase()),
-    ])];
-    return apiJson(request, { ok: true, configuredProviders, vercelReferences: vercelConfigured ? 1 : 0 });
+    const vercelHealth = vercelConfigured
+      ? await fetchVercelProviderHealth(env, fetchImpl)
+      : { connected: false, providers: [] };
+    const pagesProviders = configuredAIProviderNames(env);
+    const configuredProviders = [...new Set([...vercelHealth.providers, ...pagesProviders])];
+    return apiJson(request, {
+      ok: true,
+      configuredProviders,
+      providersByRuntime: { vercel: vercelHealth.providers, pages: pagesProviders },
+      vercelConnected: vercelHealth.connected,
+      vercelReferences: vercelConfigured ? 1 : 0,
+    });
   }
   if (method !== "POST") {
     return apiJson(request, { ok: false, error: "Method not allowed" }, 405, { allow: "GET, POST, OPTIONS" });
