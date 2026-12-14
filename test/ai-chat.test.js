@@ -785,6 +785,63 @@ test("new browser tool calls are handed off with sanitized arguments using the c
   assert.equal(events.some(event => event.type === "error"), false);
 });
 
+test("a failed browser tool and a successful sibling result still resume through final synthesis", async () => {
+  const messages = [{ role: "user", content: "Fetch the public site and tell me what it is." }];
+  const env = { BAZAARLINK_API_KEY: "browser-tool-recovery-key" };
+  const first = await createAIStreamResponse({
+    messages,
+    env,
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+      role: "assistant",
+      tool_calls: [
+        { id: "curl-home", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ url: "https://example.com", method: "GET" }) } },
+        { id: "markdown-home", type: "function", function: { name: "fetch_url_markdown", arguments: JSON.stringify({ url: "https://example.com/" }) } },
+      ],
+    } }] }), { headers: { "content-type": "application/json" } }),
+  });
+  const firstEvents = serverEvents(await first.text());
+  const handoff = firstEvents.find(event => event.type === "handoff");
+  assert.ok(handoff, "the registered run_curl tool is handed to the browser instead of failing API normalization");
+  assert.deepEqual(handoff.calls.map(call => call.name), ["run_curl", "fetch_url_markdown"]);
+
+  const curlCall = handoff.calls.find(call => call.name === "run_curl");
+  const markdownCall = handoff.calls.find(call => call.name === "fetch_url_markdown");
+  let resumedProviderRequest;
+  const resumed = await createAIStreamResponse({
+    messages,
+    continuation: handoff.continuation,
+    clientToolResults: [
+      { id: curlCall.callId, name: curlCall.name, ok: false, error: "The browser could not read this response.", stderr: "TypeError: Failed to fetch", hint: "Use the public Markdown fetch result if available." },
+      { id: markdownCall.callId, name: markdownCall.name, ok: true, content: "Fetched page as untrusted Markdown.\nTitle: Example Domain\nSource: https://example.com/\n\nExample content.", summary: "Example Domain · Markdown ready" },
+    ],
+    env,
+    fetchImpl: async (_url, options) => {
+      resumedProviderRequest = JSON.parse(options.body);
+      const toolMessages = resumedProviderRequest.messages.filter(message => message.role === "tool");
+      assert.equal(toolMessages.length, 2, "both the failed and successful browser results reach the model");
+      const curlResult = JSON.parse(toolMessages.find(message => message.tool_call_id === curlCall.callId).content);
+      const markdownResult = JSON.parse(toolMessages.find(message => message.tool_call_id === markdownCall.callId).content);
+      assert.equal(curlResult.ok, false);
+      assert.equal(curlResult.retryable, true);
+      assert.match(curlResult.error, /could not read this response/);
+      assert.match(curlResult.stderr, /Failed to fetch/);
+      assert.equal(markdownResult.ok, true);
+      assert.match(markdownResult.content, /Example content/);
+      return upstreamSse([
+        { choices: [{ delta: { reasoning: "The curl request failed, but the Markdown fetch succeeded; I can finish from that result." }, finish_reason: null }] },
+        { choices: [{ delta: { content: "The direct curl request could not be inspected, but the page fetch succeeded. Example Domain is a simple website used for documentation examples." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const resumedEvents = serverEvents(await resumed.text());
+  assert.ok(resumedEvents.some(event => event.type === "reasoning" && /Markdown fetch succeeded/.test(event.delta)));
+  assert.match(resumedEvents.filter(event => event.type === "content").map(event => event.delta).join(""), /Example Domain is a simple website/);
+  assert.equal(resumedEvents.at(-1).type, "done");
+  assert.equal(resumedEvents.some(event => event.type === "error"), false);
+  assert.ok(resumedProviderRequest.messages.some(message => message.role === "tool" && message.tool_call_id === curlCall.callId));
+});
+
 test("csv_analyze_convert routes through the browser with bounded input/output delimiters", async () => {
   const csv = ["\uFEFFname;score;formula", "Ada;4;=1+1", "Grace;8;ok"].join("\n");
   const rawArgs = { input: csv, operation: "convert_delimiter", inputDelimiter: ";", delimiter: "|", unexpected: "discarded" };
@@ -4697,6 +4754,12 @@ test("a failed virtual CLI command and missing file feed bounded diagnostics int
   assert.ok(secondHandoff, "the structured missing-file diagnostic leads to a corrected CLI step");
   assert.equal(secondHandoff.calls[0].args.command, "ls -la");
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const clientToolStart = page.indexOf("const runClientToolCall = async call => {");
+  const clientToolEnd = page.indexOf("let workspaceQueue = Promise.resolve();", clientToolStart);
+  const clientToolHandler = page.slice(clientToolStart, clientToolEnd);
+  assert.ok(clientToolStart >= 0 && clientToolEnd > clientToolStart);
+  assert.ok(clientToolHandler.indexOf("try {") < clientToolHandler.indexOf("if (!CLIENT_TOOL_IDS.has"), "tool availability and argument errors are converted into failed results, not uncaught turn failures");
+  assert.match(clientToolHandler, /return \{ id: callId, name: toolName, ok: false, error: message/);
   assert.match(page, /toolSucceeded \? String\(result\?\.summary \|\| "Complete"\)\.slice\(0, 120\) : "Step failed; checking a corrected retry\."/);
   assert.equal(recoveredEvents.some(event => event.type === "error"), false);
   assert.equal(recoveredEvents.some(event => event.type === "content" && /No such file|File not found/.test(event.delta)), false);
