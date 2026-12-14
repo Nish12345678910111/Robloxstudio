@@ -45,6 +45,8 @@ test("Vercel API catch-all exposes login, Create account, current-user, and logo
     origin,
     "cf-connecting-ip": "127.0.0.1",
     "content-type": "application/json",
+    "user-agent": "route-test-browser",
+    "x-ncp-client-ip": "127.0.0.1",
     "x-ncp-api-proxy": "cloudflare-pages",
     "x-database-connection-key": connectionKey,
   };
@@ -73,6 +75,14 @@ test("Vercel API catch-all exposes login, Create account, current-user, and logo
     const logout = await dispatch("POST", ["logout"], {});
     assert.equal(logout.status, 503);
     assert.match((await logout.json()).error, /global sign-out is temporarily unavailable/i);
+
+    const telemetry = await dispatch("POST", ["presence"], { service: "home", nonce: "route-test-nonce-12345" });
+    assert.equal(telemetry.status, 200, "the trusted Pages client IP header reaches Vercel's telemetry handler");
+    assert.deepEqual(await telemetry.json(), {
+      totalVisits: null,
+      liveNow: 0,
+      services: { devtools: 0, aichat: 0, chat: 0, cloudphone: 0 },
+    });
   } finally {
     if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = previousDatabaseUrl;

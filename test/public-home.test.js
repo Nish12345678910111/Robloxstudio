@@ -39,7 +39,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(home, /href="#deployments">Explore projects/);
   assert.match(home, /href: cloudflareHref\("\/cloudphone\/", deployment\)/);
   assert.match(home, /href: cloudflareHref\("\/chat\/", deployment\)/);
-  assert.match(home, /href: cloudflareHref\("\/tempaichat\/", deployment\)/);
+  assert.match(home, /href: cloudflareHref\("\/nishaichat\/", deployment\)/);
   assert.match(home, /action: "Open Cloud Phone"/);
   assert.match(home, /getFeaturedProjects\(deployment\)/);
   assert.match(homeMetadata, /<PublicHome deployment="vercel" \/>/);
@@ -60,7 +60,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(home, /<CloudPhonePreview projectCount=\{publishedProjectCount\} \/>/);
   assert.match(home, /map\(\(project, index\) => <ProjectCard key=\{project\.name\} project=\{project\} index=\{index\} presence=\{deployment === "cloudflare" \? presence : null\} \/>\)/);
   assert.match(home, /href=\{cloudflareHref\("\/chat\/", deployment\)\}/);
-  assert.match(home, /href=\{cloudflareHref\("\/tempaichat\/", deployment\)\}/);
+  assert.match(home, /href=\{cloudflareHref\("\/nishaichat\/", deployment\)\}/);
   assert.match(home, /href=\{cloudflareHref\("\/cloudphone\/", deployment\)\}/);
   assert.doesNotMatch(homeStyles, /GitHub|github|Cloudflare|cloudflare|Vercel|vercel/i);
   assert.match(cloudflareShell, /Nish Cloud Phone — Android in your browser \| Nish Productions/);
@@ -116,16 +116,16 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   const aiTools = read("../cloudflare-pages/src/shared/tempaichat-tools.js");
   const aiStyles = read("../cloudflare-pages/src/shared/tempaichat.css");
   const aiServer = read("../functions/api/ai-chat.js");
-  const aiMetadata = read("../app/tempaichat/page.js");
-  const aiLogin = read("../app/tempaichat/login/page.js");
-  const aiSignup = read("../app/tempaichat/signup/page.js");
+  const aiMetadata = read("../app/nishaichat/page.js");
+  const aiLogin = read("../app/nishaichat/login/page.js");
+  const aiSignup = read("../app/nishaichat/signup/page.js");
   assert.match(home, /name: "Nish AI Chat"/);
   assert.match(home, /action: "Open Nish AI Chat"/);
   assert.match(home, /browser-saved history/);
-  assert.ok(home.includes('href: cloudflareHref("/tempaichat/", deployment)'));
-  assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat") return <TempAIChatPage />;'));
-  assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat/login") return <LoginRoute productTitle="Nish AI Chat" defaultNext="/tempaichat" />;'));
-  assert.ok(cloudflareRoutes.includes('if (path === "/tempaichat/signup") return <LoginRoute initialMode="register" productTitle="Nish AI Chat" defaultNext="/tempaichat" />;'));
+  assert.ok(home.includes('href: cloudflareHref("/nishaichat/", deployment)'));
+  assert.ok(cloudflareRoutes.includes('if (path === "/nishaichat") return <TempAIChatPage />;'));
+  assert.ok(cloudflareRoutes.includes('if (path === "/nishaichat/login") return <LoginRoute productTitle="Nish AI Chat" defaultNext="/nishaichat" />;'));
+  assert.ok(cloudflareRoutes.includes('if (path === "/nishaichat/signup") return <LoginRoute initialMode="register" productTitle="Nish AI Chat" defaultNext="/nishaichat" />;'));
   assert.match(aiMetadata, /title: "Nish AI Chat"/);
   assert.match(aiPage, /document\.title = "Nish AI Chat \| Nish Productions"/);
   assert.match(aiPage, /createBrowserChatStore/);
@@ -200,7 +200,8 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
     assert.match(page, /findUserById/);
     assert.match(page, /productTitle="Nish AI Chat"/);
   }
-  assert.ok(vercelRobots.includes('"/tempaichat"'));
+  assert.ok(vercelRobots.includes('"/nishaichat"'));
+  assert.ok(vercelRobots.includes('"/tempaichat"'), "legacy AI-chat redirects also stay hidden from search indexing");
 });
 
 test("home page uses layered motion without burdening mobile or reduced-motion users", () => {
@@ -275,7 +276,7 @@ test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone a
   assert.match(cloudflareRoutes, /path === "\/cloudphone\/login"\) return <LoginRoute/);
   assert.match(cloudflareRoutes, /path === "\/cloudphone\/signup"\) return <LoginRoute initialMode="register"/);
   assert.match(cloudflareRoutes, /path\.startsWith\("\/cloudphone\/"\)/);
-  assert.match(login, /productTitle === "Nish AI Chat" \? "\/tempaichat"/);
+  assert.match(login, /productTitle === "Nish AI Chat" \? "\/nishaichat"/);
   assert.match(login, /productTitle === "Nish Chat" \? "\/chat"/);
   assert.match(login, /href=\{`\$\{authBase\}\/signup\$\{nextQuery\}`\}/);
   assert.match(login, /href=\{`\$\{authBase\}\/login\$\{nextQuery\}`\}/);

@@ -333,9 +333,13 @@ export async function handlePresenceRequest({ request, env, trustedVercelProxy =
   if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(nonce)) return json({ error: "Invalid session nonce." }, 400, headers);
   if (action !== "heartbeat" && action !== "leave") return json({ error: "Invalid action." }, 400, headers);
 
-  // Do not use x-forwarded-for or a caller-provided fallback: the hash input
-  // must be the Cloudflare-controlled connecting-IP header.
-  const ip = String(request.headers.get("cf-connecting-ip") || "").trim();
+  // Direct Pages requests use Cloudflare's native header. For the trusted
+  // Pages-to-Vercel relay, middleware strips any client-supplied copy and
+  // recreates this dedicated header from that Cloudflare-controlled value.
+  // Never trust x-forwarded-for or a browser-provided fallback here.
+  const ip = String(trustedVercelProxy
+    ? request.headers.get("x-ncp-client-ip") || ""
+    : request.headers.get("cf-connecting-ip") || "").trim();
   if (!ip || ip.length > 64 || /[\s,\u0000-\u001f]/.test(ip)) return json({ error: "Client IP unavailable." }, 400, headers);
   const userAgent = String(request.headers.get("user-agent") || "").trim().slice(0, 512);
   if (!userAgent) return json({ error: "User-Agent required." }, 400, headers);

@@ -1,3 +1,7 @@
 / /home 301
 /login /cloudphone/login 301
 /login/ /cloudphone/login 301
+/tempaichat /nishaichat 301
+/tempaichat/ /nishaichat/ 301
+/tempaichat/login /nishaichat/login 301
+/tempaichat/signup /nishaichat/signup 301

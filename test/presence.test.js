@@ -153,7 +153,8 @@ test("Cloudflare presence hook maps the supported routes and uses a 25-second he
   assert.equal(presenceServiceForPath("/cloudphone/device-1"), "cloudphone");
   assert.equal(presenceServiceForPath("/chat/users/123"), "chat");
   assert.equal(presenceServiceForPath("/user/123/chat"), "chat");
-  assert.equal(presenceServiceForPath("/tempaichat/login"), "aichat");
+  assert.equal(presenceServiceForPath("/nishaichat/login"), "aichat");
+  assert.equal(presenceServiceForPath("/tempaichat/login"), "aichat", "the legacy page remains counted during its redirect");
   assert.equal(presenceServiceForPath("/nishdevtools/base64"), "devtools");
   assert.equal(presenceServiceForPath("/privacy"), null);
   assert.equal(PRESENCE_HEARTBEAT_MS, 25_000);
@@ -284,6 +285,64 @@ test("presence rejects invalid services, oversized payloads, and missing Cloudfl
     request: makePresenceRequest({ body: "x".repeat(2050) }), env,
   }, dependencies);
   assert.equal(tooLarge.status, 413);
+  assert.equal(connectCalls, 0);
+});
+
+test("trusted Vercel presence uses the Pages-owned client IP header after Cloudflare proxying", async () => {
+  const client = new MemoryPresenceClient();
+  let helperEnvironment;
+  const origin = "https://nishcloudphone.vercel.app";
+  const response = await handlePresenceRequest({
+    request: new Request(`${origin}/api/presence`, {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        "user-agent": TEST_AGENT,
+        "x-ncp-client-ip": TEST_IP,
+      },
+      body: JSON.stringify({ service: "aichat", nonce: TEST_NONCE }),
+    }),
+    env: {
+      AIVEN_DATABASE_URL: "postgres://presence-test.example/trusted-vercel-presence",
+      SESSION_SECRET: STRONG_TEST_SALT,
+    },
+    trustedVercelProxy: true,
+  }, {
+    withClient: async (databaseEnv, operation) => {
+      helperEnvironment = databaseEnv;
+      return operation(client);
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    totalVisits: 1,
+    liveNow: 1,
+    services: { ...BASE_SERVICES, aichat: 1 },
+  });
+  assert.equal(helperEnvironment.AIVEN_DATABASE_URL, "postgres://presence-test.example/trusted-vercel-presence");
+  assert.ok(client.queryLog.some(({ sql, params }) => sql.includes("pg_advisory_xact_lock") && /^[a-f0-9]{64}$/.test(params[0])));
+});
+
+test("direct Pages presence never trusts a caller-supplied Vercel client-IP header", async () => {
+  let connectCalls = 0;
+  const response = await handlePresenceRequest({
+    request: new Request(`${ORIGIN}/api/presence`, {
+      method: "POST",
+      headers: {
+        origin: ORIGIN,
+        "content-type": "application/json",
+        "user-agent": TEST_AGENT,
+        "x-ncp-client-ip": TEST_IP,
+      },
+      body: JSON.stringify({ service: "home", nonce: TEST_NONCE }),
+    }),
+    env: { DATABASE_URL: "postgres://presence-test.example/untrusted", SESSION_SALT: STRONG_TEST_SALT },
+  }, { withClient: async () => { connectCalls += 1; throw new Error("not expected"); } });
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "Client IP unavailable." });
   assert.equal(connectCalls, 0);
 });
 

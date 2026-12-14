@@ -17,6 +17,8 @@ import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
 import { onRequest as tempAIChatApi, resolveVercelAIUrl } from "../functions/tempaichat/api.js";
 import { onRequest as tempAIChatApiSlash, onRequestOptions as tempAIChatApiOptions } from "../functions/tempaichat/api/index.js";
+import { onRequest as nishAIChatApi, onRequestOptions as nishAIChatApiOptions } from "../functions/nishaichat/api.js";
+import { onRequest as nishAIChatApiSlash, onRequestOptions as nishAIChatApiSlashOptions } from "../functions/nishaichat/api/index.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
 import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 import { CHAT_MESSAGE_PAGE_SIZE, CURRENT_HISTORY_INDEX_MAX_BYTES, SAVED_CHATS_INDEX_MAX_BYTES, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, utf8ByteLength } from "../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
@@ -816,7 +818,7 @@ test("lightweight browser search and Markdown fetch each use one bounded public 
 
 
 test("Nish site routes resolve from the internal map for official and current origins without self-fetching", async () => {
-  const requiredPaths = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/tempaichat", "/chat", "/terms", "/privacy"];
+  const requiredPaths = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/nishaichat", "/chat", "/terms", "/privacy"];
   for (const path of requiredPaths) {
     if (path !== "/nishdevtools/tool-documents") assert.ok(NISH_AI_INTERNAL_ROUTE_MAP[path], `the static route map should include ${path}`);
     const official = resolveNishAIInternalRoute(`https://nishproductions.pages.dev${path}`);
@@ -2563,7 +2565,9 @@ test("configured model-backup aliases are deduplicated, sanitized, and bounded p
 test("Cloudflare UI uses its relative AI endpoint while production API routes restore the Vercel relay", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const middleware = readFileSync(new URL("../functions/_middleware.js", import.meta.url), "utf8");
-  assert.match(page, /const TEMP_AI_CHAT_API_URL = "\/tempaichat\/api\/";/);
+  assert.ok(page.includes('const IS_VERCEL_APP = typeof window !== "undefined" && window.location.hostname.endsWith(".vercel.app");'));
+  assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = IS_VERCEL_APP ? "/api/ai-chat" : "/nishaichat/api/";'));
+  assert.ok(page.includes('const TEMP_AI_CHAT_AUTHORIZATION_HEADERS = IS_VERCEL_APP ? {} : { authorization: TEMP_AI_CHAT_AUTHORIZATION };'));
   assert.match(middleware, /const VERCEL_API_ORIGIN = "https:\/\/nishcloudphone\.vercel\.app"/);
   assert.match(middleware, /pathname === "\/api" \|\| pathname\.startsWith\("\/api\/"\)/);
   assert.match(middleware, /headers\.set\("x-ncp-api-proxy", "cloudflare-pages"\)/);
@@ -2667,6 +2671,66 @@ test("TempAIChat Vercel relay failures stay generic when no direct provider is c
   assert.doesNotMatch(output, /private raw upstream detail/);
 });
 
+test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash aliases and Vercel streaming", async () => {
+  const origin = "https://nishproductions.pages.dev";
+  const token = "canonical-nishaichat-test-token";
+  assert.equal(nishAIChatApi, tempAIChatApi, "the new route reuses the hardened relay implementation");
+  assert.equal(nishAIChatApiSlash, nishAIChatApi, "the slash route reuses the same handler");
+  assert.equal(nishAIChatApiOptions, nishAIChatApiSlashOptions);
+
+  const unauthorized = await nishAIChatApi({
+    request: new Request(`${origin}/nishaichat/api/`, { method: "GET" }),
+    env: { TEMPAICHAT_API_TOKEN: token },
+  });
+  assert.equal(unauthorized.status, 401);
+
+  const health = await nishAIChatApi({
+    request: new Request(`${origin}/nishaichat/api/`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${token}`, origin },
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token },
+  });
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true, configuredProviders: ["vercel"], vercelReferences: 1 });
+
+  const preflight = await nishAIChatApiOptions({
+    request: new Request(`${origin}/nishaichat/api/`, {
+      method: "OPTIONS",
+      headers: { origin, "access-control-request-method": "POST", "access-control-request-headers": "authorization,content-type" },
+    }),
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+
+  const requestBody = { messages: [{ role: "user", content: "Say the new Nish AI route is online." }] };
+  let upstreamUrl = "";
+  const response = await nishAIChatApi({
+    request: new Request(`${origin}/nishaichat/api`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(requestBody),
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "canonical-route-test-key" },
+    fetchImpl: async url => {
+      upstreamUrl = String(url);
+      return vercelEventStream([
+        { choices: [{ delta: { content: "Nish AI is online through the new route." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(upstreamUrl, "https://nishcloudphone.vercel.app/api/ai-chat");
+  assert.match(await response.text(), /Nish AI is online through the new route/);
+});
+
+test("Cloudflare /tempaichat/api legacy route remains compatible while pages move to /nishaichat", async () => {
+  assert.equal(tempAIChatApi, tempAIChatApiSlash, "legacy slash and non-slash routes still share the handler");
+  assert.match(readFileSync(new URL("../functions/nishaichat/api.js", import.meta.url), "utf8"), /\.\.\/tempaichat\/api\.js/);
+  assert.match(readFileSync(new URL("../functions/nishaichat/api/index.js", import.meta.url), "utf8"), /\.\.\/\.\.\/tempaichat\/api\.js/);
+});
+
 test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health, answer preflight, and stream authenticated chat", async () => {
   const origin = "https://nishproductions.pages.dev";
   assert.equal(tempAIChatApi, tempAIChatApiSlash, "the slash and non-slash Pages handlers share the same implementation");
@@ -2748,10 +2812,11 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   }
 
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
-  assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = "/tempaichat/api/";'));
+  assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = IS_VERCEL_APP ? "/api/ai-chat" : "/nishaichat/api/";'));
+  assert.ok(page.includes("...TEMP_AI_CHAT_AUTHORIZATION_HEADERS"));
   assert.match(page, /TEMP_AI_CHAT_AUTHORIZATION = "Bearer Nish123456789101119009"/);
   assert.equal((page.match(/fetch\(TEMP_AI_CHAT_API_URL/g) || []).length, 2, "streaming and summary requests use the bearer API");
-  assert.equal((page.match(/authorization: TEMP_AI_CHAT_AUTHORIZATION/g) || []).length, 2);
+  assert.equal((page.match(/authorization: TEMP_AI_CHAT_AUTHORIZATION/g) || []).length, 1, "only the Cloudflare Pages route adds the Bearer header");
   assert.ok(!page.includes('fetch("/api/ai-chat"'));
 });
 

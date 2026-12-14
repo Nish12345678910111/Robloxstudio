@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 export default function Login({ configured, adSlot = null, initialMode = "login", next = "", productTitle = "NishCloudPhone" }) {
   const mode = initialMode === "register" ? "register" : "login";
   const nextQuery = next ? `?next=${encodeURIComponent(next)}` : "";
-  const authBase = productTitle === "Nish AI Chat" ? "/tempaichat" : productTitle === "Nish Chat" ? "/chat" : "/cloudphone";
+  const authBase = productTitle === "Nish AI Chat" ? "/nishaichat" : productTitle === "Nish Chat" ? "/chat" : "/cloudphone";
   const [name, setName] = useState(""), [username, setUsername] = useState(""), [pw, setPw] = useState("");
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const [vpn, setVpn] = useState(false);

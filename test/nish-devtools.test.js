@@ -154,7 +154,7 @@ test("sitemap and SEO metadata cover eight public pages, all 800 tools, and all 
   const viteConfig = read("../cloudflare-pages/vite.config.mjs");
   const shell = read("../cloudflare-pages/index.html");
 
-  const publicUrls = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/chat", "/tempaichat", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
+  const publicUrls = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/chat", "/nishaichat", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
   assert.equal(urls.length, 1_608);
   assert.equal(new Set(urls).size, 1_608);
   assert.deepEqual(urls.slice(0, 8), publicUrls);

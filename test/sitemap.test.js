@@ -12,7 +12,7 @@ const locations = xml => [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => 
 test("Cloudflare sitemap contains all public, tool, and tool-document routes exactly once", () => {
   const xml = readSitemap();
   const urls = locations(xml);
-  const publicPaths = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/chat", "/tempaichat", "/terms", "/privacy"];
+  const publicPaths = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/chat", "/nishaichat", "/terms", "/privacy"];
   const toolUrls = NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${encodeURIComponent(tool.slug)}`);
   const documentUrls = NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${encodeURIComponent(document.slug)}`);
 

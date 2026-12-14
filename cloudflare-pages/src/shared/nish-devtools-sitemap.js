@@ -7,7 +7,7 @@ const PUBLIC_PAGES = Object.freeze([
   ["/nishdevtools", "0.9"],
   ["/nishdevtools/tool-documents", "0.8"],
   ["/chat", "0.6"],
-  ["/tempaichat", "0.6"],
+  ["/nishaichat", "0.6"],
   ["/terms", "0.3"],
   ["/privacy", "0.3"],
 ]);
