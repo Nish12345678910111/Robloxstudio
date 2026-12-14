@@ -1,4 +1,4 @@
-import { onRequestPost as aiChatPost } from "../../../functions/api/ai-chat.js";
+import { getTrustedAIProviderHealth, onRequestPost as aiChatPost } from "../../../functions/api/ai-chat.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 import { envWithTrustedAIProviderKeys } from "../../../functions/_lib/ai-proxy.js";
 import { json } from "../../../functions/_lib/http.js";
@@ -9,6 +9,10 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const env = process.env;
+
+export async function GET(request) {
+  return getTrustedAIProviderHealth({ request, env });
+}
 
 export async function POST(request) {
   const proxyMarker = request.headers.get("x-ncp-api-proxy");
