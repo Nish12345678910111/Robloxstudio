@@ -7,12 +7,3 @@ export const AI_PROVIDER_KEY_HEADERS = Object.freeze({
   OPENAI_API_KEY: "x-ncp-ai-openai-key",
   OPENROUTER_API_KEY: "x-ncp-ai-openrouter-key",
 });
-
-export function envWithTrustedAIProviderKeys(request, env, trustedPagesProxy) {
-  if (!trustedPagesProxy) return env;
-  const configured = Object.entries(AI_PROVIDER_KEY_HEADERS).flatMap(([key, header]) => {
-    const value = String(request.headers.get(header) || "").trim();
-    return value ? [[key, value]] : [];
-  });
-  return configured.length ? { ...env, ...Object.fromEntries(configured) } : env;
-}

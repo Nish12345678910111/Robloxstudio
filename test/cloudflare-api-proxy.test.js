@@ -84,7 +84,7 @@ test("production API requests proxy to Vercel with trusted auth and sanitized fo
   }
 });
 
-test("the trusted Vercel AI route receives only configured Pages-side provider keys", async () => {
+test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side provider keys", async () => {
   let upstreamRequest;
   globalThis.fetch = async request => {
     upstreamRequest = request;
@@ -117,9 +117,10 @@ test("the trusted Vercel AI route receives only configured Pages-side provider k
 
     assert.equal(response.status, 200);
     assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/ai-chat");
-    assert.equal(upstreamRequest.headers.get("x-ncp-ai-groq-key"), "configured-groq-secret");
-    assert.equal(upstreamRequest.headers.get("x-ncp-ai-openai-key"), "configured-openai-secret");
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-groq-key"), null, "configured Pages provider keys are not forwarded to Vercel");
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-openai-key"), null, "all provider selection happens from Vercel environment variables");
     assert.equal(upstreamRequest.headers.get("x-ncp-ai-gemini-key"), null);
+    assert.equal(upstreamRequest.headers.get("x-ncp-ai-provider-key"), null);
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
     assert.equal(upstreamRequest.headers.get("x-ncp-tempaichat-proxy"), null, "only the token-validating TempAIChat handler may set the special proxy marker");
     assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "trusted-ai-route-key");

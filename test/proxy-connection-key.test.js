@@ -1,26 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hasValidDatabaseConnectionKey } from "../functions/_lib/connection-key.js";
-import { AI_PROVIDER_KEY_HEADERS, envWithTrustedAIProviderKeys } from "../functions/_lib/ai-proxy.js";
+import { AI_PROVIDER_KEY_HEADERS } from "../functions/_lib/ai-proxy.js";
 import { GET as vercelApiGet, POST as vercelApiPost } from "../app/api/[[...path]]/route.js";
 import { POST as vercelAIChatPost } from "../app/api/ai-chat/route.js";
-
-test("only a verified Pages proxy may supply server-side AI provider keys", () => {
-  const headers = Object.fromEntries(Object.entries(AI_PROVIDER_KEY_HEADERS).map(([key, header]) => [header, `fake-${key.toLowerCase()}`]));
-  const browserRequest = new Request("https://nishcloudphone.vercel.app/api/ai-chat", { headers });
-  const directEnvironment = {};
-  assert.equal(envWithTrustedAIProviderKeys(browserRequest, directEnvironment, false), directEnvironment);
-
-  const proxied = envWithTrustedAIProviderKeys(browserRequest, directEnvironment, true);
-  for (const [key, header] of Object.entries(AI_PROVIDER_KEY_HEADERS)) {
-    assert.equal(proxied[key], headers[header]);
-    assert.equal(directEnvironment[key], undefined);
-  }
-
-  const vercelEnvironment = { BAZAARLINK_API_KEY: "vercel-test-provider-key" };
-  const noForwardedKey = new Request("https://nishcloudphone.vercel.app/api/ai-chat");
-  assert.equal(envWithTrustedAIProviderKeys(noForwardedKey, vercelEnvironment, true), vercelEnvironment);
-});
 
 test("database connection key comparison accepts only an exact non-empty key", () => {
   const key = "fake-test-key-7d9f3c0b";
@@ -126,7 +109,7 @@ test("Vercel rejects marked Pages-proxy requests without the shared key", async 
   }
 });
 
-test("only the Bearer-validated TempAIChat Pages proxy may invoke Vercel AI without a session cookie", async () => {
+test("the trusted TempAIChat relay uses Vercel provider keys and ignores forwarded key headers", async () => {
   const previousFetch = globalThis.fetch;
   const previousConnectionKey = process.env.DATABASE_CONNECTION_KEY;
   const previousProviderValues = new Map(Object.keys(AI_PROVIDER_KEY_HEADERS).map(key => [key, process.env[key]]));
@@ -139,8 +122,10 @@ test("only the Bearer-validated TempAIChat Pages proxy may invoke Vercel AI with
     { choices: [{ delta: {}, finish_reason: "stop" }] },
   ];
   let providerCalls = 0;
-  globalThis.fetch = async () => {
+  let providerAuthorization = "";
+  globalThis.fetch = async (_url, options) => {
     providerCalls += 1;
+    providerAuthorization = options.headers.authorization;
     return new Response([
       ...providerEvents.map(event => `data: ${JSON.stringify(event)}\n\n`),
       "data: [DONE]\n\n",
@@ -173,12 +158,14 @@ test("only the Bearer-validated TempAIChat Pages proxy may invoke Vercel AI with
       "x-ncp-api-proxy": "cloudflare-pages",
       "x-ncp-tempaichat-proxy": "bearer-api",
       "x-database-connection-key": connectionKey,
+      [AI_PROVIDER_KEY_HEADERS.GROQ_API_KEY]: "pages-side-provider-key-must-be-ignored",
     });
     assert.equal(trustedTempAIRequest.status, 200);
     const output = await trustedTempAIRequest.text();
     assert.match(output, /Trusted TempAIChat reached the Vercel provider/);
     assert.doesNotMatch(output, /unauthorized|provider-test-key/);
     assert.equal(providerCalls, 1);
+    assert.equal(providerAuthorization, `Bearer ${providerKey}`, "the Vercel environment key remains authoritative despite a trusted relay header");
   } finally {
     globalThis.fetch = previousFetch;
     if (previousConnectionKey === undefined) delete process.env.DATABASE_CONNECTION_KEY;

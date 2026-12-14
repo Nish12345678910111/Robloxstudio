@@ -96,13 +96,6 @@ async function proxyApiRequest(request, env) {
   // The backend verifies the same-origin request against its own HTTPS host.
   if (headers.has("origin")) headers.set("origin", VERCEL_API_ORIGIN);
 
-  if (sourceUrl.pathname === "/api/ai-chat" && request.method.toUpperCase() === "POST") {
-    for (const [key, header] of Object.entries(AI_PROVIDER_KEY_HEADERS)) {
-      const providerKey = String(env?.[key] || "").trim();
-      if (providerKey) headers.set(header, providerKey);
-    }
-  }
-
   const method = request.method.toUpperCase();
   const init = { method, headers, redirect: "manual" };
   if (method !== "GET" && method !== "HEAD") {
