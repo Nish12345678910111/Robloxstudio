@@ -2628,7 +2628,7 @@ test("Cloudflare UI uses its relative AI endpoint while production API routes re
   assert.match(middleware, /pathname === "\/api" \|\| pathname\.startsWith\("\/api\/"\)/);
   assert.match(middleware, /headers\.set\("x-ncp-api-proxy", "cloudflare-pages"\)/);
   assert.match(aiHandler, /debugProviderFailures:\s*trustedTempAIChat\s*&&\s*body\?\.debugProviderFailures\s*===\s*true/);
-  assert.match(pagesApi, /debugProviderFailures:\s*body\.debugProviderFailures\s*===\s*true/);
+  assert.doesNotMatch(pagesApi, /createAIStreamResponse|directFallbackResponse|canUseDirectPagesProviderFallback/);
 });
 
 test("TempAIChat resolves the configured Vercel endpoint and pins its exact trusted AI API route", () => {
@@ -2697,7 +2697,7 @@ test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(requestBody),
     }),
-    env: { TEMPAICHAT_API_TOKEN: token, GROQ_API_KEY: "pages-must-not-be-used-secret" },
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: connectionKey, GROQ_API_KEY: "pages-must-not-be-used-secret" },
     fetchImpl: async () => {
       relayAttempts++;
       throw new Error("private Vercel network error");
@@ -2710,17 +2710,23 @@ test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL
   assert.doesNotMatch(JSON.stringify(relayError), /private Vercel network error|pages-must-not-be-used-secret/);
 });
 
-test("TempAIChat Vercel relay failures stay generic when no direct provider is configured", async () => {
+test("TempAIChat fails closed without the shared DATABASE_CONNECTION_KEY", async () => {
+  const token = "missing-relay-key-bearer-token";
+  let outboundCalls = 0;
   const response = await tempAIChatApi({
-    request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
+    request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
       method: "POST",
-      headers: { authorization: "Bearer Nish123456789101119009", "content-type": "application/json" },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
     }),
-    env: {},
-    fetchImpl: async () => { throw new Error("private raw upstream detail"); },
+    env: { TEMPAICHAT_API_TOKEN: token },
+    fetchImpl: async () => {
+      outboundCalls++;
+      throw new Error("private raw upstream detail");
+    },
   });
-  assert.equal(response.status, 502);
+  assert.equal(response.status, 503);
+  assert.equal(outboundCalls, 0, "Vercel is never contacted without the existing shared connection key");
   const output = await response.text();
   assert.match(JSON.parse(output).error, /temporarily unavailable/i);
   assert.doesNotMatch(output, /private raw upstream detail/);
@@ -2761,8 +2767,8 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), {
     ok: true,
-    configuredProviders: ["openrouter", "groq", "gemini", "bazaarlink"],
-    providersByRuntime: { vercel: ["openrouter", "groq", "gemini"], pages: ["bazaarlink"] },
+    configuredProviders: ["openrouter", "groq", "gemini"],
+    providersByRuntime: { vercel: ["openrouter", "groq", "gemini"], pages: [] },
     vercelConnected: true,
     vercelReferences: 1,
   });
@@ -2855,8 +2861,8 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   assert.equal(health.status, 200);
   assert.deepEqual(healthBody, {
     ok: true,
-    configuredProviders: ["openrouter", "gemini", "groq"],
-    providersByRuntime: { vercel: ["openrouter", "gemini"], pages: ["groq"] },
+    configuredProviders: ["openrouter", "gemini"],
+    providersByRuntime: { vercel: ["openrouter", "gemini"], pages: [] },
     vercelConnected: true,
     vercelReferences: 1,
   });
@@ -2904,7 +2910,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
       },
       body: requestBody,
     }),
-    env: { BAZAARLINK_API_KEY: "tempaichat-api-test-key", ...(envToken ? { TEMPAICHAT_API_TOKEN: envToken } : {}) },
+    env: { DATABASE_CONNECTION_KEY: "tempaichat-api-test-connection-key", BAZAARLINK_API_KEY: "tempaichat-api-test-key", ...(envToken ? { TEMPAICHAT_API_TOKEN: envToken } : {}) },
     fetchImpl: async () => vercelEventStream([
       { type: "content", delta: "Hello from the bearer API." },
       { type: "done" },
@@ -2930,7 +2936,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   assert.ok(!page.includes('fetch("/api/ai-chat"'));
 });
 
-test("TempAIChat hides provider diagnostics from terminal SSE errors after relay fallback is unavailable", async () => {
+test("TempAIChat hides provider diagnostics from terminal Vercel SSE errors", async () => {
   const token = "terminal-error-bearer-token";
   const response = await tempAIChatApi({
     request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
@@ -2938,7 +2944,7 @@ test("TempAIChat hides provider diagnostics from terminal SSE errors after relay
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
     }),
-    env: { TEMPAICHAT_API_TOKEN: token },
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "terminal-error-relay-key" },
     fetchImpl: async () => vercelEventStream([{
       type: "error",
       error: "The AI service is temporarily unavailable. Please try again.",
@@ -2984,7 +2990,7 @@ test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Ve
         },
         body: JSON.stringify(item.body),
       }),
-      env: { TEMPAICHAT_API_TOKEN: token },
+      env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "pages-to-vercel-failure-key" },
       fetchImpl: async url => {
         urls.push(String(url));
         return new Response(JSON.stringify({ error: { message: "private upstream diagnostic" } }), {
@@ -3004,56 +3010,32 @@ test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Ve
   ]);
 });
 
-test("TempAIChat uses Pages providers only when its Vercel relay URL cannot be resolved", async () => {
-  const token = "direct-pages-api-token";
-  const attempts = [];
+test("TempAIChat fails closed on an invalid Vercel URL instead of using Pages provider keys", async () => {
+  const token = "vercel-url-invalid-bearer-token";
+  let outboundCalls = 0;
   const response = await tempAIChatApi({
-    request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
+    request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        "cf-connecting-ip": "203.0.113.203",
-      },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
     }),
     env: {
       TEMPAICHAT_API_TOKEN: token,
+      DATABASE_CONNECTION_KEY: "invalid-vercel-url-relay-key",
       VERCEL_AI_URL: "https://invalid.vercel.app/not-an-api-route",
-      GROQ_API_KEY: "cloudflare-groq-provider-secret",
-      CEREBRAS_API_KEY: "cloudflare-cerebras-provider-secret",
+      GROQ_API_KEY: "pages-must-not-be-used-groq-secret",
+      CEREBRAS_API_KEY: "pages-must-not-be-used-cerebras-secret",
     },
-    fetchImpl: async (url, options) => {
-      const body = JSON.parse(options.body);
-      attempts.push({ url: String(url), model: body.model, authorization: options.headers.authorization });
-      if (attempts.length <= 3) {
-        const status = [404, 429, 503][attempts.length - 1];
-        return new Response(JSON.stringify({ error: { message: `private provider detail ${attempts.length}` } }), {
-          status,
-          headers: { "content-type": "application/json", "retry-after": "1" },
-        });
-      }
-      if (attempts.length === 4) return upstreamSse([
-        { choices: [{ delta: { content: "The Cloudflare-configured fallback answered." }, finish_reason: null }] },
-        { choices: [{ delta: {}, finish_reason: "stop" }] },
-      ]);
-      assert.fail("later candidates must not run after a successful direct-provider fallback");
+    fetchImpl: async () => {
+      outboundCalls++;
+      assert.fail("an invalid Vercel URL must fail closed, not contact a Pages provider");
     },
   });
+  assert.equal(outboundCalls, 0);
+  assert.equal(response.status, 502);
   const output = await response.text();
-  const events = serverEvents(output);
-  assert.equal(response.status, 200);
-  assert.deepEqual(attempts, [
-    { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b", authorization: "Bearer cloudflare-groq-provider-secret" },
-    { url: "https://api.groq.com/openai/v1/chat/completions", model: "qwen/qwen3-32b", authorization: "Bearer cloudflare-groq-provider-secret" },
-    { url: "https://api.groq.com/openai/v1/chat/completions", model: "meta-llama/llama-4-scout-17b-16e-instruct", authorization: "Bearer cloudflare-groq-provider-secret" },
-    { url: "https://api.cerebras.ai/v1/chat/completions", model: "qwen-3-32b", authorization: "Bearer cloudflare-cerebras-provider-secret" },
-  ]);
-  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Cloudflare-configured fallback answered/);
-  assert.equal(events.some(event => event.type === "error"), false);
-  assert.equal(events.at(-1).type, "done");
-  assert.equal(events.filter(event => event.type === "reset").length, 3);
-  assert.doesNotMatch(output, /private provider detail|HTTP 404|HTTP 429|HTTP 503|cloudflare-groq-provider-secret|cloudflare-cerebras-provider-secret|direct-pages-api-token/);
+  assert.match(JSON.parse(output).error, /temporarily unavailable/i);
+  assert.doesNotMatch(output, /pages-must-not-be-used-(?:groq|cerebras)-secret|invalid\.vercel\.app/);
 });
 
 test("TempAIChat keeps AI provider failover on Vercel and never switches to the Pages pool", async () => {

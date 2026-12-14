@@ -1,10 +1,4 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import {
-  createAIConversationSummary,
-  createAIStreamResponse,
-  configuredAIProviderNames,
-  hasConfiguredAIProvider,
-} from "../api/ai-chat.js";
 import { clientIp, json, readLimitedBody } from "../_lib/http.js";
 
 const DEFAULT_TEMPAICHAT_API_TOKEN = "Nish123456789101119009";
@@ -211,7 +205,7 @@ function createUpstreamSignal(request, initialTimeoutMs) {
 
 async function fetchVercelAI({ request, env, body, fetchImpl }) {
   const endpoint = resolveVercelAIUrl(env);
-  if (!endpoint) return {};
+  if (!endpoint || !String(env?.DATABASE_CONNECTION_KEY || "").trim()) return {};
   const upstreamSignal = createUpstreamSignal(request, VERCEL_RESPONSE_HEADERS_TIMEOUT_MS);
   try {
     const response = await fetchImpl(endpoint, {
@@ -298,89 +292,7 @@ async function fetchVercelProviderHealth(env, fetchImpl) {
   }
 }
 
-function directChatResponse({ request, env, body, fetchImpl }) {
-  return createAIStreamResponse({
-    messages: body.messages,
-    continuation: body.continuation,
-    clientToolResults: body.clientToolResults,
-    memorySummary: body.memorySummary,
-    memoryNotes: body.memoryNotes,
-    pinnedFiles: body.pinnedFiles,
-    workspaceFiles: body.workspaceFiles,
-    memoryLimit: body.memoryLimit,
-    currentHistoryIndex: body.currentHistoryIndex,
-    savedChatsIndex: body.savedChatsIndex,
-    generateTitle: body.generateTitle,
-    debugProviderFailures: body.debugProviderFailures === true,
-    env,
-    userId: "tempaichat-bearer-api",
-    requestSignal: request.signal,
-    fetchImpl,
-  });
-}
-
-function directSummaryResponse({ request, env, body, fetchImpl }) {
-  return createAIConversationSummary({
-    previousSummary: body.previousSummary,
-    messages: body.messages,
-    env,
-    requestSignal: request.signal,
-    fetchImpl,
-  });
-}
-
-async function directFallbackResponse({ request, env, body, fetchImpl }) {
-  if (!hasConfiguredAIProvider(env)) return unavailableResponse(request, 503);
-  try {
-    const response = body.action === "summarize"
-      ? await directSummaryResponse({ request, env, body, fetchImpl })
-      : await directChatResponse({ request, env, body, fetchImpl });
-    return withCors(request, response);
-  } catch {
-    return unavailableResponse(request, 502);
-  }
-}
-
-function canUseDirectPagesProviderFallback(env) {
-  return !resolveVercelAIUrl(env) && hasConfiguredAIProvider(env);
-}
-
-function shouldFallbackForStatus(status) {
-  return ![400, 413, 415, 422].includes(status);
-}
-
-async function fallbackFromResponse({ request, env, body, fetchImpl, response, cleanup }) {
-  const status = response.status;
-  await cancelQuietly(response.body);
-  cleanup?.();
-  if (canUseDirectPagesProviderFallback(env) && shouldFallbackForStatus(status)) {
-    return directFallbackResponse({ request, env, body, fetchImpl });
-  }
-  return unavailableResponse(request, status >= 400 && status <= 599 ? 502 : 503);
-}
-
-async function pipeDirectStream(controller, { request, env, body, fetchImpl }) {
-  try {
-    const response = await directChatResponse({ request, env, body, fetchImpl });
-    if (response.status !== 200 || !response.body || !String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
-      await cancelQuietly(response.body);
-      emitSseEvent(controller, safeStreamError());
-      return;
-    }
-    const reader = response.body.getReader();
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        controller.enqueue(value);
-      }
-    } finally { try { reader.releaseLock(); } catch {} }
-  } catch {
-    if (!request.signal.aborted) emitSseEvent(controller, safeStreamError());
-  }
-}
-
-function relayVercelStream({ request, env, body, fetchImpl, response, cleanup }) {
+function relayVercelStream({ request, response, cleanup }) {
   let reader;
   let finished = false;
   const stream = new ReadableStream({
@@ -392,12 +304,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup })
         try { controller.close(); } catch {}
       };
       if (!response.body) {
-        if (canUseDirectPagesProviderFallback(env)) {
-          emitSseEvent(controller, { type: "reset", scope: "request" });
-          await pipeDirectStream(controller, { request, env, body, fetchImpl });
-        } else {
-          emitSseEvent(controller, safeStreamError());
-        }
+        emitSseEvent(controller, safeStreamError());
         close();
         return;
       }
@@ -407,24 +314,15 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup })
       let buffer = "";
       let handedOff = false;
       let completed = false;
-      let fellBack = false;
-      const processBlock = async (block, separator = "\n\n") => {
+      const processBlock = (block, separator = "\n\n") => {
         const parsed = eventData(block);
         if (parsed.payload?.type === "error") {
-          if (canUseDirectPagesProviderFallback(env) && !handedOff && !completed) {
-            fellBack = true;
-            await cancelQuietly(reader);
-            emitSseEvent(controller, { type: "reset", scope: "request" });
-            await pipeDirectStream(controller, { request, env, body, fetchImpl });
-          } else {
-            emitSseEvent(controller, safeStreamError());
-          }
+          emitSseEvent(controller, safeStreamError());
           return true;
         }
         if (parsed.payload?.type === "handoff") handedOff = true;
         if (parsed.payload?.type === "done" || parsed.data === "[DONE]") completed = true;
         if (parsed.payload) emitSseEvent(controller, parsed.payload);
-        else if (parsed.data) controller.enqueue(encoder.encode(`${block}${separator}`));
         else controller.enqueue(encoder.encode(`${block}${separator}`));
         return false;
       };
@@ -439,36 +337,22 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup })
             const block = buffer.slice(0, boundary.index);
             const separator = boundary[0];
             buffer = buffer.slice(boundary.index + separator.length);
-            if (await processBlock(block, separator)) {
+            if (processBlock(block, separator)) {
+              await cancelQuietly(reader);
               close();
               return;
             }
           }
         }
         buffer += decoder.decode();
-        if (buffer.trim() && !fellBack) {
-          if (await processBlock(buffer, "\n\n")) {
-            close();
-            return;
-          }
+        if (buffer.trim() && processBlock(buffer, "\n\n")) {
+          await cancelQuietly(reader);
+          close();
+          return;
         }
-        if (!completed && !handedOff && !fellBack && !request.signal.aborted) {
-          if (canUseDirectPagesProviderFallback(env)) {
-            emitSseEvent(controller, { type: "reset", scope: "request" });
-            await pipeDirectStream(controller, { request, env, body, fetchImpl });
-          } else {
-            emitSseEvent(controller, safeStreamError());
-          }
-        }
+        if (!completed && !handedOff && !request.signal.aborted) emitSseEvent(controller, safeStreamError());
       } catch {
-        if (!request.signal.aborted && !handedOff && !completed && !fellBack) {
-          if (canUseDirectPagesProviderFallback(env)) {
-            emitSseEvent(controller, { type: "reset", scope: "request" });
-            await pipeDirectStream(controller, { request, env, body, fetchImpl });
-          } else {
-            emitSseEvent(controller, safeStreamError());
-          }
-        }
+        if (!request.signal.aborted && !handedOff && !completed) emitSseEvent(controller, safeStreamError());
       } finally {
         try { reader.releaseLock(); } catch {}
         close();
@@ -502,12 +386,10 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
     const vercelHealth = vercelConfigured
       ? await fetchVercelProviderHealth(env, fetchImpl)
       : { connected: false, providers: [] };
-    const pagesProviders = configuredAIProviderNames(env);
-    const configuredProviders = [...new Set([...vercelHealth.providers, ...pagesProviders])];
     return apiJson(request, {
       ok: true,
-      configuredProviders,
-      providersByRuntime: { vercel: vercelHealth.providers, pages: pagesProviders },
+      configuredProviders: vercelHealth.providers,
+      providersByRuntime: { vercel: vercelHealth.providers, pages: [] },
       vercelConnected: vercelHealth.connected,
       vercelReferences: vercelConfigured ? 1 : 0,
     });
@@ -515,6 +397,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   if (method !== "POST") {
     return apiJson(request, { ok: false, error: "Method not allowed" }, 405, { allow: "GET, POST, OPTIONS" });
   }
+  if (!String(env?.DATABASE_CONNECTION_KEY || "").trim()) return unavailableResponse(request, 503);
 
   let body;
   try {
@@ -542,48 +425,41 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
 
   const upstream = await fetchVercelAI({ request, env, body, fetchImpl });
   if (request.signal.aborted) return new Response(null, { status: 499 });
-  if (!upstream.response) {
-    return canUseDirectPagesProviderFallback(env)
-      ? directFallbackResponse({ request, env, body, fetchImpl })
-      : unavailableResponse(request, 502);
-  }
+  if (!upstream.response) return unavailableResponse(request, 502);
+
   const response = upstream.response;
-  if (!response.ok) return fallbackFromResponse({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup });
+  if (!response.ok) {
+    await cancelQuietly(response.body);
+    upstream.cleanup?.();
+    return unavailableResponse(request, 502);
+  }
 
   if (body.action === "summarize") {
     try {
       if (!String(response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
         await cancelQuietly(response.body);
         upstream.cleanup();
-        return canUseDirectPagesProviderFallback(env)
-          ? directFallbackResponse({ request, env, body, fetchImpl })
-          : unavailableResponse(request, 502);
+        return unavailableResponse(request, 502);
       }
       const raw = await readResponseText(response);
       let payload;
       try { payload = JSON.parse(raw); } catch { payload = null; }
       if (!payload || typeof payload !== "object" || typeof payload.summary !== "string") {
         upstream.cleanup();
-        return canUseDirectPagesProviderFallback(env)
-          ? directFallbackResponse({ request, env, body, fetchImpl })
-          : unavailableResponse(request, 502);
+        return unavailableResponse(request, 502);
       }
       upstream.cleanup();
       return apiJson(request, { summary: payload.summary });
     } catch {
       upstream.cleanup();
-      return canUseDirectPagesProviderFallback(env)
-        ? directFallbackResponse({ request, env, body, fetchImpl })
-        : unavailableResponse(request, 502);
+      return unavailableResponse(request, 502);
     }
   }
 
   if (!String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
     await cancelQuietly(response.body);
     upstream.cleanup();
-    return canUseDirectPagesProviderFallback(env)
-      ? directFallbackResponse({ request, env, body, fetchImpl })
-      : unavailableResponse(request, 502);
+    return unavailableResponse(request, 502);
   }
-  return relayVercelStream({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup });
+  return relayVercelStream({ request, response, cleanup: upstream.cleanup });
 }
