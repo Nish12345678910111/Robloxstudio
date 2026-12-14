@@ -180,6 +180,7 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(resetHandler, /markTimelineAfter\(event\.scope === "request" \? requestStartTimelineIds : checkpointTimelineIds\)/);
   assert.match(resetHandler, /reasoningActive: requestActive && currentTimeline\.at\(-1\)\?\.type === "thinking"/);
   assert.doesNotMatch(resetHandler, /setError|setRetryRequest|interrupted|reasoningActive: false/);
+  assert.match(page, /if \(event\?\.code === "AI_PROVIDER_FAILURE"\) return "The AI service is temporarily unavailable\. Please try again\."/);
   assert.match(page, /const statusValue = Number\(event\?\.status/);
   assert.match(page, /toolLabel\(tool\.name\)/);
   assert.doesNotMatch(page, /This view shows user-facing tool activity|private model reasoning is not displayed|Reasoning unavailable|Approach: checking/);
@@ -1411,6 +1412,31 @@ test("conversation-memory summaries use an independent bounded limiter and valid
   assert.equal(called, false);
 });
 
+test("conversation-memory network failures still try every configured provider after all circuits open", async () => {
+  const now = Date.now();
+  const providerHealthStore = new Map([
+    ["OPENAI_API_KEY", { firstByteLatencyMs: 10, successes: 1, failures: 1, cooldownUntil: now + 10_000, lastStatus: 503 }],
+    ["DEEPSEEK_API_KEY", { firstByteLatencyMs: 20, successes: 1, failures: 1, cooldownUntil: now + 20_000, lastStatus: 503 }],
+  ]);
+  const attempts = [];
+  const response = await createAIConversationSummary({
+    messages: [{ role: "user", content: "Use Lua for the game." }],
+    env: { OPENAI_API_KEY: "summary-primary-secret", DEEPSEEK_API_KEY: "summary-fallback-secret" },
+    providerHealthStore,
+    fetchImpl: async url => {
+      attempts.push(String(url));
+      if (attempts.length === 1) throw new TypeError("private summary network failure");
+      return new Response(JSON.stringify({ choices: [{ message: { content: "Use Lua for the game." } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { summary: "Use Lua for the game." });
+  assert.deepEqual(attempts, [
+    "https://api.openai.com/v1/chat/completions",
+    "https://api.deepseek.com/chat/completions",
+  ]);
+});
+
 test("missing AI configuration returns a provider-neutral error without calling the provider", async () => {
   let providerCalled = false;
   const response = await createAIStreamResponse({
@@ -2568,7 +2594,6 @@ test("Cloudflare Vercel relay adds trusted auth, keeps streaming, and falls back
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
-        cookie: "ncp_session=verified-session-cookie",
         "content-type": "application/json",
         "cf-connecting-ip": "203.0.113.88",
         "cf-ray": "private-cloudflare-ray",
@@ -2593,6 +2618,7 @@ test("Cloudflare Vercel relay adds trusted auth, keeps streaming, and falls back
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, "https://custom-project.vercel.app/api/ai-chat");
   assert.equal(requests[0].options.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+  assert.equal(requests[0].options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
   assert.equal(requests[0].options.headers.get("x-database-connection-key"), connectionKey);
   assert.equal(requests[0].options.headers.get("x-ncp-ai-groq-key"), null, "provider credentials stay server-side in the Pages environment");
   assert.equal(requests[0].options.headers.get("x-forwarded-for"), "203.0.113.88");
@@ -2600,7 +2626,7 @@ test("Cloudflare Vercel relay adds trusted auth, keeps streaming, and falls back
   assert.equal(requests[0].options.headers.get("host"), null);
   assert.equal(requests[0].options.headers.get("content-length"), null);
   assert.equal(requests[0].options.headers.get("authorization"), null, "the Pages bearer credential is not forwarded to Vercel");
-  assert.equal(requests[0].options.headers.get("cookie"), "ncp_session=verified-session-cookie", "the shared Vercel auth session remains available to the AI route");
+  assert.equal(requests[0].options.headers.get("cookie"), null, "Bearer-authenticated API clients do not need a browser session cookie");
 
   let fallbackAttempts = 0;
   const fallback = await tempAIChatApi({
@@ -2729,6 +2755,34 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   assert.ok(!page.includes('fetch("/api/ai-chat"'));
 });
 
+test("TempAIChat hides provider diagnostics from terminal SSE errors after relay fallback is unavailable", async () => {
+  const token = "terminal-error-bearer-token";
+  const response = await tempAIChatApi({
+    request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token },
+    fetchImpl: async () => vercelEventStream([{
+      type: "error",
+      error: "The AI service is temporarily unavailable. Please try again.",
+      code: "AI_PROVIDER_FAILURE",
+      message: "Private upstream details (HTTP 502).",
+      reason: "network_error",
+      status: 502,
+    }]),
+  });
+  assert.equal(response.status, 200);
+  const output = await response.text();
+  assert.deepEqual(serverEvents(output), [{
+    type: "error",
+    error: "The AI service is temporarily unavailable. Please try again.",
+    code: "AI_PROVIDER_FAILURE",
+  }]);
+  assert.doesNotMatch(output, /Private upstream details|network_error|HTTP 502|\"status\":502/);
+});
+
 test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Vercel failures generic", async () => {
   const token = "unconfigured-pages-api-token";
   const urls = [];
@@ -2825,6 +2879,63 @@ test("Cloudflare TempAIChat calls Pages-configured providers directly and silent
   assert.equal(events.at(-1).type, "done");
   assert.equal(events.filter(event => event.type === "reset").length, 3);
   assert.doesNotMatch(output, /private provider detail|HTTP 404|HTTP 429|HTTP 503|cloudflare-groq-provider-secret|cloudflare-cerebras-provider-secret|direct-pages-api-token/);
+});
+
+test("TempAIChat silently switches to a Pages provider after Vercel reports a provider failure", async () => {
+  const token = "relay-fallback-bearer-token";
+  const connectionKey = "relay-fallback-connection-key";
+  const providerAttempts = [];
+  const relayFailure = {
+    type: "error",
+    error: "The AI service is temporarily unavailable. Please try again.",
+    code: "AI_PROVIDER_FAILURE",
+    message: "The AI provider returned a server error (HTTP 502). Please try again.",
+    reason: "network_error",
+    status: 502,
+  };
+  const response = await tempAIChatApi({
+    request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
+    }),
+    env: {
+      TEMPAICHAT_API_TOKEN: token,
+      DATABASE_CONNECTION_KEY: connectionKey,
+      OPENAI_API_KEY: "pages-primary-network-secret",
+      DEEPSEEK_API_KEY: "pages-fallback-network-secret",
+    },
+    fetchImpl: async (url, options) => {
+      if (String(url) === "https://nishcloudphone.vercel.app/api/ai-chat") {
+        assert.equal(options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
+        assert.equal(options.headers.get("x-database-connection-key"), connectionKey);
+        return vercelEventStream([
+          { type: "heartbeat" },
+          { type: "checkpoint" },
+          { type: "reset", scope: "provider" },
+          relayFailure,
+        ]);
+      }
+      const model = JSON.parse(options.body).model;
+      providerAttempts.push({ url: String(url), model });
+      if (providerAttempts.length === 1) throw new TypeError("private Pages provider network diagnostic");
+      return upstreamSse([
+        { choices: [{ delta: { content: "The alternate Pages provider answered." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(response.status, 200);
+  assert.deepEqual(providerAttempts, [
+    { url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" },
+    { url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner" },
+  ]);
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /The alternate Pages provider answered\./);
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.equal(events.at(-1).type, "done");
+  assert.doesNotMatch(output, /AI_PROVIDER_FAILURE|network_error|HTTP 502|private Pages provider network diagnostic|pages-primary-network-secret|pages-fallback-network-secret/);
 });
 
 test("AI silently falls through the ordered free-model pool before the next configured provider", async () => {
@@ -3081,6 +3192,35 @@ test("a stalled model times out and silently fails over to the next configured p
 });
 
 
+test("provider network failures silently fall through to the next configured provider", async () => {
+  const attempts = [];
+  const privateFailure = "fetch failed for private-primary-network-key";
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { OPENAI_API_KEY: "private-primary-network-key", DEEPSEEK_API_KEY: "private-fallback-network-key" },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), model: body.model });
+      if (attempts.length === 1) throw new TypeError(privateFailure);
+      return upstreamSse([
+        { choices: [{ delta: { content: "The alternate provider answered." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.deepEqual(attempts, [
+    { url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" },
+    { url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner" },
+  ]);
+  assert.equal(events.filter(event => event.type === "reset").length, 1);
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /The alternate provider answered\./);
+  assert.equal(events.at(-1).type, "done");
+  assert.doesNotMatch(output, /fetch failed|private-primary-network-key|private-fallback-network-key|network_error|AI_PROVIDER_FAILURE/);
+});
+
 test("the first-token deadline is not reset by SSE frames that contain no generated token", async () => {
   const attempts = [];
   const emptyDelta = `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: null }] })}\n\n`;
@@ -3269,7 +3409,6 @@ test("provider failures stay silent through every configured model and expose on
   const candidateChain = configuredAIProviders(env, new Map());
   const attempts = [];
   const upstreamReason = "The upstream model is temporarily disabled for this account. Diagnostic credential: legacy-test-secret.";
-  const finalReason = "The AI provider returned a server error (HTTP 502). Please try again.";
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env,
@@ -3296,9 +3435,6 @@ test("provider failures stay silent through every configured model and expose on
     type: "error",
     error: "The AI service is temporarily unavailable. Please try again.",
     code: "AI_PROVIDER_FAILURE",
-    message: finalReason,
-    reason: "upstream_server_error",
-    status: 502,
   }]);
   const resets = events.filter(event => event.type === "reset");
   assert.equal(resets.length, candidateChain.length);

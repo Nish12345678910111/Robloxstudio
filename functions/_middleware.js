@@ -63,6 +63,7 @@ function cleanProxyHeaders(request) {
   }
   // Browser-supplied proxy credentials are never trusted or forwarded.
   headers.delete("x-ncp-api-proxy");
+  headers.delete("x-ncp-tempaichat-proxy");
   headers.delete("x-database-connection-key");
   headers.delete("x-forwarded-for");
   for (const providerHeader of Object.values(AI_PROVIDER_KEY_HEADERS)) headers.delete(providerHeader);

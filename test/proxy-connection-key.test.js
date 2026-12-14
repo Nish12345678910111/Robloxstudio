@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { hasValidDatabaseConnectionKey } from "../functions/_lib/connection-key.js";
 import { AI_PROVIDER_KEY_HEADERS, envWithTrustedAIProviderKeys } from "../functions/_lib/ai-proxy.js";
 import { GET as vercelApiGet, POST as vercelApiPost } from "../app/api/[[...path]]/route.js";
+import { POST as vercelAIChatPost } from "../app/api/ai-chat/route.js";
 
 test("only a verified Pages proxy may supply server-side AI provider keys", () => {
   const headers = Object.fromEntries(Object.entries(AI_PROVIDER_KEY_HEADERS).map(([key, header]) => [header, `fake-${key.toLowerCase()}`]));
@@ -112,5 +113,69 @@ test("Vercel rejects marked Pages-proxy requests without the shared key", async 
   } finally {
     if (previous === undefined) delete process.env.DATABASE_CONNECTION_KEY;
     else process.env.DATABASE_CONNECTION_KEY = previous;
+  }
+});
+
+test("only the Bearer-validated TempAIChat Pages proxy may invoke Vercel AI without a session cookie", async () => {
+  const previousFetch = globalThis.fetch;
+  const previousConnectionKey = process.env.DATABASE_CONNECTION_KEY;
+  const previousProviderValues = new Map(Object.keys(AI_PROVIDER_KEY_HEADERS).map(key => [key, process.env[key]]));
+  const connectionKey = "trusted-tempaichat-test-key";
+  const providerKey = "trusted-tempaichat-provider-test-key";
+  process.env.DATABASE_CONNECTION_KEY = connectionKey;
+  for (const key of Object.keys(AI_PROVIDER_KEY_HEADERS)) process.env[key] = key === "GROQ_API_KEY" ? providerKey : "";
+  const providerEvents = [
+    { choices: [{ delta: { content: "Trusted TempAIChat reached the Vercel provider." }, finish_reason: null }] },
+    { choices: [{ delta: {}, finish_reason: "stop" }] },
+  ];
+  let providerCalls = 0;
+  globalThis.fetch = async () => {
+    providerCalls += 1;
+    return new Response([
+      ...providerEvents.map(event => `data: ${JSON.stringify(event)}\n\n`),
+      "data: [DONE]\n\n",
+    ].join(""), { headers: { "content-type": "text/event-stream" } });
+  };
+  const origin = "https://nishcloudphone.vercel.app";
+  const post = headers => vercelAIChatPost(new Request(`${origin}/api/ai-chat`, {
+    method: "POST",
+    headers: { origin, "content-type": "application/json", "x-forwarded-for": "127.0.0.1", ...headers },
+    body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
+  }));
+
+  try {
+    const forgedTempMarker = await post({ "x-ncp-tempaichat-proxy": "bearer-api" });
+    assert.equal(forgedTempMarker.status, 401, "the special marker is not enough without the shared proxy key");
+    const wrongSharedKeyTempRequest = await post({
+      "x-ncp-api-proxy": "cloudflare-pages",
+      "x-ncp-tempaichat-proxy": "bearer-api",
+      "x-database-connection-key": "wrong-test-key",
+    });
+    assert.equal(wrongSharedKeyTempRequest.status, 401, "the special marker cannot bypass a mismatched shared key");
+
+    const ordinaryPagesProxy = await post({
+      "x-ncp-api-proxy": "cloudflare-pages",
+      "x-database-connection-key": connectionKey,
+    });
+    assert.equal(ordinaryPagesProxy.status, 401, "ordinary Pages API calls still require a user session");
+
+    const trustedTempAIRequest = await post({
+      "x-ncp-api-proxy": "cloudflare-pages",
+      "x-ncp-tempaichat-proxy": "bearer-api",
+      "x-database-connection-key": connectionKey,
+    });
+    assert.equal(trustedTempAIRequest.status, 200);
+    const output = await trustedTempAIRequest.text();
+    assert.match(output, /Trusted TempAIChat reached the Vercel provider/);
+    assert.doesNotMatch(output, /unauthorized|provider-test-key/);
+    assert.equal(providerCalls, 1);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousConnectionKey === undefined) delete process.env.DATABASE_CONNECTION_KEY;
+    else process.env.DATABASE_CONNECTION_KEY = previousConnectionKey;
+    for (const [key, value] of previousProviderValues) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });

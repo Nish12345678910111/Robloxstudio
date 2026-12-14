@@ -97,6 +97,7 @@ test("the trusted Vercel AI route receives only configured Pages-side provider k
         "cf-connecting-ip": "203.0.113.6",
         "x-ncp-ai-groq-key": "browser-secret",
         "x-ncp-ai-openai-key": "also-browser-secret",
+        "x-ncp-tempaichat-proxy": "bearer-api",
       },
       body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
     });
@@ -118,6 +119,7 @@ test("the trusted Vercel AI route receives only configured Pages-side provider k
     assert.equal(upstreamRequest.headers.get("x-ncp-ai-openai-key"), "configured-openai-secret");
     assert.equal(upstreamRequest.headers.get("x-ncp-ai-gemini-key"), null);
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+    assert.equal(upstreamRequest.headers.get("x-ncp-tempaichat-proxy"), null, "only the token-validating TempAIChat handler may set the special proxy marker");
     assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "trusted-ai-route-key");
     assert.equal(upstreamRequest.headers.get("cf-connecting-ip"), null);
     assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "203.0.113.6");
