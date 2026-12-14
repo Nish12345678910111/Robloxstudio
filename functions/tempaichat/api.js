@@ -8,12 +8,27 @@ import {
 import { clientIp, json, readLimitedBody } from "../_lib/http.js";
 
 const DEFAULT_TEMPAICHAT_API_TOKEN = "Nish123456789101119009";
+const DEFAULT_VERCEL_AI_URL = "https://nishcloudphone.vercel.app/api/ai-chat";
+const VERCEL_AI_PATH = "/api/ai-chat";
 const MAX_REQUEST_BYTES = 512_000;
 const MAX_AUTH_TOKEN_LENGTH = 4_096;
+const VERCEL_RESPONSE_HEADERS_TIMEOUT_MS = 20_000;
+const VERCEL_CHAT_RESPONSE_TIMEOUT_MS = 285_000;
+const VERCEL_SUMMARY_RESPONSE_TIMEOUT_MS = 270_000;
 const REQUEST_WINDOW_MS = 60_000;
 const API_REQUESTS_PER_MINUTE = 48;
 const SUMMARY_REQUESTS_PER_MINUTE = 8;
 const PRODUCTION_ORIGIN = "https://nishproductions.pages.dev";
+const SAFE_PROVIDER_REASONS = new Set([
+  "authentication_failed",
+  "network_error",
+  "rate_limited",
+  "request_rejected",
+  "timeout",
+  "upstream_http_error",
+  "upstream_server_error",
+]);
+const encoder = new TextEncoder();
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
 
@@ -31,6 +46,28 @@ function matchesBearerToken(supplied, expected) {
   const expectedDigest = createHash("sha256").update(configured.slice(0, MAX_AUTH_TOKEN_LENGTH), "utf8").digest();
   const equal = timingSafeEqual(actualDigest, expectedDigest);
   return actualWithinLimit && expectedWithinLimit && equal;
+}
+
+function isPrivateOrLocalHost(hostname) {
+  const host = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  if (!host || !host.includes(".") || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.includes(":")) return true;
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+}
+
+export function resolveVercelAIUrl(env = {}) {
+  const raw = String(env?.VERCEL_AI_URL || DEFAULT_VERCEL_AI_URL).trim();
+  if (!raw || raw.length > 2_048) return "";
+  const httpsInput = raw.replace(/^http:\/\//i, "https://");
+  const candidate = /^https:\/\//i.test(httpsInput) ? httpsInput : `https://${httpsInput}`;
+  let parsed;
+  try { parsed = new URL(candidate); } catch { return ""; }
+
+  if (parsed.protocol !== "https:" || isPrivateOrLocalHost(parsed.hostname) || parsed.username || parsed.password || parsed.search || parsed.hash) return "";
+  if (parsed.port && parsed.port !== "443") return "";
+  const path = parsed.pathname.replace(/\/+$/, "") || "/";
+  if (path !== "/" && path !== VERCEL_AI_PATH) return "";
+  parsed.pathname = VERCEL_AI_PATH;
+  return parsed.toString();
 }
 
 function checkRateLimit(buckets, key, maximum, now = Date.now()) {
@@ -87,11 +124,350 @@ function rateLimitedResponse(request, retryAfterSeconds) {
   }, 429, { "retry-after": String(retryAfterSeconds) });
 }
 
+function unavailableResponse(request, reason = "network_error", status = 503) {
+  return apiJson(request, {
+    ok: false,
+    error: "Nish AI Chat is temporarily unavailable. Please try again.",
+    code: "AI_PROVIDER_FAILURE",
+    reason: SAFE_PROVIDER_REASONS.has(reason) ? reason : "upstream_http_error",
+  }, status);
+}
+
+function safeStreamError(reason = "network_error", status = 0) {
+  return {
+    type: "error",
+    error: "The AI service is temporarily unavailable. Please try again.",
+    code: "AI_PROVIDER_FAILURE",
+    message: "The AI service is temporarily unavailable. Please try again.",
+    reason: SAFE_PROVIDER_REASONS.has(reason) ? reason : "upstream_http_error",
+    ...(Number.isSafeInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
+  };
+}
+
+function emitSseEvent(controller, payload) {
+  try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)); return true; }
+  catch { return false; }
+}
+
+function eventData(block) {
+  const data = block.split(/\r?\n/)
+    .filter(line => line.startsWith("data:"))
+    .map(line => line.slice(5).replace(/^ /, ""))
+    .join("\n");
+  if (!data) return { raw: true, data: "" };
+  if (data.trim() === "[DONE]") return { raw: true, data: "[DONE]" };
+  try { return { payload: JSON.parse(data) }; }
+  catch { return { raw: true, data }; }
+}
+
+function upstreamResponseHeaders(response, streaming) {
+  const headers = new Headers({
+    "content-type": response.headers.get("content-type") || (streaming ? "text/event-stream; charset=utf-8" : "application/json; charset=utf-8"),
+    "cache-control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+    "x-content-type-options": "nosniff",
+  });
+  if (streaming) headers.set("x-accel-buffering", "no");
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter && /^\d{1,6}$/.test(retryAfter)) headers.set("retry-after", retryAfter);
+  return headers;
+}
+
+function createVercelHeaders(request, env, endpoint, body) {
+  const headers = new Headers({
+    "accept": body.action === "summarize" ? "application/json" : "text/event-stream",
+    "content-type": "application/json",
+    "origin": new URL(endpoint).origin,
+  });
+  // TempAIChat's public bearer token authenticates only the Pages endpoint;
+  // trusted Vercel-to-Pages credentials are added separately below.
+  const cookie = request.headers.get("cookie");
+  if (cookie) headers.set("cookie", cookie);
+  const connectingIp = String(request.headers.get("cf-connecting-ip") || "").trim();
+  if (connectingIp && connectingIp.length <= 64 && !/[\s,\u0000-\u001f]/.test(connectingIp)) {
+    headers.set("x-forwarded-for", connectingIp);
+  }
+  const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
+  if (connectionKey) {
+    headers.set("x-ncp-api-proxy", "cloudflare-pages");
+    headers.set("x-database-connection-key", connectionKey);
+  }
+  return headers;
+}
+
+function createUpstreamSignal(request, initialTimeoutMs) {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timeoutId;
+  const armTimeout = timeoutMs => {
+    clearTimeout(timeoutId);
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error("Vercel AI request timed out."));
+    }, timeoutMs);
+  };
+  const abortFromClient = () => controller.abort(request.signal.reason || new Error("Request cancelled."));
+  if (request.signal.aborted) abortFromClient();
+  else request.signal.addEventListener("abort", abortFromClient, { once: true });
+  armTimeout(initialTimeoutMs);
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(timeoutId);
+    request.signal.removeEventListener("abort", abortFromClient);
+  };
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    armTimeout,
+    cleanup,
+  };
+}
+
+async function fetchVercelAI({ request, env, body, fetchImpl }) {
+  const endpoint = resolveVercelAIUrl(env);
+  if (!endpoint) return { failure: "network_error" };
+  const upstreamSignal = createUpstreamSignal(request, VERCEL_RESPONSE_HEADERS_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(endpoint, {
+      method: "POST",
+      headers: createVercelHeaders(request, env, endpoint, body),
+      body: JSON.stringify(body),
+      redirect: "manual",
+      signal: upstreamSignal.signal,
+    });
+    upstreamSignal.armTimeout(body.action === "summarize" ? VERCEL_SUMMARY_RESPONSE_TIMEOUT_MS : VERCEL_CHAT_RESPONSE_TIMEOUT_MS);
+    return {
+      response,
+      endpoint,
+      cleanup: upstreamSignal.cleanup,
+      timedOut: upstreamSignal.timedOut,
+    };
+  } catch (error) {
+    const failure = upstreamSignal.timedOut() ? "timeout" : "network_error";
+    upstreamSignal.cleanup();
+    if (request.signal.aborted) throw error;
+    return { failure };
+  }
+}
+
+async function cancelQuietly(responseOrReader) {
+  try {
+    const result = responseOrReader?.cancel?.();
+    if (result && typeof result.catch === "function") await result.catch(() => {});
+  } catch {}
+}
+
+async function readResponseText(response, maxBytes = MAX_REQUEST_BYTES) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new RangeError("Upstream response exceeded the configured size limit.");
+      }
+      chunks.push(value);
+    }
+  } finally { try { reader.releaseLock(); } catch {} }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(bytes);
+}
+
+function directChatResponse({ request, env, body, fetchImpl }) {
+  return createAIStreamResponse({
+    messages: body.messages,
+    continuation: body.continuation,
+    clientToolResults: body.clientToolResults,
+    memorySummary: body.memorySummary,
+    memoryNotes: body.memoryNotes,
+    pinnedFiles: body.pinnedFiles,
+    workspaceFiles: body.workspaceFiles,
+    memoryLimit: body.memoryLimit,
+    currentHistoryIndex: body.currentHistoryIndex,
+    savedChatsIndex: body.savedChatsIndex,
+    generateTitle: body.generateTitle,
+    env,
+    userId: "tempaichat-bearer-api",
+    requestSignal: request.signal,
+    fetchImpl,
+  });
+}
+
+function directSummaryResponse({ request, env, body, fetchImpl }) {
+  return createAIConversationSummary({
+    previousSummary: body.previousSummary,
+    messages: body.messages,
+    env,
+    requestSignal: request.signal,
+    fetchImpl,
+  });
+}
+
+async function directFallbackResponse({ request, env, body, fetchImpl, reason = "network_error" }) {
+  if (!hasConfiguredAIProvider(env)) return unavailableResponse(request, reason, 503);
+  try {
+    const response = body.action === "summarize"
+      ? await directSummaryResponse({ request, env, body, fetchImpl })
+      : await directChatResponse({ request, env, body, fetchImpl });
+    return withCors(request, response);
+  } catch {
+    return unavailableResponse(request, reason, 502);
+  }
+}
+
+function shouldFallbackForStatus(status) {
+  return ![400, 413, 415, 422].includes(status);
+}
+
+async function fallbackFromResponse({ request, env, body, fetchImpl, response, cleanup }) {
+  const status = response.status;
+  await cancelQuietly(response.body);
+  cleanup?.();
+  if (hasConfiguredAIProvider(env) && shouldFallbackForStatus(status)) {
+    return directFallbackResponse({ request, env, body, fetchImpl, reason: status === 429 ? "rate_limited" : "upstream_server_error" });
+  }
+  return unavailableResponse(request, status === 429 ? "rate_limited" : "upstream_server_error", status >= 400 && status <= 599 ? 502 : 503);
+}
+
+async function pipeDirectStream(controller, { request, env, body, fetchImpl }) {
+  try {
+    const response = await directChatResponse({ request, env, body, fetchImpl });
+    if (response.status !== 200 || !response.body || !String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
+      await cancelQuietly(response.body);
+      emitSseEvent(controller, safeStreamError("upstream_server_error", response.status));
+      return;
+    }
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        controller.enqueue(value);
+      }
+    } finally { try { reader.releaseLock(); } catch {} }
+  } catch {
+    if (!request.signal.aborted) emitSseEvent(controller, safeStreamError("network_error"));
+  }
+}
+
+function relayVercelStream({ request, env, body, fetchImpl, response, cleanup, timedOut }) {
+  let reader;
+  let finished = false;
+  const stream = new ReadableStream({
+    async start(controller) {
+      const close = () => {
+        if (finished) return;
+        finished = true;
+        cleanup?.();
+        try { controller.close(); } catch {}
+      };
+      if (!response.body) {
+        if (hasConfiguredAIProvider(env)) {
+          emitSseEvent(controller, { type: "reset", scope: "request" });
+          await pipeDirectStream(controller, { request, env, body, fetchImpl });
+        } else {
+          emitSseEvent(controller, safeStreamError("upstream_server_error", response.status));
+        }
+        close();
+        return;
+      }
+
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let handedOff = false;
+      let completed = false;
+      let fellBack = false;
+      const processBlock = async (block, separator = "\n\n") => {
+        const parsed = eventData(block);
+        if (parsed.payload?.type === "error") {
+          if (hasConfiguredAIProvider(env) && !handedOff && !completed) {
+            fellBack = true;
+            await cancelQuietly(reader);
+            emitSseEvent(controller, { type: "reset", scope: "request" });
+            await pipeDirectStream(controller, { request, env, body, fetchImpl });
+          } else {
+            emitSseEvent(controller, safeStreamError(parsed.payload.reason, parsed.payload.status));
+          }
+          return true;
+        }
+        if (parsed.payload?.type === "handoff") handedOff = true;
+        if (parsed.payload?.type === "done" || parsed.data === "[DONE]") completed = true;
+        if (parsed.payload) emitSseEvent(controller, parsed.payload);
+        else if (parsed.data) controller.enqueue(encoder.encode(`${block}${separator}`));
+        else controller.enqueue(encoder.encode(`${block}${separator}`));
+        return false;
+      };
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary;
+          while ((boundary = /\r?\n\r?\n/.exec(buffer)) !== null) {
+            const block = buffer.slice(0, boundary.index);
+            const separator = boundary[0];
+            buffer = buffer.slice(boundary.index + separator.length);
+            if (await processBlock(block, separator)) {
+              close();
+              return;
+            }
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim() && !fellBack) {
+          if (await processBlock(buffer, "\n\n")) {
+            close();
+            return;
+          }
+        }
+        if (!completed && !handedOff && !fellBack && !request.signal.aborted) {
+          if (hasConfiguredAIProvider(env)) {
+            emitSseEvent(controller, { type: "reset", scope: "request" });
+            await pipeDirectStream(controller, { request, env, body, fetchImpl });
+          } else {
+            emitSseEvent(controller, safeStreamError(timedOut?.() ? "timeout" : "network_error"));
+          }
+        }
+      } catch {
+        if (!request.signal.aborted && !handedOff && !completed && !fellBack) {
+          if (hasConfiguredAIProvider(env)) {
+            emitSseEvent(controller, { type: "reset", scope: "request" });
+            await pipeDirectStream(controller, { request, env, body, fetchImpl });
+          } else {
+            emitSseEvent(controller, safeStreamError(timedOut?.() ? "timeout" : "network_error"));
+          }
+        }
+      } finally {
+        try { reader.releaseLock(); } catch {}
+        close();
+      }
+    },
+    async cancel(reason) {
+      await cancelQuietly(reader);
+      cleanup?.();
+    },
+  });
+  return withCors(request, new Response(stream, {
+    status: 200,
+    headers: upstreamResponseHeaders(response, true),
+  }));
+}
+
 export function onRequestOptions({ request }) {
   return withCors(request, new Response(null, { status: 204 }));
 }
 
-export async function onRequest({ request, env = {}, fetchImpl }) {
+export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   const method = request.method.toUpperCase();
   if (method === "OPTIONS") return onRequestOptions({ request });
 
@@ -100,19 +476,15 @@ export async function onRequest({ request, env = {}, fetchImpl }) {
     return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
   }
   if (method === "GET") {
-    const configuredProviders = [...new Set(configuredAIProviders(env)
-      .map(provider => provider.key.replace(/_API_KEY$/, "").toLowerCase()))];
-    return apiJson(request, { ok: true, configuredProviders, vercelReferences: 0 });
+    const vercelConfigured = Boolean(resolveVercelAIUrl(env));
+    const configuredProviders = [...new Set([
+      ...(vercelConfigured ? ["vercel"] : []),
+      ...configuredAIProviders(env).map(provider => provider.key.replace(/_API_KEY$/, "").toLowerCase()),
+    ])];
+    return apiJson(request, { ok: true, configuredProviders, vercelReferences: vercelConfigured ? 1 : 0 });
   }
   if (method !== "POST") {
     return apiJson(request, { ok: false, error: "Method not allowed" }, 405, { allow: "GET, POST, OPTIONS" });
-  }
-  if (!hasConfiguredAIProvider(env)) {
-    return apiJson(request, {
-      ok: false,
-      error: "Nish AI Chat is currently unavailable. Please contact support.",
-      code: "AI_NOT_CONFIGURED",
-    }, 503);
   }
 
   let body;
@@ -134,42 +506,46 @@ export async function onRequest({ request, env = {}, fetchImpl }) {
   if (body.action === "summarize") {
     const limit = checkRateLimit(summaryBuckets, ip, SUMMARY_REQUESTS_PER_MINUTE);
     if (limit.limited) return rateLimitedResponse(request, limit.retryAfterSeconds);
-    const response = await createAIConversationSummary({
-      previousSummary: body.previousSummary,
-      messages: body.messages,
-      env,
-      requestSignal: request.signal,
-      ...(typeof fetchImpl === "function" ? { fetchImpl } : {}),
-    });
-    return withCors(request, response);
+  } else {
+    const limit = checkRateLimit(requestBuckets, ip, API_REQUESTS_PER_MINUTE);
+    if (limit.limited) return rateLimitedResponse(request, limit.retryAfterSeconds);
   }
 
-  const limit = checkRateLimit(requestBuckets, ip, API_REQUESTS_PER_MINUTE);
-  if (limit.limited) return rateLimitedResponse(request, limit.retryAfterSeconds);
-
-  try {
-    const response = await createAIStreamResponse({
-      messages: body.messages,
-      continuation: body.continuation,
-      clientToolResults: body.clientToolResults,
-      memorySummary: body.memorySummary,
-      memoryNotes: body.memoryNotes,
-      pinnedFiles: body.pinnedFiles,
-      workspaceFiles: body.workspaceFiles,
-      memoryLimit: body.memoryLimit,
-      currentHistoryIndex: body.currentHistoryIndex,
-      savedChatsIndex: body.savedChatsIndex,
-      generateTitle: body.generateTitle,
-      env,
-      userId: "tempaichat-bearer-api",
-      requestSignal: request.signal,
-      ...(typeof fetchImpl === "function" ? { fetchImpl } : {}),
-    });
-    return withCors(request, response);
-  } catch (error) {
-    return apiJson(request, {
-      ok: false,
-      error: String(error?.message || "Invalid Nish AI Chat request.").slice(0, 400),
-    }, 400);
+  const upstream = await fetchVercelAI({ request, env, body, fetchImpl });
+  if (request.signal.aborted) return new Response(null, { status: 499 });
+  if (!upstream.response) {
+    return directFallbackResponse({ request, env, body, fetchImpl, reason: upstream.failure || "network_error" });
   }
+  const response = upstream.response;
+  if (!response.ok) return fallbackFromResponse({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup });
+
+  if (body.action === "summarize") {
+    try {
+      if (!String(response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
+        await cancelQuietly(response.body);
+        upstream.cleanup();
+        return directFallbackResponse({ request, env, body, fetchImpl, reason: "upstream_server_error" });
+      }
+      const raw = await readResponseText(response);
+      let payload;
+      try { payload = JSON.parse(raw); } catch { payload = null; }
+      if (!payload || typeof payload !== "object" || typeof payload.summary !== "string") {
+        upstream.cleanup();
+        if (hasConfiguredAIProvider(env)) return directFallbackResponse({ request, env, body, fetchImpl, reason: "upstream_server_error" });
+        return unavailableResponse(request, "upstream_server_error", 502);
+      }
+      upstream.cleanup();
+      return apiJson(request, { summary: payload.summary });
+    } catch {
+      upstream.cleanup();
+      return directFallbackResponse({ request, env, body, fetchImpl, reason: upstream.timedOut?.() ? "timeout" : "network_error" });
+    }
+  }
+
+  if (!String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
+    await cancelQuietly(response.body);
+    upstream.cleanup();
+    return directFallbackResponse({ request, env, body, fetchImpl, reason: "upstream_server_error" });
+  }
+  return relayVercelStream({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup, timedOut: upstream.timedOut });
 }

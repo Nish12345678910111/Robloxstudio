@@ -1,3 +1,21 @@
+import { json, readLimitedBody, sameOrigin } from "./_lib/http.js";
+import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
+
+const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
+const PRESENCE_MAX_REQUEST_BYTES = 2_048;
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "content-length",
+  "host",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -27,7 +45,89 @@ function withSecurityHeaders(response, pathname) {
   });
 }
 
-export async function onRequest({ request, next }) {
-  const response = await next();
+function isProductionApiRequest(request, env) {
+  if (env.CF_PAGES_BRANCH !== "main") return false;
+  const { pathname } = new URL(request.url);
+  return pathname === "/api" || pathname.startsWith("/api/");
+}
+
+function cleanProxyHeaders(request) {
+  const headers = new Headers(request.headers);
+  const connectionTokens = String(headers.get("connection") || "").split(",")
+    .map(name => name.trim().toLowerCase()).filter(Boolean);
+  for (const name of [...headers.keys()]) {
+    if (name.startsWith("cf-") || HOP_BY_HOP_HEADERS.has(name) || connectionTokens.includes(name)) headers.delete(name);
+  }
+  for (const name of ["forwarded", "x-forwarded-host", "x-forwarded-port", "x-forwarded-proto", "x-forwarded-server", "x-forwarded-ssl", "x-real-ip"]) {
+    headers.delete(name);
+  }
+  // Browser-supplied proxy credentials are never trusted or forwarded.
+  headers.delete("x-ncp-api-proxy");
+  headers.delete("x-database-connection-key");
+  headers.delete("x-forwarded-for");
+  for (const providerHeader of Object.values(AI_PROVIDER_KEY_HEADERS)) headers.delete(providerHeader);
+
+  const connectingIp = String(request.headers.get("cf-connecting-ip") || "").trim();
+  if (connectingIp && connectingIp.length <= 64 && !/[\s,\u0000-\u001f]/.test(connectingIp)) {
+    headers.set("x-forwarded-for", connectingIp);
+  }
+  return headers;
+}
+
+async function proxyApiRequest(request, env) {
+  if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
+
+  const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
+  if (!connectionKey) {
+    return json({ error: "Service temporarily unavailable. Please try again shortly." }, 503);
+  }
+
+  const sourceUrl = new URL(request.url);
+  const upstreamUrl = new URL(`${sourceUrl.pathname}${sourceUrl.search}`, VERCEL_API_ORIGIN);
+  const headers = cleanProxyHeaders(request);
+  headers.set("x-ncp-api-proxy", "cloudflare-pages");
+  headers.set("x-database-connection-key", connectionKey);
+
+  // The backend verifies the same-origin request against its own HTTPS host.
+  if (headers.has("origin")) headers.set("origin", VERCEL_API_ORIGIN);
+
+  if (sourceUrl.pathname === "/api/ai-chat" && request.method.toUpperCase() === "POST") {
+    for (const [key, header] of Object.entries(AI_PROVIDER_KEY_HEADERS)) {
+      const providerKey = String(env?.[key] || "").trim();
+      if (providerKey) headers.set(header, providerKey);
+    }
+  }
+
+  const method = request.method.toUpperCase();
+  const init = { method, headers, redirect: "manual" };
+  if (method !== "GET" && method !== "HEAD") {
+    if ((sourceUrl.pathname === "/api/presence" || sourceUrl.pathname === "/api/presence/") && method === "POST") {
+      try { init.body = await readLimitedBody(request, PRESENCE_MAX_REQUEST_BYTES); }
+      catch (error) {
+        const tooLarge = error instanceof RangeError;
+        return json({ error: tooLarge ? "Request body too large." : "Invalid request." }, tooLarge ? 413 : 400);
+      }
+    } else {
+      init.body = await request.arrayBuffer();
+    }
+  }
+  return fetch(new Request(upstreamUrl, init));
+}
+
+export async function onRequest({ request, next, env = {} }) {
+  let response;
+  if (isProductionApiRequest(request, env)) {
+    try {
+      response = await proxyApiRequest(request, env);
+    } catch (error) {
+      // Do not include request bodies, cookies, or database credentials in logs.
+      console.error("[ncp api proxy] Vercel API request failed", {
+        name: String(error?.name || "Error").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 60),
+      });
+      response = json({ error: "Service temporarily unavailable. Please try again shortly." }, 503);
+    }
+  } else {
+    response = await next();
+  }
   return withSecurityHeaders(response, new URL(request.url).pathname);
 }
