@@ -3144,11 +3144,23 @@ export async function createAIConversationSummary({ previousSummary = "", messag
   }
 }
 
+function providerFailureCategory(error, providerSignal) {
+  const failure = providerSignal?.aborted ? providerSignal.reason : error;
+  if (failure?.code === "AI_PROVIDER_TIMEOUT") return "timeout";
+  if (failure?.name === "AbortError") return "aborted";
+  if (failure instanceof TypeError) return "network_error";
+  if (failure instanceof SyntaxError) return "invalid_response";
+  return "provider_error";
+}
+
 async function requestProviderCompletion({ providers, messages, controller, signal, fetchImpl, toolChoice, tools = AI_PROVIDER_TOOLS, healthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS }) {
   // Keep every configured provider and model candidate in the attempt list. A
   // circuit opened by one failed model must not hide another backup for this turn.
   const attemptProviders = providers;
+  const providerFailures = [];
+  let attemptIndex = 0;
   for (const provider of attemptProviders) {
+    attemptIndex++;
     if (signal.aborted) throw signal.reason || new Error("Request was cancelled.");
     const attemptStartedAt = Date.now();
     const providerAbort = new AbortController();
@@ -3237,6 +3249,12 @@ async function requestProviderCompletion({ providers, messages, controller, sign
       cancelReadableQuietly(response?.body, providerAbort.signal.reason);
       if (signal.aborted) throw error;
       markProviderFailure(healthStore, provider, { status: failedStatus, retryAfter });
+      providerFailures.push({
+        provider: provider.key.replace(/_API_KEY$/, "").toLowerCase(),
+        attempt: attemptIndex,
+        status: Number(failedStatus) || null,
+        reason: failedStatus ? "http_error" : providerFailureCategory(error, providerAbort.signal),
+      });
       // Discard partial output from this provider attempt without showing an
       // interrupted phase, provider diagnostics, or a provider-switch message.
       emit(controller, { type: "reset", scope: "provider" });
@@ -3247,10 +3265,11 @@ async function requestProviderCompletion({ providers, messages, controller, sign
   }
   const error = new Error(AI_PROVIDER_FAILURE);
   error.aiProviderFailure = true;
+  error.providerFailures = providerFailures;
   throw error;
 }
 
-export async function createAIStreamResponse({ messages, continuation = [], clientToolResults = [], continuationMessages, memorySummary = "", memoryNotes = [], pinnedFiles = [], workspaceFiles = [], memoryLimit = DEFAULT_MEMORY_LIMIT, currentHistoryIndex = [], savedChatsIndex = [], generateTitle = false, env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb, providerHealthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS }) {
+export async function createAIStreamResponse({ messages, continuation = [], clientToolResults = [], continuationMessages, memorySummary = "", memoryNotes = [], pinnedFiles = [], workspaceFiles = [], memoryLimit = DEFAULT_MEMORY_LIMIT, currentHistoryIndex = [], savedChatsIndex = [], generateTitle = false, debugProviderFailures = false, env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb, providerHealthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS }) {
   const safeMessages = validateHistory(messages);
   const toolContext = continuationMessages ?? validateClientToolContinuation(continuation, clientToolResults);
   const savedMemory = validateMemorySummary(memorySummary);
@@ -3480,6 +3499,9 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
       })().catch(error => {
         if (!abort.signal.aborted) {
           const providerFailure = error?.aiProviderFailure === true;
+          if (debugProviderFailures && providerFailure && Array.isArray(error.providerFailures)) {
+            emit(controller, { type: "provider_diagnostics", attempts: error.providerFailures });
+          }
           emit(controller, {
             type: "error",
             error: AI_PROVIDER_FAILURE,
@@ -3553,7 +3575,22 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false })
       if (body?.generateTitle !== undefined && typeof body.generateTitle !== "boolean") throw new Error("The chat title request is invalid.");
     } catch (error) { return json({ error: String(error.message || "Invalid conversation.") }, 400); }
 
-    return await createAIStreamResponse({ messages, continuationMessages, memorySummary, memoryNotes, memoryLimit, currentHistoryIndex, savedChatsIndex, pinnedFiles, workspaceFiles, generateTitle: body?.generateTitle === true, env, userId: user.id, requestSignal: request.signal });
+    return await createAIStreamResponse({
+      messages,
+      continuationMessages,
+      memorySummary,
+      memoryNotes,
+      memoryLimit,
+      currentHistoryIndex,
+      savedChatsIndex,
+      pinnedFiles,
+      workspaceFiles,
+      generateTitle: body?.generateTitle === true,
+      debugProviderFailures: trustedTempAIChat && body?.debugProviderFailures === true,
+      env,
+      userId: user.id,
+      requestSignal: request.signal,
+    });
   } catch (error) {
     console.error("[ai-chat] request setup failed", {
       name: String(error?.name || "Error").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 60),
