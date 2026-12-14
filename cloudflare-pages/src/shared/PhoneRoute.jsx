@@ -23,7 +23,6 @@ export default function PhoneRoute({ phoneId }) {
       .then(async ({ status, data }) => {
         if (!live) return;
         if (status === 401) { location.replace("/cloudphone/login?next=" + encodeURIComponent(location.pathname + location.search)); return; }
-        if (data.vpn) { setState({ vpn: true }); return; }
         if (!data.user) { setState({ error: true }); return; }
         const r = await fetch("/api/phones/" + encodeURIComponent(phoneId), { cache: "no-store" });
         const phoneData = await r.json().catch(() => ({}));
@@ -43,7 +42,6 @@ export default function PhoneRoute({ phoneId }) {
     return () => { live = false; };
   }, [state.phone?.phone_password]);
   if (state.loading) return <Loading />;
-  if (state.vpn) return <Problem text="This page is disabled while a VPN or proxy is on. Turn it off and reload." action="Reload" />;
   if (state.error) return <Problem />;
   if (state.missing) return <main className="wrap"><div className="notFound"><div className="nfIcon">📱🔍</div><h1>Cloud phone not found</h1>
     <p className="muted">This phone is not in your account. It may have been deleted, or it belongs to someone else.</p><a className="btnLink" href="/cloudphone">← My cloud phones</a></div></main>;

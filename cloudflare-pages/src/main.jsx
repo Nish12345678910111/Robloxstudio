@@ -50,12 +50,11 @@ function LoginRoute({ initialMode = "login", productTitle = "NishCloudPhone", de
       .then(({ ok, data }) => {
         if (!live) return;
         if (ok && data.user) { location.replace(next); return; }
-        setResult({ configured: data.configured !== false, vpn: data.vpn === true, error: data.error || "", next });
-      }).catch(() => { if (live) setResult({ configured: true, vpn: false, error: "", next }); });
+        setResult({ configured: data.configured !== false, error: data.error || "", next });
+      }).catch(() => { if (live) setResult({ configured: true, error: "", next }); });
     return () => { live = false; };
   }, []);
   if (!result) return <Loading text={initialMode === "register" ? "Preparing your free account…" : "Preparing secure login…"} />;
-  if (result.vpn) return <Problem text="This page is disabled while a VPN or proxy is on. Turn it off and reload." action="Reload" />;
   return <Login configured={result.configured} initialMode={initialMode} next={result.next} productTitle={productTitle} adSlot={<HilltopAd />} />;
 }
 
@@ -67,14 +66,12 @@ function DashboardRoute({ initialUserId = null }) {
       .then(({ status, data }) => {
         if (!live) return;
         if (status === 401) { location.replace("/cloudphone/login"); return; }
-        if (data.vpn) { setState({ vpn: true }); return; }
         if (!data.user) { setState({ error: true }); return; }
         setState({ user: data.user, tokenReady: Boolean(data.tokenReady) });
       }).catch(() => { if (live) setState({ error: true }); });
     return () => { live = false; };
   }, []);
   if (state.loading) return <Loading />;
-  if (state.vpn) return <Problem text="This page is disabled while a VPN or proxy is on. Turn it off and reload." action="Reload" />;
   if (state.error) return <Problem />;
   return <Dashboard user={state.user} tokenReady={state.tokenReady} adSlot={<HilltopAd />} initialUserId={initialUserId} />;
 }

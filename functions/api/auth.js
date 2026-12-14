@@ -2,7 +2,6 @@ import { makeSession, sessionSecretConfigured } from "../_lib/auth.js";
 import { createUser, dbConfigured, ensureSchema, findUser, safeDatabaseTarget, saveLastIp, touchLogin } from "../_lib/db.js";
 import { verifyPassword } from "../_lib/passwords.js";
 import { appendSessionCookie, clientIp, json, sameOrigin } from "../_lib/http.js";
-import { VPN_MSG, vpnBlocked } from "../_lib/netguard.js";
 import { safeDatabaseErrorDetails } from "../_lib/db-diagnostics.js";
 
 const AUTH_BUSY = "Login is temporarily unavailable. Please try again shortly.";
@@ -42,7 +41,6 @@ export async function onRequestPost({ request, env }) {
   const body = await request.json().catch(() => ({}));
   const mode = body.mode === "register" ? "register" : "login";
   const ip = clientIp(request);
-  if (await vpnBlocked(ip)) return json({ error: VPN_MSG, vpn: true }, 403);
   if (mode === "register" && throttled(`register|${ip}`, 3)) return json({ error: "Too many sign-up attempts. Wait a minute and try again." }, 429);
   try { await ensureSchema(env); } catch (error) {
     logAuthFailure("schema initialization failed", error, env);
