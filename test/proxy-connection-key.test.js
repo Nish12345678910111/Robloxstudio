@@ -122,8 +122,15 @@ test("the trusted TempAIChat relay uses Vercel provider keys and ignores forward
     { choices: [{ delta: {}, finish_reason: "stop" }] },
   ];
   let providerCalls = 0;
+  let vpnLookupCalls = 0;
   let providerAuthorization = "";
-  globalThis.fetch = async (_url, options) => {
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith("http://ip-api.com/")) {
+      vpnLookupCalls++;
+      return new Response(JSON.stringify({ status: "success", proxy: true, hosting: true }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
     providerCalls += 1;
     providerAuthorization = options.headers.authorization;
     return new Response([
@@ -158,6 +165,7 @@ test("the trusted TempAIChat relay uses Vercel provider keys and ignores forward
       "x-ncp-api-proxy": "cloudflare-pages",
       "x-ncp-tempaichat-proxy": "bearer-api",
       "x-database-connection-key": connectionKey,
+      "x-forwarded-for": "198.51.100.77",
       [AI_PROVIDER_KEY_HEADERS.GROQ_API_KEY]: "pages-side-provider-key-must-be-ignored",
     });
     assert.equal(trustedTempAIRequest.status, 200);
@@ -165,6 +173,7 @@ test("the trusted TempAIChat relay uses Vercel provider keys and ignores forward
     assert.match(output, /Trusted TempAIChat reached the Vercel provider/);
     assert.doesNotMatch(output, /unauthorized|provider-test-key/);
     assert.equal(providerCalls, 1);
+    assert.equal(vpnLookupCalls, 0, "a hosted API client is not subjected to the end-user VPN detector");
     assert.equal(providerAuthorization, `Bearer ${providerKey}`, "the Vercel environment key remains authoritative despite a trusted relay header");
   } finally {
     globalThis.fetch = previousFetch;
