@@ -17,10 +17,8 @@ import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
-const IS_VERCEL_APP = typeof window !== "undefined" && window.location.hostname.endsWith(".vercel.app");
-const TEMP_AI_CHAT_API_URL = IS_VERCEL_APP ? "/api/ai-chat" : "/nishaichat/api/";
-const TEMP_AI_CHAT_AUTHORIZATION = "Bearer Nish123456789101119009";
-const TEMP_AI_CHAT_AUTHORIZATION_HEADERS = IS_VERCEL_APP ? {} : { authorization: TEMP_AI_CHAT_AUTHORIZATION };
+// Browser sessions use the same-origin API; authenticated server routing keeps service tokens out of the browser.
+const TEMP_AI_CHAT_API_URL = "/api/ai-chat";
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const AI_CLIENT_TOOL_IDS = ALL_AI_CLIENT_TOOL_IDS.filter(id => id !== "image_generate");
 const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filter(tool => tool?.function?.name !== "image_generate");
@@ -1175,7 +1173,7 @@ export default function TempAIChatPage() {
         const modelWorkspaceFiles = modelWorkspaceContext(activeChatRef.current?.workspaceFiles || []);
         const response = await fetch(TEMP_AI_CHAT_API_URL, {
           method: "POST", cache: "no-store", signal: abort.signal,
-          headers: { ...TEMP_AI_CHAT_AUTHORIZATION_HEADERS, "content-type": "application/json", accept: "text/event-stream" },
+          headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
             currentHistoryIndex: requestCurrentHistoryIndex,
@@ -1771,7 +1769,7 @@ export default function TempAIChatPage() {
     summaryAbortControllersRef.current.set(chatId, summaryAbort);
     try {
       const response = await fetch(TEMP_AI_CHAT_API_URL, {
-        method: "POST", cache: "no-store", signal: summaryAbort.signal, headers: { ...TEMP_AI_CHAT_AUTHORIZATION_HEADERS, "content-type": "application/json", accept: "application/json" },
+        method: "POST", cache: "no-store", signal: summaryAbort.signal, headers: { "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify({ action: "summarize", previousSummary: record.memorySummary || "", messages: batch }),
       });
       const data = await response.json().catch(() => ({}));

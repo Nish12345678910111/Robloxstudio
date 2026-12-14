@@ -3535,7 +3535,11 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false })
     // the shared Pages-proxy connection key and dedicated TempAIChat marker.
     const user = trustedTempAIChat ? { id: "tempaichat-bearer-api" } : await getUser(request, env);
     if (!user) return json({ error: "unauthorized" }, 401);
-    if (await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true }, 403);
+    // Authenticated server-to-server TempAIChat clients can originate from
+    // hosted runners and corporate proxies. Their high-entropy Bearer token,
+    // validated by Pages before this trusted marker is set, is their access
+    // control; do not misclassify their egress IP as an end-user VPN.
+    if (!trustedTempAIChat && await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true }, 403);
     if (!hasConfiguredAIProvider(env)) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
     let raw;
     try { raw = await readLimitedBody(request, MAX_REQUEST_BYTES); }

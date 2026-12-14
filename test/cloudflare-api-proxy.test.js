@@ -96,6 +96,7 @@ test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side p
       headers: {
         origin: "https://nishproductions.pages.dev",
         "content-type": "application/json",
+        cookie: "ncp_session=session-cookie-from-browser",
         "cf-connecting-ip": "203.0.113.6",
         "x-ncp-ai-groq-key": "browser-secret",
         "x-ncp-ai-openai-key": "also-browser-secret",
@@ -122,7 +123,8 @@ test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side p
     assert.equal(upstreamRequest.headers.get("x-ncp-ai-gemini-key"), null);
     assert.equal(upstreamRequest.headers.get("x-ncp-ai-provider-key"), null);
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
-    assert.equal(upstreamRequest.headers.get("x-ncp-tempaichat-proxy"), null, "only the token-validating TempAIChat handler may set the special proxy marker");
+    assert.equal(upstreamRequest.headers.get("cookie"), "ncp_session=session-cookie-from-browser", "the browser session is forwarded for Vercel to validate");
+    assert.equal(upstreamRequest.headers.get("x-ncp-tempaichat-proxy"), null, "session-authenticated UI traffic never uses the service-token marker");
     assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "trusted-ai-route-key");
     assert.equal(upstreamRequest.headers.get("cf-connecting-ip"), null);
     assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "203.0.113.6");

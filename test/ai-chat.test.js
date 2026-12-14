@@ -24,6 +24,8 @@ import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConve
 import { CHAT_MESSAGE_PAGE_SIZE, CURRENT_HISTORY_INDEX_MAX_BYTES, SAVED_CHATS_INDEX_MAX_BYTES, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, utf8ByteLength } from "../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
 import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } from "../cloudflare-pages/src/shared/nish-ai-chat-versions.js";
 
+const testTempAIChatToken = purpose => `test-tempaichat-${purpose}-0123456789abcdef0123456789abcdef`;
+
 function createAIStreamResponse(options) {
   return createAIStreamResponseWithGlobalHealth({ ...options, providerHealthStore: options.providerHealthStore || new Map() });
 }
@@ -2616,19 +2618,19 @@ test("configured model-backup aliases are deduplicated, sanitized, and bounded p
   ]);
 });
 
-test("Cloudflare UI uses its relative AI endpoint while production API routes restore the Vercel relay", () => {
+test("TempAIChat browser UI uses session-authenticated API and ships no service Bearer token", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const middleware = readFileSync(new URL("../functions/_middleware.js", import.meta.url), "utf8");
   const aiHandler = readFileSync(new URL("../functions/api/ai-chat.js", import.meta.url), "utf8");
   const pagesApi = readFileSync(new URL("../functions/tempaichat/api.js", import.meta.url), "utf8");
-  assert.ok(page.includes('const IS_VERCEL_APP = typeof window !== "undefined" && window.location.hostname.endsWith(".vercel.app");'));
-  assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = IS_VERCEL_APP ? "/api/ai-chat" : "/nishaichat/api/";'));
-  assert.ok(page.includes('const TEMP_AI_CHAT_AUTHORIZATION_HEADERS = IS_VERCEL_APP ? {} : { authorization: TEMP_AI_CHAT_AUTHORIZATION };'));
+  assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = "/api/ai-chat";'));
+  assert.doesNotMatch(page, /TEMP_AI_CHAT_AUTHORIZATION|Nish123456789101119009|authorization:\s*["'`]Bearer/);
+  assert.equal((page.match(/fetch\(TEMP_AI_CHAT_API_URL/g) || []).length, 2, "chat and summary requests share the cookie-authenticated same-origin API");
   assert.match(middleware, /const VERCEL_API_ORIGIN = "https:\/\/nishcloudphone\.vercel\.app"/);
   assert.match(middleware, /pathname === "\/api" \|\| pathname\.startsWith\("\/api\/"\)/);
   assert.match(middleware, /headers\.set\("x-ncp-api-proxy", "cloudflare-pages"\)/);
   assert.match(aiHandler, /debugProviderFailures:\s*trustedTempAIChat\s*&&\s*body\?\.debugProviderFailures\s*===\s*true/);
-  assert.doesNotMatch(pagesApi, /createAIStreamResponse|directFallbackResponse|canUseDirectPagesProviderFallback/);
+  assert.doesNotMatch(pagesApi, /DEFAULT_TEMPAICHAT_API_TOKEN|Nish123456789101119009|createAIStreamResponse|directFallbackResponse|canUseDirectPagesProviderFallback/);
 });
 
 test("TempAIChat resolves the configured Vercel endpoint and pins its exact trusted AI API route", () => {
@@ -2642,8 +2644,30 @@ test("TempAIChat resolves the configured Vercel endpoint and pins its exact trus
   assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://user:password@example.vercel.app" }), "");
 });
 
+test("TempAIChat direct API fails closed without an explicitly configured high-entropy bearer token", async () => {
+  const origin = "https://nishproductions.pages.dev";
+  const cases = [
+    { token: testTempAIChatToken("unconfigured"), env: {} },
+    { token: "short-test-token", env: { TEMPAICHAT_API_TOKEN: "short-test-token" } },
+  ];
+  for (const item of cases) {
+    const response = await tempAIChatApi({
+      request: new Request(`${origin}/nishaichat/api/`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${item.token}` },
+      }),
+      env: item.env,
+      fetchImpl: async () => assert.fail("invalid API tokens must be rejected before contacting Vercel"),
+    });
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { ok: false, error: "Unauthorized" });
+  }
+  const api = readFileSync(new URL("../functions/tempaichat/api.js", import.meta.url), "utf8");
+  assert.doesNotMatch(api, /DEFAULT_TEMPAICHAT_API_TOKEN|Nish123456789101119009/);
+});
+
 test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL is configured", async () => {
-  const token = "relay-test-bearer-token";
+  const token = testTempAIChatToken("relay");
   const connectionKey = "pages-to-vercel-key";
   const responseEvents = [
     { type: "content", delta: "Hello through Vercel." },
@@ -2711,7 +2735,7 @@ test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL
 });
 
 test("TempAIChat fails closed without the shared DATABASE_CONNECTION_KEY", async () => {
-  const token = "missing-relay-key-bearer-token";
+  const token = testTempAIChatToken("missing-relay-key");
   let outboundCalls = 0;
   const response = await tempAIChatApi({
     request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
@@ -2732,9 +2756,33 @@ test("TempAIChat fails closed without the shared DATABASE_CONNECTION_KEY", async
   assert.doesNotMatch(output, /private raw upstream detail/);
 });
 
+test("TempAIChat opt-in relay diagnostics expose only a safe upstream HTTP status", async () => {
+  const origin = "https://nishproductions.pages.dev";
+  const token = testTempAIChatToken("relay-diagnostics");
+  const response = await tempAIChatApi({
+    request: new Request(`${origin}/nishaichat/api/`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        messages: [{ role: "user", content: "Say hello" }],
+        debugProviderFailures: true,
+      }),
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "diagnostics-relay-key" },
+    fetchImpl: async () => new Response(JSON.stringify({ error: "private relay failure" }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    }),
+  });
+  assert.equal(response.status, 502);
+  const body = await response.json();
+  assert.deepEqual(body.relay_diagnostics, { stage: "vercel_response", reason: "http_error", status: 403 });
+  assert.doesNotMatch(JSON.stringify(body), /private relay failure|diagnostics-relay-key|Bearer/);
+});
+
 test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash aliases and Vercel streaming", async () => {
   const origin = "https://nishproductions.pages.dev";
-  const token = "canonical-nishaichat-test-token";
+  const token = testTempAIChatToken("canonical-nishaichat");
   assert.equal(nishAIChatApi, tempAIChatApi, "the new route reuses the hardened relay implementation");
   assert.equal(nishAIChatApiSlash, nishAIChatApi, "the slash route reuses the same handler");
   assert.equal(nishAIChatApiOptions, nishAIChatApiSlashOptions);
@@ -2833,7 +2881,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   assert.deepEqual(await unauthorizedHealth.json(), { ok: false, error: "Unauthorized" });
 
   let healthOutboundRequests = 0;
-  const healthToken = "health-token-secret";
+  const healthToken = testTempAIChatToken("health");
   const healthConnectionKey = "health-pages-to-vercel-key";
   const health = await tempAIChatApi({
     request: new Request(`${origin}/tempaichat/api/`, {
@@ -2916,9 +2964,11 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
       { type: "done" },
     ]),
   });
+  const configuredToken = testTempAIChatToken("configured");
+  const overrideToken = testTempAIChatToken("override");
   for (const response of [
-    await runAuthenticated({ path: "/tempaichat/api/", token: "Nish123456789101119009", ip: "203.0.113.111" }),
-    await runAuthenticated({ path: "/tempaichat/api", token: "runtime-override-token", envToken: "runtime-override-token", ip: "203.0.113.112" }),
+    await runAuthenticated({ path: "/tempaichat/api/", token: configuredToken, envToken: configuredToken, ip: "203.0.113.111" }),
+    await runAuthenticated({ path: "/tempaichat/api", token: overrideToken, envToken: overrideToken, ip: "203.0.113.112" }),
   ]) {
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type"), /text\/event-stream/i);
@@ -2928,16 +2978,13 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   }
 
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
-  assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = IS_VERCEL_APP ? "/api/ai-chat" : "/nishaichat/api/";'));
-  assert.ok(page.includes("...TEMP_AI_CHAT_AUTHORIZATION_HEADERS"));
-  assert.match(page, /TEMP_AI_CHAT_AUTHORIZATION = "Bearer Nish123456789101119009"/);
-  assert.equal((page.match(/fetch\(TEMP_AI_CHAT_API_URL/g) || []).length, 2, "streaming and summary requests use the bearer API");
-  assert.equal((page.match(/authorization: TEMP_AI_CHAT_AUTHORIZATION/g) || []).length, 1, "only the Cloudflare Pages route adds the Bearer header");
-  assert.ok(!page.includes('fetch("/api/ai-chat"'));
+  assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = "/api/ai-chat";'));
+  assert.equal((page.match(/fetch\(TEMP_AI_CHAT_API_URL/g) || []).length, 2, "streaming and summary requests use the same-origin session API");
+  assert.doesNotMatch(page, /TEMP_AI_CHAT_AUTHORIZATION|Nish123456789101119009|authorization:\s*["'`]Bearer/);
 });
 
 test("TempAIChat hides provider diagnostics from terminal Vercel SSE errors", async () => {
-  const token = "terminal-error-bearer-token";
+  const token = testTempAIChatToken("terminal-error");
   const response = await tempAIChatApi({
     request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
       method: "POST",
@@ -2965,7 +3012,7 @@ test("TempAIChat hides provider diagnostics from terminal Vercel SSE errors", as
 });
 
 test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Vercel failures generic", async () => {
-  const token = "unconfigured-pages-api-token";
+  const token = testTempAIChatToken("unconfigured-pages");
   const urls = [];
   const requests = [
     {
@@ -3011,7 +3058,7 @@ test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Ve
 });
 
 test("TempAIChat fails closed on an invalid Vercel URL instead of using Pages provider keys", async () => {
-  const token = "vercel-url-invalid-bearer-token";
+  const token = testTempAIChatToken("invalid-vercel-url");
   let outboundCalls = 0;
   const response = await tempAIChatApi({
     request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
@@ -3039,7 +3086,7 @@ test("TempAIChat fails closed on an invalid Vercel URL instead of using Pages pr
 });
 
 test("TempAIChat keeps AI provider failover on Vercel and never switches to the Pages pool", async () => {
-  const token = "vercel-only-bearer-token";
+  const token = testTempAIChatToken("vercel-only");
   const connectionKey = "vercel-only-connection-key";
   const relayCalls = [];
   const relayFailure = {
@@ -4445,6 +4492,48 @@ test("AI function calls create downloadable artifacts and continue with a stream
   assert.match(output, /"filename":"notes.txt"/);
   assert.match(output, /Temporary note/);
   assert.match(output, /I made notes\.txt for you\./);
+});
+
+test("trusted TempAIChat API requests are not false-blocked by hosted-client VPN detection", async () => {
+  const originalFetch = globalThis.fetch;
+  let vpnLookups = 0;
+  let providerCalls = 0;
+  const hostedClientIp = "203.0.113.229";
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.startsWith("http://ip-api.com/")) {
+      vpnLookups++;
+      return new Response(JSON.stringify({ status: "success", proxy: true, hosting: true }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    providerCalls++;
+    return upstreamSse([
+      { choices: [{ delta: { content: "The authorized API request succeeded." }, finish_reason: null }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }] },
+    ]);
+  };
+  try {
+    const response = await aiChat({
+      request: new Request("https://nishcloudphone.test/api/ai-chat", {
+        method: "POST",
+        headers: {
+          origin: "https://nishcloudphone.test",
+          "content-type": "application/json",
+          "x-forwarded-for": hostedClientIp,
+        },
+        body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
+      }),
+      env: { BAZAARLINK_API_KEY: "test-provider-key" },
+      trustedTempAIChat: true,
+    });
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /The authorized API request succeeded/);
+    assert.equal(vpnLookups, 0, "trusted API egress is not classified as an end-user VPN");
+    assert.equal(providerCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("AI, profile updates, and global logout reject cross-origin mutations", async () => {

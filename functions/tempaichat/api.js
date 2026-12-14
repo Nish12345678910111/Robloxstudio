@@ -1,10 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { clientIp, json, readLimitedBody } from "../_lib/http.js";
 
-const DEFAULT_TEMPAICHAT_API_TOKEN = "Nish123456789101119009";
 const DEFAULT_VERCEL_AI_URL = "https://nishcloudphone.vercel.app/api/ai-chat";
 const VERCEL_AI_PATH = "/api/ai-chat";
 const MAX_REQUEST_BYTES = 512_000;
+const MIN_AUTH_TOKEN_LENGTH = 32;
 const MAX_AUTH_TOKEN_LENGTH = 4_096;
 const VERCEL_RESPONSE_HEADERS_TIMEOUT_MS = 20_000;
 const VERCEL_HEALTH_TIMEOUT_MS = 8_000;
@@ -28,7 +28,7 @@ function matchesBearerToken(supplied, expected) {
   const actual = String(supplied || "");
   const configured = String(expected || "");
   const actualWithinLimit = actual.length <= MAX_AUTH_TOKEN_LENGTH;
-  const expectedWithinLimit = configured.length > 0 && configured.length <= MAX_AUTH_TOKEN_LENGTH;
+  const expectedWithinLimit = configured.length >= MIN_AUTH_TOKEN_LENGTH && configured.length <= MAX_AUTH_TOKEN_LENGTH && !/\s/.test(configured);
   const actualDigest = createHash("sha256").update(actual.slice(0, MAX_AUTH_TOKEN_LENGTH), "utf8").digest();
   const expectedDigest = createHash("sha256").update(configured.slice(0, MAX_AUTH_TOKEN_LENGTH), "utf8").digest();
   const equal = timingSafeEqual(actualDigest, expectedDigest);
@@ -111,11 +111,12 @@ function rateLimitedResponse(request, retryAfterSeconds) {
   }, 429, { "retry-after": String(retryAfterSeconds) });
 }
 
-function unavailableResponse(request, status = 503) {
+function unavailableResponse(request, status = 503, relayDiagnostics = null) {
   return apiJson(request, {
     ok: false,
     error: "Nish AI Chat is temporarily unavailable. Please try again.",
     code: "AI_PROVIDER_FAILURE",
+    ...(relayDiagnostics ? { relay_diagnostics: relayDiagnostics } : {}),
   }, status);
 }
 
@@ -377,7 +378,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   const method = request.method.toUpperCase();
   if (method === "OPTIONS") return onRequestOptions({ request });
 
-  const expectedToken = String(env.TEMPAICHAT_API_TOKEN || DEFAULT_TEMPAICHAT_API_TOKEN);
+  const expectedToken = String(env.TEMPAICHAT_API_TOKEN || "");
   if (!matchesBearerToken(suppliedBearerToken(request), expectedToken)) {
     return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
   }
@@ -425,13 +426,19 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
 
   const upstream = await fetchVercelAI({ request, env, body, fetchImpl });
   if (request.signal.aborted) return new Response(null, { status: 499 });
-  if (!upstream.response) return unavailableResponse(request, 502);
+  const debugRelayFailure = body.debugProviderFailures === true;
+  if (!upstream.response) return unavailableResponse(request, 502, debugRelayFailure
+    ? { stage: "vercel_relay", reason: "no_response" }
+    : null);
 
   const response = upstream.response;
   if (!response.ok) {
+    const upstreamStatus = response.status;
     await cancelQuietly(response.body);
     upstream.cleanup?.();
-    return unavailableResponse(request, 502);
+    return unavailableResponse(request, 502, debugRelayFailure
+      ? { stage: "vercel_response", reason: "http_error", status: upstreamStatus }
+      : null);
   }
 
   if (body.action === "summarize") {
@@ -439,7 +446,9 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
       if (!String(response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
         await cancelQuietly(response.body);
         upstream.cleanup();
-        return unavailableResponse(request, 502);
+        return unavailableResponse(request, 502, debugRelayFailure
+          ? { stage: "vercel_response", reason: "unexpected_content_type" }
+          : null);
       }
       const raw = await readResponseText(response);
       let payload;
@@ -459,7 +468,9 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   if (!String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
     await cancelQuietly(response.body);
     upstream.cleanup();
-    return unavailableResponse(request, 502);
+    return unavailableResponse(request, 502, debugRelayFailure
+      ? { stage: "vercel_response", reason: "unexpected_content_type" }
+      : null);
   }
   return relayVercelStream({ request, response, cleanup: upstream.cleanup });
 }
