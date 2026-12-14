@@ -2619,12 +2619,16 @@ test("configured model-backup aliases are deduplicated, sanitized, and bounded p
 test("Cloudflare UI uses its relative AI endpoint while production API routes restore the Vercel relay", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const middleware = readFileSync(new URL("../functions/_middleware.js", import.meta.url), "utf8");
+  const aiHandler = readFileSync(new URL("../functions/api/ai-chat.js", import.meta.url), "utf8");
+  const pagesApi = readFileSync(new URL("../functions/tempaichat/api.js", import.meta.url), "utf8");
   assert.ok(page.includes('const IS_VERCEL_APP = typeof window !== "undefined" && window.location.hostname.endsWith(".vercel.app");'));
   assert.ok(page.includes('const TEMP_AI_CHAT_API_URL = IS_VERCEL_APP ? "/api/ai-chat" : "/nishaichat/api/";'));
   assert.ok(page.includes('const TEMP_AI_CHAT_AUTHORIZATION_HEADERS = IS_VERCEL_APP ? {} : { authorization: TEMP_AI_CHAT_AUTHORIZATION };'));
   assert.match(middleware, /const VERCEL_API_ORIGIN = "https:\/\/nishcloudphone\.vercel\.app"/);
   assert.match(middleware, /pathname === "\/api" \|\| pathname\.startsWith\("\/api\/"\)/);
   assert.match(middleware, /headers\.set\("x-ncp-api-proxy", "cloudflare-pages"\)/);
+  assert.match(aiHandler, /debugProviderFailures:\s*trustedTempAIChat\s*&&\s*body\?\.debugProviderFailures\s*===\s*true/);
+  assert.match(pagesApi, /debugProviderFailures:\s*body\.debugProviderFailures\s*===\s*true/);
 });
 
 test("TempAIChat resolves the configured Vercel endpoint and pins its exact trusted AI API route", () => {
@@ -3615,6 +3619,32 @@ test("provider failures stay silent through every configured model and expose on
   assert.ok(resets.every(event => event.scope === "provider"));
   assert.doesNotMatch(output, /upstream model is temporarily disabled|Diagnostic credential|provider internal failure/);
   assert.doesNotMatch(output, /groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret/);
+  assert.equal(events.some(event => event.type === "provider_diagnostics"), false, "normal requests never expose provider diagnostics");
+});
+
+test("explicit API diagnostics reveal only provider, attempt, HTTP status, and safe failure category", async () => {
+  const providerSecret = "private-openai-provider-secret";
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello" }],
+    env: { OPENAI_API_KEY: providerSecret },
+    debugProviderFailures: true,
+    fetchImpl: async () => new Response(JSON.stringify({ error: { message: `private detail ${providerSecret}` } }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    }),
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.deepEqual(events.find(event => event.type === "provider_diagnostics"), {
+    type: "provider_diagnostics",
+    attempts: [{ provider: "openai", attempt: 1, status: 401, reason: "http_error" }],
+  });
+  assert.deepEqual(events.at(-1), {
+    type: "error",
+    error: "The AI service is temporarily unavailable. Please try again.",
+    code: "AI_PROVIDER_FAILURE",
+  });
+  assert.doesNotMatch(output, /private-openai-provider-secret|private detail|Authorization|Bearer/);
 });
 
 test("provider failover after a tool call keeps the existing tool result and capabilities", async () => {

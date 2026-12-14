@@ -311,6 +311,7 @@ function directChatResponse({ request, env, body, fetchImpl }) {
     currentHistoryIndex: body.currentHistoryIndex,
     savedChatsIndex: body.savedChatsIndex,
     generateTitle: body.generateTitle,
+    debugProviderFailures: body.debugProviderFailures === true,
     env,
     userId: "tempaichat-bearer-api",
     requestSignal: request.signal,
