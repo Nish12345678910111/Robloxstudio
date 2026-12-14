@@ -1,8 +1,7 @@
 import { getUser, tokenConfigured } from "../_lib/auth.js";
 import { createPhoneRow, dbConfigured, deletePhoneRow, ensureSchema, linkRun, listPhoneRows, setPhoneStatus } from "../_lib/db.js";
 import { cancelRun, cloudPhoneWorkflowEnv, deleteRun, dispatchPhone, findRunsByPhoneIds, getRunStatus, listPhones } from "../_lib/github.js";
-import { clientIp, json, sameOrigin } from "../_lib/http.js";
-import { VPN_MSG, vpnBlocked } from "../_lib/netguard.js";
+import { json, sameOrigin } from "../_lib/http.js";
 import { reconcilePhoneRuns } from "../_lib/phone-ownership.js";
 
 const BUSY = "Many users are using free cloud phones, try again later.";
@@ -85,7 +84,6 @@ export async function onRequestGet({ request, env }) {
   const workflowEnv = cloudPhoneWorkflowEnv(env);
   const user = await getUser(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
-  if (await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true, phones: [], totalPhones: 0 }, 403);
   if (!dbConfigured(env)) return json({ phones: [], totalPhones: 0, notice: "Service setup is in progress. Please try again shortly." });
 
   let rows = [];
@@ -185,7 +183,6 @@ export async function onRequestPost({ request, env }) {
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   const user = await getUser(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
-  if (await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true }, 403);
   if (!dbConfigured(env)) return json({ error: "Service setup is in progress. Please try again shortly." }, 503);
   if (!tokenConfigured(env)) return json({ error: BUSY }, 503);
 

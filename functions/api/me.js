@@ -3,7 +3,6 @@ import { deletePhoneRow, deleteUserAccount, ensureSchema, findUser, listOwnerPho
 import { cancelRun, deleteRun, findRunsByPhoneIds, getRunStatus } from "../_lib/github.js";
 import { hashPassword, verifyPassword } from "../_lib/passwords.js";
 import { appendSessionCookie, clearSessionCookie, clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
-import { VPN_MSG, vpnBlocked } from "../_lib/netguard.js";
 
 const BUSY = "Many users are using free cloud phones, try again later.";
 const USER_RE = /^[A-Za-z0-9_.-]{3,32}$/;
@@ -27,7 +26,6 @@ function publicAccount(user) {
 
 export async function onRequestGet({ request, env }) {
   const ip = clientIp(request);
-  if (await vpnBlocked(ip)) return json({ error: VPN_MSG, vpn: true, configured: Boolean(env.AIVEN_DATABASE_URL || env.DATABASE_URL), tokenReady: tokenConfigured(env) }, 403);
   try { await ensureSchema(env); } catch { return json({ error: "Service setup is in progress. Please try again shortly." }, 503); }
   const user = await getUser(request, env);
   if (user) {
@@ -39,7 +37,6 @@ export async function onRequestGet({ request, env }) {
 
 export async function onRequestPatch({ request, env }) {
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
-  if (await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true }, 403);
   let raw;
   try { raw = await readLimitedBody(request, 8_192); }
   catch { return json({ error: "Account update is too large." }, 413); }
@@ -94,7 +91,6 @@ export async function onRequestPatch({ request, env }) {
 export async function onRequestDelete({ request, env }) {
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   const ip = clientIp(request);
-  if (await vpnBlocked(ip)) return json({ error: VPN_MSG, vpn: true }, 403);
   const user = await getUser(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
   let deleteBody;

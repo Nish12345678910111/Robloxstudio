@@ -5208,15 +5208,15 @@ test("AI API rejects binary/base64 attachments before calling a provider", async
   }
 });
 
-test("trusted TempAIChat API requests are not false-blocked by hosted-client VPN detection", async () => {
+test("TempAIChat API requests do not run external VPN/IP-reputation lookups", async () => {
   const originalFetch = globalThis.fetch;
-  let vpnLookups = 0;
+  let ipClassificationLookups = 0;
   let providerCalls = 0;
   const hostedClientIp = "203.0.113.229";
   globalThis.fetch = async input => {
     const url = String(input);
     if (url.startsWith("http://ip-api.com/")) {
-      vpnLookups++;
+      ipClassificationLookups++;
       return new Response(JSON.stringify({ status: "success", proxy: true, hosting: true }), {
         headers: { "content-type": "application/json" },
       });
@@ -5243,7 +5243,7 @@ test("trusted TempAIChat API requests are not false-blocked by hosted-client VPN
     });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /The authorized API request succeeded/);
-    assert.equal(vpnLookups, 0, "trusted API egress is not classified as an end-user VPN");
+    assert.equal(ipClassificationLookups, 0, "the API does not make an external VPN/IP-reputation lookup");
     assert.equal(providerCalls, 1);
   } finally {
     globalThis.fetch = originalFetch;

@@ -1,7 +1,6 @@
 import { getUser } from "../_lib/auth.js";
 import { hasValidDatabaseConnectionKey } from "../_lib/connection-key.js";
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
-import { VPN_MSG, vpnBlocked } from "../_lib/netguard.js";
 import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOLS, AI_CLIENT_TOOL_NAMES as BASE_AI_CLIENT_TOOL_NAMES, normalizeAIClientToolArguments } from "../_lib/ai-client-tools.js";
 import { AUTONOMOUS_AGENT_TOOL_IDS, EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { createToolMarkupStreamParser } from "../../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
@@ -3916,11 +3915,6 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
     // the shared Pages-proxy connection key and dedicated TempAIChat marker.
     const user = trustedTempAIChat ? { id: "tempaichat-bearer-api" } : await getUser(request, env);
     if (!user) return json({ error: "unauthorized" }, 401);
-    // Authenticated server-to-server TempAIChat clients can originate from
-    // hosted runners and corporate proxies. Their high-entropy Bearer token,
-    // validated by Pages before this trusted marker is set, is their access
-    // control; do not misclassify their egress IP as an end-user VPN.
-    if (!trustedTempAIChat && await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG, vpn: true }, 403);
     if (!hasConfiguredAIProvider(env)) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
     let raw;
     try { raw = await readLimitedBody(request, MAX_REQUEST_BYTES); }

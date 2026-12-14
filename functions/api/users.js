@@ -1,12 +1,10 @@
 import { getUser } from "../_lib/auth.js";
 import { ensureSchema, listUsers, touchPresence } from "../_lib/db.js";
-import { clientIp, json, sameOrigin } from "../_lib/http.js";
-import { VPN_MSG, vpnBlocked } from "../_lib/netguard.js";
+import { json, sameOrigin } from "../_lib/http.js";
 
 export async function onRequestGet({ request, env }) {
   const user = await getUser(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
-  if (await vpnBlocked(clientIp(request))) return json({ error: VPN_MSG }, 403);
   try {
     await ensureSchema(env);
     await touchPresence(user.id, env);
