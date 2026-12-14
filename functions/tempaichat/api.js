@@ -4,7 +4,6 @@ import { clientIp, json, readLimitedBody } from "../_lib/http.js";
 const DEFAULT_VERCEL_AI_URL = "https://nishcloudphone.vercel.app/api/ai-chat";
 const VERCEL_AI_PATH = "/api/ai-chat";
 const MAX_REQUEST_BYTES = 512_000;
-const MIN_AUTH_TOKEN_LENGTH = 32;
 const MAX_AUTH_TOKEN_LENGTH = 4_096;
 const VERCEL_RESPONSE_HEADERS_TIMEOUT_MS = 20_000;
 const VERCEL_HEALTH_TIMEOUT_MS = 8_000;
@@ -28,7 +27,7 @@ function matchesBearerToken(supplied, expected) {
   const actual = String(supplied || "");
   const configured = String(expected || "");
   const actualWithinLimit = actual.length <= MAX_AUTH_TOKEN_LENGTH;
-  const expectedWithinLimit = configured.length >= MIN_AUTH_TOKEN_LENGTH && configured.length <= MAX_AUTH_TOKEN_LENGTH && !/\s/.test(configured);
+  const expectedWithinLimit = configured.length > 0 && configured.length <= MAX_AUTH_TOKEN_LENGTH && !/\s/.test(configured);
   const actualDigest = createHash("sha256").update(actual.slice(0, MAX_AUTH_TOKEN_LENGTH), "utf8").digest();
   const expectedDigest = createHash("sha256").update(configured.slice(0, MAX_AUTH_TOKEN_LENGTH), "utf8").digest();
   const equal = timingSafeEqual(actualDigest, expectedDigest);
