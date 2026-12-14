@@ -2642,7 +2642,7 @@ test("TempAIChat resolves the configured Vercel endpoint and pins its exact trus
   assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://user:password@example.vercel.app" }), "");
 });
 
-test("Cloudflare Vercel relay adds trusted auth, keeps streaming, and falls back to configured providers", async () => {
+test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL is configured", async () => {
   const token = "relay-test-bearer-token";
   const connectionKey = "pages-to-vercel-key";
   const responseEvents = [
@@ -2690,27 +2690,24 @@ test("Cloudflare Vercel relay adds trusted auth, keeps streaming, and falls back
   assert.equal(requests[0].options.headers.get("authorization"), null, "the Pages bearer credential is not forwarded to Vercel");
   assert.equal(requests[0].options.headers.get("cookie"), null, "Bearer-authenticated API clients do not need a browser session cookie");
 
-  let fallbackAttempts = 0;
-  const fallback = await tempAIChatApi({
+  let relayAttempts = 0;
+  const relayFailure = await tempAIChatApi({
     request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(requestBody),
     }),
-    env: { TEMPAICHAT_API_TOKEN: token, GROQ_API_KEY: "fallback-groq-secret" },
+    env: { TEMPAICHAT_API_TOKEN: token, GROQ_API_KEY: "pages-must-not-be-used-secret" },
     fetchImpl: async () => {
-      const index = fallbackAttempts++;
-      if (index === 0) throw new Error("private Vercel network error");
-      return upstreamSse([
-        { choices: [{ delta: { content: "Hello from direct fallback." }, finish_reason: null }] },
-        { choices: [{ delta: {}, finish_reason: "stop" }] },
-      ]);
+      relayAttempts++;
+      throw new Error("private Vercel network error");
     },
   });
-  const fallbackOutput = await fallback.text();
-  assert.equal(fallback.status, 200);
-  assert.match(fallbackOutput, /Hello from direct fallback/);
-  assert.doesNotMatch(fallbackOutput, /private Vercel network error|fallback-groq-secret/);
+  assert.equal(relayAttempts, 1);
+  assert.equal(relayFailure.status, 502, "a configured Vercel relay fails closed instead of silently switching runtimes");
+  const relayError = await relayFailure.json();
+  assert.match(relayError.error, /temporarily unavailable/i);
+  assert.doesNotMatch(JSON.stringify(relayError), /private Vercel network error|pages-must-not-be-used-secret/);
 });
 
 test("TempAIChat Vercel relay failures stay generic when no direct provider is configured", async () => {
@@ -2723,7 +2720,7 @@ test("TempAIChat Vercel relay failures stay generic when no direct provider is c
     env: {},
     fetchImpl: async () => { throw new Error("private raw upstream detail"); },
   });
-  assert.equal(response.status, 503);
+  assert.equal(response.status, 502);
   const output = await response.text();
   assert.match(JSON.parse(output).error, /temporarily unavailable/i);
   assert.doesNotMatch(output, /private raw upstream detail/);
@@ -3007,7 +3004,7 @@ test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Ve
   ]);
 });
 
-test("Cloudflare TempAIChat calls Pages-configured providers directly and silently fails over", async () => {
+test("TempAIChat uses Pages providers only when its Vercel relay URL cannot be resolved", async () => {
   const token = "direct-pages-api-token";
   const attempts = [];
   const response = await tempAIChatApi({
@@ -3059,20 +3056,20 @@ test("Cloudflare TempAIChat calls Pages-configured providers directly and silent
   assert.doesNotMatch(output, /private provider detail|HTTP 404|HTTP 429|HTTP 503|cloudflare-groq-provider-secret|cloudflare-cerebras-provider-secret|direct-pages-api-token/);
 });
 
-test("TempAIChat silently switches to a Pages provider after Vercel reports a provider failure", async () => {
-  const token = "relay-fallback-bearer-token";
-  const connectionKey = "relay-fallback-connection-key";
-  const providerAttempts = [];
+test("TempAIChat keeps AI provider failover on Vercel and never switches to the Pages pool", async () => {
+  const token = "vercel-only-bearer-token";
+  const connectionKey = "vercel-only-connection-key";
+  const relayCalls = [];
   const relayFailure = {
     type: "error",
     error: "The AI service is temporarily unavailable. Please try again.",
     code: "AI_PROVIDER_FAILURE",
-    message: "The AI provider returned a server error (HTTP 502). Please try again.",
+    message: "Private Vercel provider diagnostics are intentionally not forwarded.",
     reason: "network_error",
     status: 502,
   };
   const response = await tempAIChatApi({
-    request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
+    request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
@@ -3080,40 +3077,29 @@ test("TempAIChat silently switches to a Pages provider after Vercel reports a pr
     env: {
       TEMPAICHAT_API_TOKEN: token,
       DATABASE_CONNECTION_KEY: connectionKey,
-      OPENAI_API_KEY: "pages-primary-network-secret",
-      DEEPSEEK_API_KEY: "pages-fallback-network-secret",
+      OPENAI_API_KEY: "pages-must-not-be-used-primary-secret",
+      DEEPSEEK_API_KEY: "pages-must-not-be-used-fallback-secret",
     },
     fetchImpl: async (url, options) => {
-      if (String(url) === "https://nishcloudphone.vercel.app/api/ai-chat") {
-        assert.equal(options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
-        assert.equal(options.headers.get("x-database-connection-key"), connectionKey);
-        return vercelEventStream([
-          { type: "heartbeat" },
-          { type: "checkpoint" },
-          { type: "reset", scope: "provider" },
-          relayFailure,
-        ]);
-      }
-      const model = JSON.parse(options.body).model;
-      providerAttempts.push({ url: String(url), model });
-      if (providerAttempts.length === 1) throw new TypeError("private Pages provider network diagnostic");
-      return upstreamSse([
-        { choices: [{ delta: { content: "The alternate Pages provider answered." }, finish_reason: null }] },
-        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      relayCalls.push(String(url));
+      assert.equal(String(url), "https://nishcloudphone.vercel.app/api/ai-chat");
+      assert.equal(options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
+      assert.equal(options.headers.get("x-database-connection-key"), connectionKey);
+      return vercelEventStream([
+        { type: "heartbeat" },
+        { type: "checkpoint" },
+        { type: "reset", scope: "provider" },
+        relayFailure,
       ]);
     },
   });
   const output = await response.text();
   const events = serverEvents(output);
   assert.equal(response.status, 200);
-  assert.deepEqual(providerAttempts, [
-    { url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" },
-    { url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner" },
-  ]);
-  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /The alternate Pages provider answered\./);
-  assert.equal(events.some(event => event.type === "error"), false);
-  assert.equal(events.at(-1).type, "done");
-  assert.doesNotMatch(output, /AI_PROVIDER_FAILURE|network_error|HTTP 502|private Pages provider network diagnostic|pages-primary-network-secret|pages-fallback-network-secret/);
+  assert.deepEqual(events.map(event => event.type), ["heartbeat", "checkpoint", "reset", "error"]);
+  assert.equal(events.at(-1).code, "AI_PROVIDER_FAILURE");
+  assert.doesNotMatch(output, /Private Vercel provider diagnostics|network_error|HTTP 502|pages-must-not-be-used-(?:primary|fallback)-secret/);
+  assert.deepEqual(relayCalls, ["https://nishcloudphone.vercel.app/api/ai-chat"], "Pages-only keys are not used while a Vercel relay is configured");
 });
 
 test("AI silently falls through the ordered free-model pool before the next configured provider", async () => {

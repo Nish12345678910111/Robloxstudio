@@ -1,6 +1,5 @@
 import { getTrustedAIProviderHealth, onRequestPost as aiChatPost } from "../../../functions/api/ai-chat.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
-import { envWithTrustedAIProviderKeys } from "../../../functions/_lib/ai-proxy.js";
 import { json } from "../../../functions/_lib/http.js";
 
 export const runtime = "nodejs";
@@ -25,7 +24,9 @@ export async function POST(request) {
 
   return aiChatPost({
     request,
-    env: envWithTrustedAIProviderKeys(request, env, trustedPagesProxy),
+    // The AI provider pool and credentials belong to the Vercel runtime. A
+    // trusted Pages relay authenticates this request but never supplies keys.
+    env,
     trustedTempAIChat,
   });
 }

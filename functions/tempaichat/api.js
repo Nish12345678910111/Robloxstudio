@@ -341,6 +341,10 @@ async function directFallbackResponse({ request, env, body, fetchImpl }) {
   }
 }
 
+function canUseDirectPagesProviderFallback(env) {
+  return !resolveVercelAIUrl(env) && hasConfiguredAIProvider(env);
+}
+
 function shouldFallbackForStatus(status) {
   return ![400, 413, 415, 422].includes(status);
 }
@@ -349,7 +353,7 @@ async function fallbackFromResponse({ request, env, body, fetchImpl, response, c
   const status = response.status;
   await cancelQuietly(response.body);
   cleanup?.();
-  if (hasConfiguredAIProvider(env) && shouldFallbackForStatus(status)) {
+  if (canUseDirectPagesProviderFallback(env) && shouldFallbackForStatus(status)) {
     return directFallbackResponse({ request, env, body, fetchImpl });
   }
   return unavailableResponse(request, status >= 400 && status <= 599 ? 502 : 503);
@@ -388,7 +392,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup })
         try { controller.close(); } catch {}
       };
       if (!response.body) {
-        if (hasConfiguredAIProvider(env)) {
+        if (canUseDirectPagesProviderFallback(env)) {
           emitSseEvent(controller, { type: "reset", scope: "request" });
           await pipeDirectStream(controller, { request, env, body, fetchImpl });
         } else {
@@ -407,7 +411,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup })
       const processBlock = async (block, separator = "\n\n") => {
         const parsed = eventData(block);
         if (parsed.payload?.type === "error") {
-          if (hasConfiguredAIProvider(env) && !handedOff && !completed) {
+          if (canUseDirectPagesProviderFallback(env) && !handedOff && !completed) {
             fellBack = true;
             await cancelQuietly(reader);
             emitSseEvent(controller, { type: "reset", scope: "request" });
@@ -449,7 +453,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup })
           }
         }
         if (!completed && !handedOff && !fellBack && !request.signal.aborted) {
-          if (hasConfiguredAIProvider(env)) {
+          if (canUseDirectPagesProviderFallback(env)) {
             emitSseEvent(controller, { type: "reset", scope: "request" });
             await pipeDirectStream(controller, { request, env, body, fetchImpl });
           } else {
@@ -458,7 +462,7 @@ function relayVercelStream({ request, env, body, fetchImpl, response, cleanup })
         }
       } catch {
         if (!request.signal.aborted && !handedOff && !completed && !fellBack) {
-          if (hasConfiguredAIProvider(env)) {
+          if (canUseDirectPagesProviderFallback(env)) {
             emitSseEvent(controller, { type: "reset", scope: "request" });
             await pipeDirectStream(controller, { request, env, body, fetchImpl });
           } else {
@@ -539,7 +543,9 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   const upstream = await fetchVercelAI({ request, env, body, fetchImpl });
   if (request.signal.aborted) return new Response(null, { status: 499 });
   if (!upstream.response) {
-    return directFallbackResponse({ request, env, body, fetchImpl });
+    return canUseDirectPagesProviderFallback(env)
+      ? directFallbackResponse({ request, env, body, fetchImpl })
+      : unavailableResponse(request, 502);
   }
   const response = upstream.response;
   if (!response.ok) return fallbackFromResponse({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup });
@@ -549,28 +555,35 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
       if (!String(response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
         await cancelQuietly(response.body);
         upstream.cleanup();
-        return directFallbackResponse({ request, env, body, fetchImpl });
+        return canUseDirectPagesProviderFallback(env)
+          ? directFallbackResponse({ request, env, body, fetchImpl })
+          : unavailableResponse(request, 502);
       }
       const raw = await readResponseText(response);
       let payload;
       try { payload = JSON.parse(raw); } catch { payload = null; }
       if (!payload || typeof payload !== "object" || typeof payload.summary !== "string") {
         upstream.cleanup();
-        if (hasConfiguredAIProvider(env)) return directFallbackResponse({ request, env, body, fetchImpl });
-        return unavailableResponse(request, 502);
+        return canUseDirectPagesProviderFallback(env)
+          ? directFallbackResponse({ request, env, body, fetchImpl })
+          : unavailableResponse(request, 502);
       }
       upstream.cleanup();
       return apiJson(request, { summary: payload.summary });
     } catch {
       upstream.cleanup();
-      return directFallbackResponse({ request, env, body, fetchImpl });
+      return canUseDirectPagesProviderFallback(env)
+        ? directFallbackResponse({ request, env, body, fetchImpl })
+        : unavailableResponse(request, 502);
     }
   }
 
   if (!String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
     await cancelQuietly(response.body);
     upstream.cleanup();
-    return directFallbackResponse({ request, env, body, fetchImpl });
+    return canUseDirectPagesProviderFallback(env)
+      ? directFallbackResponse({ request, env, body, fetchImpl })
+      : unavailableResponse(request, 502);
   }
   return relayVercelStream({ request, env, body, fetchImpl, response, cleanup: upstream.cleanup });
 }
