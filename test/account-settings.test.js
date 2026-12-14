@@ -40,7 +40,7 @@ test("account menu is available across all authenticated production areas", () =
   assert.match(menu, /CLOUDFLARE_SITE = "https:\/\/nishproductions\.pages\.dev"/);
   assert.match(menu, /href="\/cloudphone\/"/);
   assert.match(menu, /href=\{`\$\{CLOUDFLARE_SITE\}\/chat\/`\}/);
-  assert.match(menu, /href=\{`\$\{CLOUDFLARE_SITE\}\/tempaichat\/`\}/);
+  assert.match(menu, /href=\{`\$\{CLOUDFLARE_SITE\}\/nishaichat\/`\}/);
   assert.match(menu, /currentPassword/);
   assert.match(dashboard, /<AccountMenu user=\{user\} currentProduct="Cloud Phone"/);
   assert.match(phone, /<AccountMenu user=\{state\.user\}/);
@@ -50,7 +50,7 @@ test("account menu is available across all authenticated production areas", () =
   assert.match(chat, /href="\/cloudphone\/"/);
   assert.match(ai, /CLOUDFLARE_CHAT = "https:\/\/nishproductions\.pages\.dev\/chat\/"/);
   assert.match(ai, /href=\{CLOUDFLARE_CHAT\}/);
-  assert.match(login, /productTitle === "Nish AI Chat" \? "\/tempaichat"/);
+  assert.match(login, /productTitle === "Nish AI Chat" \? "\/nishaichat"/);
   assert.match(login, /href=\{`\$\{authBase\}\/login\$\{nextQuery\}`\}/);
   assert.match(login, /href=\{`\$\{authBase\}\/signup\$\{nextQuery\}`\}/);
 });

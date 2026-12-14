@@ -17,8 +17,10 @@ import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
-const TEMP_AI_CHAT_API_URL = "/tempaichat/api/";
+const IS_VERCEL_APP = typeof window !== "undefined" && window.location.hostname.endsWith(".vercel.app");
+const TEMP_AI_CHAT_API_URL = IS_VERCEL_APP ? "/api/ai-chat" : "/nishaichat/api/";
 const TEMP_AI_CHAT_AUTHORIZATION = "Bearer Nish123456789101119009";
+const TEMP_AI_CHAT_AUTHORIZATION_HEADERS = IS_VERCEL_APP ? {} : { authorization: TEMP_AI_CHAT_AUTHORIZATION };
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const AI_CLIENT_TOOL_IDS = ALL_AI_CLIENT_TOOL_IDS.filter(id => id !== "image_generate");
 const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filter(tool => tool?.function?.name !== "image_generate");
@@ -765,7 +767,7 @@ export default function TempAIChatPage() {
       .then(({ response, data }) => {
         if (!active) return;
         if (response.status === 401) {
-          location.replace("/tempaichat/login?next=%2Ftempaichat");
+          location.replace("/nishaichat/login?next=%2Fnishaichat");
           return;
         }
         if (!response.ok || !data.user) throw new Error(data.error || "Could not load your account.");
@@ -1173,7 +1175,7 @@ export default function TempAIChatPage() {
         const modelWorkspaceFiles = modelWorkspaceContext(activeChatRef.current?.workspaceFiles || []);
         const response = await fetch(TEMP_AI_CHAT_API_URL, {
           method: "POST", cache: "no-store", signal: abort.signal,
-          headers: { authorization: TEMP_AI_CHAT_AUTHORIZATION, "content-type": "application/json", accept: "text/event-stream" },
+          headers: { ...TEMP_AI_CHAT_AUTHORIZATION_HEADERS, "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
             currentHistoryIndex: requestCurrentHistoryIndex,
@@ -1189,7 +1191,7 @@ export default function TempAIChatPage() {
         });
         resetIdleTimer();
         if (response.status === 401) {
-          location.replace("/tempaichat/login?next=%2Ftempaichat");
+          location.replace("/nishaichat/login?next=%2Fnishaichat");
           return false;
         }
         if (!response.ok) {
@@ -1769,7 +1771,7 @@ export default function TempAIChatPage() {
     summaryAbortControllersRef.current.set(chatId, summaryAbort);
     try {
       const response = await fetch(TEMP_AI_CHAT_API_URL, {
-        method: "POST", cache: "no-store", signal: summaryAbort.signal, headers: { authorization: TEMP_AI_CHAT_AUTHORIZATION, "content-type": "application/json", accept: "application/json" },
+        method: "POST", cache: "no-store", signal: summaryAbort.signal, headers: { ...TEMP_AI_CHAT_AUTHORIZATION_HEADERS, "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify({ action: "summarize", previousSummary: record.memorySummary || "", messages: batch }),
       });
       const data = await response.json().catch(() => ({}));
@@ -1840,7 +1842,7 @@ export default function TempAIChatPage() {
 
   if (checkingAccount) return <main className="temp-ai-check"><span className="temp-ai-spinner" />Opening Nish AI Chat…</main>;
   if (!account) return <main className="temp-ai-check temp-ai-check-error"><section><b>Sign in to use Nish AI Chat</b><p>{accountError || "Use your Nish Productions account to continue."}</p>
-    <a href="/tempaichat/login?next=%2Ftempaichat">Continue to sign in</a></section></main>;
+    <a href="/nishaichat/login?next=%2Fnishaichat">Continue to sign in</a></section></main>;
 
   const retrySeconds = retryWaitSeconds();
   const visibleNotice = error || storageError || memoryWarning || workspaceNotice;

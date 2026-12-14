@@ -94,9 +94,13 @@ function App() {
   if (path === "/chat/login") return <LoginRoute productTitle="Nish Chat" defaultNext="/chat" />;
   if (path === "/chat/signup") return <LoginRoute initialMode="register" productTitle="Nish Chat" defaultNext="/chat" />;
   if (path === "/chat") return <UsersChatPage />;
-  if (path === "/tempaichat") return <TempAIChatPage />;
-  if (path === "/tempaichat/login") return <LoginRoute productTitle="Nish AI Chat" defaultNext="/tempaichat" />;
-  if (path === "/tempaichat/signup") return <LoginRoute initialMode="register" productTitle="Nish AI Chat" defaultNext="/tempaichat" />;
+  if (path === "/tempaichat" || path.startsWith("/tempaichat/")) {
+    const canonicalPath = path.replace(/^\/tempaichat(?=\/|$)/, "/nishaichat");
+    return <RouteRedirect to={`${canonicalPath}${window.location.search}`} text="Moving Nish AI Chat to its new address…" />;
+  }
+  if (path === "/nishaichat") return <TempAIChatPage />;
+  if (path === "/nishaichat/login") return <LoginRoute productTitle="Nish AI Chat" defaultNext="/nishaichat" />;
+  if (path === "/nishaichat/signup") return <LoginRoute initialMode="register" productTitle="Nish AI Chat" defaultNext="/nishaichat" />;
   const chatProfile = path.match(/^\/chat\/users\/(\d+)$/);
   if (chatProfile) return <UsersChatPage initialUserId={chatProfile[1]} />;
   if (path === "/terms") return <LegalRoute />;

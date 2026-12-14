@@ -2,6 +2,8 @@ User-agent: *
 Allow: /
 Disallow: /api
 Disallow: /cloudphone
+Disallow: /nishaichat
+Disallow: /tempaichat
 Disallow: /login
 
 Sitemap: https://nishproductions.pages.dev/sitemap.xml

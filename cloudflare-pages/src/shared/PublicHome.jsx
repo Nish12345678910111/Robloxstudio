@@ -42,7 +42,7 @@ function getFeaturedProjects(deployment) {
       name: "Nish AI Chat",
       category: "AI · Web search · Files",
       description: "Chat with AI, search the public web, create files, and use browser-saved history and a virtual workspace.",
-      href: cloudflareHref("/tempaichat/", deployment),
+      href: cloudflareHref("/nishaichat/", deployment),
       action: "Open Nish AI Chat",
       mark: "✧",
       tone: "blue",
@@ -216,8 +216,8 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <a href="/home" onClick={closeMenu}><span>01</span> Home <b>↗</b></a>
           <a href="#deployments" onClick={closeMenu}><span>02</span> Projects <b>↗</b></a>
           <a href={cloudflareHref("/chat/", deployment)} onClick={closeMenu}><span>03</span> Nish Chat <b>↗</b></a>
-          <a href={cloudflareHref("/tempaichat/", deployment)} onClick={closeMenu}><span>04</span> Nish AI Chat <b>↗</b></a>
-          <a className="np-drawer-start" href={cloudflareHref("/tempaichat/", deployment)} onClick={closeMenu}>Open Nish AI Chat <ArrowIcon /></a>
+          <a href={cloudflareHref("/nishaichat/", deployment)} onClick={closeMenu}><span>04</span> Nish AI Chat <b>↗</b></a>
+          <a className="np-drawer-start" href={cloudflareHref("/nishaichat/", deployment)} onClick={closeMenu}>Open Nish AI Chat <ArrowIcon /></a>
         </nav>
         <div className="np-drawer-divider" />
         <p className="np-drawer-kicker">GOOD TO KNOW</p>
@@ -236,7 +236,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
         <nav className="np-header-nav" aria-label="Page sections">
           <a href="#deployments">Projects</a>
           <a href={cloudflareHref("/chat/", deployment)}>Nish Chat</a>
-          <a href={cloudflareHref("/tempaichat/", deployment)}>AI Chat</a>
+          <a href={cloudflareHref("/nishaichat/", deployment)}>AI Chat</a>
           <a href={cloudflareHref("/cloudphone/", deployment)}>Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href={cloudflareHref("/cloudphone/", deployment)} aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>

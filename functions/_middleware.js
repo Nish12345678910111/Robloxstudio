@@ -64,6 +64,7 @@ function cleanProxyHeaders(request) {
   // Browser-supplied proxy credentials are never trusted or forwarded.
   headers.delete("x-ncp-api-proxy");
   headers.delete("x-ncp-tempaichat-proxy");
+  headers.delete("x-ncp-client-ip");
   headers.delete("x-database-connection-key");
   headers.delete("x-forwarded-for");
   for (const providerHeader of Object.values(AI_PROVIDER_KEY_HEADERS)) headers.delete(providerHeader);
@@ -71,6 +72,9 @@ function cleanProxyHeaders(request) {
   const connectingIp = String(request.headers.get("cf-connecting-ip") || "").trim();
   if (connectingIp && connectingIp.length <= 64 && !/[\s,\u0000-\u001f]/.test(connectingIp)) {
     headers.set("x-forwarded-for", connectingIp);
+    // Vercel does not retain Cloudflare's cf-connecting-ip header. This
+    // server-owned header is re-created only from the trusted Pages request.
+    headers.set("x-ncp-client-ip", connectingIp);
   }
   return headers;
 }

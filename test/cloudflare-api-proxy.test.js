@@ -31,6 +31,7 @@ test("production API requests proxy to Vercel with trusted auth and sanitized fo
         "x-forwarded-host": "browser-spoofed.example",
         "x-real-ip": "192.0.2.99",
         "x-ncp-api-proxy": "browser-spoofed-marker",
+        "x-ncp-client-ip": "198.51.100.200",
         "x-database-connection-key": "browser-spoofed-key",
         "x-ncp-ai-groq-key": "browser-spoofed-provider-key",
       },
@@ -57,6 +58,7 @@ test("production API requests proxy to Vercel with trusted auth and sanitized fo
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
     assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "pages-to-vercel-test-key");
     assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "203.0.113.5");
+    assert.equal(upstreamRequest.headers.get("x-ncp-client-ip"), "203.0.113.5", "the trusted relay replaces client-supplied identity headers with Cloudflare's connecting IP");
     assert.equal(upstreamRequest.headers.get("cookie"), "ncp_session=existing");
     assert.equal(upstreamRequest.headers.get("host"), null);
     assert.equal(upstreamRequest.headers.get("content-length"), null);
@@ -123,6 +125,7 @@ test("the trusted Vercel AI route receives only configured Pages-side provider k
     assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "trusted-ai-route-key");
     assert.equal(upstreamRequest.headers.get("cf-connecting-ip"), null);
     assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "203.0.113.6");
+    assert.equal(upstreamRequest.headers.get("x-ncp-client-ip"), "203.0.113.6");
   } finally {
     globalThis.fetch = realFetch;
   }

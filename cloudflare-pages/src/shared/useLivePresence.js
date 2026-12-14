@@ -16,7 +16,7 @@ export function presenceServiceForPath(pathname) {
   if (path === "/" || path === "/home") return "home";
   if (path === "/cloudphone" || path.startsWith("/cloudphone/")) return "cloudphone";
   if (path === "/chat" || path.startsWith("/chat/") || /^\/user\/\d+\/chat$/.test(path)) return "chat";
-  if (path === "/tempaichat" || path.startsWith("/tempaichat/")) return "aichat";
+  if (path === "/nishaichat" || path.startsWith("/nishaichat/") || path === "/tempaichat" || path.startsWith("/tempaichat/")) return "aichat";
   if (path === "/nishdevtools" || path.startsWith("/nishdevtools/")) return "devtools";
   return null;
 }
