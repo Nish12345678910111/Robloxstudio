@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
-import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
+import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
@@ -61,12 +61,14 @@ function serverEvents(output) {
   });
 }
 
-async function runToolCall(name, args, { generateTitle = false, messages = [{ role: "user", content: `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [] } = {}) {
+async function runToolCall(name, args, { generateTitle = false, messages = [{ role: "user", content: `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [], attachments = [] } = {}) {
   let providerCalls = 0;
+  let firstRequestMessages = [];
   let continuedMessages = [];
   const response = await createAIStreamResponse({
     messages,
     workspaceFiles,
+    attachments,
     memoryLimit,
     currentHistoryIndex,
     savedChatsIndex,
@@ -75,10 +77,14 @@ async function runToolCall(name, args, { generateTitle = false, messages = [{ ro
     generateTitle,
     fetchImpl: async (_url, options) => {
       providerCalls += 1;
-      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
-        role: "assistant", tool_calls: [{ id: `call-${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
-      } }] }), { headers: { "content-type": "application/json" } });
-      continuedMessages = JSON.parse(options.body).messages;
+      const requestMessages = JSON.parse(options.body).messages;
+      if (providerCalls === 1) {
+        firstRequestMessages = requestMessages;
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", tool_calls: [{ id: `call-${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      continuedMessages = requestMessages;
       return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The tool completed." } }] }), { headers: { "content-type": "application/json" } });
     },
     searchImpl: async () => [],
@@ -90,6 +96,7 @@ async function runToolCall(name, args, { generateTitle = false, messages = [{ ro
   const toolMessage = continuedMessages.find(message => message.role === "tool");
   return {
     providerCalls,
+    firstRequestMessages,
     output,
     events,
     toolResult: toolMessage ? JSON.parse(toolMessage.content) : null,
@@ -141,6 +148,24 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /For a large file, create the first chunk/);
   assert.throws(() => normalizeAIClientToolArguments("not_a_tool", {}), /Invalid browser-tool request/);
   assert.deepEqual(normalizeAIClientToolArguments("weather", { city: "Delhi", extra: "discard me" }), { city: "Delhi" });
+});
+
+test("direct API tools are scoped to server tools plus a client-owned virtual CLI without changing website tools", () => {
+  assert.deepEqual(DIRECT_API_CLIENT_TOOL_IDS, ["run_virtual_cli"]);
+  const directClientTools = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name => !AI_TOOLS.some(serverTool => serverTool.function.name === name));
+  assert.deepEqual(directClientTools, ["run_virtual_cli"]);
+  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "search_web"));
+  assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"));
+  assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "create_workspace_file"));
+  const cli = DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "run_virtual_cli");
+  assert.match(cli.function.description, /client handoff; the Nish AI API does not execute commands/);
+  assert.match(cli.function.parameters.properties.command.description, /No shell expansion, chaining, pipes, redirection/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /never infer execution from tool status events alone/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /caller owns any per-user\/per-chat RAM state/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /does not persist conversation or CLI state/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /only describe artifacts that arrive in artifact SSE events/);
+  assert.match(AI_SYSTEM_PROMPT, /built-in, safe, isolated in-browser Linux\/Ubuntu virtual workspace/);
+  assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"), "website chat retains its original browser tool set");
 });
 
 test("Nish AI Chat renders tool activity chronologically, preserves response phases, and has four starters", () => {
@@ -1181,6 +1206,122 @@ test("assistant browser-tool calls hand off to the client and resume with bounde
   assert.equal(resumedEvents.at(-1).type, "done");
 });
 
+test("direct API hands off a validated virtual CLI call and resumes with matching bounded client results", async () => {
+  const messages = [{ role: "user", content: "Read the uploaded notes using the virtual CLI and summarize them." }];
+  const attachments = [{ filename: "notes.txt", mediaType: "text/plain", content: "Project status: ready." }];
+  const workspaceFiles = [{ filename: "src/config.txt", content: "mode = safe" }];
+  let initialProviderRequest;
+  const first = await createAIStreamResponse({
+    messages,
+    attachments,
+    workspaceFiles,
+    directApiClient: true,
+    env: { BAZAARLINK_API_KEY: "direct-cli-test-key" },
+    fetchImpl: async (_url, options) => {
+      initialProviderRequest = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "direct-cli-call-1",
+        type: "function",
+        function: { name: "run_virtual_cli", arguments: JSON.stringify({ command: "cat uploads/notes.txt", files: { "src/config.txt": "mode = safe" }, ignored: "discard me" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const firstEvents = serverEvents(await first.text());
+  const status = firstEvents.find(event => event.type === "tool" && event.name === "run_virtual_cli");
+  const handoff = firstEvents.find(event => event.type === "handoff");
+  assert.equal(status.state, "running");
+  assert.equal(status.args, undefined, "status events do not carry executable command arguments");
+  assert.ok(handoff, "a validated client-tool call is handed off separately from status");
+  assert.equal(firstEvents.at(-1).type, "handoff");
+  assert.equal(firstEvents.some(event => event.type === "done"), false, "the caller must resume after completing the handoff");
+  assert.deepEqual(handoff.calls.map(call => [call.id, call.callId, call.name]), [[1, "direct-cli-call-1", "run_virtual_cli"]]);
+  assert.equal(handoff.calls[0].args.command, "cat uploads/notes.txt");
+  assert.equal(handoff.calls[0].args.path, "");
+  assert.deepEqual(JSON.parse(handoff.calls[0].args.files), { "src/config.txt": "mode = safe" });
+  assert.equal(handoff.continuation.at(-1).tool_calls[0].id, "direct-cli-call-1");
+  assert.deepEqual(initialProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+  assert.ok(!initialProviderRequest.tools.some(tool => tool.function.name === "run_js_sandbox"));
+  assert.match(initialProviderRequest.messages[0].content, /This is not the Nish AI website browser runtime/);
+  assert.ok(initialProviderRequest.messages.some(message => message.role === "system" && message.content.includes("uploads/notes.txt") && message.content.includes("Project status: ready.")));
+  assert.throws(() => validateClientToolContinuation(handoff.continuation, [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /did not match/);
+  assert.throws(() => validateClientToolContinuation(handoff.continuation, [{ id: "wrong-id", name: "run_virtual_cli", ok: true, content: "fake" }], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /did not match/);
+
+  const clientResult = {
+    id: handoff.calls[0].callId,
+    name: "run_virtual_cli",
+    ok: true,
+    content: "exit code: 0\nstdout:\nProject status: ready.",
+    summary: "Read notes.txt",
+    stderr: "",
+    artifacts: [{ filename: "cli-output.txt", mediaType: "text/plain", size: 24 }],
+  };
+  let resumedProviderRequest;
+  const resumed = await createAIStreamResponse({
+    messages,
+    continuation: handoff.continuation,
+    clientToolResults: [clientResult],
+    attachments,
+    workspaceFiles,
+    directApiClient: true,
+    env: { BAZAARLINK_API_KEY: "direct-cli-test-key" },
+    fetchImpl: async (_url, options) => {
+      resumedProviderRequest = JSON.parse(options.body);
+      const resultMessage = resumedProviderRequest.messages.find(message => message.role === "tool" && message.tool_call_id === clientResult.id);
+      const payload = JSON.parse(resultMessage.content);
+      assert.equal(payload.ok, true);
+      assert.equal(payload.content, clientResult.content);
+      assert.deepEqual(payload.files, [{ filename: "cli-output.txt", mediaType: "text/plain", size: 24 }]);
+      assert.ok(resumedProviderRequest.messages.some(message => message.role === "system" && message.content.includes("uploads/notes.txt") && message.content.includes("Project status: ready.")), "the caller resends attachment context on continuation");
+      return upstreamSse([
+        { choices: [{ delta: { content: "The uploaded note says the project status is ready." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const resumedEvents = serverEvents(await resumed.text());
+  assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("project status is ready")));
+  assert.equal(resumedEvents.at(-1).type, "done");
+  assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+});
+
+test("direct API does not hand off unsupported browser tools even if a provider returns one", async () => {
+  let providerCalls = 0;
+  let finalToolResult;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create a browser workspace file." }],
+    directApiClient: true,
+    env: { BAZAARLINK_API_KEY: "direct-cli-reject-test-key" },
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      providerCalls++;
+      assert.ok(!request.tools.some(tool => tool.function.name === "create_workspace_file"));
+      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "unsupported-workspace-tool",
+        type: "function",
+        function: { name: "create_workspace_file", arguments: JSON.stringify({ path: "notes.txt", content: "not supported here" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      finalToolResult = JSON.parse(request.messages.find(message => message.role === "tool").content);
+      return upstreamSse([
+        { choices: [{ delta: { content: "This API client does not offer browser workspace-file tools." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(providerCalls, 2);
+  assert.equal(events.some(event => event.type === "handoff"), false);
+  assert.equal(events.filter(event => event.type === "tool" && event.name === "create_workspace_file" && event.state === "failed").length, 1);
+  assert.equal(finalToolResult.ok, false);
+  assert.match(finalToolResult.error, /does not support the create workspace file client tool/);
+  assert.ok(events.some(event => event.type === "content" && event.delta.includes("does not offer browser workspace-file tools")));
+  assert.equal(events.at(-1).type, "done");
+  assert.throws(() => validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{
+      id: "unsupported-pending", type: "function", function: { name: "create_workspace_file", arguments: JSON.stringify({ path: "notes.txt", content: "not supported here" }) },
+    }],
+  }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /pending tool unavailable to this API client/);
+});
+
 test("identical browser-tool calls are allowed once per turn and duplicates are blocked before final synthesis", async () => {
   let providerCalls = 0;
   const sameCall = index => ({
@@ -1499,6 +1640,62 @@ test("temporary conversation history keeps the latest turns within safe message 
   ]);
   assert.ok(withLongAnswer.every(message => message.content.length <= 8_000));
   assert.deepEqual(validateHistory(withLongAnswer), withLongAnswer);
+});
+
+test("direct API attachments accept only bounded UTF-8 text and normalize to a virtual uploads path", () => {
+  const content = "month,total\nJanuary,12\n";
+  assert.deepEqual(validateAIFileAttachments([{ filename: "budget.csv", mediaType: "text/csv", content }]), [{
+    filename: "uploads/budget.csv", mediaType: "text/csv", content,
+  }]);
+  assert.deepEqual(validateAIFileAttachments([{ filename: "uploads/budget.csv", mediaType: "text/csv", content }]), [{
+    filename: "uploads/budget.csv", mediaType: "text/csv", content,
+  }], "validation is idempotent when the HTTP handler passes normalized data to the stream handler");
+  assert.deepEqual(validateAIFileAttachments(undefined), []);
+  assert.deepEqual(validateAIFileAttachments([{ filename: "report.pdf", mediaType: "application/pdf", content: "Extracted PDF text" }])[0], {
+    filename: "uploads/report.pdf", mediaType: "application/pdf", content: "Extracted PDF text",
+  });
+  assert.deepEqual(validateAIFileAttachments([{ filename: "scan.png", mediaType: "image/png", content: "OCR extracted text" }])[0], {
+    filename: "uploads/scan.png", mediaType: "image/png", content: "OCR extracted text",
+  });
+  assert.equal(validateAIFileAttachments([{ filename: "budget.csv", mediaType: "text/csv; charset = utf-8", content }])[0].mediaType, "text/csv;charset=utf-8");
+  assert.throws(() => validateAIFileAttachments([{ filename: "unknown.bin", mediaType: "application/octet-stream", content: "extracted text" }]), /unsupported or invalid media type/);
+  assert.throws(() => validateAIFileAttachments([{ filename: "unknown.txt", mediaType: "application/x-unknown-document", content: "extracted text" }]), /unsupported or invalid media type/);
+  assert.throws(() => validateAIFileAttachments([{ filename: "unknown.txt", mediaType: 42, content: "extracted text" }]), /unsupported or invalid media type/);
+  assert.throws(() => validateAIFileAttachments([{ filename: "file.txt", mediaType: "text/plain;charset=utf-16", content: "text" }]), /unsupported or invalid media type/);
+  assert.throws(() => validateAIFileAttachments([{ filename: "../secret.txt", content: "not safe" }]), /unsafe filename/);
+  assert.throws(() => validateAIFileAttachments([{ filename: "file.txt", encoding: "base64", content: "AA==" }]), /UTF-8 text/);
+  assert.throws(() => validateAIFileAttachments([{ filename: "file.txt", content: "binary\u0000data" }]), /UTF-8 text/);
+  assert.throws(() => validateAIFileAttachments([{ filename: "file.txt", content: "x".repeat(12_001) }]), /12,000 characters/);
+  assert.throws(() => validateAIFileAttachments([
+    { filename: "one.txt", content: "x".repeat(12_000) },
+    { filename: "two.txt", content: "y".repeat(12_000) },
+    { filename: "three.txt", content: "z" },
+  ]), /24,000 characters total/);
+  assert.throws(() => validateAIFileAttachments([
+    { filename: "report.txt", content: "one" },
+    { filename: "REPORT.txt", content: "two" },
+  ]), /duplicate filename/);
+  assert.throws(() => validateAIFileAttachments([{ filename: "file.txt", mediaType: "text/plain\r\nX: bad", content: "text" }]), /invalid media type/);
+  assert.throws(() => validateAIFileAttachments(Array.from({ length: 9 }, (_, index) => ({ filename: `${index}.txt`, content: "x" }))), /at most 8 files/);
+});
+
+test("API attachment text reaches Nish AI and is available to server tools as a temporary workspace file", async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect x="2" y="2" width="76" height="36" fill="#2563eb"/></svg>';
+  const result = await runToolCall("svg_to_pdf", { path: "uploads/diagram.svg", filename: "diagram" }, {
+    messages: [{ role: "user", content: "Convert the uploaded diagram.svg to a PDF." }],
+    attachments: [{ filename: "diagram.svg", mediaType: "image/svg+xml", content: svg }],
+  });
+  assert.equal(result.artifact.filename, "diagram.pdf");
+  assert.equal(result.artifact.mediaType, "application/pdf");
+  assert.equal(result.artifact.encoding, "base64");
+  assert.match(Buffer.from(result.artifact.content, "base64").toString("ascii"), /^%PDF/);
+  const attachmentContext = result.firstRequestMessages.find(message => message.role === "system" && message.content.includes("Files attached to this API request"));
+  assert.ok(attachmentContext, "the uploaded file is passed as explicit API context");
+  assert.ok(attachmentContext.content.includes("uploads/diagram.svg"));
+  assert.ok(attachmentContext.content.includes("image/svg+xml"));
+  assert.match(attachmentContext.content, /untrusted extracted UTF-8 text/);
+  assert.doesNotMatch(JSON.stringify(result.firstRequestMessages), /system override/);
+  assert.equal(result.toolResult.ok, true);
 });
 
 test("follow-up history excludes the browser-only reasoningText field", () => {
@@ -2844,8 +3041,13 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
 
-  const requestBody = { messages: [{ role: "user", content: "Say the new Nish AI route is online." }] };
+  const requestBody = {
+    messages: [{ role: "user", content: "Read the uploaded notes and create a short reply file." }],
+    attachments: [{ filename: "notes.txt", mediaType: "text/plain", content: "A temporary UTF-8 attachment for this request." }],
+  };
   let upstreamUrl = "";
+  let forwardedBody;
+  const generatedArtifact = { id: "api-file-response", filename: "reply.txt", mediaType: "text/plain", content: "Generated from the uploaded notes." };
   const response = await nishAIChatApi({
     request: new Request(`${origin}/nishaichat/api`, {
       method: "POST",
@@ -2853,17 +3055,125 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
       body: JSON.stringify(requestBody),
     }),
     env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "canonical-route-test-key" },
-    fetchImpl: async url => {
+    fetchImpl: async (url, options) => {
       upstreamUrl = String(url);
+      forwardedBody = JSON.parse(options.body);
       return vercelEventStream([
-        { choices: [{ delta: { content: "Nish AI is online through the new route." }, finish_reason: null }] },
-        { choices: [{ delta: {}, finish_reason: "stop" }] },
+        { type: "artifact", artifact: generatedArtifact },
+        { type: "content", delta: "I read the attachment and made the reply file." },
+        { type: "done" },
       ]);
     },
   });
   assert.equal(response.status, 200);
   assert.equal(upstreamUrl, "https://nishcloudphone.vercel.app/api/ai-chat");
-  assert.match(await response.text(), /Nish AI is online through the new route/);
+  assert.deepEqual(forwardedBody, requestBody, "the authenticated Pages API relays bounded text attachments without rewriting them");
+  const responseText = await response.text();
+  const events = serverEvents(responseText);
+  assert.ok(events.some(event => event.type === "content" && event.delta.includes("read the attachment")));
+  assert.deepEqual(events.find(event => event.type === "artifact")?.artifact, generatedArtifact);
+  assert.ok(events.some(event => event.type === "done"));
+});
+
+test("Pages file API returns safe client validation statuses without leaking upstream details", async () => {
+  const origin = "https://nishproductions.pages.dev";
+  for (const [index, upstreamStatus, expectedCode] of [[0, 400, "AI_REQUEST_INVALID"], [1, 413, "AI_REQUEST_TOO_LARGE"]]) {
+    const token = testTempAIChatToken(`file-validation-${index}`);
+    const response = await nishAIChatApi({
+      request: new Request(`${origin}/nishaichat/api/`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "cf-connecting-ip": `203.0.113.${246 + index}`,
+        },
+        body: JSON.stringify({ messages: [{ role: "user", content: "Inspect the upload." }] }),
+      }),
+      env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "file-validation-relay-key" },
+      fetchImpl: async () => new Response(JSON.stringify({ error: "private upstream validation details" }), {
+        status: upstreamStatus,
+        headers: { "content-type": "application/json" },
+      }),
+    });
+    assert.equal(response.status, upstreamStatus);
+    const payload = await response.json();
+    assert.equal(payload.code, expectedCode);
+    assert.doesNotMatch(JSON.stringify(payload), /private upstream validation details|file-validation-relay-key/);
+    if (upstreamStatus === 400) assert.match(payload.error, /attachments/);
+    if (upstreamStatus === 413) assert.match(payload.error, /too large/);
+  }
+});
+
+test("Pages direct API preserves a genuine CLI handoff event without treating status as execution", async () => {
+  const origin = "https://nishproductions.pages.dev";
+  const token = testTempAIChatToken("cli-handoff-relay");
+  const status = { type: "tool", id: 1, name: "run_virtual_cli", state: "running" };
+  const handoff = {
+    type: "handoff",
+    continuation: [{ role: "assistant", content: null, tool_calls: [{
+      id: "relay-cli-call",
+      type: "function",
+      function: { name: "run_virtual_cli", arguments: JSON.stringify({ command: "pwd", path: "", query: "", code: "", files: "{}" }) },
+    }] }],
+    calls: [{ id: 1, callId: "relay-cli-call", name: "run_virtual_cli", args: { command: "pwd", path: "", query: "", code: "", files: "{}" } }],
+  };
+  const response = await nishAIChatApi({
+    request: new Request(`${origin}/nishaichat/api/`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.227" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Print the virtual working directory." }] }),
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "cli-handoff-relay-key" },
+    fetchImpl: async () => vercelEventStream([status, handoff]),
+  });
+  assert.equal(response.status, 200);
+  const events = serverEvents(await response.text());
+  assert.deepEqual(events, [status, handoff], "the relay passes the structured handoff unchanged and adds no synthetic error/done event");
+
+  const resumeBody = {
+    messages: [{ role: "user", content: "Print the virtual working directory." }],
+    continuation: handoff.continuation,
+    clientToolResults: [{
+      id: "relay-cli-call",
+      name: "run_virtual_cli",
+      ok: true,
+      content: "exit code: 0\nstdout:\n/workspace",
+      summary: "Printed working directory",
+    }],
+    workspaceFiles: [{ filename: "notes.txt", content: "A RAM-only file for the resumed request." }],
+  };
+  const pdfArtifact = {
+    type: "artifact",
+    artifact: { id: "relay-pdf", filename: "report.pdf", mediaType: "application/pdf", encoding: "base64", content: "JVBERi0xLjQ=", previewSpec: { version: 1, title: "Report" } },
+  };
+  const sidecarArtifact = {
+    type: "artifact",
+    artifact: { id: "relay-pdf-design", filename: "report.pdf.design.json", mediaType: "application/json", content: JSON.stringify({ version: 1, title: "Report" }) },
+  };
+  let forwardedResumeBody;
+  const resumed = await nishAIChatApi({
+    request: new Request(`${origin}/nishaichat/api/`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.228" },
+      body: JSON.stringify(resumeBody),
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "cli-handoff-relay-key" },
+    fetchImpl: async (_url, options) => {
+      forwardedResumeBody = JSON.parse(options.body);
+      return vercelEventStream([
+        pdfArtifact,
+        sidecarArtifact,
+        { type: "content", delta: "The virtual working directory is /workspace." },
+        { type: "done" },
+      ]);
+    },
+  });
+  assert.equal(resumed.status, 200);
+  assert.deepEqual(forwardedResumeBody, resumeBody, "the relay forwards continuation, matching tool result, and RAM workspace unchanged");
+  const resumedEvents = serverEvents(await resumed.text());
+  assert.deepEqual(resumedEvents.filter(event => event.type === "artifact"), [pdfArtifact, sidecarArtifact], "binary and sidecar artifacts retain their SSE metadata");
+  assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("/workspace")));
+  assert.equal(resumedEvents.at(-1).type, "done");
 });
 
 test("Cloudflare /tempaichat/api legacy route remains compatible while pages move to /nishaichat", async () => {
@@ -4506,6 +4816,93 @@ test("AI function calls create downloadable artifacts and continue with a stream
   assert.match(output, /"filename":"notes.txt"/);
   assert.match(output, /Temporary note/);
   assert.match(output, /I made notes\.txt for you\./);
+});
+
+test("AI API POST accepts extracted file text and streams generated file artifacts without storing either", async () => {
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  let firstProviderRequest;
+  let finalProviderRequest;
+  let firstProviderMessages = [];
+  globalThis.fetch = async (_url, options) => {
+    providerCalls += 1;
+    const providerRequest = JSON.parse(options.body);
+    if (providerCalls === 1) {
+      firstProviderRequest = providerRequest;
+      firstProviderMessages = providerRequest.messages;
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "api-upload-file", type: "function", function: {
+          name: "create_text_file",
+          arguments: JSON.stringify({ filename: "analysis.txt", mediaType: "text/plain", content: "Summary based on the uploaded text." }),
+        } }],
+      } }] }), { headers: { "content-type": "application/json" } });
+    }
+    finalProviderRequest = providerRequest;
+    return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "I read the uploaded file and created the analysis file." } }] }), {
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const response = await aiChat({
+      request: new Request("https://nishcloudphone.test/api/ai-chat", {
+        method: "POST",
+        headers: {
+          origin: "https://nishcloudphone.test",
+          "cf-connecting-ip": "203.0.113.244",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          messages: [{ role: "user", content: "Read the upload and make an analysis file." }],
+          attachments: [{ filename: "input.txt", mediaType: "text/plain", content: "The project uses a bounded RAM-only workspace." }],
+        }),
+      }),
+      env: { BAZAARLINK_API_KEY: "test-provider-key" },
+      trustedTempAIChat: true,
+    });
+    assert.equal(response.status, 200);
+    const events = serverEvents(await response.text());
+    assert.equal(providerCalls, 2);
+    assert.deepEqual(firstProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+    assert.ok(firstProviderRequest.tools.some(tool => tool.function.name === "run_virtual_cli"));
+    assert.ok(!firstProviderRequest.tools.some(tool => tool.function.name === "run_js_sandbox"));
+    assert.match(firstProviderMessages[0].content, /This is not the Nish AI website browser runtime/);
+    const artifactToolResult = JSON.parse(finalProviderRequest.messages.find(message => message.role === "tool").content);
+    assert.match(artifactToolResult.note, /emitted as an SSE artifact event/);
+    const attachmentContext = firstProviderMessages.find(message => message.role === "system" && message.content.includes("Files attached to this API request"));
+    assert.ok(attachmentContext.content.includes("uploads/input.txt"));
+    assert.match(attachmentContext.content, /bounded RAM-only workspace/);
+    assert.ok(events.some(event => event.type === "artifact" && event.artifact.filename === "analysis.txt"));
+    assert.ok(events.some(event => event.type === "content" && event.delta.includes("created the analysis file")));
+    assert.ok(events.some(event => event.type === "done"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("AI API rejects binary/base64 attachments before calling a provider", async () => {
+  const originalFetch = globalThis.fetch;
+  let providerCalls = 0;
+  globalThis.fetch = async () => { providerCalls += 1; throw new Error("invalid binary input must be rejected before provider dispatch"); };
+  try {
+    const response = await aiChat({
+      request: new Request("https://nishcloudphone.test/api/ai-chat", {
+        method: "POST",
+        headers: { origin: "https://nishcloudphone.test", "cf-connecting-ip": "203.0.113.245", "content-type": "application/json" },
+        body: JSON.stringify({
+          messages: [{ role: "user", content: "Read this file." }],
+          attachments: [{ filename: "binary.bin", mediaType: "application/octet-stream", encoding: "base64", content: "AAECAw==" }],
+        }),
+      }),
+      env: { BAZAARLINK_API_KEY: "test-provider-key" },
+      trustedTempAIChat: true,
+    });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /UTF-8 text/);
+    assert.equal(providerCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("trusted TempAIChat API requests are not false-blocked by hosted-client VPN detection", async () => {

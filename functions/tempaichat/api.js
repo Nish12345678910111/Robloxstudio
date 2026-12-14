@@ -435,6 +435,20 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
     const upstreamStatus = response.status;
     await cancelQuietly(response.body);
     upstream.cleanup?.();
+    if (upstreamStatus === 400) {
+      return apiJson(request, {
+        ok: false,
+        error: "Invalid Nish AI Chat request. Check messages, workspaceFiles, attachments, and tool continuation/results.",
+        code: "AI_REQUEST_INVALID",
+      }, 400);
+    }
+    if (upstreamStatus === 413) {
+      return apiJson(request, {
+        ok: false,
+        error: "Nish AI Chat request body is too large. Reduce message, attachment, workspace, or tool continuation data and try again.",
+        code: "AI_REQUEST_TOO_LARGE",
+      }, 413);
+    }
     return unavailableResponse(request, 502, debugRelayFailure
       ? { stage: "vercel_response", reason: "http_error", status: upstreamStatus }
       : null);
