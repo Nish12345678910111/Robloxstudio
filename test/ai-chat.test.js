@@ -2887,6 +2887,64 @@ test("configured provider priorities use OpenRouter, Groq, Cerebras, Gemini, Ope
   assert.deepEqual(configured.filter(provider => provider.key === "OPENAI_API_KEY").map(provider => provider.model), ["gpt-4o-mini"]);
 });
 
+test("Cloudflare Workers AI requires a scoped token and valid account ID, then uses the documented compatible endpoint", async () => {
+  const accountId = "0123456789abcdef0123456789abcdef";
+  const env = {
+    CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare-workers-ai-test-token",
+    CLOUDFLARE_ACCOUNT_ID: accountId,
+  };
+  const configured = configuredAIProviders(env, new Map());
+  assert.deepEqual(configured.map(({ key, url, model }) => [key, url, model]), [[
+    "CLOUDFLARE_WORKERS_AI_API_KEY",
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+    "@cf/meta/llama-3.1-8b-instruct",
+  ]]);
+  assert.deepEqual(configuredAIProviderNames(env), ["cloudflare_workers_ai"]);
+  const snapshot = getAIProviderStatusSnapshot(env, new Map());
+  assert.equal(snapshot.providers[0].name, "cloudflare_workers_ai");
+  assert.deepEqual(snapshot.providers[0].models, ["@cf/meta/llama-3.1-8b-instruct"]);
+  assert.doesNotMatch(JSON.stringify(snapshot), /cloudflare-workers-ai-test-token|0123456789abcdef/);
+  assert.deepEqual(configuredAIProviderNames({ ...env, CLOUDFLARE_ACCOUNT_ID: "not-an-account-id" }), []);
+  assert.deepEqual(configuredAIProviders({ ...env, CLOUDFLARE_ACCOUNT_ID: "not-an-account-id" }, new Map()), []);
+  const ordered = configuredAIProviders({
+    ...env,
+    OPENROUTER_API_KEY: "openrouter",
+    GROQ_API_KEY: "groq",
+    CEREBRAS_API_KEY: "cerebras",
+    GEMINI_API_KEY: "gemini",
+    OPENAI_API_KEY: "openai",
+    DEEPSEEK_API_KEY: "deepseek",
+    BAZAARLINK_API_KEY: "legacy",
+  }, new Map());
+  assert.deepEqual([...new Set(ordered.map(provider => provider.key))], [
+    "OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "GEMINI_API_KEY",
+    "CLOUDFLARE_WORKERS_AI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
+  ]);
+
+  let requestUrl;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello in one sentence." }],
+    env,
+    userId: "cloudflare-workers-ai-provider-test",
+    fetchImpl: async (url, options) => {
+      requestUrl = url;
+      assert.equal(options.headers.authorization, "Bearer cloudflare-workers-ai-test-token");
+      const request = JSON.parse(options.body);
+      assert.equal(request.model, "@cf/meta/llama-3.1-8b-instruct");
+      assert.equal(request.stream, true);
+      return upstreamSse([
+        { choices: [{ delta: { content: "Hello from the configured provider." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  assert.equal(requestUrl, configured[0].url);
+  const events = serverEvents(await response.text());
+  assert.ok(events.some(event => event.type === "content" && event.delta.includes("Hello from the configured provider")));
+  assert.equal(events.at(-1).type, "done");
+  assert.doesNotMatch(JSON.stringify(events), /cloudflare-workers-ai-test-token/);
+});
+
 test("Vercel provider health only exposes names to the key-verified TempAIChat Pages relay", async () => {
   const origin = "https://nishcloudphone.vercel.app";
   const connectionKey = "provider-health-connection-key";

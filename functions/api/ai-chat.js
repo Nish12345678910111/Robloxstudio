@@ -22,10 +22,11 @@ const AI_PROVIDERS = [
   { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b", modelPool: ["openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct"], priority: 1 },
   { key: "CEREBRAS_API_KEY", modelKey: "CEREBRAS_MODEL", backupModelsKey: "CEREBRAS_BACKUP_MODELS", url: "https://api.cerebras.ai/v1/chat/completions", model: "qwen-3-32b", modelPool: ["qwen-3-32b", "llama-3.3-70b"], priority: 2 },
   { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", backupModelsKey: "GEMINI_BACKUP_MODELS", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-2.5-flash", modelPool: ["gemini-2.5-flash", "gemini-2.5-flash-lite"], priority: 3 },
-  { key: "OPENAI_API_KEY", modelKey: "OPENAI_MODEL", backupModelsKey: "OPENAI_BACKUP_MODELS", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", priority: 4 },
-  { key: "DEEPSEEK_API_KEY", modelKey: "DEEPSEEK_MODEL", backupModelsKey: "DEEPSEEK_BACKUP_MODELS", url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner", priority: 5 },
+  { key: "CLOUDFLARE_WORKERS_AI_API_KEY", accountIdKey: "CLOUDFLARE_ACCOUNT_ID", modelKey: "CLOUDFLARE_WORKERS_AI_MODEL", backupModelsKey: "CLOUDFLARE_WORKERS_AI_BACKUP_MODELS", url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1/chat/completions", model: "@cf/meta/llama-3.1-8b-instruct", priority: 4 },
+  { key: "OPENAI_API_KEY", modelKey: "OPENAI_MODEL", backupModelsKey: "OPENAI_BACKUP_MODELS", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", priority: 5 },
+  { key: "DEEPSEEK_API_KEY", modelKey: "DEEPSEEK_MODEL", backupModelsKey: "DEEPSEEK_BACKUP_MODELS", url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner", priority: 6 },
   // Keep the configured legacy provider as a last-resort compatibility path.
-  { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", backupModelsKey: "BAZAARLINK_BACKUP_MODELS", url: "https://api.bazaarlink.ai/v1/chat/completions", model: AI_MODEL, priority: 6 },
+  { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", backupModelsKey: "BAZAARLINK_BACKUP_MODELS", url: "https://api.bazaarlink.ai/v1/chat/completions", model: AI_MODEL, priority: 7 },
 ];
 const AI_PROVIDER_HEALTH = new Map();
 const AI_PROVIDER_FAILURE_COOLDOWN_MS = 20_000;
@@ -1091,12 +1092,21 @@ function configuredProviderModels(env, provider) {
   return [...new Set([primary, ...orderedPool, ...backups])].slice(0, 8);
 }
 
+function configuredProviderEndpoint(env, provider) {
+  if (!provider.accountIdKey) return provider.url;
+  const accountId = String(env?.[provider.accountIdKey] || "").trim();
+  if (!/^[a-f0-9]{32}$/i.test(accountId)) return "";
+  return provider.url.replace("{accountId}", accountId);
+}
+
 export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now = Date.now()) {
   const configured = AI_PROVIDERS.flatMap(provider => {
     const apiKey = String(env?.[provider.key] || "").trim();
-    if (!apiKey) return [];
+    const url = configuredProviderEndpoint(env, provider);
+    if (!apiKey || !url) return [];
     return configuredProviderModels(env, provider).map((model, modelIndex) => ({
       ...provider,
+      url,
       model,
       modelIndex,
       candidateId: `${provider.key}:${model}`,
@@ -1121,7 +1131,7 @@ export function getAIProviderHealthSnapshot(healthStore = AI_PROVIDER_HEALTH) {
 }
 
 export function configuredAIProviderNames(env) {
-  return AI_PROVIDERS.flatMap(provider => String(env?.[provider.key] || "").trim()
+  return AI_PROVIDERS.flatMap(provider => String(env?.[provider.key] || "").trim() && configuredProviderEndpoint(env, provider)
     ? [provider.key.replace(/_API_KEY$/, "").toLowerCase()]
     : []);
 }
