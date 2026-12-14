@@ -2,6 +2,11 @@ import { getTrustedAIProviderHealth, onRequestPost as aiChatPost } from "../../.
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 import { json } from "../../../functions/_lib/http.js";
 
+async function browsePublicPage(...args) {
+  const { browsePublicPage: renderPublicPage } = await import("./headless-browser.js");
+  return renderPublicPage(...args);
+}
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 // Current-information requests can require several upstream calls before the SSE stream finishes.
@@ -28,5 +33,6 @@ export async function POST(request) {
     // trusted Pages relay authenticates this request but never supplies keys.
     env,
     trustedTempAIChat,
+    browserImpl: browsePublicPage,
   });
 }

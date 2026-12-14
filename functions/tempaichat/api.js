@@ -15,6 +15,7 @@ const SUMMARY_REQUESTS_PER_MINUTE = 8;
 const PRODUCTION_ORIGIN = "https://nishproductions.pages.dev";
 const encoder = new TextEncoder();
 const SAFE_PROVIDER_NAMES = new Set(["openrouter", "groq", "cerebras", "gemini", "openai", "deepseek", "bazaarlink"]);
+const SAFE_PROVIDER_STATES = new Set(["not_checked", "healthy", "degraded", "cooldown"]);
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
 
@@ -258,10 +259,57 @@ async function readResponseText(response, maxBytes = MAX_REQUEST_BYTES) {
   return new TextDecoder().decode(bytes);
 }
 
+function safeProviderCount(value, maximum = 1_000_000_000_000) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= maximum ? value : null;
+}
+
+function safeProviderRateLimit(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const group = source => ({
+    limit: safeProviderCount(source?.limit),
+    remaining: safeProviderCount(source?.remaining),
+    resetSeconds: safeProviderCount(source?.resetSeconds, 31_536_000),
+  });
+  const requests = group(value.requests);
+  const tokens = group(value.tokens);
+  if (![...Object.values(requests), ...Object.values(tokens)].some(item => item !== null)) return null;
+  let observedAt = null;
+  if (typeof value.observedAt === "string" && value.observedAt.length <= 40) {
+    const timestamp = Date.parse(value.observedAt);
+    if (Number.isFinite(timestamp)) observedAt = new Date(timestamp).toISOString();
+  }
+  return { requests, tokens, observedAt };
+}
+
+function sanitizeProviderStatuses(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  return value.slice(0, SAFE_PROVIDER_NAMES.size).flatMap(provider => {
+    if (!provider || typeof provider !== "object" || Array.isArray(provider) || !SAFE_PROVIDER_NAMES.has(provider.name) || seen.has(provider.name)) return [];
+    seen.add(provider.name);
+    const models = Array.isArray(provider.models) ? [...new Set(provider.models
+      .filter(model => typeof model === "string" && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model)))].slice(0, 8) : [];
+    const lastChecked = typeof provider.lastCheckedAt === "string" && provider.lastCheckedAt.length <= 40 ? Date.parse(provider.lastCheckedAt) : NaN;
+    return [{
+      name: provider.name,
+      models,
+      status: SAFE_PROVIDER_STATES.has(provider.status) ? provider.status : "not_checked",
+      eligibleNow: provider.eligibleNow === true,
+      cooldownSeconds: safeProviderCount(provider.cooldownSeconds, 31_536_000) ?? 0,
+      lastHttpStatus: Number.isSafeInteger(provider.lastHttpStatus) && provider.lastHttpStatus >= 100 && provider.lastHttpStatus <= 599 ? provider.lastHttpStatus : null,
+      lastCheckedAt: Number.isFinite(lastChecked) ? new Date(lastChecked).toISOString() : null,
+      successfulRequests: safeProviderCount(provider.successfulRequests, 1_000) ?? 0,
+      recentFailures: safeProviderCount(provider.recentFailures, 12) ?? 0,
+      firstByteLatencyMs: safeProviderCount(provider.firstByteLatencyMs, 120_000),
+      rateLimit: safeProviderRateLimit(provider.rateLimit),
+    }];
+  });
+}
+
 async function fetchVercelProviderHealth(env, fetchImpl) {
   const endpoint = resolveVercelAIUrl(env);
   const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
-  if (!endpoint || !connectionKey) return { connected: false, providers: [] };
+  if (!endpoint || !connectionKey) return { connected: false, providers: [], statuses: [] };
 
   const headers = new Headers({
     accept: "application/json",
@@ -276,17 +324,17 @@ async function fetchVercelProviderHealth(env, fetchImpl) {
     const response = await fetchImpl(endpoint, { method: "GET", headers, redirect: "manual", signal: controller.signal });
     if (!response.ok) {
       await cancelQuietly(response.body);
-      return { connected: false, providers: [] };
+      return { connected: false, providers: [], statuses: [] };
     }
     const payload = JSON.parse(await readResponseText(response, 16_384));
     if (payload?.ok !== true || !Array.isArray(payload.configuredProviders)) {
-      return { connected: false, providers: [] };
+      return { connected: false, providers: [], statuses: [] };
     }
     const providers = [...new Set(payload.configuredProviders
       .filter(name => typeof name === "string" && SAFE_PROVIDER_NAMES.has(name)))];
-    return { connected: true, providers };
+    return { connected: true, providers, statuses: sanitizeProviderStatuses(payload.providers) };
   } catch {
-    return { connected: false, providers: [] };
+    return { connected: false, providers: [], statuses: [] };
   } finally {
     clearTimeout(timeout);
   }
@@ -385,11 +433,19 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
     const vercelConfigured = Boolean(resolveVercelAIUrl(env));
     const vercelHealth = vercelConfigured
       ? await fetchVercelProviderHealth(env, fetchImpl)
-      : { connected: false, providers: [] };
+      : { connected: false, providers: [], statuses: [] };
+    const providerSummary = {
+      configuredCount: vercelHealth.providers.length,
+      eligibleCount: vercelHealth.statuses.filter(provider => provider.eligibleNow).length,
+      configuredModelCount: vercelHealth.statuses.reduce((total, provider) => total + provider.models.length, 0),
+    };
     return apiJson(request, {
       ok: true,
       configuredProviders: vercelHealth.providers,
       providersByRuntime: { vercel: vercelHealth.providers, pages: [] },
+      providerSummary,
+      providers: vercelHealth.statuses,
+      quotaNote: "Only recent upstream rate-limit headers are shown; provider billing credits, exact free-tier balances, and unreported quotas are not exposed.",
       vercelConnected: vercelHealth.connected,
       vercelReferences: vercelConfigured ? 1 : 0,
     });

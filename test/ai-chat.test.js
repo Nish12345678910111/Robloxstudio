@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
-import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
+import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
@@ -152,10 +152,22 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
 
 test("direct API tools are scoped to server tools plus a client-owned virtual CLI without changing website tools", () => {
   assert.deepEqual(DIRECT_API_CLIENT_TOOL_IDS, ["run_virtual_cli"]);
-  const directClientTools = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name => !AI_TOOLS.some(serverTool => serverTool.function.name === name));
+  assert.deepEqual(DIRECT_API_SERVER_TOOL_IDS, ["browse_public_page", "get_ai_provider_status"]);
+  for (const name of DIRECT_API_SERVER_TOOL_IDS) {
+    assert.equal(AI_PROVIDER_TOOLS.some(tool => tool.function.name === name), false, `${name} stays out of the website provider tool set`);
+  }
+  const directClientTools = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name => !AI_TOOLS.some(serverTool => serverTool.function.name === name) && !DIRECT_API_SERVER_TOOL_IDS.includes(name));
   assert.deepEqual(directClientTools, ["run_virtual_cli"]);
   assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "search_web"));
   assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"));
+  const browser = DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "browse_public_page");
+  assert.match(browser.function.description, /request-scoped headless Chromium/);
+  assert.match(browser.function.description, /blocks private\/local destinations/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /concise “Tools used” line/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /browse_public_page/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /get_ai_provider_status/);
+  const providerStatusTool = DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "get_ai_provider_status");
+  assert.match(providerStatusTool.function.description, /never returns API keys/);
   assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "create_workspace_file"));
   const cli = DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "run_virtual_cli");
   assert.match(cli.function.description, /client handoff; the Nish AI API does not execute commands/);
@@ -1233,6 +1245,9 @@ test("direct API hands off a validated virtual CLI call and resumes with matchin
   assert.equal(status.args, undefined, "status events do not carry executable command arguments");
   assert.ok(handoff, "a validated client-tool call is handed off separately from status");
   assert.equal(firstEvents.at(-1).type, "handoff");
+  const firstToolTrace = firstEvents.find(event => event.type === "tools_used");
+  assert.deepEqual(firstToolTrace.tools.map(({ callId, name, status }) => [callId, name, status]), [["direct-cli-call-1", "run_virtual_cli", "handoff"]]);
+  assert.match(firstToolTrace.tools[0].summary, /API did not execute it/);
   assert.equal(firstEvents.some(event => event.type === "done"), false, "the caller must resume after completing the handoff");
   assert.deepEqual(handoff.calls.map(call => [call.id, call.callId, call.name]), [[1, "direct-cli-call-1", "run_virtual_cli"]]);
   assert.equal(handoff.calls[0].args.command, "cat uploads/notes.txt");
@@ -1281,7 +1296,137 @@ test("direct API hands off a validated virtual CLI call and resumes with matchin
   const resumedEvents = serverEvents(await resumed.text());
   assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("project status is ready")));
   assert.equal(resumedEvents.at(-1).type, "done");
+  assert.deepEqual(resumedEvents.at(-1).toolsUsed.map(({ callId, name, status }) => [callId, name, status]), [["direct-cli-call-1", "run_virtual_cli", "complete"]]);
+  assert.ok(resumedEvents.some(event => event.type === "tools_used" && event.tools?.[0]?.status === "complete"));
   assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+});
+
+test("direct API can report configured provider readiness and observed rate-limit headers without exposing keys", async () => {
+  const now = Date.now();
+  const providerHealthStore = new Map([["GROQ_API_KEY", {
+    firstByteLatencyMs: 320,
+    successes: 3,
+    failures: 0,
+    cooldownUntil: 0,
+    lastStatus: 200,
+    lastCheckedAt: now,
+    rateLimit: {
+      requests: { limit: 100, remaining: 17, resetSeconds: 15 },
+      tokens: { limit: 100_000, remaining: 76_000, resetSeconds: 15 },
+      observedAt: new Date(now).toISOString(),
+    },
+  }]]);
+  let providerCalls = 0;
+  let statusSummary;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Which AI providers are working, and what request quota remains?" }],
+    directApiClient: true,
+    providerHealthStore,
+    env: { GROQ_API_KEY: "provider-status-test-secret" },
+    fetchImpl: async (_url, options) => {
+      providerCalls++;
+      const request = JSON.parse(options.body);
+      if (providerCalls === 1) {
+        assert.ok(request.tools.some(tool => tool.function.name === "get_ai_provider_status"));
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: "direct-provider-health-call",
+          type: "function",
+          function: { name: "get_ai_provider_status", arguments: "{}" },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      statusSummary = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "direct-provider-health-call").content);
+      return upstreamSse([
+        { choices: [{ delta: { content: "Groq is eligible, with 17 requests remaining in the most recently observed rate-limit window." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(providerCalls, 2);
+  assert.equal(statusSummary.ok, true);
+  assert.equal(statusSummary.configuredProviderCount, 1);
+  assert.equal(statusSummary.eligibleProviderCount, 1);
+  assert.equal(statusSummary.providers[0].name, "groq");
+  assert.equal(statusSummary.providers[0].rateLimit.requests.remaining, 17);
+  assert.doesNotMatch(JSON.stringify(statusSummary), /provider-status-test-secret/);
+  assert.equal(events.filter(event => event.type === "tool").at(-1).summary, "1/1 providers eligible; status snapshot read");
+  assert.deepEqual(events.at(-1).toolsUsed.map(({ callId, name, status }) => [callId, name, status]), [["direct-provider-health-call", "get_ai_provider_status", "complete"]]);
+  assert.ok(AI_PROVIDER_TOOLS.every(tool => tool.function.name !== "get_ai_provider_status"), "website chat must not receive this direct-only tool");
+});
+
+test("direct API renders a public page with its request-scoped headless browser and reports a successful tool trace", async () => {
+  let providerCalls = 0;
+  let browserCalls = 0;
+  let firstProviderTools = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Read the public article and summarize it." }],
+    directApiClient: true,
+    browserImpl: async (args, { signal }) => {
+      browserCalls++;
+      assert.deepEqual(args, { url: "https://example.com/article", maxCharacters: 700 });
+      assert.ok(signal instanceof AbortSignal);
+      return { ok: true, title: "Example article", url: args.url, status: 200, text: "The article describes a safe, read-only browsing example." };
+    },
+    env: { BAZAARLINK_API_KEY: "direct-browser-success-test-key" },
+    fetchImpl: async (_url, options) => {
+      providerCalls++;
+      const request = JSON.parse(options.body);
+      if (providerCalls === 1) {
+        firstProviderTools = request.tools.map(tool => tool.function.name);
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: "direct-browser-call-1",
+          type: "function",
+          function: { name: "browse_public_page", arguments: JSON.stringify({ url: "https://example.com/article", maxCharacters: 700 }) },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      const result = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "direct-browser-call-1").content);
+      assert.equal(result.ok, true);
+      assert.equal(result.title, "Example article");
+      assert.match(result.text, /read-only browsing example/);
+      return upstreamSse([
+        { choices: [{ delta: { content: "The public article demonstrates read-only browsing." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(browserCalls, 1);
+  assert.equal(providerCalls, 2);
+  assert.ok(firstProviderTools.includes("browse_public_page"));
+  assert.equal(events.some(event => event.type === "handoff"), false);
+  const browserStatus = events.find(event => event.type === "tool" && event.name === "browse_public_page" && event.state === "complete");
+  assert.equal(browserStatus.state, "complete");
+  assert.match(browserStatus.summary, /Rendered Example article/);
+  assert.deepEqual(events.at(-1).toolsUsed.map(({ callId, name, status }) => [callId, name, status]), [["direct-browser-call-1", "browse_public_page", "complete"]]);
+});
+
+test("direct API reports headless browser failures in its tool trace", async () => {
+  let providerCalls = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Read https://example.com." }],
+    directApiClient: true,
+    browserImpl: async () => { throw new Error("The headless browser could not start in this deployment."); },
+    env: { BAZAARLINK_API_KEY: "direct-browser-failure-test-key" },
+    fetchImpl: async (_url, options) => {
+      providerCalls++;
+      const request = JSON.parse(options.body);
+      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "direct-browser-call-failed",
+        type: "function",
+        function: { name: "browse_public_page", arguments: JSON.stringify({ url: "https://example.com" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      const result = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "direct-browser-call-failed").content);
+      assert.equal(result.ok, false);
+      assert.match(result.error, /could not start/);
+      return upstreamSse([
+        { choices: [{ delta: { content: "The page could not be rendered because the browser was unavailable." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.ok(events.some(event => event.type === "tool" && event.name === "browse_public_page" && event.state === "failed"));
+  assert.deepEqual(events.at(-1).toolsUsed.map(({ callId, name, status }) => [callId, name, status]), [["direct-browser-call-failed", "browse_public_page", "failed"]]);
 });
 
 test("direct API does not hand off unsupported browser tools even if a provider returns one", async () => {
@@ -2785,11 +2930,83 @@ test("Vercel provider health only exposes names to the key-verified TempAIChat P
       "x-database-connection-key": connectionKey,
     }),
     env,
+    providerHealthStore: new Map(),
   });
   assert.equal(health.status, 200);
   const payload = await health.json();
-  assert.deepEqual(payload, { ok: true, configuredProviders: ["openrouter", "groq", "gemini"] });
+  assert.deepEqual(payload.configuredProviders, ["openrouter", "groq", "gemini"]);
+  assert.equal(payload.configuredProviderCount, 3);
+  assert.equal(payload.eligibleProviderCount, 3);
+  assert.equal(payload.configuredModelCount, 12);
+  assert.deepEqual(payload.providers.map(provider => [provider.name, provider.status, provider.eligibleNow]), [
+    ["openrouter", "not_checked", true],
+    ["groq", "not_checked", true],
+    ["gemini", "not_checked", true],
+  ]);
+  assert.match(payload.quotaNote, /rate-limit values/i);
   assert.doesNotMatch(JSON.stringify(payload), /private-(?:openrouter|groq|gemini)-secret|connection-key/);
+});
+
+test("provider health exposes only observed rate-limit headers and instance-local readiness", async () => {
+  const providerHealthStore = new Map();
+  const env = { GROQ_API_KEY: "private-groq-secret" };
+  const completion = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Return a short greeting." }],
+    env,
+    userId: "provider-health-quota-test",
+    providerHealthStore,
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Hello." } }] }), {
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "74",
+        "x-ratelimit-reset-requests": "1m30s",
+        "x-ratelimit-limit-tokens": "100000",
+        "x-ratelimit-remaining-tokens": "98000",
+      },
+    }),
+  });
+  assert.match(await completion.text(), /Hello/);
+  const snapshot = getAIProviderStatusSnapshot(env, providerHealthStore);
+  assert.equal(snapshot.configuredProviderCount, 1);
+  assert.equal(snapshot.eligibleProviderCount, 1);
+  assert.equal(snapshot.configuredModelCount, 3);
+  assert.equal(snapshot.providers[0].name, "groq");
+  assert.equal(snapshot.providers[0].status, "healthy");
+  assert.equal(snapshot.providers[0].eligibleNow, true);
+  assert.equal(snapshot.providers[0].successfulRequests, 1);
+  assert.equal(snapshot.providers[0].rateLimit.requests.limit, 100);
+  assert.equal(snapshot.providers[0].rateLimit.requests.remaining, 74);
+  assert.equal(snapshot.providers[0].rateLimit.requests.resetSeconds, 90);
+  assert.equal(snapshot.providers[0].rateLimit.tokens.limit, 100_000);
+  assert.equal(snapshot.providers[0].rateLimit.tokens.remaining, 98_000);
+  assert.ok(snapshot.providers[0].rateLimit.observedAt);
+  assert.doesNotMatch(JSON.stringify(snapshot), /private-groq-secret/);
+
+  const unknown = getAIProviderStatusSnapshot({ GEMINI_API_KEY: "another-secret" }, new Map());
+  assert.equal(unknown.providers[0].status, "not_checked");
+  assert.equal(unknown.providers[0].eligibleNow, true, "eligible means not cooling down, not a live guarantee that the provider accepts requests");
+  assert.equal(unknown.providers[0].rateLimit, null, "no upstream quota headers means quota is unknown");
+
+  const now = Date.now();
+  const cooling = getAIProviderStatusSnapshot({ GROQ_API_KEY: "another-secret" }, new Map([["GROQ_API_KEY", {
+    firstByteLatencyMs: 200,
+    successes: 2,
+    failures: 1,
+    cooldownUntil: now + 45_000,
+    lastStatus: 429,
+    lastCheckedAt: now,
+    rateLimit: {
+      requests: { limit: 100, remaining: 0, resetSeconds: 45 },
+      tokens: { limit: 100_000, remaining: 0, resetSeconds: 45 },
+      observedAt: new Date(now).toISOString(),
+    },
+  }]]), now);
+  assert.equal(cooling.eligibleProviderCount, 0);
+  assert.equal(cooling.providers[0].status, "cooldown");
+  assert.equal(cooling.providers[0].eligibleNow, false);
+  assert.equal(cooling.providers[0].lastHttpStatus, 429);
+  assert.equal(cooling.providers[0].rateLimit.requests.remaining, 0);
 });
 
 test("configured model-backup aliases are deduplicated, sanitized, and bounded per provider", () => {
@@ -3018,19 +3235,41 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
       assert.equal(options.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
       assert.equal(options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
       assert.equal(options.headers.get("x-database-connection-key"), connectionKey);
-      return new Response(JSON.stringify({ ok: true, configuredProviders: ["openrouter", "groq", "gemini"] }), {
-        headers: { "content-type": "application/json" },
-      });
+      return new Response(JSON.stringify({
+        ok: true,
+        configuredProviders: ["openrouter", "groq", "gemini"],
+        providers: [{
+          name: "openrouter", models: ["openrouter/free"], status: "healthy", eligibleNow: true,
+          cooldownSeconds: 0, lastHttpStatus: 200, lastCheckedAt: "2026-12-12T00:00:00.000Z",
+          successfulRequests: 5, recentFailures: 0, firstByteLatencyMs: 321,
+          rateLimit: {
+            requests: { limit: 100, remaining: 42, resetSeconds: 60 },
+            tokens: { limit: 100_000, remaining: 90_000, resetSeconds: null },
+            observedAt: "2026-12-12T00:00:00.000Z",
+          },
+          apiKey: "must-not-be-forwarded",
+        }],
+      }), { headers: { "content-type": "application/json" } });
     },
   });
   assert.equal(health.status, 200);
-  assert.deepEqual(await health.json(), {
-    ok: true,
-    configuredProviders: ["openrouter", "groq", "gemini"],
-    providersByRuntime: { vercel: ["openrouter", "groq", "gemini"], pages: [] },
-    vercelConnected: true,
-    vercelReferences: 1,
-  });
+  const healthPayload = await health.json();
+  assert.equal(healthPayload.ok, true);
+  assert.deepEqual(healthPayload.configuredProviders, ["openrouter", "groq", "gemini"]);
+  assert.deepEqual(healthPayload.providersByRuntime, { vercel: ["openrouter", "groq", "gemini"], pages: [] });
+  assert.deepEqual(healthPayload.providerSummary, { configuredCount: 3, eligibleCount: 1, configuredModelCount: 1 });
+  assert.deepEqual(healthPayload.providers, [{
+    name: "openrouter", models: ["openrouter/free"], status: "healthy", eligibleNow: true,
+    cooldownSeconds: 0, lastHttpStatus: 200, lastCheckedAt: "2026-12-12T00:00:00.000Z",
+    successfulRequests: 5, recentFailures: 0, firstByteLatencyMs: 321,
+    rateLimit: {
+      requests: { limit: 100, remaining: 42, resetSeconds: 60 },
+      tokens: { limit: 100_000, remaining: 90_000, resetSeconds: null },
+      observedAt: "2026-12-12T00:00:00.000Z",
+    },
+  }]);
+  assert.match(healthPayload.quotaNote, /Only recent upstream rate-limit headers/);
+  assert.doesNotMatch(JSON.stringify(healthPayload), /must-not-be-forwarded/);
 
   const preflight = await nishAIChatApiOptions({
     request: new Request(`${origin}/nishaichat/api/`, {
@@ -3235,6 +3474,9 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
     ok: true,
     configuredProviders: ["openrouter", "gemini"],
     providersByRuntime: { vercel: ["openrouter", "gemini"], pages: [] },
+    providerSummary: { configuredCount: 2, eligibleCount: 0, configuredModelCount: 0 },
+    providers: [],
+    quotaNote: "Only recent upstream rate-limit headers are shown; provider billing credits, exact free-tier balances, and unreported quotas are not exposed.",
     vercelConnected: true,
     vercelReferences: 1,
   });
@@ -3254,6 +3496,9 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
     ok: true,
     configuredProviders: [],
     providersByRuntime: { vercel: [], pages: [] },
+    providerSummary: { configuredCount: 0, eligibleCount: 0, configuredModelCount: 0 },
+    providers: [],
+    quotaNote: "Only recent upstream rate-limit headers are shown; provider billing credits, exact free-tier balances, and unreported quotas are not exposed.",
     vercelConnected: false,
     vercelReferences: 1,
   });

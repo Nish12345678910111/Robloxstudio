@@ -158,7 +158,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /resolveSavedChatFile/);
   assert.doesNotMatch(aiServer, /High-level progress:|Reviewing your request and preparing a direct response/);
   assert.match(aiServer, /typeof delta\?\.reasoning === "string"/);
-  assert.match(aiServer, /messages: sanitizeProviderMessages\(messages, \{ providerKey: provider\.key, minimal \}\)/);
+  assert.match(aiServer, /messages: sanitizeProviderMessages\(messages, \{ providerKey: provider\.key, minimal(?:, allowedToolNames)? \}\)/);
   assert.match(aiServer, /typeof delta\?\.reasoning_content === "string"/);
   assert.match(aiServer, /MAX_PROVIDER_REASONING_CHARS = 8_000/);
   assert.match(aiPage, /temp-ai-status-pill/);
