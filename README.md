@@ -24,6 +24,69 @@ The assistant can use server-side tools for public web search, calculations, uni
 
 Browser code runs in restricted workers or sandboxed frames. Some tools load libraries/WASM from public CDNs on first use. Public lookups send the relevant entered URL, prompt, city, video ID, currency code, username/server address, or query to the named public provider. YouTube captions use an authenticated same-origin API that fetches only fixed YouTube timed-text endpoints. Text results and tool activity remain in the browser-saved transcript; uploaded/generated file bytes are not retained after refresh. Browser text-to-speech reads replies aloud (some selected operating-system/browser voices may use online services); server-side audio-file creation is not implemented. Provider API keys are server-only; keys shared in chat or source code should be revoked and rotated.
 
+### Direct AI API file exchange
+
+Authorized direct clients can send bounded extracted file text to `POST https://nishproductions.pages.dev/nishaichat/api/` using the configured Bearer token. The API accepts an optional `attachments` array alongside `messages`:
+
+```json
+{
+  "messages": [{ "role": "user", "content": "Summarize the uploaded report." }],
+  "attachments": [{
+    "filename": "report.csv",
+    "mediaType": "text/csv",
+    "content": "month,total\nJanuary,12\n"
+  }]
+}
+```
+
+`content` must be extracted UTF-8 text—not raw bytes, base64, a Telegram `file_id`, or a local path. `mediaType` is optional and defaults to `text/plain`; `encoding` may be omitted or set to `utf-8`; optional `truncated` is a boolean telling the model the supplied text is partial. The API validates each filename and media type, makes the file available as `uploads/<filename>` in the request-scoped virtual workspace, and passes its text to the model as untrusted data. Limits are 8 attachments, 12,000 characters per file, and 24,000 characters total; the combined uploaded-file and `workspaceFiles` context is also limited to 24,000 characters. The overall JSON request remains subject to the existing 512 KB request cap. Files and extracted text are held only while processing the request; this API does not save them to a database or server filesystem.
+
+The `mediaType` allowlist covers common text/source formats (`text/plain`, Markdown, CSV/TSV, HTML/CSS/JavaScript, XML/YAML, Python/shell/Java/Go/Rust/C), JSON/XML/JavaScript/YAML/TOML/SQL application types, PDF/RTF and common Word/Excel/PowerPoint/OpenDocument formats, plus SVG, PNG, JPEG, WebP, GIF, TIFF, BMP, HEIC/HEIF, and AVIF. Text types and the listed text application types accept an optional `charset=utf-8` parameter only. `application/octet-stream`, video/audio formats, and unknown types are rejected; for an unsupported source type, send the extracted representation as `text/plain` rather than claiming an unsupported original type. MIME type is metadata—the API still accepts only extracted UTF-8 text.
+
+The caller is responsible for downloading a Telegram file, checking its actual type/size, and extracting supported text before making this API request. This API does not fetch Telegram URLs or accept binary/multipart uploads. For PDFs or other supported documents, submit extracted text; for images, submit OCR text if available. Raw images and other binary files are not passed to model providers by this contract.
+
+The API can also return generated files during the SSE response. Each `artifact` event includes `filename`, `mediaType`, and `content`; `encoding: "base64"` identifies binary content such as generated PDFs, while artifacts without that field contain UTF-8 text. A PDF may be followed by a `.design.json` sidecar artifact, and may include optional `previewSpec` metadata. The event has no authoritative byte-size field: direct clients should validate type/encoding against the producing tool, calculate decoded or UTF-8 byte length locally, enforce their own send limits, forward only supported artifacts, and discard temporary buffers. The Pages relay streams these events and does not create a file-storage endpoint.
+
+### Direct API Virtual CLI handoff
+
+Bearer-authenticated direct API requests use an API-specific tool set: the server-side Nish AI tools plus `run_virtual_cli` as the only client-side tool. The API does **not** execute CLI commands or expose a host shell/filesystem. It returns a client request over SSE and accepts a matching result on a later request. The website chat keeps its existing browser-only tool set and behavior.
+
+A `tool` SSE event such as `{ "type": "tool", "name": "run_virtual_cli", "state": "running" }` is status only; it is not permission to execute. Dispatch a CLI operation only after receiving and validating a `handoff` event whose `calls` contains an allowed `name: "run_virtual_cli"` entry and whose `continuation` is present. A handoff call has this shape:
+
+```json
+{
+  "id": 1,
+  "callId": "cli_call_1",
+  "name": "run_virtual_cli",
+  "args": {
+    "command": "cat notes.txt",
+    "path": "",
+    "query": "",
+    "code": "",
+    "files": "{\"notes.txt\":\"Text supplied for the virtual workspace.\"}"
+  }
+}
+```
+
+`id` is the API's numeric tool-status correlation value; `callId` is the provider tool-call ID required when resuming. `args` are schema-validated and normalized; in particular, `args.files` is a JSON string mapping safe relative paths to bounded text. The handoff does not copy top-level `attachments` or `workspaceFiles` into the CLI input, so the client must merge only its own validated per-chat RAM files and any required extracted attachment text into its isolated workspace. The client still has to enforce its own command allowlist and reject shell expansion/chaining, unsupported commands, and any host shell/filesystem operation. The API does not establish Telegram identity or execute the command: the bot must bind state and actions to the actual Telegram user/chat from its update context, never an AI-supplied ID.
+
+After the client finishes (or safely rejects) every call in the handoff, POST the same conversation `messages`, the exact `continuation` array from the event, and one `clientToolResults` entry per handoff call. Re-send any `attachments` and `workspaceFiles` needed for the follow-up: the API is stateless between requests and does not retain chat, upload, or CLI workspace data. A result must match by `id: callId` and exact `name`:
+
+```json
+{
+  "id": "cli_call_1",
+  "name": "run_virtual_cli",
+  "ok": true,
+  "content": "exit code: 0\nstdout:\nText supplied for the virtual workspace.",
+  "summary": "Read notes.txt",
+  "stderr": ""
+}
+```
+
+Put bounded command output and the exit status in `content`; the API does not interpret extra `stdout` or `exitCode` fields. For a rejected or failed command, use `ok: false` with a concise `error`, `stderr`, and optional `hint` so Nish AI can recover without treating a status event as execution. The API caps `content` at 7,500 characters, `error` at 1,000, `stderr` at 2,400, `hint` at 600, and `summary` at 120; keep each complete JSON-encoded result below 8 KB. It validates each result against the pending tool-call ID/name. `clientToolResults.artifacts` is metadata only (`filename`, `mediaType`, optional `size`), not a file-content upload; generated server artifacts continue to arrive through separate SSE `artifact` events.
+
+The caller owns any per-user/per-chat RAM-only files and context, inactivity expiry, and shutdown cleanup. Keep that data out of databases and storage, re-send only the authorized bounded context required for each API request, and do not assume this API provides persistent memory or an always-on CLI runtime.
+
 ## Deploy to Cloudflare Pages (Cloudflare UI, Vercel API, Aiven Postgres)
 
 1. In Cloudflare, open **Workers & Pages → Create application → Pages → Connect to Git** and select this repository. Use the repository root as the project root and `main` as the production branch.
