@@ -805,7 +805,11 @@ function normalizeBrowserToolArguments(name, args) {
     }
     case "save_chat_memory_note": return { note: clientStringArgument(safe, "note", 500, true) };
     case "get_current_datetime_tz": return { timezone: clientStringArgument(safe, "timezone", 100) };
-    default: throw new Error("This browser tool is not available.");
+    // Other registered browser tools are schema-sanitized above and perform
+    // their semantic validation in the isolated browser executor. Keep them
+    // available through continuation validation so one failed tool cannot
+    // turn the whole assistant response into an HTTP 400.
+    default: return safe;
   }
 }
 

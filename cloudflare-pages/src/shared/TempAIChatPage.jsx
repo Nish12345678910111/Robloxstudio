@@ -1305,18 +1305,24 @@ export default function TempAIChatPage() {
             throw new Error("The browser-tool handoff was invalid. Please retry.");
           }
           const runClientToolCall = async call => {
-            if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
             const toolName = String(call?.name || "");
             const callId = String(call?.callId || "");
-            if (!CLIENT_TOOL_IDS.has(toolName) || !/^[A-Za-z0-9_-]{1,120}$/.test(callId) || !Number.isSafeInteger(Number(call.id)) || !call.args || typeof call.args !== "object" || Array.isArray(call.args)) {
-              throw new Error("The requested Nish AI Chat tool is not available. Please retry.");
-            }
-            const toolArgs = sanitizeClientToolArguments(toolName, call.args, CLIENT_TOOL_DEFINITIONS);
-            const query = String(toolArgs.command || toolArgs.url || toolArgs.path || toolArgs.prompt || toolArgs.city || toolArgs.term || toolArgs.query || toolArgs.text || toolArgs.filename || toolArgs.definition || toolArgs.steps?.map(step => step.filename).join(", ") || "").slice(0, 240);
-            const commandDetails = toolName === "run_virtual_cli" ? { command: String(toolArgs.command || "").slice(0, 500), stdout: "", stderr: "" } : {};
-            updateAIClientTool(call, "running", "Working in your browser", query, commandDetails);
-            const progressTimer = window.setInterval(resetIdleTimer, 10_000);
+            let toolArgs = {};
+            let query = "";
+            const rawCommand = typeof call?.args?.command === "string" ? call.args.command : "";
+            let commandDetails = toolName === "run_virtual_cli" ? { command: rawCommand.slice(0, 500), stdout: "", stderr: "" } : {};
+            let progressTimer = null;
             try {
+              if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
+              if (!CLIENT_TOOL_IDS.has(toolName)) throw new Error("This browser tool is not available in the current chat session.");
+              if (!/^[A-Za-z0-9_-]{1,120}$/.test(callId) || !Number.isSafeInteger(Number(call.id)) || !call.args || typeof call.args !== "object" || Array.isArray(call.args)) {
+                throw new Error("The browser-tool call had invalid arguments or an invalid call identifier.");
+              }
+              toolArgs = sanitizeClientToolArguments(toolName, call.args, CLIENT_TOOL_DEFINITIONS);
+              query = String(toolArgs.command || toolArgs.url || toolArgs.path || toolArgs.prompt || toolArgs.city || toolArgs.term || toolArgs.query || toolArgs.text || toolArgs.filename || toolArgs.definition || toolArgs.steps?.map(step => step.filename).join(", ") || "").slice(0, 240);
+              commandDetails = toolName === "run_virtual_cli" ? { command: String(toolArgs.command || "").slice(0, 500), stdout: "", stderr: "" } : {};
+              updateAIClientTool(call, "running", "Working in your browser", query, commandDetails);
+              progressTimer = window.setInterval(resetIdleTimer, 10_000);
               const result = WORKSPACE_CLIENT_TOOL_IDS.has(toolName)
                 ? await runNishAIClientTool(toolName, toolArgs, {
                   signal: abort.signal,
@@ -1365,14 +1371,18 @@ export default function TempAIChatPage() {
               };
             } catch (reason) {
               if (abort.signal.aborted || reason?.name === "AbortError") throw new DOMException("Request stopped.", "AbortError");
+              if (!/^[A-Za-z0-9_-]{1,120}$/.test(callId) || !toolName) throw reason;
               const message = String(reason?.message || "The browser tool could not complete.").slice(0, 1_000);
               const failedCommandDetails = toolName === "run_virtual_cli" ? {
-                command: String(toolArgs.command || "").slice(0, 500), stdout: "", stderr: message, exitCode: 1,
+                command: String(toolArgs.command || commandDetails.command || "").slice(0, 500), stdout: "", stderr: message, exitCode: 1,
               } : {};
+              const hint = CLIENT_TOOL_IDS.has(toolName)
+                ? "Correct the command or arguments and retry with changed inputs."
+                : "This browser session does not support that tool. Use a supported tool or continue with available information.";
               updateAIClientTool(call, "failed", "Step failed; checking a corrected retry.", query, failedCommandDetails);
-              return { id: callId, name: toolName, ok: false, error: message, stderr: failedCommandDetails.stderr || "", hint: "Correct the command or arguments and retry with changed inputs." };
+              return { id: callId, name: toolName, ok: false, error: message, stderr: failedCommandDetails.stderr || "", hint };
             } finally {
-              window.clearInterval(progressTimer);
+              if (progressTimer !== null) window.clearInterval(progressTimer);
             }
           };
           let workspaceQueue = Promise.resolve();
