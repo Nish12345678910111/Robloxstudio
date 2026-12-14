@@ -2644,13 +2644,14 @@ test("TempAIChat resolves the configured Vercel endpoint and pins its exact trus
   assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://user:password@example.vercel.app" }), "");
 });
 
-test("TempAIChat direct API fails closed without an explicitly configured high-entropy bearer token", async () => {
+test("TempAIChat direct API requires a configured Bearer token but permits short values", async () => {
   const origin = "https://nishproductions.pages.dev";
-  const cases = [
+  const rejectedCases = [
     { token: testTempAIChatToken("unconfigured"), env: {} },
-    { token: "short-test-token", env: { TEMPAICHAT_API_TOKEN: "short-test-token" } },
+    { token: "short-test-token", env: { TEMPAICHAT_API_TOKEN: "a-different-short-token" } },
+    { token: "whitespace-token", env: { TEMPAICHAT_API_TOKEN: "token with spaces" } },
   ];
-  for (const item of cases) {
+  for (const item of rejectedCases) {
     const response = await tempAIChatApi({
       request: new Request(`${origin}/nishaichat/api/`, {
         method: "GET",
@@ -2662,8 +2663,21 @@ test("TempAIChat direct API fails closed without an explicitly configured high-e
     assert.equal(response.status, 401);
     assert.deepEqual(await response.json(), { ok: false, error: "Unauthorized" });
   }
+
+  const shortToken = "short-test-token";
+  const authorized = await tempAIChatApi({
+    request: new Request(`${origin}/nishaichat/api/`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${shortToken}` },
+    }),
+    env: { TEMPAICHAT_API_TOKEN: shortToken },
+    fetchImpl: async () => assert.fail("health checks without the shared relay key must not contact Vercel"),
+  });
+  assert.equal(authorized.status, 200);
+  assert.equal((await authorized.json()).ok, true);
+
   const api = readFileSync(new URL("../functions/tempaichat/api.js", import.meta.url), "utf8");
-  assert.doesNotMatch(api, /DEFAULT_TEMPAICHAT_API_TOKEN|Nish123456789101119009/);
+  assert.doesNotMatch(api, /MIN_AUTH_TOKEN_LENGTH|DEFAULT_TEMPAICHAT_API_TOKEN|Nish123456789101119009/);
 });
 
 test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL is configured", async () => {
