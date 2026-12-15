@@ -103,6 +103,16 @@ function unavailableResponse(request, status = 503, relayDiagnostics = null) {
   }, status);
 }
 
+function authenticationUnavailableResponse(request, webPasswordCheck) {
+  return apiJson(request, {
+    ok: false,
+    error: webPasswordCheck
+      ? "Nish AI API login verifier is temporarily unavailable. Please try again."
+      : "Nish AI API authentication is temporarily unavailable. Please try again.",
+    code: webPasswordCheck ? "AI_API_AUTH_VERIFIER_UNAVAILABLE" : "AI_AUTHENTICATION_UNAVAILABLE",
+  }, 503);
+}
+
 function safeStreamError() {
   return {
     type: "error",
@@ -416,7 +426,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
   const tokenMatches = matchesBearerToken(suppliedBearerToken(request), expectedToken);
   const trustedClientIp = verifySignedClientIp(request, env, typeof now === "function" ? now() : now) || clientIp(request);
   const authAttempt = await authAttemptImpl({ request, env, valid: tokenMatches, fetchImpl, resolveVercelAIUrl, address: trustedClientIp });
-  if (!authAttempt.ok) return unavailableResponse(request, 503);
+  if (!authAttempt.ok) return authenticationUnavailableResponse(request, webPasswordCheck);
   if (authAttempt.locked) return rateLimitedResponse(request, authAttempt.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
   if (!tokenMatches) return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
   if (webPasswordCheck) return apiJson(request, { ok: true, purpose: "web-login" });
