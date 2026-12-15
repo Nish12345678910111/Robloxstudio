@@ -19,7 +19,7 @@ import {
   saveAIDatabaseFile,
   searchAIDatabaseFiles,
 } from "../functions/_lib/ai-database.js";
-import { createAIDatabaseHandlers } from "../functions/api/ai-database.js";
+import { createAIDatabaseHandlers, verifyAIDatabaseWebSession } from "../functions/api/ai-database.js";
 import { createAIStreamResponse, onRequestPost as aiChat } from "../functions/api/ai-chat.js";
 
 const OWNER_A = "20decc75-d879-4c1e-8b4f-e7e38301c7e1";
@@ -491,6 +491,78 @@ test("incompatible public schemas are rejected before any schema DDL or data mig
     await assert.rejects(() => ensureAIDatabaseSchema(getAIDatabaseTarget(migrationTableEnv, 1), migrationTableEnv), { code: "AI_DATABASE_SCHEMA_CONFLICT" });
     assert.ok(!migrationTableState.queryLog.some(({ sql }) => /^(create table|create index|alter table|insert into|update |delete from)/i.test(sql)));
   } finally { fake.restore(); }
+});
+
+test("database-manager web login verifies the shared Bearer password server-side and issues an HttpOnly owner-scoped session", async () => {
+  const password = "the-same-server-side-api-bearer-password";
+  const secret = "test-only-session-secret";
+  const connectionKey = "test-pages-vercel-connection-key";
+  const now = Date.now();
+  const received = [];
+  const handlers = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => ({ id: OWNER_A }),
+    fetchImpl: async (url, options) => {
+      const headers = new Headers(options.headers);
+      const authorization = headers.get("authorization");
+      received.push({ url: String(url), options, headers, authorization });
+      return authorization === `Bearer ${password}`
+        ? new Response(JSON.stringify({ ok: true, purpose: "web-login" }), { headers: { "content-type": "application/json" } })
+        : new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+    },
+  });
+  const env = { SESSION_SECRET: secret, DATABASE_CONNECTION_KEY: connectionKey };
+  const login = (value, currentHandlers = handlers) => currentHandlers.session(apiRequest("/session", {
+    method: "POST",
+    body: { password: value },
+  }), env);
+
+  const success = await login(password);
+  assert.equal(success.status, 200);
+  const successBody = await success.json();
+  assert.deepEqual(successBody, { ok: true, expiresInSeconds: 4 * 60 * 60 });
+  assert.equal(received[0].url, "https://nishproductions.pages.dev/tempaichat/api/web");
+  assert.equal(received[0].authorization, `Bearer ${password}`, "the web manager verifies the exact password used by direct Bearer clients");
+  assert.equal(received[0].options.method, "POST");
+  assert.equal(received[0].options.body, undefined, "the password is not forwarded in a request body");
+  assert.equal(received[0].headers.get("x-database-connection-key"), null, "the relay secret is not sent to the public password verifier");
+  assert.ok(received[0].headers.get("x-ncp-client-ip-signature"), "the source address is authenticated with a server-only signature");
+  assert.doesNotMatch(received[0].url, /password|token|secret/i, "the password is not placed in a URL");
+  const cookieHeader = success.headers.get("set-cookie");
+  assert.match(cookieHeader, /HttpOnly/);
+  assert.match(cookieHeader, /Secure/);
+  assert.match(cookieHeader, /SameSite=Strict/);
+  assert.match(cookieHeader, /Path=\/api\/ai-database/);
+  assert.doesNotMatch(cookieHeader, new RegExp(password));
+  const sessionCookie = cookieHeader.split(";")[0];
+  const sessionRequest = new Request("https://nish.test/api/ai-database", { headers: { cookie: sessionCookie } });
+  assert.equal(verifyAIDatabaseWebSession(sessionRequest, env, now), true);
+  assert.doesNotMatch(JSON.stringify({ body: successBody, cookieHeader }), new RegExp(password));
+
+  const invalid = await login(`${password}-wrong`);
+  assert.equal(invalid.status, 401);
+  assert.match((await invalid.json()).error, /Incorrect API password/);
+  assert.equal(received[1].authorization, `Bearer ${password}-wrong`);
+
+  const ownerlessHandlers = createAIDatabaseHandlers({
+    getUserImpl: async () => null,
+    fetchImpl: async () => assert.fail("an API password alone must not create an owner-bound database session"),
+  });
+  const ownerless = await login(password, ownerlessHandlers);
+  assert.equal(ownerless.status, 401);
+  assert.equal((await ownerless.json()).code, "AI_DATABASE_ACCOUNT_REQUIRED");
+
+  let unconfiguredVerifierCalls = 0;
+  const unconfiguredHandlers = createAIDatabaseHandlers({
+    getUserImpl: async () => ({ id: OWNER_A }),
+    fetchImpl: async () => { unconfiguredVerifierCalls++; return new Response("{}", { status: 200 }); },
+  });
+  const unconfigured = await unconfiguredHandlers.session(apiRequest("/session", {
+    method: "POST",
+    body: { password },
+  }), { SESSION_SECRET: secret });
+  assert.equal(unconfigured.status, 503);
+  assert.equal(unconfiguredVerifierCalls, 0, "missing server-side relay/session configuration fails closed");
 });
 
 test("database-manager API session and shared Bearer password never substitute for an account owner", async () => {

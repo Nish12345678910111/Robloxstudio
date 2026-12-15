@@ -182,6 +182,10 @@ export default function AIDatabaseManagerPage() {
         body: JSON.stringify({ password }),
       });
       setPassword("");
+      if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") {
+        location.replace("/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb");
+        return;
+      }
       if (!result.response.ok || result.data?.ok !== true) {
         const wait = Number(result.data?.retryAfterSeconds) || Number(result.response.headers.get("retry-after")) || 0;
         throw new Error(wait ? `${result.data?.error || "Login temporarily locked."} Try again in ${Math.ceil(wait / 60)} minute${Math.ceil(wait / 60) === 1 ? "" : "s"}.` : result.data?.error || "Login failed.");

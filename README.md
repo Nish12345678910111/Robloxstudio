@@ -250,7 +250,7 @@ The caller owns any per-user/per-chat RAM-only files and context, inactivity exp
 4. Configure Vercel with Production secrets in **Settings → Variables and Secrets**:
    - `DATABASE_CONNECTION_KEY` — the same random value configured as the Cloudflare Pages Production secret; store it as sensitive.
    - `AIVEN_DATABASE_URL` — the Aiven PostgreSQL connection URI, e.g. `postgres://USER:PASSWORD@HOST:PORT/defaultdb?sslmode=require`.
-   - `AI_DATABASE_URL_1` — optional server-only PostgreSQL URL for the first numbered AI file/memory vault. Additional already-configured numbered `AI_DATABASE_URL_N` entries are discovered dynamically; this feature does not require a second kind of connection variable. Do not expose these URLs to browsers or chat.
+   - `AI_DATABASE_URL_1` — server-only PostgreSQL URL for the first numbered AI file/memory vault (use the Neon connection string if this vault is hosted on Neon). Set it in the Vercel project environment; without it the manager lists no numbered vault. Additional configured `AI_DATABASE_URL_N` entries are discovered dynamically. Do not expose these URLs to browsers or chat.
    - `SESSION_SECRET` — a long random secret (for example, generate one with `openssl rand -hex 32`).
    - `ADMIN_PASSWORD` — the password used to seed the `admin` account on first startup.
    - `GITHUB_TOKEN` — a repository-scoped GitHub fine-grained token for this repo with **Actions: Read and write** permission. It is used to dispatch, list, cancel, and delete cloud-phone workflow runs.
