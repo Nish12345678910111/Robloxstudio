@@ -41,7 +41,14 @@ export default function AIDatabaseManagerPage() {
   const [preview, setPreview] = useState(null);
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [websiteBusy, setWebsiteBusy] = useState(false);
+  const [memoryNotes, setMemoryNotes] = useState([]);
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memoryError, setMemoryError] = useState("");
+  const memoryLoadRef = useRef(0);
   const previewUrlRef = useRef("");
+  const uploadRef = useRef(null);
 
   const setNotice = useCallback((text, kind = "info") => {
     setMessage(String(text || ""));
@@ -53,6 +60,10 @@ export default function AIDatabaseManagerPage() {
     try {
       const result = await aiDatabaseRequest(API);
       if (!result.response.ok || result.data?.ok !== true) {
+        if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") {
+          location.replace("/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb");
+          return false;
+        }
         if (result.response.status === 401) {
           setPhase("login");
           setDatabases([]);
@@ -96,11 +107,58 @@ export default function AIDatabaseManagerPage() {
     }
   }, [database, setNotice]);
 
+  const refreshMemory = useCallback(async (target = database, { quiet = false } = {}) => {
+    const requestId = ++memoryLoadRef.current;
+    if (!target) {
+      setMemoryNotes([]);
+      setMemoryError("");
+      setMemoryLoading(false);
+      return false;
+    }
+    setMemoryLoading(true);
+    setMemoryError("");
+    try {
+      const result = await aiDatabaseRequest(`${API}/memory?database=${encodeURIComponent(target)}`);
+      if (requestId !== memoryLoadRef.current) return false;
+      if (!result.response.ok || result.data?.ok !== true) {
+        if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") location.replace("/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb");
+        else if (result.response.status === 401) setPhase("login");
+        throw new Error(result.data?.error || `Could not load memory from ${target}.`);
+      }
+      setMemoryNotes(Array.isArray(result.data.notes) ? result.data.notes.filter(note => typeof note === "string") : []);
+      setMemoryError("");
+      if (!quiet) setNotice(`Loaded this account's memory for ${target}.`, "success");
+      return true;
+    } catch (error) {
+      if (requestId === memoryLoadRef.current) {
+        const message = error?.message || "Could not load the selected database memory.";
+        setMemoryError(message);
+        if (!quiet) setNotice(message, "error");
+      }
+      return false;
+    } finally {
+      if (requestId === memoryLoadRef.current) setMemoryLoading(false);
+    }
+  }, [database, setNotice]);
+
   useEffect(() => { void loadDatabases(); }, [loadDatabases]);
   useEffect(() => {
-    if (phase === "ready" && database) void refreshFiles(database, { quiet: true });
-    else setListing(null);
-  }, [phase, database, refreshFiles]);
+    if (phase === "ready" && database) {
+      memoryLoadRef.current++;
+      setMemoryBusy(false);
+      setMemoryNotes([]);
+      setMemoryError("");
+      void refreshFiles(database, { quiet: true });
+      void refreshMemory(database, { quiet: true });
+    } else {
+      memoryLoadRef.current++;
+      setMemoryBusy(false);
+      setListing(null);
+      setMemoryNotes([]);
+      setMemoryError("");
+      setMemoryLoading(false);
+    }
+  }, [phase, database, refreshFiles, refreshMemory]);
 
   useEffect(() => () => {
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -137,6 +195,7 @@ export default function AIDatabaseManagerPage() {
 
   async function logOut() {
     setBusy(true);
+    memoryLoadRef.current++;
     try {
       await aiDatabaseRequest(`${API}/session`, { method: "DELETE" });
     } finally {
@@ -144,6 +203,9 @@ export default function AIDatabaseManagerPage() {
       setDatabases([]);
       setListing(null);
       setDatabase("");
+      setMemoryNotes([]);
+      setMemoryError("");
+      setMemoryLoading(false);
       setPhase("login");
       setNotice("Signed out of the database file manager.", "info");
     }
@@ -236,6 +298,64 @@ export default function AIDatabaseManagerPage() {
     finally { setWebsiteBusy(false); }
   }
 
+  async function saveDatabaseMemoryNote(event) {
+    event.preventDefault();
+    const note = memoryDraft.trim();
+    if (!database || !note || memoryBusy) return;
+    const requestId = ++memoryLoadRef.current;
+    setMemoryLoading(false);
+    setMemoryError("");
+    setMemoryBusy(true);
+    try {
+      const result = await aiDatabaseRequest(`${API}/memory`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ database, note }),
+      });
+      if (!result.response.ok || result.data?.ok !== true) throw new Error(result.data?.error || "The memory note could not be saved.");
+      if (requestId !== memoryLoadRef.current) return;
+      setMemoryNotes(Array.isArray(result.data.notes) ? result.data.notes : []);
+      setMemoryDraft("");
+      setNotice(result.data.added ? `Saved a memory note to ${database} for your account.` : `That note is already saved in ${database}.`, "success");
+    } catch (error) {
+      if (requestId === memoryLoadRef.current) setNotice(error?.message || "The memory note could not be saved.", "error");
+    } finally { if (requestId === memoryLoadRef.current) setMemoryBusy(false); }
+  }
+
+  async function removeDatabaseMemoryNote(note) {
+    if (!database || memoryBusy || !window.confirm("Delete this memory note from the selected database?")) return;
+    const requestId = ++memoryLoadRef.current;
+    setMemoryLoading(false);
+    setMemoryError("");
+    setMemoryBusy(true);
+    try {
+      const result = await aiDatabaseRequest(`${API}/memory?database=${encodeURIComponent(database)}&note=${encodeURIComponent(note)}`, { method: "DELETE" });
+      if (!result.response.ok || result.data?.ok !== true) throw new Error(result.data?.error || "The memory note could not be deleted.");
+      if (requestId !== memoryLoadRef.current) return;
+      setMemoryNotes(current => current.filter(value => value !== note));
+      setNotice(`Memory note deleted from ${database}.`, "success");
+    } catch (error) {
+      if (requestId === memoryLoadRef.current) setNotice(error?.message || "The memory note could not be deleted.", "error");
+    } finally { if (requestId === memoryLoadRef.current) setMemoryBusy(false); }
+  }
+
+  async function clearDatabaseMemory() {
+    if (!database || memoryBusy || !memoryNotes.length || !window.confirm(`Clear all of your AI memory notes from ${database}? Files and account-wide memory will remain.`)) return;
+    const requestId = ++memoryLoadRef.current;
+    setMemoryLoading(false);
+    setMemoryError("");
+    setMemoryBusy(true);
+    try {
+      const result = await aiDatabaseRequest(`${API}/memory?database=${encodeURIComponent(database)}`, { method: "DELETE" });
+      if (!result.response.ok || result.data?.ok !== true) throw new Error(result.data?.error || "AI database memory could not be cleared.");
+      if (requestId !== memoryLoadRef.current) return;
+      setMemoryNotes([]);
+      setNotice(`Your AI memory notes were cleared from ${database}; files and account-wide memory were not changed.`, "success");
+    } catch (error) {
+      if (requestId === memoryLoadRef.current) setNotice(error?.message || "AI database memory could not be cleared.", "error");
+    } finally { if (requestId === memoryLoadRef.current) setMemoryBusy(false); }
+  }
+
   const activeDatabase = databases.find(item => item.id === database);
   const storageUsed = Number(listing?.storageBytes) || 0;
   const storageMaximum = Number(listing?.maxStorageBytes || activeDatabase?.maxStorageBytes) || 0;
@@ -255,7 +375,7 @@ export default function AIDatabaseManagerPage() {
     {phase === "loading" && <section className="aidb-panel aidb-loading"><span className="aidb-spinner" />Checking the protected database manager…</section>}
 
     {phase === "login" && <section className="aidb-login aidb-panel">
-      <div className="aidb-lock-icon" aria-hidden="true">⌑</div><div><div className="aidb-eyebrow">SHARED API PASSWORD</div><h2>Sign in to your file vaults</h2><p>Use the same Nish AI API Bearer password used by your curl or Telegram client. It is checked server-side and is never saved in browser storage.</p></div>
+      <div className="aidb-lock-icon" aria-hidden="true">⌑</div><div><div className="aidb-eyebrow">SHARED API PASSWORD</div><h2>Sign in to your file vaults</h2><p>Your signed-in Nish Productions account determines file ownership. Then use the same Nish AI API Bearer password used by your authorized direct API client; it is checked server-side and never saved in browser storage.</p></div>
       <form onSubmit={submitLogin}><label htmlFor="aidb-password">Nish AI API password</label><input id="aidb-password" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} maxLength={4096} required placeholder="Enter the shared API password" /><button type="submit" disabled={!password || busy}>{busy ? "Verifying…" : "Unlock database manager"}</button></form>
       <small className="aidb-login-footnote">Five incorrect attempts lock both API login surfaces for one hour.</small>
     </section>}
@@ -264,7 +384,7 @@ export default function AIDatabaseManagerPage() {
 
     {phase === "ready" && <>
       {!databases.length ? <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon">⌘</span><h2>No numbered databases configured</h2><p>Add one or more <code>AI_DATABASE_URL_1</code>, <code>AI_DATABASE_URL_2</code>, … variables to the Vercel project environment, then redeploy. Connection URLs remain server-side and are never returned to this page.</p><a href="/nishaichat/">Return to Nish AI Chat</a></section> : <>
-        <section className="aidb-db-strip" aria-label="Configured AI databases">{databases.map((item, index) => <button key={item.id} type="button" onClick={() => { setDatabase(item.id); setSelectedAIDatabase(item.id); setListing(null); setSearch(""); closePreview(); }} className={`aidb-db-card${database === item.id ? " is-active" : ""}`} aria-pressed={database === item.id}><span className="aidb-db-index">{String(item.index ?? index + 1).padStart(2, "0")}</span><span><b>{item.label || item.id}</b><small>{item.available === false ? "Connection unavailable" : `${item.maxFiles || 50} file slots · configured`}</small></span><i aria-hidden="true">{database === item.id ? "●" : "○"}</i></button>)}</section>
+        <section className="aidb-db-strip" aria-label="Configured AI databases">{databases.map((item, index) => <button key={item.id} type="button" onClick={() => { if (database === item.id) return; memoryLoadRef.current++; setMemoryBusy(false); setMemoryLoading(false); setMemoryNotes([]); setMemoryError(""); setDatabase(item.id); setSelectedAIDatabase(item.id); setListing(null); setSearch(""); closePreview(); }} className={`aidb-db-card${database === item.id ? " is-active" : ""}`} aria-pressed={database === item.id}><span className="aidb-db-index">{String(item.index ?? index + 1).padStart(2, "0")}</span><span><b>{item.label || item.id}</b><small>{item.available === false ? "Connection unavailable" : `${item.maxFiles || 50} file slots · configured`}</small></span><i aria-hidden="true">{database === item.id ? "●" : "○"}</i></button>)}</section>
 
         <section className="aidb-workspace">
           <div className="aidb-main-column">
@@ -289,6 +409,18 @@ export default function AIDatabaseManagerPage() {
               <div className="aidb-url-row"><input type="url" inputMode="url" maxLength={2048} value={websiteUrl} onChange={event => setWebsiteUrl(event.target.value)} placeholder="https://example.com/sales" aria-label="Public website URL" required disabled={websiteBusy || busy} /><button type="submit" disabled={!websiteUrl.trim() || websiteBusy || busy}>{websiteBusy ? "Fetching…" : "Fetch & save"}</button></div>
               <small>Public HTTP(S) pages only · no logins, forms, downloads, or private network hosts</small>
             </form>
+
+            <section className="aidb-panel aidb-memory-panel">
+              <div className="aidb-section-heading"><div><div className="aidb-eyebrow">PER-DATABASE AI MEMORY</div><h2>Memory notes <span>{memoryNotes.length} / 20</span></h2></div><button type="button" className="aidb-refresh" onClick={() => void refreshMemory(database)} disabled={memoryBusy || !database}>↻ Refresh</button></div>
+              <p>Private non-secret notes for your signed-in account in <b>{database || "the selected database"}</b>. These may be supplied as untrusted context when you select this database in Nish AI Chat; account-wide memory is separate.</p>
+              <form className="aidb-memory-form" onSubmit={saveDatabaseMemoryNote}>
+                <label htmlFor="aidb-memory-note">Add a memory note</label>
+                <textarea id="aidb-memory-note" value={memoryDraft} onChange={event => setMemoryDraft(event.target.value)} maxLength={500} rows={3} placeholder="A non-secret preference or useful fact for this database…" disabled={memoryBusy || !database} required />
+                <div><small>{memoryDraft.trim().length} / 500 characters · up to 10,000 characters total</small><button type="submit" disabled={!memoryDraft.trim() || memoryBusy || !database}>{memoryBusy ? "Saving…" : "Save note"}</button></div>
+              </form>
+              {memoryError ? <div className="aidb-memory-status is-error" role="alert">{memoryError}</div> : memoryLoading ? <div className="aidb-memory-status">Loading saved notes…</div> : memoryNotes.length ? <ul className="aidb-memory-list">{memoryNotes.map(note => <li key={note}><span>{note}</span><button type="button" onClick={() => void removeDatabaseMemoryNote(note)} disabled={memoryBusy} aria-label={`Delete memory note: ${note}`}>×</button></li>)}</ul> : <div className="aidb-memory-empty">No per-database memory notes are saved for this account.</div>}
+              {!memoryError && !memoryLoading && memoryNotes.length > 0 && <button type="button" className="aidb-memory-clear" onClick={() => void clearDatabaseMemory()} disabled={memoryBusy}>Clear this database’s memory notes</button>}
+            </section>
 
             <section className="aidb-panel aidb-files-panel">
               <div className="aidb-section-heading"><div><div className="aidb-eyebrow">FILE INDEX</div><h2>Files <span>{Number(listing?.fileCount) || 0}</span></h2></div><input className="aidb-search" value={search} onChange={event => setSearch(event.target.value)} type="search" aria-label="Filter files" placeholder="Filter files…" /></div>

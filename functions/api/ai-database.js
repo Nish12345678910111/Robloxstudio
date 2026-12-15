@@ -1,7 +1,8 @@
 import { createHmac, createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { aiFileCapability, aiFileSafeFilename, aiFileStorageBytes, aiFileMediaType, AI_FILE_MAX_BYTES, extractAIFileText, normalizeAIFileExtension } from "../_lib/ai-file-extract.js";
+import { getUser } from "../_lib/auth.js";
 import { hasValidDatabaseConnectionKey } from "../_lib/connection-key.js";
-import { recordAIApiAuthenticationAttempt, listAIDatabaseFiles, listAIDatabaseTargets, getAIDatabaseTarget, getAIDatabaseFile, findAIDatabaseFileByName, saveAIDatabaseFile, deleteAIDatabaseFile } from "../_lib/ai-database.js";
+import { recordAIApiAuthenticationAttempt, listAIDatabaseFiles, listAIDatabaseTargets, getAIDatabaseTarget, getAIDatabaseFile, saveAIDatabaseFile, deleteAIDatabaseFile, listAIDatabaseMemoryNotes, addAIDatabaseMemoryNote, deleteAIDatabaseMemoryNote, clearAIDatabaseMemoryNotes, AI_DATABASE_MAX_MEMORY_NOTE_CHARS } from "../_lib/ai-database.js";
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 
 const SESSION_COOKIE = "nish_ai_api_web_session";
@@ -162,7 +163,25 @@ export function createAIDatabaseHandlers({
   now = () => Date.now(),
   attemptImpl = recordAIApiAuthenticationAttempt,
   browsePublicPageImpl = defaultBrowsePublicPage,
+  getUserImpl = getUser,
+  listAIDatabaseTargetsImpl = listAIDatabaseTargets,
+  getAIDatabaseTargetImpl = getAIDatabaseTarget,
+  listAIDatabaseFilesImpl = listAIDatabaseFiles,
+  saveAIDatabaseFileImpl = saveAIDatabaseFile,
+  getAIDatabaseFileImpl = getAIDatabaseFile,
+  deleteAIDatabaseFileImpl = deleteAIDatabaseFile,
+  listAIDatabaseMemoryNotesImpl = listAIDatabaseMemoryNotes,
+  addAIDatabaseMemoryNoteImpl = addAIDatabaseMemoryNote,
+  deleteAIDatabaseMemoryNoteImpl = deleteAIDatabaseMemoryNote,
+  clearAIDatabaseMemoryNotesImpl = clearAIDatabaseMemoryNotes,
 } = {}) {
+  async function account(request, env) {
+    let user = null;
+    try { user = await getUserImpl(request, env); } catch {}
+    if (!user?.id) return { response: json({ ok: false, error: "Sign in with your Nish Productions account to use private AI database files and memory.", code: "AI_DATABASE_ACCOUNT_REQUIRED" }, 401) };
+    return { user };
+  }
+
   async function session(request, env = {}) {
     if (request.method.toUpperCase() === "DELETE") {
       if (!isSameSiteMutation(request)) return sessionError("Request blocked.", 403);
@@ -175,6 +194,8 @@ export function createAIDatabaseHandlers({
     }
     if (request.method.toUpperCase() !== "POST") return json({ ok: false, error: "Method not allowed." }, 405, { allow: "POST, DELETE, OPTIONS" });
     if (!isSameSiteMutation(request)) return sessionError("Request blocked.", 403);
+    const accountAuth = await account(request, env);
+    if (accountAuth.response) return accountAuth.response;
     const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "");
     if (!sessionSecret(env) || !connectionKey) return sessionError("Secure API web login is not configured in this hosting environment.", 503);
 
@@ -233,14 +254,16 @@ export function createAIDatabaseHandlers({
       const fetchSite = String(request.headers.get("sec-fetch-site") || "").toLowerCase();
       if (fetchSite === "cross-site" || !sameOrigin(request)) return { response: sessionError("Request blocked.", 403) };
     }
+    const accountAuth = await account(request, env);
+    if (accountAuth.response) return accountAuth;
     if (!verifyAIDatabaseWebSession(request, env, now())) return { response: sessionError("Sign in with the Nish AI API password to access this file manager.", 401) };
-    return { ok: true };
+    return { ok: true, user: accountAuth.user };
   }
 
   async function listDatabases(request, env) {
     const auth = await authenticate(request, env);
     if (auth.response) return auth.response;
-    const databases = listAIDatabaseTargets(env).map(target => ({
+    const databases = listAIDatabaseTargetsImpl(env).map(target => ({
       id: target.id,
       label: target.label,
       index: target.index,
@@ -261,8 +284,8 @@ export function createAIDatabaseHandlers({
     if (auth.response) return auth.response;
     try {
       const database = new URL(request.url).searchParams.get("database") || "AI_Database_1";
-      const target = getAIDatabaseTarget(env, database);
-      const listing = await listAIDatabaseFiles(target, env);
+      const target = getAIDatabaseTargetImpl(env, database);
+      const listing = await listAIDatabaseFilesImpl(target, auth.user.id, env);
       return json({ ok: true, database: target.id, ...listing });
     } catch (error) { return privateError(error, "Could not list this AI database's files."); }
   }
@@ -285,7 +308,7 @@ export function createAIDatabaseHandlers({
       if (entries.length !== 2 || selected.length !== 1 || databaseValue.length !== 1 || typeof selected[0][1] === "string" || typeof selected[0][1]?.arrayBuffer !== "function" || typeof databaseValue[0][1] !== "string") {
         throw Object.assign(new Error("Upload exactly one file and one configured database name."), { status: 400, code: "AI_DATABASE_MULTIPART_INVALID" });
       }
-      target = getAIDatabaseTarget(env, databaseValue[0][1]);
+      target = getAIDatabaseTargetImpl(env, databaseValue[0][1]);
       const uploaded = selected[0][1];
       if (uploaded.size < 1) throw Object.assign(new Error("Empty files cannot be saved."), { status: 400, code: "AI_DATABASE_FILE_EMPTY" });
       if (uploaded.size > AI_FILE_MAX_BYTES || boundedBytes.byteLength > MAX_UPLOAD_REQUEST_BYTES) throw Object.assign(new Error(`Files are limited to ${AI_FILE_MAX_BYTES / (1024 * 1024)} MiB each.`), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" });
@@ -320,20 +343,24 @@ export function createAIDatabaseHandlers({
     } catch (error) { return privateError(error, "The uploaded file is invalid."); }
 
     try {
-      const saved = await saveAIDatabaseFile(target, file, env);
-      const listing = await listAIDatabaseFiles(target, env);
+      // saveAIDatabaseFile resolves only after PostgreSQL commits. A subsequent
+      // usage refresh is informational and must not turn a committed upload
+      // into a false failure response.
+      const saved = await saveAIDatabaseFileImpl(target, auth.user.id, file, env);
+      let listing = null;
+      try { listing = await listAIDatabaseFilesImpl(target, auth.user.id, env); } catch {}
       return json({ ok: true, database: target.id, file: saved, capability: aiFileCapability(normalizeAIFileExtension(file.extension) || file.extension), extraction: {
         status: file.extractionStatus,
         mode: file.extractionMode,
         characters: file.extractedText.length,
         note: file.extractedText ? undefined : "Saved as raw bytes; no safe text extractor is available for this format.",
-      }, usage: {
+      }, ...(listing ? { usage: {
         fileCount: listing.fileCount,
         storageBytes: listing.storageBytes,
         maxFiles: listing.maxFiles,
         maxStorageBytes: listing.maxStorageBytes,
         fileStorageRemainingBytes: listing.fileStorageRemainingBytes,
-      } }, 201);
+      } } : {}) }, 201);
     } catch (error) { return privateError(error, "Could not save this file to the selected AI database."); }
   }
 
@@ -343,8 +370,8 @@ export function createAIDatabaseHandlers({
     try {
       const url = new URL(request.url);
       const database = url.searchParams.get("database") || "AI_Database_1";
-      const target = getAIDatabaseTarget(env, database);
-      const file = await getAIDatabaseFile(target, fileId, env);
+      const target = getAIDatabaseTargetImpl(env, database);
+      const file = await getAIDatabaseFileImpl(target, fileId, auth.user.id, env);
       if (!file) return json({ ok: false, error: "File not found." }, 404);
       if (download) {
         const encoded = encodeURIComponent(file.filename).replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
@@ -367,8 +394,8 @@ export function createAIDatabaseHandlers({
     if (auth.response) return auth.response;
     try {
       const database = new URL(request.url).searchParams.get("database") || "AI_Database_1";
-      const target = getAIDatabaseTarget(env, database);
-      const removed = await deleteAIDatabaseFile(target, fileId, env);
+      const target = getAIDatabaseTargetImpl(env, database);
+      const removed = await deleteAIDatabaseFileImpl(target, fileId, auth.user.id, env);
       return removed ? json({ ok: true, id: fileId, database: target.id }) : json({ ok: false, error: "File not found." }, 404);
     } catch (error) { return privateError(error, "Could not delete this AI database file."); }
   }
@@ -380,7 +407,7 @@ export function createAIDatabaseHandlers({
     try { body = await parseJson(request, 6_144); }
     catch { return sessionError("Send a valid public webpage URL.", 400); }
     const databaseName = typeof body.database === "string" ? body.database : "AI_Database_1";
-    const target = (() => { try { return getAIDatabaseTarget(env, databaseName); } catch (error) { return error; } })();
+    const target = (() => { try { return getAIDatabaseTargetImpl(env, databaseName); } catch (error) { return error; } })();
     if (target instanceof Error) return privateError(target, "That AI database is not configured.");
     const url = typeof body.url === "string" ? body.url.trim() : "";
     if (!url || url.length > 2_048) return sessionError("Enter a public HTTP(S) page URL (up to 2,048 characters).", 400);
@@ -416,10 +443,54 @@ export function createAIDatabaseHandlers({
       storageBytes: aiFileStorageBytes(bytes, pageText),
     };
     try {
-      const saved = await saveAIDatabaseFile(target, file, env);
-      const listing = await listAIDatabaseFiles(target, env);
-      return json({ ok: true, database: target.id, file: saved, title: String(result.title || "").slice(0, 180), url: String(result.url || url).slice(0, 500), usage: listing });
+      const saved = await saveAIDatabaseFileImpl(target, auth.user.id, file, env);
+      let listing = null;
+      try { listing = await listAIDatabaseFilesImpl(target, auth.user.id, env); } catch {}
+      return json({ ok: true, database: target.id, file: saved, title: String(result.title || "").slice(0, 180), url: String(result.url || url).slice(0, 500), ...(listing ? { usage: listing } : {}) });
     } catch (error) { return privateError(error, "Could not save the webpage snapshot in this AI database."); }
+  }
+
+  async function listMemory(request, env) {
+    const auth = await authenticate(request, env);
+    if (auth.response) return auth.response;
+    try {
+      const database = new URL(request.url).searchParams.get("database") || "AI_Database_1";
+      const target = getAIDatabaseTargetImpl(env, database);
+      const rows = await listAIDatabaseMemoryNotesImpl(target, auth.user.id, env);
+      return json({ ok: true, database: target.id, notes: rows.map(row => String(row.note)), maxNotes: 20, maxCharacters: 10_000 });
+    } catch (error) { return privateError(error, "Could not load AI memory from this database."); }
+  }
+
+  async function addMemory(request, env) {
+    const auth = await authenticate(request, env, { mutation: true });
+    if (auth.response) return auth.response;
+    let body;
+    try { body = await parseJson(request, MAX_JSON_BYTES); }
+    catch { return sessionError("Send a valid AI memory note.", 400); }
+    try {
+      const database = typeof body.database === "string" ? body.database : "AI_Database_1";
+      const target = getAIDatabaseTargetImpl(env, database);
+      const result = await addAIDatabaseMemoryNoteImpl(target, auth.user.id, body.note, env);
+      return json({ ok: true, database: target.id, added: result.added, notes: result.notes });
+    } catch (error) { return privateError(error, "Could not save this AI memory note."); }
+  }
+
+  async function deleteMemory(request, env) {
+    const auth = await authenticate(request, env, { mutation: true });
+    if (auth.response) return auth.response;
+    try {
+      const url = new URL(request.url);
+      const database = url.searchParams.get("database") || "AI_Database_1";
+      const target = getAIDatabaseTargetImpl(env, database);
+      const note = url.searchParams.get("note");
+      if (note !== null) {
+        if (!note.trim() || note.length > AI_DATABASE_MAX_MEMORY_NOTE_CHARS) return sessionError("Choose a valid memory note to delete.", 400);
+        const removed = await deleteAIDatabaseMemoryNoteImpl(target, auth.user.id, note, env);
+        return removed ? json({ ok: true, database: target.id, deleted: 1 }) : json({ ok: false, error: "Memory note not found." }, 404);
+      }
+      const deleted = await clearAIDatabaseMemoryNotesImpl(target, auth.user.id, env);
+      return json({ ok: true, database: target.id, deleted });
+    } catch (error) { return privateError(error, "Could not delete AI memory from this database."); }
   }
 
   async function authAttempt(request, env) {
@@ -443,7 +514,7 @@ export function createAIDatabaseHandlers({
     }
   }
 
-  return { session, listDatabases, listFiles, uploadFile, getFile, removeFile, addPublicWebsiteSnapshot, authAttempt };
+  return { session, listDatabases, listFiles, uploadFile, getFile, removeFile, addPublicWebsiteSnapshot, listMemory, addMemory, deleteMemory, authAttempt };
 }
 
 const defaultHandlers = createAIDatabaseHandlers();
@@ -465,6 +536,11 @@ export async function dispatchAIDatabaseRequest(request, env = {}, path = []) {
     return json({ ok: false, error: "Method not allowed." }, 405, { allow: "GET, POST" });
   }
   if (parts.length === 1 && parts[0] === "website-snapshot" && method === "POST") return defaultHandlers.addPublicWebsiteSnapshot(request, env);
+  if (parts.length === 1 && parts[0] === "memory") {
+    if (method === "GET") return defaultHandlers.listMemory(request, env);
+    if (method === "POST") return defaultHandlers.addMemory(request, env);
+    if (method === "DELETE") return defaultHandlers.deleteMemory(request, env);
+  }
   if (parts.length === 1 && parts[0] === "auth-attempt") return defaultHandlers.authAttempt(request, env);
   if (parts.length === 2 && parts[0] === "files") {
     const id = String(parts[1] || "");

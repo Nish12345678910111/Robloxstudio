@@ -26,6 +26,7 @@ import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } f
 
 const testTempAIChatToken = purpose => `test-tempaichat-${purpose}-0123456789abcdef0123456789abcdef`;
 const testTempAIAuthenticationAttempt = async ({ valid }) => ({ ok: true, allowed: valid === true, locked: false, failures: 0 });
+const DIRECT_API_TEMPORARY_TOOL_NAMES = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name => !["search_ai_database_files", "read_ai_database_file"].includes(name));
 
 function invokeTempAIChat(options) {
   return tempAIChatApiHandler({ ...options, authAttemptImpl: options.authAttemptImpl || testTempAIAuthenticationAttempt });
@@ -1377,7 +1378,7 @@ test("direct API hands off a validated virtual CLI call and resumes with matchin
   assert.equal(handoff.calls[0].args.path, "");
   assert.deepEqual(JSON.parse(handoff.calls[0].args.files), { "src/config.txt": "mode = safe" });
   assert.equal(handoff.continuation.at(-1).tool_calls[0].id, "direct-cli-call-1");
-  assert.deepEqual(initialProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+  assert.deepEqual(initialProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_TEMPORARY_TOOL_NAMES);
   assert.ok(!initialProviderRequest.tools.some(tool => tool.function.name === "run_js_sandbox"));
   assert.match(initialProviderRequest.messages[0].content, /This is not the Nish AI website browser runtime/);
   assert.ok(initialProviderRequest.messages.some(message => message.role === "system" && message.content.includes("uploads/notes.txt") && message.content.includes("Project status: ready.")));
@@ -1421,7 +1422,7 @@ test("direct API hands off a validated virtual CLI call and resumes with matchin
   assert.equal(resumedEvents.at(-1).type, "done");
   assert.deepEqual(resumedEvents.at(-1).toolsUsed.map(({ callId, name, status }) => [callId, name, status]), [["direct-cli-call-1", "run_virtual_cli", "complete"]]);
   assert.ok(resumedEvents.some(event => event.type === "tools_used" && event.tools?.[0]?.status === "complete"));
-  assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+  assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_TEMPORARY_TOOL_NAMES);
 });
 
 test("direct API hands off bounded run_curl calls and validates their public-only policy before accepting results", async () => {
@@ -1491,7 +1492,7 @@ test("direct API hands off bounded run_curl calls and validates their public-onl
   const resumedEvents = serverEvents(await resumed.text());
   assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("successful response")));
   assert.deepEqual(resumedEvents.at(-1).toolsUsed.map(({ name, status }) => [name, status]), [["run_curl", "complete"]]);
-  assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+  assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_TEMPORARY_TOOL_NAMES);
 });
 
 test("direct API can report configured provider readiness and observed rate-limit headers without exposing keys", async () => {
@@ -2843,7 +2844,8 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   });
   await response.text();
   assert.equal(requestBody.tool_choice, "auto");
-  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length);
+  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - 2, "database tools are omitted until a signed-in account selects a configured database");
+  assert.ok(!requestBody.tools.some(tool => ["search_ai_database_files", "read_ai_database_file"].includes(tool.function.name)));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "set_chat_title"), "existing chats may request a title change");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "zip"));
@@ -5422,7 +5424,8 @@ test("AI API POST accepts extracted file text and streams generated file artifac
     assert.equal(response.status, 200);
     const events = serverEvents(await response.text());
     assert.equal(providerCalls, 2);
-    assert.deepEqual(firstProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+    assert.deepEqual(firstProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_TEMPORARY_TOOL_NAMES);
+    assert.ok(!firstProviderRequest.tools.some(tool => ["search_ai_database_files", "read_ai_database_file"].includes(tool.function.name)));
     assert.ok(firstProviderRequest.tools.some(tool => tool.function.name === "run_virtual_cli"));
     assert.ok(!firstProviderRequest.tools.some(tool => tool.function.name === "run_js_sandbox"));
     assert.match(firstProviderMessages[0].content, /This is not the Nish AI website browser runtime/);

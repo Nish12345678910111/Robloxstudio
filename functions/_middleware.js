@@ -146,11 +146,11 @@ async function proxyApiRequest(request, env) {
         const tooLarge = error instanceof RangeError;
         return json({ ok: false, error: tooLarge ? "AI database files are limited to 4 MiB each." : "Invalid AI database upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
-    } else if (sourceUrl.pathname === "/api/ai-memory" && method === "POST") {
+    } else if (["/api/ai-memory", "/api/ai-database/memory"].includes(sourceUrl.pathname) && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_MEMORY_UPDATE_MAX_REQUEST_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ error: tooLarge ? "Persistent account memory updates are limited to 16 KiB." : "Invalid memory update request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ error: tooLarge ? "Memory updates are limited to 16 KiB." : "Invalid memory update request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (sourceUrl.pathname === "/api/vision" && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_VISION_REQUEST_MAX_BYTES); }
