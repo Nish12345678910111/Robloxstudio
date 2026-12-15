@@ -902,13 +902,16 @@ async function generateWorkspaceDownload(args, context) {
 
 async function saveMemoryNote(args, context) {
   const note = safeTextValue(args.note, 500, "Chat memory note");
-  if (/(?:api.?key|access.?token|secret|password|passwd|authorization|credential|private.?key)/i.test(note)) throw new Error("Chat memory cannot contain credentials, API keys, tokens, or secrets.");
+  if (/(?:api[ _-]?key|access[ _-]?token|\btoken\b|\bsecret\b|\bpassword\b|\bpasswd\b|\bauthorization\b|\bcredential\b|private[ _-]?key)/i.test(note)) throw new Error("Chat memory cannot contain credentials, API keys, tokens, or secrets.");
   const current = Array.isArray(context.memoryNotes) ? context.memoryNotes.filter(value => typeof value === "string").slice(-20) : [];
-  if (current.includes(note)) return { content: "That non-secret note is already saved in this browser chat.", summary: "Memory note already saved", query: "Chat memory" };
+  if (current.includes(note)) {
+    await context.saveMemoryNotes?.(current);
+    return { content: "That non-secret note is already saved in this chat and has been synchronized with the signed-in account memory.", summary: "Memory note already saved", query: "Account memory" };
+  }
   const next = [...current, note].slice(-20);
   if (next.reduce((total, value) => total + value.length, 0) > 10_000) throw new Error("Saved chat notes are limited to 10,000 characters total.");
   await context.saveMemoryNotes?.(next);
-  return { content: "Saved the user-authorized, non-secret note in this browser chat. It will be included as untrusted context on later turns.", summary: "Chat memory note saved", query: "Chat memory" };
+  return { content: "Saved the user-authorized, non-secret note in this browser chat and the signed-in account's persistent memory. It will be included as untrusted context in later website chats for this account.", summary: "Account memory note saved", query: "Account memory" };
 }
 
 function currentDateTime(args) {

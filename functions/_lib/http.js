@@ -65,7 +65,7 @@ export function sameOrigin(request) {
   if (!origin) return true; // non-browser clients such as the phone runner
   try {
     const parsed = new URL(origin);
-    const host = request.headers.get("host") || new URL(request.url).host;
-    return parsed.host.toLowerCase() === host.toLowerCase();
+    const target = new URL(request.url);
+    return parsed.origin.toLowerCase() === target.origin.toLowerCase();
   } catch { return false; }
 }

@@ -232,6 +232,10 @@ export function sanitizeStoredMessage(message, index = 0, { includeVersions = tr
   }
   if (message.clientToolResult === true) stored.clientToolResult = true;
   if (typeof message.regeneratedFrom === "string") stored.regeneratedFrom = cleanText(message.regeneratedFrom, 160);
+  if (message.role === "assistant" && typeof message.visionDescription === "string") {
+    const visionDescription = cleanText(message.visionDescription, 12_000).replaceAll("\u0000", "").trim();
+    if (visionDescription) stored.visionDescription = visionDescription;
+  }
   const toolUsage = safeToolUsage(message.toolUsage);
   const artifacts = safeArtifacts(message.artifacts);
   const timeline = safeTimeline(message.timeline);

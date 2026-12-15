@@ -90,7 +90,7 @@ export function serializeTemporaryConversation(conversation, { interruptedAssist
     const id = String(message.id || `restored-${index}`).slice(0, 160);
     const interrupted = Boolean(message.interrupted || id === String(interruptedAssistantId));
     if (interrupted) toolUsage = toolUsage.map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool);
-    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !interrupted && message.incomplete !== true) return [];
+    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !interrupted && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
     return [{
       id,
       role: message.role,
@@ -98,6 +98,7 @@ export function serializeTemporaryConversation(conversation, { interruptedAssist
       ...(message.superseded ? { superseded: true } : {}),
       ...(message.clientToolResult === true ? { clientToolResult: true } : {}),
       ...(typeof message.regeneratedFrom === "string" ? { regeneratedFrom: message.regeneratedFrom.slice(0, 160) } : {}),
+      ...(message.role === "assistant" && typeof message.visionDescription === "string" && message.visionDescription.trim() ? { visionDescription: message.visionDescription.slice(0, 12_000) } : {}),
       ...(interrupted ? { interrupted: true } : {}),
       ...(message.incomplete === true ? { incomplete: true, incompleteReason: message.incompleteReason === "text_file" ? "text_file" : "output_limit" } : {}),
       ...(toolUsage.length ? { toolUsage } : {}),
@@ -123,7 +124,7 @@ export function restoreTemporaryConversation(serialized) {
       ? safeToolUsage(message.toolUsage).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool)
       : [];
     const artifacts = message.role === "assistant" ? safeStoredArtifacts(message.artifacts, true) : [];
-    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && message.interrupted !== true && message.incomplete !== true) return [];
+    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && message.interrupted !== true && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
     return [{
       id: String(message.id || `restored-${index}`).slice(0, 160),
       role: message.role,
@@ -131,6 +132,7 @@ export function restoreTemporaryConversation(serialized) {
       ...(message.superseded === true ? { superseded: true } : {}),
       ...(message.clientToolResult === true ? { clientToolResult: true } : {}),
       ...(typeof message.regeneratedFrom === "string" ? { regeneratedFrom: message.regeneratedFrom.slice(0, 160) } : {}),
+      ...(message.role === "assistant" && typeof message.visionDescription === "string" && message.visionDescription.trim() ? { visionDescription: message.visionDescription.slice(0, 12_000) } : {}),
       ...(message.interrupted === true ? { interrupted: true } : {}),
       ...(message.incomplete === true ? { incomplete: true, incompleteReason: message.incompleteReason === "text_file" ? "text_file" : "output_limit" } : {}),
       ...(toolUsage.length ? { toolUsage } : {}),

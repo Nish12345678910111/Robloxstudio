@@ -134,6 +134,88 @@ test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side p
   }
 });
 
+test("the production Pages proxy bounds and preserves private-file multipart uploads", async () => {
+  let upstreamRequest;
+  let outboundFetches = 0;
+  globalThis.fetch = async request => {
+    outboundFetches++;
+    upstreamRequest = request;
+    return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
+  };
+  try {
+    const form = new FormData();
+    form.set("file", new File([new Uint8Array([0, 1, 2, 255])], "binary.png", { type: "image/png" }));
+    const response = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/files", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "cf-connecting-ip": "203.0.113.7" },
+        body: form,
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "file-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(outboundFetches, 1);
+    assert.match(upstreamRequest.headers.get("content-type"), /^multipart\/form-data; boundary=/);
+    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+    const proxiedForm = await upstreamRequest.formData();
+    assert.deepEqual([...new Uint8Array(await proxiedForm.get("file").arrayBuffer())], [0, 1, 2, 255]);
+
+    const oversized = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/files", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "multipart/form-data; boundary=unused" },
+        body: new Uint8Array(4 * 1024 * 1024 + 64 * 1024 + 1),
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "file-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(oversized.status, 413);
+    assert.equal(outboundFetches, 1, "oversized bytes are rejected before buffering to Vercel");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("the production Pages proxy bounds account-memory writes before forwarding", async () => {
+  let outboundFetches = 0;
+  let upstreamRequest;
+  globalThis.fetch = async request => {
+    outboundFetches++;
+    upstreamRequest = request;
+    return new Response(JSON.stringify({ ok: true }));
+  };
+  try {
+    const tooLarge = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/ai-memory", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
+        body: new Uint8Array(16_385),
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "memory-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(tooLarge.status, 413);
+    assert.equal(outboundFetches, 0, "oversized notes are rejected before buffering to Vercel");
+
+    const payload = JSON.stringify({ note: "Call me Nisha" });
+    const forwarded = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/ai-memory", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
+        body: payload,
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "memory-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(forwarded.status, 200);
+    assert.equal(outboundFetches, 1);
+    assert.equal(await upstreamRequest.text(), payload);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("cross-origin and failed production API relays fail safely", async () => {
   let outboundFetches = 0;
   globalThis.fetch = async () => {
@@ -189,6 +271,48 @@ test("preview and non-API requests continue through the Pages pipeline without p
       assert.equal(response.headers.get("x-frame-options"), "SAMEORIGIN");
     }
     assert.equal(outboundFetches, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("production Pages proxy preserves bounded vision requests and rejects oversized image JSON", async () => {
+  let outboundFetches = 0;
+  let upstreamRequest;
+  globalThis.fetch = async request => {
+    outboundFetches++;
+    upstreamRequest = request;
+    return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
+  };
+  try {
+    const validBody = JSON.stringify({ imageBase64: "A".repeat(1_000), mediaType: "image/png" });
+    const response = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/vision", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
+        body: validBody,
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "vision-proxy-test-key" },
+      next: async () => new Response("Pages handler should not handle the production API."),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/vision");
+    assert.equal(await upstreamRequest.text(), validBody);
+    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+
+    const tooLargeBody = JSON.stringify({ imageBase64: "A".repeat(1_400_001), mediaType: "image/png" });
+    const oversized = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/vision", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
+        body: tooLargeBody,
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "vision-proxy-test-key" },
+      next: async () => new Response("not reached"),
+    });
+    assert.equal(oversized.status, 413);
+    assert.match(await oversized.text(), /1 MiB/);
+    assert.equal(outboundFetches, 1, "oversized requests are rejected before forwarding to Vercel");
   } finally {
     globalThis.fetch = realFetch;
   }
