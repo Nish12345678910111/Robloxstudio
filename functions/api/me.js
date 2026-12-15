@@ -3,6 +3,7 @@ import { deletePhoneRow, deleteUserAccount, ensureSchema, findUser, listOwnerPho
 import { cancelRun, deleteRun, findRunsByPhoneIds, getRunStatus } from "../_lib/github.js";
 import { hashPassword, verifyPassword } from "../_lib/passwords.js";
 import { appendSessionCookie, clearSessionCookie, clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
+import { deleteAIDatabaseUserData } from "../_lib/ai-database.js";
 
 const BUSY = "Many users are using free cloud phones, try again later.";
 const USER_RE = /^[A-Za-z0-9_.-]{3,32}$/;
@@ -152,6 +153,10 @@ export async function onRequestDelete({ request, env }) {
       await deletePhoneRow(phone.phone_id, env);
     }
 
+    try { await deleteAIDatabaseUserData(user.id, env); }
+    catch {
+      return json({ error: "Private AI database files and memory could not be safely deleted; your account remains active. Please retry later." }, 503);
+    }
     await deleteUserAccount(user.id, env);
     return clearSessionCookie(json({ ok: true }));
   } catch { return json({ error: BUSY }, 503); }

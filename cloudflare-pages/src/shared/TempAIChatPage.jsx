@@ -1509,6 +1509,7 @@ export default function TempAIChatPage() {
           headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
+            ...(selectedAIDatabase ? { selectedAIDatabase } : {}),
             currentHistoryIndex: requestCurrentHistoryIndex,
             savedChatsIndex: requestSavedChatsIndex,
             ...(activeChatRef.current?.memorySummary ? { memorySummary: activeChatRef.current.memorySummary } : {}),
