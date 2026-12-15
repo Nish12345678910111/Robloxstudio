@@ -52,10 +52,13 @@ test("vision input accepts signature-matched JPEG, PNG, and WebP and rejects mal
   assert.throws(() => validateVisionInput({ ...imageRequestBody(), imageBase64: "not-base64!!!" }), VisionInputError);
   assert.throws(() => validateVisionInput({ ...imageRequestBody(), extra: true }), /only imageBase64 and mediaType/);
 
+  const atLimit = new Uint8Array(MAX_VISION_IMAGE_BYTES);
+  atLimit.set(PNG_BYTES);
+  assert.equal(validateVisionInput({ imageBase64: Buffer.from(atLimit).toString("base64"), mediaType: "image/png" }).imageBytes.length, MAX_VISION_IMAGE_BYTES);
   const oversize = new Uint8Array(MAX_VISION_IMAGE_BYTES + 1);
   oversize.set(PNG_BYTES);
   assert.throws(() => validateVisionInput({ imageBase64: Buffer.from(oversize).toString("base64"), mediaType: "image/png" }), error => error instanceof VisionInputError && error.status === 413);
-  assert.equal(MAX_VISION_REQUEST_BYTES, 1_400_000);
+  assert.equal(MAX_VISION_REQUEST_BYTES, 7 * 1024 * 1024);
 });
 
 test("Vercel vision route rejects untrusted Pages service markers", async () => {

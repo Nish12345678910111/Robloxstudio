@@ -1,0 +1,132 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  buildContinuationHistory,
+  findLatestConversationTask,
+  findLatestInterruptedTask,
+  isContinuationRequest,
+  restoreTemporaryConversation,
+  serializeTemporaryConversation,
+} from "../cloudflare-pages/src/shared/tempaichat-history.js";
+import { createBrowserChatStore, createChatRecord } from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
+import { MAX_AI_WORKFLOW_STATE_CHARS, sanitizeAIWorkflowState } from "../cloudflare-pages/src/shared/nish-ai-workflow-state.js";
+
+function pendingWorkflowState(overrides = {}) {
+  return {
+    continuation: [
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "provider-call-1", type: "function", function: { name: "run_virtual_cli", arguments: JSON.stringify({ command: "pwd" }) } }],
+        reasoning_details: [{ type: "reasoning.text", text: "Keep this bounded recovery detail." }],
+        _reasoningProviderKey: "BAZAARLINK_API_KEY",
+      },
+    ],
+    calls: [
+      { id: 1, callId: "client-call-1", name: "run_virtual_cli", args: { command: "pwd" } },
+      { id: 2, callId: "client-call-2", name: "run_virtual_cli", args: { command: "ls" } },
+    ],
+    clientToolResults: [
+      { id: "client-call-1", name: "run_virtual_cli", ok: true, content: "Already completed output", summary: "Completed once" },
+    ],
+    startedClientToolCallIds: ["client-call-1", "client-call-2"],
+    resumePendingHandoff: true,
+    ...overrides,
+  };
+}
+
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem(key) { return values.has(key) ? values.get(key) : null; },
+    setItem(key, value) { values.set(String(key), String(value)); },
+    removeItem(key) { values.delete(String(key)); },
+  };
+}
+
+test("workflow snapshots validate partial tool progress and preserve started call IDs across reload", async () => {
+  const state = sanitizeAIWorkflowState(pendingWorkflowState());
+  assert.ok(state);
+  assert.equal(state.resumePendingHandoff, true);
+  assert.deepEqual(state.clientToolResults.map(result => result.id), ["client-call-1"]);
+  assert.deepEqual(state.startedClientToolCallIds, ["client-call-1", "client-call-2"]);
+  assert.deepEqual(state.continuation[0].reasoning_details[0], { type: "reasoning.text", text: "Keep this bounded recovery detail." });
+  assert.equal(state.continuation[0]._reasoningProviderKey, "BAZAARLINK_API_KEY");
+
+  const temporary = serializeTemporaryConversation([
+    { id: "user-task", role: "user", content: "Inspect the workspace." },
+    { id: "assistant-task", role: "assistant", content: "The first command completed.", interrupted: true, workflowState: state },
+  ]);
+  const restored = restoreTemporaryConversation(temporary);
+  assert.equal(restored[1].workflowState.resumePendingHandoff, true);
+  assert.deepEqual(restored[1].workflowState.startedClientToolCallIds, ["client-call-1", "client-call-2"]);
+  assert.deepEqual(restored[1].workflowState.clientToolResults.map(result => result.id), ["client-call-1"]);
+
+  const store = createBrowserChatStore({ indexedDBImpl: null, storage: memoryStorage() });
+  const chat = createChatRecord("workflow-owner", { id: "workflow-chat" });
+  chat.messages = [
+    { id: "user-task", role: "user", content: "Inspect the workspace." },
+    { id: "assistant-task", role: "assistant", content: "The first command completed.", interrupted: true, workflowState: state },
+  ];
+  await store.save(chat);
+  const saved = await store.get("workflow-owner", chat.id);
+  assert.equal(saved.messages[1].workflowState.resumePendingHandoff, true);
+  assert.deepEqual(saved.messages[1].workflowState.startedClientToolCallIds, ["client-call-1", "client-call-2"]);
+});
+
+test("workflow snapshots reject mismatched, duplicate, incomplete, and oversized recovery state", () => {
+  assert.equal(sanitizeAIWorkflowState(pendingWorkflowState({
+    clientToolResults: [{ id: "unknown-call", name: "run_virtual_cli", ok: true, content: "fake", summary: "fake" }],
+  })), null);
+  assert.equal(sanitizeAIWorkflowState(pendingWorkflowState({ startedClientToolCallIds: ["client-call-1", "client-call-1"] })), null);
+  assert.equal(sanitizeAIWorkflowState(pendingWorkflowState({ startedClientToolCallIds: ["unknown-call"] })), null);
+  assert.equal(sanitizeAIWorkflowState(pendingWorkflowState({ resumePendingHandoff: false })), null);
+
+  const oversized = {
+    continuation: Array.from({ length: 4 }, (_, index) => ({ role: "assistant", content: `${index}${"x".repeat(99_999)}` })),
+    calls: [], clientToolResults: [], startedClientToolCallIds: [], resumePendingHandoff: false,
+  };
+  assert.ok(JSON.stringify(oversized).length > MAX_AI_WORKFLOW_STATE_CHARS);
+  assert.equal(sanitizeAIWorkflowState(oversized), null);
+});
+
+test("stop, pagehide, and reload recovery persist completed results and never replay a started call", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  assert.match(page, /window\.addEventListener\("pagehide", endTemporaryPage\)/);
+  assert.match(page, /workflowState: active\.workflowState \|\| resumeAssistant\.workflowState/);
+  assert.match(page, /const workflowState = sanitizeAIWorkflowState\(active\.workflowState \|\| stoppedAssistant\.workflowState\)/);
+  assert.match(page, /if \(priorResults\.has\(callId\)\) return priorResults\.get\(callId\)/);
+  assert.match(page, /if \(startedClientToolCallIds\.includes\(callId\)\)[\s\S]*?not repeated to avoid duplicating side effects/);
+  assert.match(page, /startedClientToolCallIds = \[\.\.\.startedClientToolCallIds, callId\];\s*await persistWorkflowState\(\);\s*const result = await runClientToolCall\(call\)/);
+  assert.match(page, /clientToolResults = \[\.\.\.clientToolResults\.filter\(item => item\.id !== result\.id\), result\];\s*await persistWorkflowState\(\)/);
+});
+
+test("continuation targets only the latest interrupted task and keeps its exact delivered progress", () => {
+  assert.equal(isContinuationRequest("Continue"), true);
+  assert.equal(isContinuationRequest("Please pick up where you left off."), true);
+  assert.equal(isContinuationRequest("Continue the report with a new budget section"), false);
+
+  const olderInterrupted = [
+    { id: "user-old", role: "user", content: "Create an old report." },
+    { id: "assistant-old", role: "assistant", content: "Old report stopped halfway.", interrupted: true },
+    { id: "user-new", role: "user", content: "What is the capital of India?" },
+    { id: "assistant-new", role: "assistant", content: "New Delhi." },
+  ];
+  assert.equal(findLatestInterruptedTask(olderInterrupted), null, "a later completed task must not revive a stale interrupted workflow");
+  assert.equal(findLatestConversationTask(olderInterrupted).assistantMessage.id, "assistant-new");
+
+  const resumable = [
+    { id: "user-report", role: "user", content: "Prepare a detailed quarterly report." },
+    { id: "assistant-first", role: "assistant", content: "The summary and first chart are ready.", interrupted: true },
+    { id: "user-continue", role: "user", content: "Continue" },
+    { id: "assistant-resume", role: "assistant", content: "The remaining sections are being assembled.", interrupted: true },
+  ];
+  const task = findLatestInterruptedTask(resumable);
+  assert.equal(task.assistantMessage.id, "assistant-resume");
+  const history = buildContinuationHistory(resumable, task, "Continue");
+  assert.ok(history.some(message => message.role === "user" && message.content.includes("Prepare a detailed quarterly report.")));
+  assert.ok(history.some(message => message.role === "assistant" && message.content.includes("remaining sections are being assembled")));
+  assert.ok(history.at(-1).role === "user" && history.at(-1).content.includes("Continue the most recent task"));
+  assert.equal(history.some(message => message.content.includes("Create an old report")), false);
+});

@@ -9,6 +9,7 @@ import PublicHome from "./shared/PublicHome.jsx";
 import { useLivePresence } from "./shared/useLivePresence.js";
 import UsersChatPage from "./shared/UsersChatPage.jsx";
 import TempAIChatPage from "./shared/TempAIChatPage.jsx";
+import AIDatabaseManagerPage from "./shared/AIDatabaseManagerPage.jsx";
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 const NishDevToolsDocumentsPage = lazy(() => import("./shared/NishDevToolsDocumentsPage.jsx"));
 import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-routes.js";
@@ -95,6 +96,7 @@ function App() {
     const canonicalPath = path.replace(/^\/tempaichat(?=\/|$)/, "/nishaichat");
     return <RouteRedirect to={`${canonicalPath}${window.location.search}`} text="Moving Nish AI Chat to its new address…" />;
   }
+  if (path === "/nishaichat/api/web") return <AIDatabaseManagerPage />;
   if (path === "/nishaichat") return <TempAIChatPage />;
   if (path === "/nishaichat/login") return <LoginRoute productTitle="Nish AI Chat" defaultNext="/nishaichat" />;
   if (path === "/nishaichat/signup") return <LoginRoute initialMode="register" productTitle="Nish AI Chat" defaultNext="/nishaichat" />;

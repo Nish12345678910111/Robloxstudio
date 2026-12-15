@@ -19,6 +19,7 @@ import { onRequestGet as aiMemoryGet, onRequestPost as aiMemoryPost, onRequestDe
 import { onRequestPost as visionPost } from "../../../functions/api/vision.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
+import { dispatchAIDatabaseRequest } from "../../../functions/api/ai-database.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,6 +35,10 @@ async function dispatch(request, context, method) {
 
   const route = await context?.params || {};
   const parts = Array.isArray(route.path) ? route.path : [];
+  if (parts[0] === "ai-database") {
+    if (!trustedPagesProxy) return json({ ok: false, error: "Not found." }, 404);
+    return dispatchAIDatabaseRequest(request, env, parts.slice(1));
+  }
   if (parts.length === 1 && parts[0] === "auth" && method === "POST") {
     return authPost({ request, env });
   }

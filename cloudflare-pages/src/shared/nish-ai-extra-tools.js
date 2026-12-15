@@ -6,6 +6,9 @@ const SAFE_POST_PATHS = new Map([
   ["dummyjson.com", new Set(["/posts/add"])],
   ["jsonplaceholder.typicode.com", new Set(["/posts"])],
 ]);
+const BLOCKED_CURL_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie", "host", "origin", "referer", "connection", "content-length", "api-key", "x-api-key", "x-auth-token", "access-token", "x-access-token"]);
+const SENSITIVE_CURL_NAME = /(?:^|[-_])(?:auth(?:entication|orization)?|api[-_]?key|access[-_]?token|refresh[-_]?token|password|secret|credential|cookie|session)(?:$|[-_])/i;
+const SECRET_CURL_BODY_KEY = /(?:api[_-]?key|(?:access|refresh)?[_-]?token|authorization|password|secret|credential|cookie|session)/i;
 
 const text = (value, name, limit, { allowEmpty = false } = {}) => {
   const result = String(value ?? "");
@@ -21,13 +24,10 @@ const validHex = value => /^#[0-9a-f]{6}$/i.test(String(value || ""));
 function assertPublicUrl(value, protocols = ["https:"]) {
   let url;
   try { url = new URL(String(value || "")); } catch { throw new Error("Enter a valid public HTTPS URL."); }
-  if (!protocols.includes(url.protocol) || url.username || url.password || url.hash) throw new Error("Use a public HTTPS URL without embedded credentials or fragments.");
+  if (!protocols.includes(url.protocol) || url.port || url.username || url.password || url.hash) throw new Error("Use a public HTTPS URL on the standard port without embedded credentials or fragments.");
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!host || !host.includes(".") || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.includes(":")) throw new Error("Private, local, and IP-literal hosts are not allowed.");
-  if (/^\d+(?:\.\d+){3}$/.test(host)) {
-    const [a, b] = host.split(".").map(Number);
-    if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) throw new Error("Private and special-use IP addresses are not allowed.");
-  }
+  if (/^\d+(?:\.\d+){3}$/.test(host)) throw new Error("Private, local, and IP-literal hosts are not allowed.");
   return url;
 }
 
@@ -79,6 +79,7 @@ function artifactResult(content, summary, filename, body, mediaType, deps, openP
 
 async function runCurl(values, deps) {
   const target = assertPublicUrl(text(values.url, "URL", 2_048));
+  if ([...target.searchParams.keys()].some(key => SECRET_CURL_BODY_KEY.test(key))) throw new Error("Do not put credentials or secret parameters in the public request URL.");
   const method = String(values.method || "GET").toUpperCase();
   if (!["GET", "HEAD", "POST"].includes(method)) throw new Error("Choose GET, HEAD, or POST.");
   const headers = new Headers({ accept: "application/json, text/plain, text/html, */*;q=0.5" });
@@ -89,8 +90,8 @@ async function runCurl(values, deps) {
     if (colon < 1) throw new Error("Each custom header must use Name: value format.");
     const name = line.slice(0, colon).trim().toLowerCase();
     const value = line.slice(colon + 1).trim();
-    if (!/^[a-z0-9!#$%&'*+.^_`|~-]{1,80}$/.test(name) || /^(authorization|proxy-authorization|cookie|set-cookie|host|origin|referer|connection|content-length)$/i.test(name)) throw new Error("Credentials, browser-controlled, and hop-by-hop headers are not allowed.");
-    if (/\b(?:bearer\s+|token\s*[:=]|api[_-]?key\s*[:=]|password\s*[:=])/i.test(value)) throw new Error("Secret-like custom header values are not allowed.");
+    if (!/^[a-z0-9!#$%&'*+.^_`|~-]{1,80}$/.test(name) || BLOCKED_CURL_HEADERS.has(name) || SENSITIVE_CURL_NAME.test(name)) throw new Error("Credentials, browser-controlled, and hop-by-hop headers are not allowed.");
+    if (/[\u0000-\u001f\u007f]/.test(value) || /\b(?:bearer\s+|basic\s+|token\s*[:=]|api[_-]?key\s*[:=]|password\s*[:=]|secret\s*[:=]|credential\s*[:=])/i.test(value)) throw new Error("Secret-like custom header values are not allowed.");
     headers.set(name, value.slice(0, 1_000));
   }
   let body;
@@ -100,7 +101,7 @@ async function runCurl(values, deps) {
     if (bodyText.length > 8_000) throw new Error("POST body is limited to 8,000 characters.");
     if (bodyText) {
       try { JSON.parse(bodyText); } catch { throw new Error("POST body must be valid JSON."); }
-      if (/"(?:api[_-]?key|access[_-]?token|authorization|password|secret)"\s*:/i.test(bodyText)) throw new Error("Do not send credentials or secret fields to a public endpoint.");
+      if ([...bodyText.matchAll(/"([^"]+)"\s*:/g)].some(match => SECRET_CURL_BODY_KEY.test(match[1]))) throw new Error("Do not send credentials or secret fields to a public endpoint.");
       headers.set("content-type", "application/json");
       body = bodyText;
     }

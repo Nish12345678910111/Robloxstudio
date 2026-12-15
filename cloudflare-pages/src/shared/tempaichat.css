@@ -535,3 +535,21 @@
 .temp-ai-image-attachment>button{width:30px;min-width:30px;min-height:30px;margin-left:auto;padding:0!important;border:1px solid rgba(155,174,218,.18)!important;border-radius:8px!important;background:rgba(8,16,31,.5)!important;color:#bdc9e2!important;font-size:16px!important}.temp-ai-image-attachment>button:disabled{opacity:.45;cursor:not-allowed}
 .temp-ai-composer-footer .temp-ai-attach-image{min-width:82px;min-height:32px;padding:6px 9px;border:1px solid rgba(147,169,221,.24);border-radius:9px;background:rgba(40,59,97,.43);color:#cad8ff;font-size:9px;font-weight:800;cursor:pointer}.temp-ai-composer-footer .temp-ai-attach-image:hover{border-color:rgba(162,183,241,.47);background:rgba(55,76,121,.6)}.temp-ai-composer-footer .temp-ai-attach-image:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:560px){.temp-ai-image-attachment small{font-size:7px}.temp-ai-composer-footer .temp-ai-attach-image{min-height:42px}}
+
+.workspace-pdf-page.is-layout-editorial .workspace-pdf-hero{background:var(--pdf-background);color:var(--pdf-text);border-bottom:1px solid var(--pdf-border);padding-top:28px;padding-bottom:20px}
+.workspace-pdf-page.is-layout-editorial .workspace-pdf-hero:after{display:none}
+.workspace-pdf-page.is-layout-editorial .workspace-pdf-hero small{color:var(--pdf-muted)}
+.workspace-pdf-page.is-layout-editorial .workspace-pdf-hero h1{max-width:100%;font-family:Georgia,serif;font-size:34px;letter-spacing:-.025em}
+.workspace-pdf-page.is-layout-editorial .workspace-pdf-hero p{color:var(--pdf-muted)}
+.workspace-pdf-page.is-layout-editorial .workspace-pdf-hero>span{padding:0;background:transparent;color:var(--pdf-accent)}
+.workspace-pdf-page.is-layout-minimal .workspace-pdf-hero{background:transparent;color:var(--pdf-text);padding-top:22px;padding-bottom:16px;border-bottom:1px solid var(--pdf-border)}
+.workspace-pdf-page.is-layout-minimal .workspace-pdf-hero:after{display:none}
+.workspace-pdf-page.is-layout-minimal .workspace-pdf-hero small{color:var(--pdf-muted)}
+.workspace-pdf-page.is-layout-minimal .workspace-pdf-hero h1{max-width:100%;margin-top:9px;font-size:23px;letter-spacing:-.02em}
+.workspace-pdf-page.is-layout-minimal .workspace-pdf-hero p{color:var(--pdf-muted)}
+.workspace-pdf-page.is-layout-minimal .workspace-pdf-hero>span{padding:0;background:transparent;color:var(--pdf-accent)}
+.workspace-pdf-page.is-layout-poster .workspace-pdf-hero{min-height:184px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:flex-end;background:var(--pdf-accent);color:#fff}
+.workspace-pdf-page.is-layout-poster .workspace-pdf-hero:after{display:none}
+.workspace-pdf-page.is-layout-poster .workspace-pdf-hero small,.workspace-pdf-page.is-layout-poster .workspace-pdf-hero p{color:rgba(255,255,255,.82)}
+.workspace-pdf-page.is-theme-dark.is-layout-poster .workspace-pdf-hero,.workspace-pdf-page.is-theme-minimal-dark.is-layout-poster .workspace-pdf-hero{color:var(--pdf-text)}
+.workspace-pdf-page.is-theme-dark.is-layout-poster .workspace-pdf-hero small,.workspace-pdf-page.is-theme-dark.is-layout-poster .workspace-pdf-hero p,.workspace-pdf-page.is-theme-minimal-dark.is-layout-poster .workspace-pdf-hero small,.workspace-pdf-page.is-theme-minimal-dark.is-layout-poster .workspace-pdf-hero p{color:var(--pdf-muted)}
