@@ -521,7 +521,7 @@ test("database-manager web login verifies the shared Bearer password server-side
   assert.equal(success.status, 200);
   const successBody = await success.json();
   assert.deepEqual(successBody, { ok: true, expiresInSeconds: 4 * 60 * 60 });
-  assert.equal(received[0].url, "https://nishproductions.pages.dev/tempaichat/api/web");
+  assert.equal(received[0].url, "https://nishproductions.pages.dev/nishaichat/api/web");
   assert.equal(received[0].authorization, `Bearer ${password}`, "the web manager verifies the exact password used by direct Bearer clients");
   assert.equal(received[0].options.method, "POST");
   assert.equal(received[0].options.body, undefined, "the password is not forwarded in a request body");
