@@ -212,7 +212,7 @@ export function createAIDatabaseHandlers({
     const timer = setTimeout(() => controller.abort(new Error("API login verification timed out.")), 8_000);
     let upstream;
     try {
-      upstream = await fetchImpl(`${CLOUDFLARE_PAGES_ORIGIN}/tempaichat/api/web`, {
+      upstream = await fetchImpl(`${CLOUDFLARE_PAGES_ORIGIN}/nishaichat/api/web`, {
         method: "POST",
         cache: "no-store",
         redirect: "error",
