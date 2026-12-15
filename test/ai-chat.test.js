@@ -208,6 +208,17 @@ test("direct API tools are scoped to server tools plus client-owned virtual CLI 
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"), "website chat retains its original browser tool set");
 });
 
+test("Nish AI Chat composer omits website and database controls while direct API tools remain available", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  assert.doesNotMatch(page, /Website URL|Public website URL to research|temp-ai-source-row|temp-ai-website-field/);
+  assert.doesNotMatch(page, /selectedAIDatabase|databaseAccessStatus|aiDatabaseRequest|getStoredAIDatabase|persistSelectedAIDatabase/);
+  assert.doesNotMatch(page, /nish-ai-database-composer\.css/);
+  for (const name of ["search_web", "browse_public_page", "search_ai_database_files", "read_ai_database_file"]) {
+    assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === name), `${name} remains available to direct API clients`);
+  }
+  assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"), "browser website tools do not leak into the direct API tool set");
+});
+
 test("Nish AI Chat renders tool activity chronologically, preserves response phases, and has four starters", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
@@ -1936,6 +1947,9 @@ test("missing AI configuration returns a provider-neutral error without calling 
   assert.equal(providerCalled, false);
   assert.equal(hasConfiguredAIProvider({ GEMINI_API_KEY: " gemini-test-key " }), true);
   assert.equal(hasConfiguredAIProvider({ GROQ_API_KEY: "  ", OPENROUTER_API_KEY: "" }), false);
+  assert.equal(hasConfiguredAIProvider({ CLOUDFLARE_WORKERS_AI_API_KEY: "workers-key" }), false, "a key without its account-specific endpoint is not a usable provider");
+  assert.equal(hasConfiguredAIProvider({ CLOUDFLARE_WORKERS_AI_API_KEY: "workers-key", CLOUDFLARE_ACCOUNT_ID: "not-an-account-id" }), false);
+  assert.equal(hasConfiguredAIProvider({ CLOUDFLARE_WORKERS_AI_API_KEY: "workers-key", CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef" }), true);
 });
 
 test("bounded request reading rejects oversized bodies without buffering them unbounded", async () => {
@@ -3310,6 +3324,40 @@ test("TempAIChat resolves the configured Vercel endpoint and pins its exact trus
   assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://localhost/api/ai-chat" }), "");
   assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://192.168.1.5/api/ai-chat" }), "");
   assert.equal(resolveVercelAIUrl({ VERCEL_AI_URL: "https://user:password@example.vercel.app" }), "");
+});
+
+test("API web password verification accepts the same server-side Bearer token used by direct clients", async () => {
+  const token = testTempAIChatToken("web-login");
+  const origin = "https://nishproductions.pages.dev";
+  const attempts = [];
+  const authAttemptImpl = async ({ valid }) => {
+    attempts.push(valid);
+    return { ok: true, allowed: true, locked: false, failures: valid ? 0 : 1 };
+  };
+  const valid = await invokeTempAIChat({
+    request: new Request(`${origin}/nishaichat/api/web`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token },
+    authAttemptImpl,
+    fetchImpl: async () => assert.fail("the password verifier test must not make an upstream AI request"),
+  });
+  assert.equal(valid.status, 200);
+  assert.deepEqual(await valid.json(), { ok: true, purpose: "web-login" });
+
+  const invalid = await invokeTempAIChat({
+    request: new Request(`${origin}/tempaichat/api/web`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}-wrong` },
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token },
+    authAttemptImpl,
+    fetchImpl: async () => assert.fail("an invalid password must not make an upstream AI request"),
+  });
+  assert.equal(invalid.status, 401);
+  assert.deepEqual(await invalid.json(), { ok: false, error: "Unauthorized" });
+  assert.deepEqual(attempts, [true, false]);
 });
 
 test("TempAIChat direct API requires a configured Bearer token but permits short values", async () => {

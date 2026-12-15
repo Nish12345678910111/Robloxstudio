@@ -1350,7 +1350,7 @@ export function getTrustedAIProviderHealth({ request, env, providerHealthStore =
 }
 
 export function hasConfiguredAIProvider(env) {
-  return AI_PROVIDERS.some(provider => String(env?.[provider.key] || "").trim());
+  return configuredAIProviderNames(env).length > 0;
 }
 
 function emit(controller, payload) {
