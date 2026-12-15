@@ -11,12 +11,16 @@ const VERCEL_SUMMARY_RESPONSE_TIMEOUT_MS = 270_000;
 const REQUEST_WINDOW_MS = 60_000;
 const API_REQUESTS_PER_MINUTE = 48;
 const SUMMARY_REQUESTS_PER_MINUTE = 8;
+const AUTH_FAILURE_LIMIT = 5;
+const AUTH_LOCKOUT_WINDOW_MS = 60 * 60 * 1_000;
+const FALLBACK_AUTH_BUCKET_LIMIT = 4_000;
 const PRODUCTION_ORIGIN = "https://nishproductions.pages.dev";
 const encoder = new TextEncoder();
 const SAFE_PROVIDER_NAMES = new Set(["openrouter", "groq", "cerebras", "gemini", "openai", "deepseek", "bazaarlink"]);
 const SAFE_PROVIDER_STATES = new Set(["not_checked", "healthy", "degraded", "cooldown"]);
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
+const fallbackAuthBuckets = new Map();
 
 function isPrivateOrLocalHost(hostname) {
   const host = String(hostname || "").toLowerCase().replace(/\.$/, "");
@@ -53,6 +57,55 @@ function checkRateLimit(buckets, key, maximum, now = Date.now()) {
     }
   }
   return { limited, retryAfterSeconds };
+}
+
+function fallbackAuthAddress(address) {
+  return String(address || "unknown").trim().slice(0, 128) || "unknown";
+}
+
+function getFallbackAuthLock(address, now = Date.now()) {
+  const key = fallbackAuthAddress(address);
+  const record = fallbackAuthBuckets.get(key);
+  if (!record) return { locked: false, retryAfterSeconds: 0 };
+  if (record.lockedUntil > now) {
+    return { locked: true, retryAfterSeconds: Math.max(1, Math.ceil((record.lockedUntil - now) / 1_000)) };
+  }
+  const failures = record.failures.filter(timestamp => now - timestamp < AUTH_LOCKOUT_WINDOW_MS);
+  if (!failures.length) fallbackAuthBuckets.delete(key);
+  else fallbackAuthBuckets.set(key, { failures, lockedUntil: 0 });
+  return { locked: false, retryAfterSeconds: 0 };
+}
+
+function recordFallbackAuthAttempt(address, valid, now = Date.now()) {
+  const key = fallbackAuthAddress(address);
+  const activeLock = getFallbackAuthLock(key, now);
+  if (activeLock.locked) return activeLock;
+  if (valid) {
+    fallbackAuthBuckets.delete(key);
+    return { locked: false, retryAfterSeconds: 0 };
+  }
+
+  const current = fallbackAuthBuckets.get(key);
+  const failures = (current?.failures || []).filter(timestamp => now - timestamp < AUTH_LOCKOUT_WINDOW_MS);
+  failures.push(now);
+  const locked = failures.length >= AUTH_FAILURE_LIMIT;
+  const lockedUntil = locked ? now + AUTH_LOCKOUT_WINDOW_MS : 0;
+  fallbackAuthBuckets.set(key, { failures, lockedUntil });
+
+  if (fallbackAuthBuckets.size > FALLBACK_AUTH_BUCKET_LIMIT) {
+    for (const [bucket, record] of fallbackAuthBuckets) {
+      if (record.lockedUntil <= now && !record.failures.some(timestamp => now - timestamp < AUTH_LOCKOUT_WINDOW_MS)) {
+        fallbackAuthBuckets.delete(bucket);
+      }
+    }
+    if (fallbackAuthBuckets.size > FALLBACK_AUTH_BUCKET_LIMIT) {
+      fallbackAuthBuckets.delete(fallbackAuthBuckets.keys().next().value);
+    }
+  }
+  return {
+    locked,
+    retryAfterSeconds: locked ? Math.max(1, Math.ceil((lockedUntil - now) / 1_000)) : 0,
+  };
 }
 
 function corsHeaders(request) {
@@ -101,16 +154,6 @@ function unavailableResponse(request, status = 503, relayDiagnostics = null) {
     code: "AI_PROVIDER_FAILURE",
     ...(relayDiagnostics ? { relay_diagnostics: relayDiagnostics } : {}),
   }, status);
-}
-
-function authenticationUnavailableResponse(request, webPasswordCheck) {
-  return apiJson(request, {
-    ok: false,
-    error: webPasswordCheck
-      ? "Nish AI API login verifier is temporarily unavailable. Please try again."
-      : "Nish AI API authentication is temporarily unavailable. Please try again.",
-    code: webPasswordCheck ? "AI_API_AUTH_VERIFIER_UNAVAILABLE" : "AI_AUTHENTICATION_UNAVAILABLE",
-  }, 503);
 }
 
 function safeStreamError() {
@@ -424,11 +467,33 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
 
   const expectedToken = String(env.TEMPAICHAT_API_TOKEN || "");
   const tokenMatches = matchesBearerToken(suppliedBearerToken(request), expectedToken);
-  const trustedClientIp = verifySignedClientIp(request, env, typeof now === "function" ? now() : now) || clientIp(request);
-  const authAttempt = await authAttemptImpl({ request, env, valid: tokenMatches, fetchImpl, resolveVercelAIUrl, address: trustedClientIp });
-  if (!authAttempt.ok) return authenticationUnavailableResponse(request, webPasswordCheck);
-  if (authAttempt.locked) return rateLimitedResponse(request, authAttempt.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
-  if (!tokenMatches) return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
+  const authNow = typeof now === "function" ? now() : Number(now) || Date.now();
+  const trustedClientIp = verifySignedClientIp(request, env, authNow) || clientIp(request);
+  const fallbackLock = getFallbackAuthLock(trustedClientIp, authNow);
+  if (fallbackLock.locked) {
+    return rateLimitedResponse(request, fallbackLock.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
+  }
+
+  let authAttempt;
+  try {
+    authAttempt = await authAttemptImpl({ request, env, valid: tokenMatches, fetchImpl, resolveVercelAIUrl, address: trustedClientIp });
+  } catch {
+    authAttempt = { ok: false, unavailable: true };
+  }
+  if (authAttempt?.ok !== true) {
+    // The Bearer token is independently verified above. Keep authorized clients
+    // working during an auth-store outage, and use isolate-local throttling for
+    // bad tokens until the durable Vercel attempt store is available again.
+    const fallbackAttempt = recordFallbackAuthAttempt(trustedClientIp, tokenMatches, authNow);
+    if (fallbackAttempt.locked) {
+      return rateLimitedResponse(request, fallbackAttempt.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
+    }
+    if (!tokenMatches) return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
+  } else {
+    if (authAttempt.locked) return rateLimitedResponse(request, authAttempt.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
+    if (!tokenMatches) return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
+    fallbackAuthBuckets.delete(fallbackAuthAddress(trustedClientIp));
+  }
   if (webPasswordCheck) return apiJson(request, { ok: true, purpose: "web-login" });
   if (method === "GET") {
     const vercelConfigured = Boolean(resolveVercelAIUrl(env));

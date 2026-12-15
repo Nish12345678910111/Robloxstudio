@@ -381,7 +381,7 @@ export default function AIDatabaseManagerPage() {
     {phase === "login" && <section className="aidb-login aidb-panel">
       <div className="aidb-lock-icon" aria-hidden="true">⌑</div><div><div className="aidb-eyebrow">SHARED API PASSWORD</div><h2>Sign in to your file vaults</h2><p>Your signed-in Nish Productions account determines file ownership. Then use the same Nish AI API Bearer password used by your authorized direct API client; it is checked server-side and never saved in browser storage.</p></div>
       <form onSubmit={submitLogin}><label htmlFor="aidb-password">Nish AI API password</label><input id="aidb-password" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} maxLength={4096} required placeholder="Enter the shared API password" /><button type="submit" disabled={!password || busy}>{busy ? "Verifying…" : "Unlock database manager"}</button></form>
-      <small className="aidb-login-footnote">Five incorrect attempts lock both API login surfaces for one hour.</small>
+      <small className="aidb-login-footnote">Five incorrect attempts lock both API login surfaces for one hour. A temporary local limit is used if the shared attempt store is unavailable.</small>
     </section>}
 
     {phase === "error" && <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon">!</span><h2>Database manager unavailable</h2><p>{message || "Could not load this private file manager."}</p><button type="button" onClick={() => void loadDatabases()}>Try again</button></section>}
