@@ -15,7 +15,7 @@ import { interactiveChartPreview, sanitizeInteractiveChart } from "../cloudflare
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
 import { onRequestPost as logout } from "../functions/api/logout.js";
 import { onRequestPost as aiChat } from "../functions/api/ai-chat.js";
-import { onRequest as tempAIChatApi, resolveVercelAIUrl } from "../functions/tempaichat/api.js";
+import { onRequest as tempAIChatApiHandler, resolveVercelAIUrl } from "../functions/tempaichat/api.js";
 import { onRequest as tempAIChatApiSlash, onRequestOptions as tempAIChatApiOptions } from "../functions/tempaichat/api/index.js";
 import { onRequest as nishAIChatApi, onRequestOptions as nishAIChatApiOptions } from "../functions/nishaichat/api.js";
 import { onRequest as nishAIChatApiSlash, onRequestOptions as nishAIChatApiSlashOptions } from "../functions/nishaichat/api/index.js";
@@ -25,6 +25,15 @@ import { CHAT_MESSAGE_PAGE_SIZE, CURRENT_HISTORY_INDEX_MAX_BYTES, SAVED_CHATS_IN
 import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } from "../cloudflare-pages/src/shared/nish-ai-chat-versions.js";
 
 const testTempAIChatToken = purpose => `test-tempaichat-${purpose}-0123456789abcdef0123456789abcdef`;
+const testTempAIAuthenticationAttempt = async ({ valid }) => ({ ok: true, allowed: valid === true, locked: false, failures: 0 });
+
+function invokeTempAIChat(options) {
+  return tempAIChatApiHandler({ ...options, authAttemptImpl: options.authAttemptImpl || testTempAIAuthenticationAttempt });
+}
+
+function invokeNishAIChat(options) {
+  return nishAIChatApi({ ...options, authAttemptImpl: options.authAttemptImpl || testTempAIAuthenticationAttempt });
+}
 
 function createAIStreamResponse(options) {
   return createAIStreamResponseWithGlobalHealth({ ...options, providerHealthStore: options.providerHealthStore || new Map() });
@@ -128,7 +137,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_svg_image"]);
+  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_ai_database_files", "read_ai_database_file", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_svg_image", "understand_video"]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, ["text/plain", "text/markdown", "application/json", "text/html", "text/css", "text/javascript", "text/x-typescript", "text/jsx", "text/tsx", "application/xml", "text/yaml", "application/toml", "text/x-python", "text/x-java", "application/sql", "text/x-shellscript", "text/x-go", "text/x-rust", "text/x-c", "text/x-c++src"]);
@@ -157,14 +166,18 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.deepEqual(normalizeAIClientToolArguments("weather", { city: "Delhi", extra: "discard me" }), { city: "Delhi" });
 });
 
-test("direct API tools are scoped to server tools plus a client-owned virtual CLI without changing website tools", () => {
-  assert.deepEqual(DIRECT_API_CLIENT_TOOL_IDS, ["run_virtual_cli"]);
-  assert.deepEqual(DIRECT_API_SERVER_TOOL_IDS, ["browse_public_page", "get_ai_provider_status"]);
+test("direct API tools are scoped to server tools plus client-owned virtual CLI and safe curl handoffs without changing website tools", () => {
+  assert.deepEqual(DIRECT_API_CLIENT_TOOL_IDS, ["run_virtual_cli", "run_curl"]);
+  assert.deepEqual(DIRECT_API_SERVER_TOOL_IDS, ["get_ai_provider_status"]);
+  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "browse_public_page"));
+  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "search_ai_database_files"));
+  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "read_ai_database_file"));
+  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "understand_video"));
   for (const name of DIRECT_API_SERVER_TOOL_IDS) {
     assert.equal(AI_PROVIDER_TOOLS.some(tool => tool.function.name === name), false, `${name} stays out of the website provider tool set`);
   }
   const directClientTools = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name => !AI_TOOLS.some(serverTool => serverTool.function.name === name) && !DIRECT_API_SERVER_TOOL_IDS.includes(name));
-  assert.deepEqual(directClientTools, ["run_virtual_cli"]);
+  assert.deepEqual(directClientTools, ["run_virtual_cli", "run_curl"]);
   assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "search_web"));
   assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"));
   const browser = DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "browse_public_page");
@@ -181,8 +194,15 @@ test("direct API tools are scoped to server tools plus a client-owned virtual CL
   assert.match(cli.function.parameters.properties.command.description, /No shell expansion, chaining, pipes, redirection/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /never infer execution from tool status events alone/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /caller owns any per-user\/per-chat RAM state/);
-  assert.match(DIRECT_API_SYSTEM_PROMPT, /does not persist conversation or CLI state/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /does not persist conversation, CLI, or curl state/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /only describe artifacts that arrive in artifact SSE events/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /two optional client-side tools, run_virtual_cli and run_curl/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /The API never executes run_virtual_cli or run_curl/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /Use run_curl only for bounded public HTTPS GET\/HEAD requests/);
+  const curl = DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "run_curl");
+  assert.match(curl.function.description, /client-side bounded HTTP operation/);
+  assert.match(curl.function.parameters.properties.url.description, /public HTTPS URL only/i);
+  assert.deepEqual(curl.function.parameters.properties.method.enum, ["GET", "HEAD", "POST"]);
   assert.match(AI_SYSTEM_PROMPT, /built-in, safe, isolated in-browser Linux\/Ubuntu virtual workspace/);
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"), "website chat retains its original browser tool set");
 });
@@ -584,6 +604,43 @@ test("recall_chat_memory honors exact message/chat counts, memoryLimit defaults,
   assert.equal(defaults.toolResult.currentHistory.returnedMessages, 5);
   assert.equal(defaults.toolResult.oldChats.requestedChats, 5);
   assert.equal(defaults.toolResult.oldChats.returnedChats, 5);
+
+  const historicalCurrent = [
+    { role: "user", content: "We compared dashboard accent colors and chose the sea-glass palette." },
+    { role: "assistant", content: "The selected dashboard accent is sea-glass green, hex #7A9F86." },
+    ...Array.from({ length: 40 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `Later unrelated planning note ${index + 1}.` })),
+  ];
+  const recalledCurrent = recallChatMemory({ scope: "current", count: 2, query: "dashboard accent color palette" }, {
+    messages: historicalCurrent.slice(-8), currentHistoryIndex: buildCurrentHistoryIndex(historicalCurrent),
+  });
+  assert.equal(recalledCurrent.currentHistory.returnedMessages, 2);
+  assert.ok(recalledCurrent.currentHistory.excerpts.some(line => line.includes("sea-glass green")), "query ranking retrieves the older answer instead of only recent turns");
+
+  const savedForRecall = buildSavedChatsIndex([
+    { id: "recent-noise", title: "Recent gardening notes", updatedAt: 200, messages: [{ role: "user", content: "Water the seedlings." }, { role: "assistant", content: "Water them weekly." }] },
+    {
+      id: "older-logo-chat", title: "Brand exploration", updatedAt: 10,
+      memorySummary: "Logo color selection: charcoal, warm ivory, and sage green were selected for the final mark.",
+      memoryNotes: ["Keep the logo color selection muted and accessible."],
+      messages: [
+        { role: "user", content: "We need a memorable logo direction." },
+        { role: "assistant", content: "Let's compare a few calm palettes." },
+        ...Array.from({ length: 24 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `Later unrelated brand revision ${index + 1}.` })),
+      ],
+    },
+  ], "active-chat");
+  const olderLogoChat = savedForRecall.find(chat => chat.id === "older-logo-chat");
+  assert.ok(olderLogoChat.summary.includes("Logo color selection"), "saved indexes carry the compact chat memory summary");
+  assert.ok(olderLogoChat.messages.some(message => message.position < 4), "saved indexes sample early context instead of keeping only the final turns");
+  assert.ok(olderLogoChat.messages.some(message => message.position > 20), "saved indexes retain recent context as well as early turns");
+  const recalledOld = recallChatMemory({ scope: "old_chats", count: 1, query: "logo color selection" }, { savedChatsIndex: savedForRecall });
+  assert.equal(recalledOld.oldChats.returnedChats, 1);
+  assert.match(recalledOld.oldChats.excerpts.join("\n"), /charcoal, warm ivory, and sage green/);
+  assert.ok(recalledOld.oldChats.excerpts.join("\n").includes("Brand exploration"));
+
+  const preservedLongHistory = buildCurrentHistoryIndex([{ role: "user", content: `EARLY_REFERENCE ${"x".repeat(200_000)} LATE_REFERENCE` }]);
+  assert.match(preservedLongHistory[0].content, /EARLY_REFERENCE/);
+  assert.match(preservedLongHistory[0].content, /LATE_REFERENCE/);
   assert.throws(() => recallChatMemory({ count: 0 }), /between 1 and 100/);
   assert.throws(() => recallChatMemory({ count: 2, limit: 3 }), /same value/);
 });
@@ -1364,6 +1421,76 @@ test("direct API hands off a validated virtual CLI call and resumes with matchin
   assert.equal(resumedEvents.at(-1).type, "done");
   assert.deepEqual(resumedEvents.at(-1).toolsUsed.map(({ callId, name, status }) => [callId, name, status]), [["direct-cli-call-1", "run_virtual_cli", "complete"]]);
   assert.ok(resumedEvents.some(event => event.type === "tools_used" && event.tools?.[0]?.status === "complete"));
+  assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
+});
+
+test("direct API hands off bounded run_curl calls and validates their public-only policy before accepting results", async () => {
+  const messages = [{ role: "user", content: "Check the public JSON endpoint." }];
+  let initialProviderRequest;
+  const first = await createAIStreamResponse({
+    messages,
+    directApiClient: true,
+    env: { BAZAARLINK_API_KEY: "direct-curl-test-key" },
+    fetchImpl: async (_url, options) => {
+      initialProviderRequest = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "direct-curl-call-1",
+        type: "function",
+        function: { name: "run_curl", arguments: JSON.stringify({ url: "https://example.com/api/status", method: "GET", headers: "accept: application/json" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const firstEvents = serverEvents(await first.text());
+  const handoff = firstEvents.find(event => event.type === "handoff");
+  assert.ok(handoff);
+  assert.deepEqual(handoff.calls.map(call => [call.id, call.callId, call.name]), [[1, "direct-curl-call-1", "run_curl"]]);
+  assert.deepEqual(handoff.calls[0].args, { url: "https://example.com/api/status", method: "GET", headers: "accept: application/json" });
+  assert.ok(initialProviderRequest.tools.some(tool => tool.function.name === "run_curl"));
+  assert.deepEqual(firstEvents.find(event => event.type === "tools_used").tools.map(({ name, status }) => [name, status]), [["run_curl", "handoff"]]);
+  assert.throws(() => validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{ id: "unsafe-curl", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ url: "http://127.0.0.1/admin", method: "GET" }) } }],
+  }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /public HTTPS URL/);
+  assert.throws(() => validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{ id: "unsafe-post", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ url: "https://example.com/post", method: "POST", body: "{}" }) } }],
+  }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /POST is allowed only/);
+  assert.throws(() => validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{ id: "secret-header", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ url: "https://example.com", method: "GET", headers: "Authorization: Bearer private" }) } }],
+  }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /Credentials/);
+  assert.throws(() => validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{ id: "secret-name", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ url: "https://example.com", method: "GET", headers: "X-Client-Secret: private" }) } }],
+  }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /Credentials/);
+  assert.throws(() => validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{ id: "secret-query", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ url: "https://example.com/api?access_token=private", method: "GET" }) } }],
+  }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /secret parameters/);
+  assert.throws(() => validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{ id: "secret-body", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ url: "https://httpbin.org/post", method: "POST", body: JSON.stringify({ clientSecret: "private" }) }) } }],
+  }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /secret fields/);
+  assert.throws(() => validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{ id: "high-port", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ url: "https://example.com:8443/api", method: "GET" }) } }],
+  }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /standard port/);
+  assert.throws(() => validateClientToolContinuation(handoff.continuation, [{ id: "wrong-id", name: "run_curl", ok: true, content: "fake" }], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /did not match/);
+
+  const clientResult = { id: "direct-curl-call-1", name: "run_curl", ok: true, content: "HTTP 200 OK status=ready", summary: "HTTP 200 · GET" };
+  let resumedProviderRequest;
+  const resumed = await createAIStreamResponse({
+    messages,
+    continuation: handoff.continuation,
+    clientToolResults: [clientResult],
+    directApiClient: true,
+    env: { BAZAARLINK_API_KEY: "direct-curl-test-key" },
+    fetchImpl: async (_url, options) => {
+      resumedProviderRequest = JSON.parse(options.body);
+      const resultMessage = resumedProviderRequest.messages.find(message => message.role === "tool" && message.tool_call_id === clientResult.id);
+      assert.match(JSON.parse(resultMessage.content).content, /HTTP 200 OK/);
+      return upstreamSse([
+        { choices: [{ delta: { content: "The public endpoint returned a successful response." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const resumedEvents = serverEvents(await resumed.text());
+  assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("successful response")));
+  assert.deepEqual(resumedEvents.at(-1).toolsUsed.map(({ name, status }) => [name, status]), [["run_curl", "complete"]]);
   assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name));
 });
 
@@ -2266,7 +2393,8 @@ test("all server tools execute successfully and return usable results or artifac
       assert.doesNotMatch(artifact.content, /script|bad\(\)/);
     } },
   ];
-  assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).sort());
+  const separatelyTestedTools = new Set(["browse_public_page", "search_ai_database_files", "read_ai_database_file", "understand_video"]);
+  assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
     const execution = await runToolCall(exercise.name, exercise.args, { generateTitle: exercise.generateTitle === true });
     assert.equal(execution.providerCalls, 2, `${exercise.name} should return control to the assistant`);
@@ -3190,7 +3318,7 @@ test("TempAIChat direct API requires a configured Bearer token but permits short
     { token: "whitespace-token", env: { TEMPAICHAT_API_TOKEN: "token with spaces" } },
   ];
   for (const item of rejectedCases) {
-    const response = await tempAIChatApi({
+    const response = await invokeTempAIChat({
       request: new Request(`${origin}/nishaichat/api/`, {
         method: "GET",
         headers: { authorization: `Bearer ${item.token}` },
@@ -3203,7 +3331,7 @@ test("TempAIChat direct API requires a configured Bearer token but permits short
   }
 
   const shortToken = "short-test-token";
-  const authorized = await tempAIChatApi({
+  const authorized = await invokeTempAIChat({
     request: new Request(`${origin}/nishaichat/api/`, {
       method: "GET",
       headers: { authorization: `Bearer ${shortToken}` },
@@ -3227,7 +3355,7 @@ test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL
   ];
   const requests = [];
   const requestBody = { messages: [{ role: "user", content: "Say hello" }] };
-  const response = await tempAIChatApi({
+  const response = await invokeTempAIChat({
     request: new Request("https://nishproductions.pages.dev/tempaichat/api", {
       method: "POST",
       headers: {
@@ -3267,7 +3395,7 @@ test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL
   assert.equal(requests[0].options.headers.get("cookie"), null, "Bearer-authenticated API clients do not need a browser session cookie");
 
   let relayAttempts = 0;
-  const relayFailure = await tempAIChatApi({
+  const relayFailure = await invokeTempAIChat({
     request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -3289,7 +3417,7 @@ test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL
 test("TempAIChat fails closed without the shared DATABASE_CONNECTION_KEY", async () => {
   const token = testTempAIChatToken("missing-relay-key");
   let outboundCalls = 0;
-  const response = await tempAIChatApi({
+  const response = await invokeTempAIChat({
     request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -3311,7 +3439,7 @@ test("TempAIChat fails closed without the shared DATABASE_CONNECTION_KEY", async
 test("TempAIChat opt-in relay diagnostics expose only a safe upstream HTTP status", async () => {
   const origin = "https://nishproductions.pages.dev";
   const token = testTempAIChatToken("relay-diagnostics");
-  const response = await tempAIChatApi({
+  const response = await invokeTempAIChat({
     request: new Request(`${origin}/nishaichat/api/`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -3335,18 +3463,18 @@ test("TempAIChat opt-in relay diagnostics expose only a safe upstream HTTP statu
 test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash aliases and Vercel streaming", async () => {
   const origin = "https://nishproductions.pages.dev";
   const token = testTempAIChatToken("canonical-nishaichat");
-  assert.equal(nishAIChatApi, tempAIChatApi, "the new route reuses the hardened relay implementation");
+  assert.equal(nishAIChatApi, tempAIChatApiHandler, "the new route reuses the hardened relay implementation");
   assert.equal(nishAIChatApiSlash, nishAIChatApi, "the slash route reuses the same handler");
   assert.equal(nishAIChatApiOptions, nishAIChatApiSlashOptions);
 
-  const unauthorized = await nishAIChatApi({
+  const unauthorized = await invokeNishAIChat({
     request: new Request(`${origin}/nishaichat/api/`, { method: "GET" }),
     env: { TEMPAICHAT_API_TOKEN: token },
   });
   assert.equal(unauthorized.status, 401);
 
   const connectionKey = "canonical-health-connection-key";
-  const health = await nishAIChatApi({
+  const health = await invokeNishAIChat({
     request: new Request(`${origin}/nishaichat/api/`, {
       method: "GET",
       headers: { authorization: `Bearer ${token}`, origin },
@@ -3411,7 +3539,7 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
   let upstreamUrl = "";
   let forwardedBody;
   const generatedArtifact = { id: "api-file-response", filename: "reply.txt", mediaType: "text/plain", content: "Generated from the uploaded notes." };
-  const response = await nishAIChatApi({
+  const response = await invokeNishAIChat({
     request: new Request(`${origin}/nishaichat/api`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -3442,7 +3570,7 @@ test("Pages file API returns safe client validation statuses without leaking ups
   const origin = "https://nishproductions.pages.dev";
   for (const [index, upstreamStatus, expectedCode] of [[0, 400, "AI_REQUEST_INVALID"], [1, 413, "AI_REQUEST_TOO_LARGE"]]) {
     const token = testTempAIChatToken(`file-validation-${index}`);
-    const response = await nishAIChatApi({
+    const response = await invokeNishAIChat({
       request: new Request(`${origin}/nishaichat/api/`, {
         method: "POST",
         headers: {
@@ -3480,7 +3608,7 @@ test("Pages direct API preserves a genuine CLI handoff event without treating st
     }] }],
     calls: [{ id: 1, callId: "relay-cli-call", name: "run_virtual_cli", args: { command: "pwd", path: "", query: "", code: "", files: "{}" } }],
   };
-  const response = await nishAIChatApi({
+  const response = await invokeNishAIChat({
     request: new Request(`${origin}/nishaichat/api/`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.227" },
@@ -3514,7 +3642,7 @@ test("Pages direct API preserves a genuine CLI handoff event without treating st
     artifact: { id: "relay-pdf-design", filename: "report.pdf.design.json", mediaType: "application/json", content: JSON.stringify({ version: 1, title: "Report" }) },
   };
   let forwardedResumeBody;
-  const resumed = await nishAIChatApi({
+  const resumed = await invokeNishAIChat({
     request: new Request(`${origin}/nishaichat/api/`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.228" },
@@ -3540,19 +3668,19 @@ test("Pages direct API preserves a genuine CLI handoff event without treating st
 });
 
 test("Cloudflare /tempaichat/api legacy route remains compatible while pages move to /nishaichat", async () => {
-  assert.equal(tempAIChatApi, tempAIChatApiSlash, "legacy slash and non-slash routes still share the handler");
+  assert.equal(tempAIChatApiHandler, tempAIChatApiSlash, "legacy slash and non-slash routes still share the handler");
   assert.match(readFileSync(new URL("../functions/nishaichat/api.js", import.meta.url), "utf8"), /\.\.\/tempaichat\/api\.js/);
   assert.match(readFileSync(new URL("../functions/nishaichat/api/index.js", import.meta.url), "utf8"), /\.\.\/\.\.\/tempaichat\/api\.js/);
 });
 
 test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health, answer preflight, and stream authenticated chat", async () => {
   const origin = "https://nishproductions.pages.dev";
-  assert.equal(tempAIChatApi, tempAIChatApiSlash, "the slash and non-slash Pages handlers share the same implementation");
+  assert.equal(tempAIChatApiHandler, tempAIChatApiSlash, "the slash and non-slash Pages handlers share the same implementation");
   for (const [path, authorization] of [
     ["/tempaichat/api/", ""],
     ["/tempaichat/api", "Bearer wrong-token"],
   ]) {
-    const unauthorized = await tempAIChatApi({
+    const unauthorized = await invokeTempAIChat({
       request: new Request(`${origin}${path}`, { method: "POST", headers: { ...(authorization ? { authorization } : {}), "content-type": "application/json" }, body: "{}" }),
       env: {},
     });
@@ -3560,7 +3688,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
     assert.deepEqual(await unauthorized.json(), { ok: false, error: "Unauthorized" });
   }
 
-  const unauthorizedHealth = await tempAIChatApi({
+  const unauthorizedHealth = await invokeTempAIChat({
     request: new Request(`${origin}/tempaichat/api/`, { method: "GET" }),
     env: { GROQ_API_KEY: "must-not-be-revealed" },
   });
@@ -3570,7 +3698,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   let healthOutboundRequests = 0;
   const healthToken = testTempAIChatToken("health");
   const healthConnectionKey = "health-pages-to-vercel-key";
-  const health = await tempAIChatApi({
+  const health = await invokeTempAIChat({
     request: new Request(`${origin}/tempaichat/api/`, {
       method: "GET",
       headers: { authorization: `Bearer ${healthToken}`, origin },
@@ -3608,7 +3736,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   assert.equal(healthOutboundRequests, 1, "health checks the protected Vercel relay but never calls an AI provider");
   assert.match(health.headers.get("cache-control"), /no-store/);
 
-  const disconnectedHealth = await tempAIChatApi({
+  const disconnectedHealth = await invokeTempAIChat({
     request: new Request(`${origin}/tempaichat/api/`, {
       method: "GET",
       headers: { authorization: `Bearer ${healthToken}`, origin },
@@ -3641,7 +3769,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   assert.match(preflight.headers.get("access-control-allow-headers"), /authorization/i);
 
   const requestBody = JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] });
-  const runAuthenticated = async ({ path, token, envToken, ip }) => tempAIChatApi({
+  const runAuthenticated = async ({ path, token, envToken, ip }) => invokeTempAIChat({
     request: new Request(`${origin}${path}`, {
       method: "POST",
       headers: {
@@ -3678,7 +3806,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
 
 test("TempAIChat hides provider diagnostics from terminal Vercel SSE errors", async () => {
   const token = testTempAIChatToken("terminal-error");
-  const response = await tempAIChatApi({
+  const response = await invokeTempAIChat({
     request: new Request("https://nishproductions.pages.dev/tempaichat/api/", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -3720,7 +3848,7 @@ test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Ve
     },
   ];
   for (const item of requests) {
-    const response = await tempAIChatApi({
+    const response = await invokeTempAIChat({
       request: new Request(`https://nishproductions.pages.dev${item.path}`, {
         method: "POST",
         headers: {
@@ -3753,7 +3881,7 @@ test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Ve
 test("TempAIChat fails closed on an invalid Vercel URL instead of using Pages provider keys", async () => {
   const token = testTempAIChatToken("invalid-vercel-url");
   let outboundCalls = 0;
-  const response = await tempAIChatApi({
+  const response = await invokeTempAIChat({
     request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -3790,7 +3918,7 @@ test("TempAIChat keeps AI provider failover on Vercel and never switches to the 
     reason: "network_error",
     status: 502,
   };
-  const response = await tempAIChatApi({
+  const response = await invokeTempAIChat({
     request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -4847,6 +4975,12 @@ test("styled PDF workspace previews use theme colors and render ASCII/Unicode ch
     assert.ok(viewer.includes(`"--pdf-${field.replace(/Color$/, "").replace(/^./, letter => letter.toLowerCase())}": color(spec?.${field}`), `styled preview maps ${field}`);
   }
   assert.match(viewer, /is-theme-\$\{theme\}/);
+  assert.match(viewer, /is-layout-\$\{layout\}/);
+  assert.match(viewer, /spec\?\.brand &&/);
+  assert.doesNotMatch(viewer, /Nish Productions|Generated by Nish AI/);
+  assert.match(styles, /\.workspace-pdf-page\.is-layout-editorial/);
+  assert.match(styles, /\.workspace-pdf-page\.is-layout-minimal/);
+  assert.match(styles, /\.workspace-pdf-page\.is-layout-poster/);
   assert.match(viewer, /const marker = String\(item\)\.match/);
   assert.match(viewer, /\[☐☑☒✓✔\]/);
   assert.match(viewer, /checked=\{checked\} readOnly aria-label=/);
@@ -4920,6 +5054,56 @@ test("designed PDFs contain colored vector layout, structured content, and a dur
     assert.ok(pdf.includes(`<${Buffer.from(text, "ascii").toString("hex")}> Tj`), `PDF content includes ${text}`);
   }
   assert.doesNotMatch(pdf, /\/Subtype \/Image\b/, "the design is drawn with vectors instead of a page screenshot");
+});
+
+test("PDFs default to unbranded metadata and produce distinct editorial, report, minimal, and poster layouts", async () => {
+  const layouts = ["editorial", "report", "minimal", "poster"];
+  const generated = [];
+  for (const layout of layouts) {
+    generated.push(await runToolCall("create_pdf_file", {
+      filename: `layout-${layout}`,
+      title: `A ${layout} brief`,
+      layout,
+      blocks: [{ type: "paragraph", text: "A concise section about the requested subject." }],
+    }));
+  }
+  const accentColors = new Set(generated.map(item => item.artifact.previewSpec.accentColor));
+  assert.equal(accentColors.size, layouts.length, "layout defaults select visibly different palettes");
+  for (let index = 0; index < generated.length; index++) {
+    const { artifact } = generated[index];
+    const spec = artifact.previewSpec;
+    const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
+    assert.equal(spec.layout, layouts[index]);
+    assert.equal(spec.brand, "");
+    assert.equal(spec.badge, "");
+    assert.equal(spec.author, "");
+    assert.equal(spec.producer, "");
+    assert.equal(spec.footer, "");
+    assert.doesNotMatch(pdf, /\/Author\b|\/Producer\b|\/Creator\b|Nish Productions|Generated by Nish AI/);
+    assert.ok(pdf.includes(`<${Buffer.from("Page 1 of 1", "ascii").toString("hex")}>`), "the page-number-only footer is present");
+    assert.match(artifact.previewSpec.layout, /^(editorial|report|minimal|poster)$/);
+  }
+  const reportPdf = Buffer.from(generated[1].artifact.content, "base64").toString("ascii");
+  const editorialPdf = Buffer.from(generated[0].artifact.content, "base64").toString("ascii");
+  const minimalPdf = Buffer.from(generated[2].artifact.content, "base64").toString("ascii");
+  const posterPdf = Buffer.from(generated[3].artifact.content, "base64").toString("ascii");
+  assert.match(editorialPdf, /28 Tf/);
+  assert.match(reportPdf, /24 Tf/);
+  assert.match(minimalPdf, /23 Tf/);
+  assert.match(posterPdf, /32 Tf/);
+
+  const metadataPdf = await runToolCall("create_pdf_file", {
+    filename: "caller-metadata", title: "Caller metadata", author: "A. Rao", producer: "Report Engine", footer: "Internal review",
+    blocks: [{ type: "paragraph", text: "Metadata is explicit." }],
+  });
+  const metadataBytes = Buffer.from(metadataPdf.artifact.content, "base64");
+  const metadataDocument = await PDFDocument.load(metadataBytes);
+  assert.equal(metadataDocument.getAuthor(), "A. Rao");
+  const encodedProducer = `<${Buffer.from("Report Engine", "ascii").toString("hex")}>`;
+  assert.ok(metadataBytes.toString("ascii").includes(`/Producer ${encodedProducer}`), "the explicitly requested producer is stored in PDF metadata");
+  assert.ok(metadataBytes.toString("ascii").includes(Buffer.from("Internal review", "ascii").toString("hex")), "the requested footer text is drawn on the PDF page");
+  assert.equal(metadataPdf.artifact.previewSpec.producer, "Report Engine");
+  assert.equal(metadataPdf.artifact.previewSpec.footer, "Internal review");
 });
 
 test("PDF theme colors reach headers and body blocks, checkbox markers retain state, and onePage rejects overflow", async () => {

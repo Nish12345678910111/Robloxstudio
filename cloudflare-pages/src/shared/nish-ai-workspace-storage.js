@@ -3,8 +3,6 @@ const DB_VERSION = 1;
 const OBJECT_STORE = "workspaces";
 const LOCAL_PREFIX = "nish_ai_workspace_";
 export const MAX_LOCAL_WORKSPACE_BYTES = 4 * 1024 * 1024;
-const MAX_WORKSPACE_FILES = 50;
-const MAX_WORKSPACE_CHARS = 28_000_000;
 
 function safeStorage(storage) {
   if (storage !== undefined) return storage;
@@ -32,16 +30,11 @@ export function normalizeStoredWorkspace(value) {
     : value && typeof value === "object" ? Object.entries(value) : [];
   const files = [];
   const seen = new Set();
-  let total = 0;
   for (const [rawPath, rawContent] of entries) {
     const filename = safePath(rawPath);
-    if (!filename || seen.has(filename) || typeof rawContent !== "string" || files.length >= MAX_WORKSPACE_FILES) continue;
-    const remaining = MAX_WORKSPACE_CHARS - total;
-    if (remaining <= 0) break;
-    const content = rawContent.slice(0, remaining);
-    files.push({ filename, content });
+    if (!filename || seen.has(filename) || typeof rawContent !== "string") continue;
+    files.push({ filename, content: rawContent });
     seen.add(filename);
-    total += content.length;
   }
   return files;
 }

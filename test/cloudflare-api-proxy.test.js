@@ -300,7 +300,7 @@ test("production Pages proxy preserves bounded vision requests and rejects overs
     assert.equal(await upstreamRequest.text(), validBody);
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
 
-    const tooLargeBody = JSON.stringify({ imageBase64: "A".repeat(1_400_001), mediaType: "image/png" });
+    const tooLargeBody = JSON.stringify({ imageBase64: "A".repeat(7 * 1024 * 1024), mediaType: "image/png" });
     const oversized = await onRequest({
       request: new Request("https://nishproductions.pages.dev/api/vision", {
         method: "POST",
@@ -311,7 +311,7 @@ test("production Pages proxy preserves bounded vision requests and rejects overs
       next: async () => new Response("not reached"),
     });
     assert.equal(oversized.status, 413);
-    assert.match(await oversized.text(), /1 MiB/);
+    assert.match(await oversized.text(), /5 MiB/);
     assert.equal(outboundFetches, 1, "oversized requests are rejected before forwarding to Vercel");
   } finally {
     globalThis.fetch = realFetch;

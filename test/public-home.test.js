@@ -111,6 +111,7 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
 test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-in", () => {
   const aiPage = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
   const aiStore = read("../cloudflare-pages/src/shared/nish-ai-chat-store.js");
+  const workspaceStore = read("../cloudflare-pages/src/shared/nish-ai-workspace-storage.js");
   const virtualTools = read("../cloudflare-pages/src/shared/nish-ai-virtual-tools.js");
   const aiHistory = read("../cloudflare-pages/src/shared/tempaichat-history.js");
   const aiTools = read("../cloudflare-pages/src/shared/tempaichat-tools.js");
@@ -177,7 +178,8 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiStore, /indexedDBImpl = globalThis\.indexedDB/);
   assert.match(aiStore, /localStorage/);
   assert.match(aiStore, /migrateLegacySession/);
-  assert.match(aiStore, /MAX_WORKSPACE_CHARS = 28_000_000/);
+  assert.match(workspaceStore, /MAX_LOCAL_WORKSPACE_BYTES = 4 \* 1024 \* 1024/);
+  assert.match(workspaceStore, /await writeIndexed\(chatId, files\)/);
   assert.match(aiStore, /MAX_PINNED_CHARS = 24_000/);
   assert.match(virtualTools, /async function runVirtualCli/);
   assert.match(virtualTools, /async function verifyOutput/);

@@ -1,3 +1,5 @@
+import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
+
 const MAX_HISTORY_MESSAGES = 64;
 const MAX_HISTORY_MESSAGE_CHARS = 8_000;
 const MAX_HISTORY_CONTEXT_CHARS = 52_000;
@@ -87,10 +89,11 @@ export function serializeTemporaryConversation(conversation, { interruptedAssist
     const content = typeof message.content === "string" ? message.content.slice(-MAX_SESSION_MESSAGE_CHARS) : "";
     let toolUsage = message.role === "assistant" ? safeToolUsage(message.toolUsage) : [];
     const artifacts = message.role === "assistant" ? safeStoredArtifacts(message.artifacts, true) : [];
+    const workflowState = message.role === "assistant" ? sanitizeAIWorkflowState(message.workflowState) : null;
     const id = String(message.id || `restored-${index}`).slice(0, 160);
     const interrupted = Boolean(message.interrupted || id === String(interruptedAssistantId));
     if (interrupted) toolUsage = toolUsage.map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool);
-    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !interrupted && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
+    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !workflowState && !interrupted && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
     return [{
       id,
       role: message.role,
@@ -101,6 +104,7 @@ export function serializeTemporaryConversation(conversation, { interruptedAssist
       ...(message.role === "assistant" && typeof message.visionDescription === "string" && message.visionDescription.trim() ? { visionDescription: message.visionDescription.slice(0, 12_000) } : {}),
       ...(interrupted ? { interrupted: true } : {}),
       ...(message.incomplete === true ? { incomplete: true, incompleteReason: message.incompleteReason === "text_file" ? "text_file" : "output_limit" } : {}),
+      ...(workflowState ? { workflowState } : {}),
       ...(toolUsage.length ? { toolUsage } : {}),
       ...(artifacts.length ? { artifacts } : {}),
     }];
@@ -124,7 +128,8 @@ export function restoreTemporaryConversation(serialized) {
       ? safeToolUsage(message.toolUsage).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool)
       : [];
     const artifacts = message.role === "assistant" ? safeStoredArtifacts(message.artifacts, true) : [];
-    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && message.interrupted !== true && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
+    const workflowState = message.role === "assistant" ? sanitizeAIWorkflowState(message.workflowState) : null;
+    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !workflowState && message.interrupted !== true && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
     return [{
       id: String(message.id || `restored-${index}`).slice(0, 160),
       role: message.role,
@@ -135,6 +140,7 @@ export function restoreTemporaryConversation(serialized) {
       ...(message.role === "assistant" && typeof message.visionDescription === "string" && message.visionDescription.trim() ? { visionDescription: message.visionDescription.slice(0, 12_000) } : {}),
       ...(message.interrupted === true ? { interrupted: true } : {}),
       ...(message.incomplete === true ? { incomplete: true, incompleteReason: message.incompleteReason === "text_file" ? "text_file" : "output_limit" } : {}),
+      ...(workflowState ? { workflowState } : {}),
       ...(toolUsage.length ? { toolUsage } : {}),
       ...(artifacts.length ? { artifacts } : {}),
     }];
@@ -176,4 +182,64 @@ export function buildConversationContext(conversation) {
 
 export function buildConversationHistory(conversation) {
   return buildConversationContext(conversation).messages;
+}
+
+const CONTINUATION_REQUEST = /^(?:please\s+)?(?:continue|keep\s+going|go\s+on|resume|finish(?:\s+(?:it|this|that|the\s+(?:task|answer|reply)))?|pick\s+up(?:\s+where\s+you\s+left\s+off)?)(?:\s+(?:from\s+where\s+you\s+left\s+off|the\s+latest\s+(?:task|one)|the\s+last\s+task))?$/i;
+
+export function isContinuationRequest(value) {
+  const text = String(value || "").trim().replace(/^[.!?…\s]+|[.!?…\s]+$/g, "").replace(/\s+/g, " ");
+  return text.length > 0 && text.length <= 120 && CONTINUATION_REQUEST.test(text);
+}
+
+function listConversationTasks(conversation) {
+  const source = Array.isArray(conversation) ? conversation : [];
+  const userIndexes = [];
+  for (let index = 0; index < source.length; index++) {
+    const message = source[index];
+    if (message?.role === "user" && message.superseded !== true && !isContinuationRequest(message.content)) userIndexes.push(index);
+  }
+  return userIndexes.map((userIndex, taskIndex) => {
+    const nextUserIndex = userIndexes[taskIndex + 1] ?? source.length;
+    let assistantIndex = -1;
+    for (let index = userIndex + 1; index < nextUserIndex; index++) {
+      if (source[index]?.role === "assistant" && source[index].superseded !== true && source[index].clientToolResult !== true) assistantIndex = index;
+    }
+    return { userIndex, assistantIndex, userMessage: source[userIndex], assistantMessage: assistantIndex >= 0 ? source[assistantIndex] : null };
+  });
+}
+
+export function findLatestConversationTask(conversation) {
+  return listConversationTasks(conversation).at(-1) || null;
+}
+
+export function findLatestInterruptedTask(conversation) {
+  const task = findLatestConversationTask(conversation);
+  const assistantMessage = task?.assistantMessage;
+  return assistantMessage && (assistantMessage.incomplete === true || assistantMessage.interrupted === true) ? task : null;
+}
+
+export function buildContinuationPrompt(taskMessage, progressMessage, userPrompt = "Continue") {
+  const task = String(taskMessage || "").trim().slice(0, 2_800);
+  const progress = String(progressMessage || "").trim().slice(-2_800);
+  return [
+    "Continue the most recent task in this conversation. Do not resume an older or unrelated request, even if it remains visible in the chat history.",
+    `Latest user request: ${task || "Use the latest user request above."}`,
+    progress ? `Progress already delivered: ${progress}` : "The last response did not leave a complete user-facing result.",
+    `The user's continuation message was: ${String(userPrompt || "Continue").trim().slice(0, 120)}`,
+    "Resume from the exact stopping point, retain completed tool work, do not repeat completed output, and finish only this latest request. If it already succeeded, provide the missing direct completion; do not create an unrelated artifact.",
+  ].join("\n\n").slice(0, MAX_HISTORY_MESSAGE_CHARS);
+}
+
+export function buildContinuationHistory(conversation, task, userPrompt = "Continue") {
+  const source = Array.isArray(conversation) ? conversation : [];
+  if (!task || !Number.isSafeInteger(task.userIndex) || task.userIndex < 0) return buildConversationHistory(source);
+  const end = Number.isSafeInteger(task.assistantIndex) && task.assistantIndex >= 0 ? task.assistantIndex : source.length;
+  const history = buildConversationHistory(source.slice(0, end));
+  const progress = String(task.assistantMessage?.content || "").trim();
+  if (progress && history.at(-1)?.role === "user") history.push({ role: "assistant", content: progress.slice(-MAX_HISTORY_MESSAGE_CHARS) });
+  const prompt = buildContinuationPrompt(task.userMessage?.content, progress, userPrompt);
+  if (history.at(-1)?.role === "assistant") history.push({ role: "user", content: prompt });
+  else if (history.at(-1)?.role === "user") history[history.length - 1] = { role: "user", content: prompt };
+  else history.push({ role: "user", content: prompt });
+  return buildConversationHistory(history);
 }

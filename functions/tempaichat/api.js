@@ -1,10 +1,9 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { clientIp, json, readLimitedBody } from "../_lib/http.js";
+import { matchesBearerToken, recordTempAIAuthenticationAttempt, suppliedBearerToken, verifySignedClientIp } from "../_lib/tempaichat-auth.js";
 
 const DEFAULT_VERCEL_AI_URL = "https://nishcloudphone.vercel.app/api/ai-chat";
 const VERCEL_AI_PATH = "/api/ai-chat";
-const MAX_REQUEST_BYTES = 512_000;
-const MAX_AUTH_TOKEN_LENGTH = 4_096;
+const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const VERCEL_RESPONSE_HEADERS_TIMEOUT_MS = 20_000;
 const VERCEL_HEALTH_TIMEOUT_MS = 8_000;
 const VERCEL_CHAT_RESPONSE_TIMEOUT_MS = 285_000;
@@ -18,22 +17,6 @@ const SAFE_PROVIDER_NAMES = new Set(["openrouter", "groq", "cerebras", "gemini",
 const SAFE_PROVIDER_STATES = new Set(["not_checked", "healthy", "degraded", "cooldown"]);
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
-
-function suppliedBearerToken(request) {
-  const match = String(request.headers.get("authorization") || "").trim().match(/^Bearer\s+([^\s]+)$/i);
-  return match?.[1] || "";
-}
-
-function matchesBearerToken(supplied, expected) {
-  const actual = String(supplied || "");
-  const configured = String(expected || "");
-  const actualWithinLimit = actual.length <= MAX_AUTH_TOKEN_LENGTH;
-  const expectedWithinLimit = configured.length > 0 && configured.length <= MAX_AUTH_TOKEN_LENGTH && !/\s/.test(configured);
-  const actualDigest = createHash("sha256").update(actual.slice(0, MAX_AUTH_TOKEN_LENGTH), "utf8").digest();
-  const expectedDigest = createHash("sha256").update(configured.slice(0, MAX_AUTH_TOKEN_LENGTH), "utf8").digest();
-  const equal = timingSafeEqual(actualDigest, expectedDigest);
-  return actualWithinLimit && expectedWithinLimit && equal;
-}
 
 function isPrivateOrLocalHost(hostname) {
   const host = String(hostname || "").toLowerCase().replace(/\.$/, "");
@@ -103,11 +86,11 @@ function apiJson(request, payload, status = 200, headers = {}) {
   return withCors(request, json(payload, status, headers));
 }
 
-function rateLimitedResponse(request, retryAfterSeconds) {
+function rateLimitedResponse(request, retryAfterSeconds, message = "Too many requests. Please try again shortly.", code = "TEMPAICHAT_RATE_LIMIT") {
   return apiJson(request, {
     ok: false,
-    error: "Too many requests. Please try again shortly.",
-    code: "TEMPAICHAT_RATE_LIMIT",
+    error: message,
+    code,
   }, 429, { "retry-after": String(retryAfterSeconds) });
 }
 
@@ -421,14 +404,22 @@ export function onRequestOptions({ request }) {
   return withCors(request, new Response(null, { status: 204 }));
 }
 
-export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
+export async function onRequest({ request, env = {}, fetchImpl = fetch, authAttemptImpl = recordTempAIAuthenticationAttempt, now = Date.now() }) {
   const method = request.method.toUpperCase();
   if (method === "OPTIONS") return onRequestOptions({ request });
+  const pathname = new URL(request.url).pathname.replace(/\/+$/, "") || "/";
+  const webPasswordCheck = /\/(?:nishaichat|tempaichat)\/api\/web$/i.test(pathname);
+  if (webPasswordCheck && method !== "POST") return apiJson(request, { ok: false, error: "Method not allowed." }, 405, { allow: "POST, OPTIONS" });
+  if (!webPasswordCheck && !["GET", "POST"].includes(method)) return apiJson(request, { ok: false, error: "Method not allowed." }, 405, { allow: "GET, POST, OPTIONS" });
 
   const expectedToken = String(env.TEMPAICHAT_API_TOKEN || "");
-  if (!matchesBearerToken(suppliedBearerToken(request), expectedToken)) {
-    return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
-  }
+  const tokenMatches = matchesBearerToken(suppliedBearerToken(request), expectedToken);
+  const trustedClientIp = verifySignedClientIp(request, env, typeof now === "function" ? now() : now) || clientIp(request);
+  const authAttempt = await authAttemptImpl({ request, env, valid: tokenMatches, fetchImpl, resolveVercelAIUrl, address: trustedClientIp });
+  if (!authAttempt.ok) return unavailableResponse(request, 503);
+  if (authAttempt.locked) return rateLimitedResponse(request, authAttempt.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
+  if (!tokenMatches) return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
+  if (webPasswordCheck) return apiJson(request, { ok: true, purpose: "web-login" });
   if (method === "GET") {
     const vercelConfigured = Boolean(resolveVercelAIUrl(env));
     const vercelHealth = vercelConfigured

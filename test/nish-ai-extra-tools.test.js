@@ -54,6 +54,10 @@ test("HTTP, DNS, TLS-header, and webpage-link tools use bounded safe public requ
   assert.match(curl.content, /HTTP 200/);
   assert.equal(requests.at(-1).options.credentials, "omit");
   await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://example.com/post", method: "POST", body: "{}" }, deps), /POST is allowed only/);
+  await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://example.com:8443/api" }, deps), /standard port/);
+  await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://example.com/api?access_token=private" }, deps), /secret parameters/);
+  await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://example.com/api", headers: "X-Client-Secret: private" }, deps), /Credentials/);
+  await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://httpbin.org/post", method: "POST", body: JSON.stringify({ clientSecret: "private" }) }, deps), /secret fields/);
   const post = await runExtraBrowserTool("run_curl", { url: "https://httpbin.org/post", method: "POST", body: "{\"ok\":true}" }, deps);
   assert.match(post.content, /POST/);
   await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://127.0.0.1/admin" }, deps), /Private/);

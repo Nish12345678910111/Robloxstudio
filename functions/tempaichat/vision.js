@@ -164,7 +164,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   try { raw = await readLimitedBody(request, MAX_VISION_REQUEST_BYTES); }
   catch (error) {
     const tooLarge = error instanceof RangeError;
-    return apiJson(request, safeError(tooLarge ? "Images are limited to 1 MiB of decoded JPEG, PNG, or WebP data." : "Invalid image request.", tooLarge ? "VISION_IMAGE_TOO_LARGE" : "VISION_REQUEST_INVALID", tooLarge ? 413 : 400), tooLarge ? 413 : 400);
+    return apiJson(request, safeError(tooLarge ? "Images are limited to 5 MiB of decoded JPEG, PNG, or WebP data." : "Invalid image request.", tooLarge ? "VISION_IMAGE_TOO_LARGE" : "VISION_REQUEST_INVALID", tooLarge ? 413 : 400), tooLarge ? 413 : 400);
   }
   let body;
   try { body = JSON.parse(raw); }

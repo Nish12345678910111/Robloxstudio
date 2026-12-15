@@ -3,8 +3,6 @@ import { runSafeAwk } from "./nish-ai-virtual-awk.js";
 import { runInBrowserWebContainer, webContainerSupported } from "./nish-ai-webcontainer.js";
 import { normalizeQueuedAction } from "./nish-ai-browser-tools.js";
 
-const MAX_WORKSPACE_FILES = 50;
-const MAX_WORKSPACE_CHARS = 28_000_000;
 const MAX_TOOL_OUTPUT = 7_500;
 const MAX_FILENAME_CHARS = 180;
 const VIRTUAL_DOWNLOAD_TYPES = new Map([
@@ -97,15 +95,11 @@ export function normalizeVirtualFiles(value) {
   const entries = Array.isArray(value)
     ? value.map(file => [file?.filename || file?.path, file?.content])
     : value && typeof value === "object" && !(value instanceof Map) ? Object.entries(value) : value instanceof Map ? [...value] : [];
-  if (entries.length > MAX_WORKSPACE_FILES) throw new Error(`The virtual workspace supports at most ${MAX_WORKSPACE_FILES} files.`);
   const files = new Map();
-  let total = 0;
   for (const [rawPath, rawContent] of entries) {
     const path = safeVirtualPath(rawPath);
     if (files.has(path)) throw new Error(`Duplicate virtual-workspace path: ${path}`);
     if (typeof rawContent !== "string") throw new Error(`Virtual file contents must be text: ${path}`);
-    total += rawContent.length;
-    if (total > MAX_WORKSPACE_CHARS) throw new Error(`Virtual workspace contents, including saved binary artifacts, are limited to ${MAX_WORKSPACE_CHARS.toLocaleString()} characters.`);
     files.set(path, rawContent);
   }
   return files;
@@ -115,7 +109,7 @@ export function mergeArtifactsIntoWorkspace(workspaceFiles, artifacts) {
   const files = normalizeVirtualFiles(workspaceFiles);
   const saved = [];
   const skipped = [];
-  for (const artifact of (Array.isArray(artifacts) ? artifacts : []).slice(0, 12)) {
+  for (const artifact of (Array.isArray(artifacts) ? artifacts : [])) {
     if (!artifact || typeof artifact !== "object" || typeof artifact.content !== "string") continue;
     const rawName = String(artifact.filename || "").trim();
     let filename;
@@ -125,12 +119,6 @@ export function mergeArtifactsIntoWorkspace(workspaceFiles, artifacts) {
       try { filename = safeVirtualPath(basename); } catch { skipped.push(rawName || "unnamed file"); continue; }
     }
     const content = artifact.encoding === "base64" && !artifact.content.startsWith("base64:") ? `base64:${artifact.content}` : artifact.content;
-    const previous = files.get(filename) || "";
-    const total = [...files.values()].reduce((sum, value) => sum + value.length, 0) - previous.length + content.length;
-    if ((!files.has(filename) && files.size >= MAX_WORKSPACE_FILES) || total > MAX_WORKSPACE_CHARS) {
-      skipped.push(filename);
-      continue;
-    }
     files.set(filename, content);
     saved.push(filename);
   }
@@ -186,13 +174,9 @@ function textFilesForPythonSandbox(files) {
 }
 
 function assertWorkspaceMap(files) {
-  if (files.size > MAX_WORKSPACE_FILES) throw new Error(`The virtual workspace supports at most ${MAX_WORKSPACE_FILES} files.`);
-  let total = 0;
   for (const [filename, content] of files) {
     safeVirtualPath(filename);
     if (typeof content !== "string") throw new Error(`Virtual file contents must be text: ${filename}`);
-    total += content.length;
-    if (total > MAX_WORKSPACE_CHARS) throw new Error(`Virtual workspace contents, including saved binary artifacts, are limited to ${MAX_WORKSPACE_CHARS.toLocaleString()} characters.`);
   }
 }
 
@@ -1082,7 +1066,7 @@ async function cloneGithubSnapshot(tokens, files, context) {
   assertWorkspaceMap(files);
   workspaceDirectorySet(context, files);
   await saveVirtualWorkspace(files, context);
-  const completeness = tree.truncated || candidates.length > selected.length ? " (lightweight snapshot; virtual workspaces cap stored content at 50 files and 24,000 characters)" : " (public source snapshot; no Git history or credentials are downloaded)";
+  const completeness = tree.truncated || candidates.length > selected.length ? " (lightweight snapshot; additional files can be added within available browser storage)" : " (public source snapshot; no Git history or credentials are downloaded)";
   return { content: `Cloned ${owner}/${repository}@${ref} into ${root}/ as ${cloned.length} public text files${completeness}.`, summary: `${cloned.length} GitHub files cloned`, query: remote.href };
 }
 
@@ -1154,7 +1138,7 @@ async function runPythonCommand(tokens, args, files, context) {
   const returnedFiles = execution && typeof execution === "object" && execution.files && typeof execution.files === "object" && !Array.isArray(execution.files) ? execution.files : null;
   if (returnedFiles) {
     for (const filename of Object.keys(pythonInputFiles)) if (!Object.hasOwn(returnedFiles, filename)) files.delete(filename);
-    for (const [rawFilename, content] of Object.entries(returnedFiles).slice(0, MAX_WORKSPACE_FILES)) {
+    for (const [rawFilename, content] of Object.entries(returnedFiles)) {
       if (typeof content !== "string") continue;
       const filename = safeVirtualPath(rawFilename);
       files.set(filename, content);
@@ -1207,9 +1191,6 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
   const files = normalizeVirtualFiles(context.workspaceFiles);
   const additions = parseFileMap(args.files, "Virtual CLI files");
   for (const [filename, content] of additions) files.set(filename, content);
-  if (files.size > MAX_WORKSPACE_FILES || [...files.values()].reduce((total, content) => total + content.length, 0) > MAX_WORKSPACE_CHARS) {
-    throw new Error("These changes exceed the browser virtual workspace limits (50 files, 28,000,000 total characters including binary artifacts).");
-  }
   const directories = workspaceDirectorySet(context, files);
   const environment = workspaceEnvironment(context);
   const installedTools = workspaceInstalledTools(context);
@@ -1643,14 +1624,9 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     const archive = artifacts.find(item => item?.encoding === "base64" && typeof item.content === "string");
     if (archive) {
       const data = `base64:${archive.content}`;
-      const total = [...files.values()].reduce((sum, value) => sum + value.length, 0) - (files.get(filename)?.length || 0) + data.length;
-      if (files.has(filename) || files.size < MAX_WORKSPACE_FILES) {
-        if (total <= MAX_WORKSPACE_CHARS) {
-          files.set(filename, data);
-          await saveVirtualWorkspace(files, context);
-          output = `${result.content || "Virtual workspace packaged as a ZIP."} Archive also synced to ${filename} for later unzip.`;
-        } else output = `${result.content || "Virtual workspace packaged as a ZIP."} The archive exceeds the small browser-workspace sync limit, so use the download rather than saving it to workspace.`;
-      } else output = `${result.content || "Virtual workspace packaged as a ZIP."} The workspace file-count limit prevented a synced archive; the download is ready.`;
+      files.set(filename, data);
+      await saveVirtualWorkspace(files, context);
+      output = `${result.content || "Virtual workspace packaged as a ZIP."} Archive also synced to ${filename} for later unzip.`;
     } else output = result.content || "Virtual workspace packaged as a ZIP.";
     summary = result.summary || "Virtual workspace ZIP ready";
   } else if (command === "unzip") {
@@ -2021,7 +1997,7 @@ async function pinFiles(args, context) {
     current.set(resolvedName, resolved);
   }
   const combined = [...current].reduce((total, [, content]) => total + content.length, 0);
-  if (current.size > 40 || combined > MAX_WORKSPACE_CHARS) throw new Error("Pinned context is limited to 40 text files and 24,000 characters total.");
+  if (current.size > 40 || combined > 24_000) throw new Error("Pinned context is limited to 40 text files and 24,000 characters total.");
   await context.savePinnedFiles?.([...current].map(([filename, content]) => ({ filename, content })));
   return { content: `Pinned ${[...fileArguments.keys()].join(", ")} to this conversation. The files will be included as untrusted context in future turns.`, summary: `${fileArguments.size} file${fileArguments.size === 1 ? "" : "s"} pinned`, query: "Pinned chat context" };
 }

@@ -1,4 +1,5 @@
 import { createBrowserWorkspaceStore, MAX_LOCAL_WORKSPACE_BYTES } from "./nish-ai-workspace-storage.js";
+import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
 import { synchronizeTurnVersions } from "./nish-ai-chat-versions.js";
 
 const DB_NAME = "nish-ai-chat-browser";
@@ -8,11 +9,8 @@ const STORAGE_PREFIX = "nish-ai-chat-local-v1";
 const MAX_TITLE_CHARS = 72;
 const MAX_PINNED_FILES = 40;
 const MAX_PINNED_CHARS = 24_000;
-const MAX_WORKSPACE_FILES = 50;
-const MAX_WORKSPACE_CHARS = 28_000_000;
 const MAX_CHAT_MEMORY_NOTES = 20;
 const MAX_CHAT_MEMORY_NOTE_CHARS = 500;
-const MAX_STORED_ARTIFACT_CHARS = 28_000_000;
 const MAX_STORED_TURN_VERSIONS = 100;
 const MAX_STORED_TURN_FOLLOWING_MESSAGES = 200;
 
@@ -50,7 +48,7 @@ function normalizeMemoryNotes(value) {
   return notes;
 }
 
-function normalizeFiles(value, maxFiles, maxChars) {
+function normalizeFiles(value, maxFiles = Number.POSITIVE_INFINITY, maxChars = Number.POSITIVE_INFINITY) {
   const source = Array.isArray(value)
     ? value.map(item => [item?.filename || item?.path, item?.content])
     : value && typeof value === "object" ? Object.entries(value) : [];
@@ -136,6 +134,17 @@ function safeTimeline(value) {
   return blocks;
 }
 
+function safeWorkspaceFileRefs(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  return value.flatMap(item => {
+    const filename = safeFilePath(item);
+    if (!filename || seen.has(filename)) return [];
+    seen.add(filename);
+    return [filename];
+  });
+}
+
 function safePinnedFileRefs(value) {
   if (!Array.isArray(value)) return [];
   const seen = new Set();
@@ -149,7 +158,7 @@ function safePinnedFileRefs(value) {
 
 function safeArtifacts(value) {
   if (!Array.isArray(value)) return [];
-  return value.slice(0, 12).flatMap((artifact, index) => {
+  return value.flatMap((artifact, index) => {
     if (!artifact || typeof artifact !== "object") return [];
     const rawFilename = cleanText(artifact.filename, 188).trim();
     const filename = safeFilePath(rawFilename) || safeFilePath(rawFilename.split(/[\\/]/).filter(Boolean).at(-1));
@@ -157,11 +166,11 @@ function safeArtifacts(value) {
     if (!filename || !mediaType) return [];
     const stored = { id: cleanText(String(artifact.id || `file-${index}`), 160), filename, mediaType };
     if (artifact.isPinned === true) stored.isPinned = true;
-    if (typeof artifact.content === "string" && artifact.content.length <= MAX_STORED_ARTIFACT_CHARS) {
+    if (typeof artifact.content === "string") {
       stored.content = artifact.content;
       if (artifact.encoding === "base64") stored.encoding = "base64";
       const size = Number(artifact.size);
-      if (Number.isFinite(size) && size >= 0) stored.size = Math.min(size, 20_000_000);
+      if (Number.isFinite(size) && size >= 0) stored.size = size;
       if (artifact.interactive === true) stored.interactive = true;
       if (artifact.interactiveChart && typeof artifact.interactiveChart === "object" && JSON.stringify(artifact.interactiveChart).length <= 12_000) {
         stored.interactiveChart = artifact.interactiveChart;
@@ -230,11 +239,19 @@ export function sanitizeStoredMessage(message, index = 0, { includeVersions = tr
     stored.incomplete = true;
     stored.incompleteReason = message.incompleteReason === "text_file" ? "text_file" : "output_limit";
   }
+  const workflowState = message.role === "assistant" ? sanitizeAIWorkflowState(message.workflowState) : null;
+  if (workflowState) stored.workflowState = workflowState;
   if (message.clientToolResult === true) stored.clientToolResult = true;
   if (typeof message.regeneratedFrom === "string") stored.regeneratedFrom = cleanText(message.regeneratedFrom, 160);
   if (message.role === "assistant" && typeof message.visionDescription === "string") {
     const visionDescription = cleanText(message.visionDescription, 12_000).replaceAll("\u0000", "").trim();
     if (visionDescription) stored.visionDescription = visionDescription;
+  }
+  if (message.role === "assistant") {
+    const workspaceAttachments = safeWorkspaceFileRefs(message.workspaceAttachments);
+    if (workspaceAttachments.length) stored.workspaceAttachments = workspaceAttachments;
+    const videoAttachmentFilename = safeFilePath(message.videoAttachmentFilename);
+    if (videoAttachmentFilename) stored.videoAttachmentFilename = videoAttachmentFilename;
   }
   const toolUsage = safeToolUsage(message.toolUsage);
   const artifacts = safeArtifacts(message.artifacts);
@@ -273,7 +290,7 @@ export function normalizeChatRecord(chat, accountId = chat?.accountId) {
   if (!owner || String(chat.accountId || owner) !== owner) throw new Error("Chat does not belong to this browser account.");
   const messages = synchronizeTurnVersions(Array.isArray(chat.messages) ? chat.messages : []).map(sanitizeStoredMessage).filter(Boolean);
   const pinnedFiles = normalizeFiles(chat.pinnedFiles, MAX_PINNED_FILES, MAX_PINNED_CHARS);
-  const workspaceFiles = normalizeFiles(chat.workspaceFiles, MAX_WORKSPACE_FILES, MAX_WORKSPACE_CHARS);
+  const workspaceFiles = normalizeFiles(chat.workspaceFiles);
   const timestamp = now();
   const title = cleanChatTitle(chat.title, "New chat");
   return {
@@ -537,4 +554,4 @@ export function createBrowserChatStore({ indexedDBImpl = globalThis.indexedDB, s
   return { list, get, save, remove, clear, getActiveChatId, setActiveChatId, migrateLegacySession };
 }
 
-export const CHAT_STORE_LIMITS = Object.freeze({ MAX_TITLE_CHARS, MAX_PINNED_FILES, MAX_PINNED_CHARS, MAX_WORKSPACE_FILES, MAX_WORKSPACE_CHARS, MAX_LOCAL_WORKSPACE_BYTES });
+export const CHAT_STORE_LIMITS = Object.freeze({ MAX_TITLE_CHARS, MAX_PINNED_FILES, MAX_PINNED_CHARS, MAX_LOCAL_WORKSPACE_BYTES });
