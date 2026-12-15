@@ -3360,24 +3360,78 @@ test("API web password verification accepts the same server-side Bearer token us
   assert.deepEqual(attempts, [true, false]);
 });
 
-test("API web verifier reports auth-attempt relay failures separately from AI provider failures", async () => {
-  const token = testTempAIChatToken("web-login-auth-relay-failure");
-  const response = await invokeTempAIChat({
-    request: new Request("https://nishproductions.pages.dev/nishaichat/api/web", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}` },
-    }),
+test("API web verifier and direct clients retain valid Bearer access during auth-store outages with local lockout fallback", async () => {
+  const token = testTempAIChatToken("auth-store-outage");
+  const origin = "https://nishproductions.pages.dev";
+  const ip = "203.0.113.218";
+  const now = Date.now();
+  const authAttemptImpl = async () => ({ ok: false, unavailable: true });
+  const request = (path, bearer) => new Request(`${origin}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${bearer}`,
+      "content-type": "application/json",
+      "cf-connecting-ip": ip,
+    },
+    body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
+  });
+  const send = (path, bearer) => invokeTempAIChat({
+    request: request(path, bearer),
     env: { TEMPAICHAT_API_TOKEN: token },
-    authAttemptImpl: async () => ({ ok: false, unavailable: true }),
-    fetchImpl: async () => assert.fail("auth-attempt relay failure must stop before any provider request"),
+    now: () => now,
+    authAttemptImpl,
+    fetchImpl: async () => assert.fail("auth-only requests must not call an AI provider"),
   });
 
-  assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), {
-    ok: false,
-    error: "Nish AI API login verifier is temporarily unavailable. Please try again.",
-    code: "AI_API_AUTH_VERIFIER_UNAVAILABLE",
+  const valid = await send("/nishaichat/api/web", token);
+  assert.equal(valid.status, 200);
+  assert.deepEqual(await valid.json(), { ok: true, purpose: "web-login" });
+
+  for (let attempt = 1; attempt < 5; attempt++) {
+    const invalid = await send("/nishaichat/api/", `${token}-wrong-${attempt}`);
+    assert.equal(invalid.status, 401);
+  }
+  const fifthInvalid = await send("/nishaichat/api/web", `${token}-wrong-5`);
+  assert.equal(fifthInvalid.status, 429);
+  assert.equal((await fifthInvalid.json()).code, "TEMPAICHAT_AUTH_LOCKED");
+  const validDuringLockout = await send("/nishaichat/api/web", token);
+  assert.equal(validDuringLockout.status, 429, "the fallback lockout applies across both API login surfaces");
+});
+
+test("direct API chat reaches Vercel with a valid Bearer token when auth-attempt storage is unavailable", async () => {
+  const token = testTempAIChatToken("chat-auth-store-outage");
+  const connectionKey = "pages-vercel-auth-store-outage-test-key";
+  const events = [
+    { type: "content", delta: "Hello from the API." },
+    { type: "done" },
+  ];
+  const requests = [];
+  const response = await invokeTempAIChat({
+    request: new Request("https://nishproductions.pages.dev/nishaichat/api/", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "cf-connecting-ip": "203.0.113.219",
+      },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Reply with hello." }], workspaceFiles: [] }),
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: connectionKey },
+    authAttemptImpl: async () => ({ ok: false, unavailable: true }),
+    fetchImpl: async (url, options) => {
+      requests.push({ url: String(url), options });
+      return vercelEventStream(events);
+    },
   });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(serverEvents(await response.text()), events);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "https://nishcloudphone.vercel.app/api/ai-chat");
+  assert.equal(requests[0].options.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+  assert.equal(requests[0].options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
+  assert.equal(requests[0].options.headers.get("x-database-connection-key"), connectionKey);
+  assert.equal(requests[0].options.headers.get("authorization"), null, "the client Bearer token is not forwarded to Vercel");
 });
 
 test("TempAIChat direct API requires a configured Bearer token but permits short values", async () => {
