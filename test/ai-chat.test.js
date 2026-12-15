@@ -3360,6 +3360,26 @@ test("API web password verification accepts the same server-side Bearer token us
   assert.deepEqual(attempts, [true, false]);
 });
 
+test("API web verifier reports auth-attempt relay failures separately from AI provider failures", async () => {
+  const token = testTempAIChatToken("web-login-auth-relay-failure");
+  const response = await invokeTempAIChat({
+    request: new Request("https://nishproductions.pages.dev/nishaichat/api/web", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    }),
+    env: { TEMPAICHAT_API_TOKEN: token },
+    authAttemptImpl: async () => ({ ok: false, unavailable: true }),
+    fetchImpl: async () => assert.fail("auth-attempt relay failure must stop before any provider request"),
+  });
+
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), {
+    ok: false,
+    error: "Nish AI API login verifier is temporarily unavailable. Please try again.",
+    code: "AI_API_AUTH_VERIFIER_UNAVAILABLE",
+  });
+});
+
 test("TempAIChat direct API requires a configured Bearer token but permits short values", async () => {
   const origin = "https://nishproductions.pages.dev";
   const rejectedCases = [
