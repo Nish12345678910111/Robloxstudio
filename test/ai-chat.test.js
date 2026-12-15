@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
-import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
+import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
@@ -103,6 +103,13 @@ async function runToolCall(name, args, { generateTitle = false, messages = [{ ro
     artifact: events.find(event => event.type === "artifact")?.artifact,
   };
 }
+
+test("persistent account notes take precedence without overflowing combined chat-memory limits", () => {
+  const accountNotes = Array.from({ length: 20 }, (_value, index) => { const prefix = `account-${index}-`; return prefix + "x".repeat(500 - prefix.length); });
+  assert.ok(accountNotes.every(note => note.length === 500));
+  assert.deepEqual(mergeMemoryNotes(["l".repeat(500)], accountNotes), accountNotes);
+  assert.deepEqual(mergeMemoryNotes(["older chat note", "newer chat note"], ["account note"]), ["older chat note", "newer chat note", "account note"]);
+});
 
 test("Nish AI Chat fixes the server-side model and exposes only bounded, safe tools", () => {
   assert.equal(AI_MODEL, "auto:free");
@@ -448,7 +455,9 @@ test("composer keeps Enter for newlines and sends only from click or Ctrl/Cmd+En
   assert.match(page, /Enter for a new line · Click Send \(or Ctrl\+Enter\) to send/);
   assert.match(page, /if \(event\.key === "Enter" && \(event\.ctrlKey \|\| event\.metaKey\) && !event\.shiftKey\) \{\s*event\.preventDefault\(\);\s*sendMessage\(event\);/);
   assert.match(page, /<form className="temp-ai-composer" onSubmit=\{sendMessage\}>/);
-  assert.match(page, /className="temp-ai-send-button" disabled=\{[^}]*\}>Send <b>↑<\/b>/);
+  assert.match(page, /className="temp-ai-send-button" disabled=\{[^}]*\}>\{imageProcessing \? "Analyzing…" : "Send"\} \{!imageProcessing && <b>↑<\/b>\}/);
+  assert.match(page, /accept="image\/jpeg,image\/png,image\/webp"/);
+  assert.match(page, /requestVisionDescription\(selectedImage, controller\.signal\)/);
   assert.match(styles, /\.temp-ai-composer-footer \.temp-ai-send-button\{[^}]*min-height:40px/);
   assert.match(styles, /\.temp-ai-composer-footer \.temp-ai-send-button\{[^}]*margin-left:auto/);
   assert.doesNotMatch(page, /if \(event\.key === "Enter" && !event\.shiftKey\)/);

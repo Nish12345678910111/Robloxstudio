@@ -19,7 +19,51 @@ import "./tempaichat.css";
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 // Browser sessions use the same-origin API; authenticated server routing keeps service tokens out of the browser.
 const TEMP_AI_CHAT_API_URL = "/api/ai-chat";
+const AI_FILE_CONTEXT_MAX_FILES = 8;
+const AI_FILE_CONTEXT_MAX_CHARS = 24_000;
+const AI_FILE_CONTEXT_MAX_FILE_CHARS = 12_000;
+const AI_FILE_UPLOAD_ACCEPT = ".txt,.md,.markdown,.log,.rtf,.html,.htm,.xml,.xhtml,.svg,.pdf,.doc,.docx,.odt,.pages,.wps,.ppt,.pptx,.odp,.key,.epub,.mobi,.csv,.tsv,.xls,.xlsx,.xlsm,.xlsb,.ods,.numbers,.json,.jsonl,.yaml,.yml,.toml,.ini,.env,.sql,.db,.sqlite,.sqlite3,.mdb,.accdb,.parquet,.avro,.eml,.msg,.mbox,.pst,.ost,.ics,.vcf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.mp3,.wav,.m4a,.aac,.ogg,.flac,.wma,.opus,.mp4,.mov,.avi,.mkv,.webm,.wmv,.js,.ts,.jsx,.tsx,.py,.java,.c,.cpp,.cs,.go,.rs,.php,.rb,.sh,.bat,.ps1,.zip,.rar,.7z,.tar,.gz,.tgz";
+const MAX_VISION_IMAGE_BYTES = 1024 * 1024;
+const VISION_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+function fileAsBase64(file, signal) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const cleanup = () => signal?.removeEventListener("abort", abortRead);
+    const abortRead = () => { try { reader.abort(); } catch {} };
+    if (signal?.aborted) return reject(new DOMException("Image reading was cancelled.", "AbortError"));
+    signal?.addEventListener("abort", abortRead, { once: true });
+    reader.onload = () => {
+      cleanup();
+      const dataUrl = String(reader.result || "");
+      const marker = ";base64,";
+      const separator = dataUrl.indexOf(marker);
+      if (separator < 0) return reject(new Error("The selected image could not be encoded."));
+      resolve(dataUrl.slice(separator + marker.length));
+    };
+    reader.onerror = () => { cleanup(); reject(new Error("The selected image could not be read.")); };
+    reader.onabort = () => { cleanup(); reject(new DOMException("Image reading was cancelled.", "AbortError")); };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function requestVisionDescription(file, signal) {
+  const imageBase64 = await fileAsBase64(file, signal);
+  if (signal?.aborted) throw new DOMException("Image analysis was cancelled.", "AbortError");
+  const response = await fetch("/api/vision", {
+    method: "POST",
+    cache: "no-store",
+    signal,
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ imageBase64, mediaType: file.type }),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.ok !== true || typeof payload.description !== "string") {
+    throw new Error(typeof payload?.error === "string" && payload.error.trim() ? payload.error : "The image could not be analyzed. Try a JPEG, PNG, or WebP under 1 MiB.");
+  }
+  return payload.description.slice(0, 12_000);
+}
 const AI_CLIENT_TOOL_IDS = ALL_AI_CLIENT_TOOL_IDS.filter(id => id !== "image_generate");
 const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filter(tool => tool?.function?.name !== "image_generate");
 const CLIENT_TOOL_IDS = new Set([...AI_CLIENT_TOOL_IDS, ...EXTRA_BROWSER_TOOL_IDS]);
@@ -92,15 +136,16 @@ function friendlyWorkingStatus(message) {
 }
 
 const FILE_LINK_EXTENSIONS = "(?:js|jsx|ts|tsx|mjs|cjs|lua|luau|json|csv|txt|md|pdf|zip|svg|png|jpe?g|webp|gif|avif|html|css|xml|yaml|yml|toml|py|sh|sql)";
-function modelWorkspaceContext(value) {
+function modelWorkspaceContext(value, maximumChars = 24_000) {
+  const maxChars = Math.max(0, Math.min(24_000, Number(maximumChars) || 0));
   const files = Array.isArray(value) ? value : value && typeof value === "object" ? Object.entries(value).map(([filename, content]) => ({ filename, content })) : [];
   const selected = [];
   let total = 0;
   for (const file of files) {
     const filename = String(file?.filename || file?.path || "");
     const content = file?.content;
-    if (!filename || typeof content !== "string" || content.startsWith("base64:") || total >= 24_000) continue;
-    const remaining = 24_000 - total;
+    if (!filename || typeof content !== "string" || content.startsWith("base64:") || total >= maxChars) continue;
+    const remaining = maxChars - total;
     const text = content.slice(0, remaining);
     selected.push({ filename, content: text });
     total += text.length;
@@ -654,6 +699,8 @@ export default function TempAIChatPage() {
   const [memoryLoaded, setMemoryLoaded] = useState(false);
   const [visibleMessageCount, setVisibleMessageCount] = useState(CHAT_MESSAGE_PAGE_SIZE);
   const [draft, setDraft] = useState("");
+  const [visionImage, setVisionImage] = useState(null);
+  const [imageProcessing, setImageProcessing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [activeAssistantId, setActiveAssistantId] = useState(null);
   const [retryRequest, setRetryRequest] = useState(null);
@@ -669,6 +716,15 @@ export default function TempAIChatPage() {
   const [workspaceClearing, setWorkspaceClearing] = useState(false);
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [memoryWarning, setMemoryWarning] = useState("");
+  const [privateFiles, setPrivateFiles] = useState([]);
+  const [privateFileUsage, setPrivateFileUsage] = useState(null);
+  const [loadedPrivateFiles, setLoadedPrivateFiles] = useState([]);
+  const [fileLibraryOpen, setFileLibraryOpen] = useState(false);
+  const [fileLibraryBusy, setFileLibraryBusy] = useState(false);
+  const [fileLibraryLoading, setFileLibraryLoading] = useState(false);
+  const [fileLibraryNotice, setFileLibraryNotice] = useState("");
+  const [persistentMemoryNotes, setPersistentMemoryNotes] = useState([]);
+  const [memoryActionBusy, setMemoryActionBusy] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState(null);
   const [error, setError] = useState("");
   const storeRef = useRef(null);
@@ -685,6 +741,10 @@ export default function TempAIChatPage() {
   const activeRequestRef = useRef(null);
   const messagesRef = useRef([]);
   const speechRef = useRef(null);
+  const filePickerRef = useRef(null);
+  const visionImagePickerRef = useRef(null);
+  const visionAbortRef = useRef(null);
+  const persistentMemoryNotesRef = useRef([]);
   const messageScrollerRef = useRef(null);
   const pendingScrollRestoreRef = useRef(null);
   const pendingScrollToBottomRef = useRef(false);
@@ -752,6 +812,167 @@ export default function TempAIChatPage() {
     }
   }
 
+  async function refreshPrivateFiles() {
+    setFileLibraryLoading(true);
+    try {
+      const response = await fetch("/api/files", { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return false; }
+      if (!response.ok || !Array.isArray(data.files)) throw new Error(data.error || "Private files could not be loaded.");
+      setPrivateFiles(data.files);
+      setPrivateFileUsage(data.usage || null);
+      return true;
+    } catch (reason) {
+      setFileLibraryNotice(reason?.message || "Private files could not be loaded.");
+      return false;
+    } finally { setFileLibraryLoading(false); }
+  }
+
+  async function refreshPersistentMemory() {
+    try {
+      const response = await fetch("/api/ai-memory", { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return false; }
+      if (!response.ok || !Array.isArray(data.notes)) throw new Error(data.error || "Persistent account memory could not be loaded.");
+      const notes = data.notes.map(item => typeof item === "string" ? item : item?.note).filter(note => typeof note === "string").slice(-20);
+      persistentMemoryNotesRef.current = notes;
+      setPersistentMemoryNotes(notes);
+      return true;
+    } catch (reason) {
+      setFileLibraryNotice(reason?.message || "Persistent account memory could not be loaded.");
+      return false;
+    }
+  }
+
+  async function openFileLibrary() {
+    setFileLibraryOpen(true);
+    setFileLibraryNotice("");
+    await Promise.all([refreshPrivateFiles(), refreshPersistentMemory()]);
+  }
+
+  async function uploadPrivateFiles(event) {
+    const selected = Array.from(event.target.files || []);
+    event.target.value = "";
+    if (!selected.length) return;
+    setFileLibraryBusy(true);
+    setFileLibraryNotice("");
+    let uploaded = 0;
+    const failures = [];
+    try {
+      for (const file of selected) {
+        const form = new FormData();
+        form.set("file", file, file.name);
+        try {
+          const response = await fetch("/api/files", { method: "POST", cache: "no-store", body: form });
+          const data = await response.json().catch(() => ({}));
+          if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return; }
+          if (!response.ok) throw new Error(data.error || `Upload failed (HTTP ${response.status}).`);
+          uploaded++;
+        } catch (reason) { failures.push(`${file.name}: ${reason?.message || "upload failed"}`); }
+      }
+      await refreshPrivateFiles();
+      setFileLibraryNotice(failures.length
+        ? `${uploaded} file${uploaded === 1 ? "" : "s"} saved. ${failures.slice(0, 3).join(" · ")}`
+        : `${uploaded} private file${uploaded === 1 ? "" : "s"} saved to the database.`);
+    } finally { setFileLibraryBusy(false); }
+  }
+
+  async function loadPrivateFileIntoContext(file) {
+    if (loadedPrivateFiles.some(item => item.id === file.id)) {
+      setLoadedPrivateFiles(current => current.filter(item => item.id !== file.id));
+      setFileLibraryNotice(`${file.filename} removed from this chat's AI context. The private copy remains saved.`);
+      return;
+    }
+    if (loadedPrivateFiles.length >= AI_FILE_CONTEXT_MAX_FILES) {
+      setFileLibraryNotice(`A chat can load at most ${AI_FILE_CONTEXT_MAX_FILES} private files into AI context at once.`);
+      return;
+    }
+    const usedChars = loadedPrivateFiles.reduce((total, item) => total + item.content.length, 0);
+    const remainingChars = AI_FILE_CONTEXT_MAX_CHARS - usedChars;
+    if (remainingChars <= 0) {
+      setFileLibraryNotice("This chat already uses the 24,000-character private-file context limit. Remove a loaded file first.");
+      return;
+    }
+    setFileLibraryBusy(true);
+    setFileLibraryNotice("");
+    try {
+      const response = await fetch(`/api/files/${encodeURIComponent(file.id)}?context=1`, { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return; }
+      if (!response.ok || typeof data.text !== "string") throw new Error(data.error || "This file has no supported text extraction.");
+      const maximum = Math.min(AI_FILE_CONTEXT_MAX_FILE_CHARS, remainingChars);
+      const suffix = "\n[Context clipped to the chat's file limit.]";
+      const content = data.text.length > maximum
+        ? maximum > suffix.length ? `${data.text.slice(0, maximum - suffix.length)}${suffix}` : data.text.slice(0, maximum)
+        : data.text;
+      if (!content.trim()) throw new Error("No text was available to load into AI context.");
+      const baseName = String(file.filename || "file").split(/[\\/]/).at(-1).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 90) || "file";
+      const filename = `private-${String(file.id)}-${baseName}.txt`;
+      setLoadedPrivateFiles(current => [...current, { id: file.id, filename, content, truncated: data.truncated === true || content.length < data.text.length }]);
+      setFileLibraryNotice(`${file.filename} loaded into this chat's bounded AI context. It remains stored privately in your database.`);
+    } catch (reason) { setFileLibraryNotice(reason?.message || "Could not load this file into AI context."); }
+    finally { setFileLibraryBusy(false); }
+  }
+
+  async function deletePrivateFile(file) {
+    if (!window.confirm(`Delete ${file.filename} from your private file library? This cannot be undone.`)) return;
+    setFileLibraryBusy(true);
+    setFileLibraryNotice("");
+    try {
+      const response = await fetch(`/api/files/${encodeURIComponent(file.id)}`, { method: "DELETE", cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return; }
+      if (!response.ok) throw new Error(data.error || "Could not delete this file.");
+      setLoadedPrivateFiles(current => current.filter(item => item.id !== file.id));
+      await refreshPrivateFiles();
+      setFileLibraryNotice(`${file.filename} deleted from private storage.`);
+    } catch (reason) { setFileLibraryNotice(reason?.message || "Could not delete this file."); }
+    finally { setFileLibraryBusy(false); }
+  }
+
+  async function saveAccountMemoryNotes(notes) {
+    const saved = new Set(persistentMemoryNotesRef.current);
+    let apiError = null;
+    for (const note of notes) {
+      if (saved.has(note)) continue;
+      try {
+        const response = await fetch("/api/ai-memory", {
+          method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ note }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); throw new Error("Sign in again to save account memory."); }
+        if (!response.ok || !Array.isArray(data.notes)) throw new Error(data.error || "Account memory could not be saved.");
+        for (const savedNote of data.notes) if (typeof savedNote === "string") saved.add(savedNote);
+        persistentMemoryNotesRef.current = [...saved].slice(-20);
+        setPersistentMemoryNotes(persistentMemoryNotesRef.current);
+      } catch (reason) { apiError = reason; break; }
+    }
+    try { await persistActiveChat({ memoryNotes: notes }); }
+    catch {
+      if (!apiError) setMemoryWarning("Account memory was saved in the database, but this browser could not save the extra chat-local copy.");
+    }
+    const next = [...saved].slice(-20);
+    persistentMemoryNotesRef.current = next;
+    setPersistentMemoryNotes(next);
+    if (apiError) throw apiError;
+  }
+
+  async function clearAccountMemory() {
+    if (!window.confirm("Clear persistent account preferences and memory notes? Per-chat browser notes, conversations, and private files will remain.")) return;
+    setMemoryActionBusy(true);
+    try {
+      const response = await fetch("/api/ai-memory", { method: "DELETE", cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return; }
+      if (!response.ok || data.ok !== true) throw new Error(data.error || "Persistent account memory could not be cleared.");
+      persistentMemoryNotesRef.current = [];
+      setPersistentMemoryNotes([]);
+      setFileLibraryNotice("Persistent account memory cleared. Per-chat browser notes and private files are unchanged.");
+    } catch (reason) { setFileLibraryNotice(reason?.message || "Persistent account memory could not be cleared."); }
+    finally { setMemoryActionBusy(false); }
+  }
+
   useEffect(() => {
     const previousTitle = document.title;
     document.title = "Nish AI Chat | Nish Productions";
@@ -775,6 +996,17 @@ export default function TempAIChatPage() {
       .finally(() => { if (active) setCheckingAccount(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    persistentMemoryNotesRef.current = [];
+    setPersistentMemoryNotes([]);
+    setLoadedPrivateFiles([]);
+    setPrivateFiles([]);
+    setPrivateFileUsage(null);
+    setFileLibraryOpen(false);
+  }, [account?.id]);
+
+  useEffect(() => { setLoadedPrivateFiles([]); }, [activeChatId]);
 
   useEffect(() => {
     if (!account) return undefined;
@@ -911,10 +1143,12 @@ export default function TempAIChatPage() {
           chatsRef.current = chatsRef.current.map(chat => chat.id === record.id ? record : chat);
           setChats(chatsRef.current);
         }
-        setRetryRequest({ history: active.history, assistantMessage: active.assistantMessage, failureText: active.failureText, generateTitle: active.generateTitle });
+        setRetryRequest({ history: active.history, assistantMessage: active.assistantMessage, failureText: active.failureText, generateTitle: active.generateTitle, visionDescription: active.visionDescription });
         setError("A previous reply was interrupted. You can retry it or continue the conversation.");
       }
       if (record) storeRef.current?.save(record).catch(() => {});
+      visionAbortRef.current?.abort();
+      visionAbortRef.current = null;
       active?.abort.abort();
       abortRef.current = null;
       activeRequestRef.current = null;
@@ -925,7 +1159,7 @@ export default function TempAIChatPage() {
       setActiveAssistantId(null);
     };
     window.addEventListener("pagehide", endTemporaryPage);
-    return () => { window.removeEventListener("pagehide", endTemporaryPage); window.clearTimeout(persistTimerRef.current); abortRef.current?.abort(); };
+    return () => { window.removeEventListener("pagehide", endTemporaryPage); window.clearTimeout(persistTimerRef.current); visionAbortRef.current?.abort(); abortRef.current?.abort(); };
   }, []);
   useEffect(() => {
     if (!chatMenuId) return undefined;
@@ -963,7 +1197,14 @@ export default function TempAIChatPage() {
 
   const stop = useCallback(() => {
     const active = activeRequestRef.current;
-    if (!active) return;
+    if (!active) {
+      if (!visionAbortRef.current) return;
+      visionAbortRef.current.abort();
+      visionAbortRef.current = null;
+      setImageProcessing(false);
+      setError("Image analysis stopped. The selected image and message are still available.");
+      return;
+    }
     active.abort.abort();
     window.speechSynthesis?.cancel();
     speechRef.current = null;
@@ -973,7 +1214,7 @@ export default function TempAIChatPage() {
     setBusy(false);
     setActiveAssistantId(null);
     settleRunningTools(active.assistantMessage.id, "Stopped");
-    setRetryRequest({ history: active.history, assistantMessage: active.assistantMessage, failureText: active.failureText, generateTitle: active.generateTitle });
+    setRetryRequest({ history: active.history, assistantMessage: active.assistantMessage, failureText: active.failureText, generateTitle: active.generateTitle, visionDescription: active.visionDescription });
     setError("Response stopped. You can retry it.");
     textareaRef.current?.focus();
   }, [setConversation]);
@@ -1019,13 +1260,15 @@ export default function TempAIChatPage() {
   async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.", options = {}) {
     if (blockDuringCooldown()) return false;
     const generateTitle = options.generateTitle === true;
+    const previousVisionDescription = [...messagesRef.current].reverse().find(message => message?.role === "assistant" && typeof message.visionDescription === "string")?.visionDescription;
+    const visionDescription = String(options.visionDescription ?? assistantMessage.visionDescription ?? previousVisionDescription ?? "").slice(0, 12_000);
     const currentHistoryForMemory = Array.isArray(options.currentHistoryForMemory) ? options.currentHistoryForMemory : messagesRef.current;
     const requestCurrentHistoryIndex = buildCurrentHistoryIndex(currentHistoryForMemory);
     const requestSavedChatsIndex = buildSavedChatsIndex(chatsRef.current, activeChatRef.current?.id);
     const abort = new AbortController();
     const attemptId = makeId();
     abortRef.current = abort;
-    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, attemptId };
+    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, visionDescription, attemptId };
     setError(""); setRetryRequest(null); setBusy(true); setActiveAssistantId(assistantMessage.id);
     let streamError = "";
     let requestActive = true;
@@ -1170,7 +1413,8 @@ export default function TempAIChatPage() {
         streamError = "";
         completed = false;
         handoffEvent = null;
-        const modelWorkspaceFiles = modelWorkspaceContext(activeChatRef.current?.workspaceFiles || []);
+        const privateContextChars = loadedPrivateFiles.reduce((total, file) => total + file.content.length, 0);
+        const modelWorkspaceFiles = modelWorkspaceContext(activeChatRef.current?.workspaceFiles || [], AI_FILE_CONTEXT_MAX_CHARS - privateContextChars);
         const response = await fetch(TEMP_AI_CHAT_API_URL, {
           method: "POST", cache: "no-store", signal: abort.signal,
           headers: { "content-type": "application/json", accept: "text/event-stream" },
@@ -1182,6 +1426,8 @@ export default function TempAIChatPage() {
             ...(activeChatRef.current?.memoryNotes?.length ? { memoryNotes: activeChatRef.current.memoryNotes } : {}),
             ...(activeChatRef.current?.pinnedFiles?.length ? { pinnedFiles: activeChatRef.current.pinnedFiles } : {}),
             ...(modelWorkspaceFiles.length ? { workspaceFiles: modelWorkspaceFiles } : {}),
+            ...(loadedPrivateFiles.length ? { attachments: loadedPrivateFiles.map(({ filename, content }) => ({ filename, content })) } : {}),
+            ...(visionDescription ? { visionDescription } : {}),
             ...(generateTitle && activeChatRef.current?.titleSource === "default" ? { generateTitle: true } : {}),
             ...(continuation.length ? { continuation } : {}),
             ...(clientToolResults.length ? { clientToolResults } : {}),
@@ -1332,7 +1578,7 @@ export default function TempAIChatPage() {
                   workspaceId: activeChatRef.current?.id || "default",
                   saveWorkspace: files => persistActiveChat({ workspaceFiles: files }),
                   savePinnedFiles: files => persistActiveChat({ pinnedFiles: files }),
-                  saveMemoryNotes: notes => persistActiveChat({ memoryNotes: notes }),
+                  saveMemoryNotes: saveAccountMemoryNotes,
                 })
                 : await runBrowserTool(toolName, toolArgs, {
                   signal: abort.signal,
@@ -1415,14 +1661,14 @@ export default function TempAIChatPage() {
       updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline, reasoningActive: false }));
       if (timeoutMessage) {
         setError(timeoutMessage);
-        setRetryRequest({ history, assistantMessage, failureText, generateTitle });
+        setRetryRequest({ history, assistantMessage, failureText, generateTitle, visionDescription });
         settleRunningTools(assistantMessage.id, "Request stopped");
       } else if (reason?.name !== "AbortError") {
         const message = typeof reason?.message === "string" && reason.message.trim()
           ? reason.message
           : `${failureText} Please retry.`;
         setError(message);
-        setRetryRequest({ history, assistantMessage, failureText, generateTitle });
+        setRetryRequest({ history, assistantMessage, failureText, generateTitle, visionDescription });
         settleRunningTools(assistantMessage.id, "Could not complete");
       }
       return false;
@@ -1440,15 +1686,63 @@ export default function TempAIChatPage() {
     }
   }
 
+  function selectVisionImage(event) {
+    const file = event.target.files?.[0] || null;
+    event.target.value = "";
+    if (!file) return;
+    if (!VISION_MEDIA_TYPES.has(file.type)) {
+      setVisionImage(null);
+      setError("Image understanding supports JPEG, PNG, and WebP only.");
+      return;
+    }
+    if (file.size < 1 || file.size > MAX_VISION_IMAGE_BYTES) {
+      setVisionImage(null);
+      setError("Images must contain 1 byte to 1 MiB of data.");
+      return;
+    }
+    setError("");
+    setVisionImage(file);
+  }
+
   async function sendMessage(event) {
     event?.preventDefault?.();
-    const content = draft.trim();
-    if (!content || busy || storageCleaning || workspaceClearing || !account || !memoryLoaded) return;
+    const typedContent = draft.trim();
+    const selectedImage = visionImage;
+    if ((!typedContent && !selectedImage) || busy || imageProcessing || visionAbortRef.current || storageCleaning || workspaceClearing || !account || !memoryLoaded) return;
     if (blockDuringCooldown()) return;
-    if (content.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
+    if (typedContent.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
+
+    let visionDescription = "";
+    if (selectedImage) {
+      if (!VISION_MEDIA_TYPES.has(selectedImage.type)) {
+        setError("Image understanding supports JPEG, PNG, and WebP only.");
+        return;
+      }
+      if (selectedImage.size < 1 || selectedImage.size > MAX_VISION_IMAGE_BYTES) {
+        setError("Images must contain 1 byte to 1 MiB of data.");
+        return;
+      }
+      const controller = new AbortController();
+      visionAbortRef.current = controller;
+      setImageProcessing(true);
+      setError("");
+      try {
+        visionDescription = await requestVisionDescription(selectedImage, controller.signal);
+      } catch (reason) {
+        if (reason?.name !== "AbortError") setError(reason?.message || "The image could not be analyzed. Please try again.");
+        return;
+      } finally {
+        if (visionAbortRef.current === controller) visionAbortRef.current = null;
+        setImageProcessing(false);
+      }
+      if (controller.signal.aborted) return;
+    }
+
+    const content = typedContent || "Please describe the image I attached.";
     setDraft("");
+    setVisionImage(null);
     const userMessage = { id: makeId(), role: "user", content };
-    const assistantMessage = { id: makeId(), role: "assistant", content: "", artifacts: [] };
+    const assistantMessage = { id: makeId(), role: "assistant", content: "", artifacts: [], ...(visionDescription ? { visionDescription } : {}) };
     const historyContext = buildConversationContext([...messagesRef.current, userMessage]);
     const history = historyContext.messages;
     const generateTitle = activeChatRef.current?.titleSource === "default";
@@ -1457,6 +1751,7 @@ export default function TempAIChatPage() {
     await requestAssistant(history, assistantMessage, "Could not send your message.", {
       generateTitle,
       currentHistoryForMemory,
+      ...(visionDescription ? { visionDescription } : {}),
     });
   }
 
@@ -1467,11 +1762,25 @@ export default function TempAIChatPage() {
       setError(editedContent.length > 8_000 ? "Messages can contain up to 8,000 characters." : "A message cannot be empty.");
       return false;
     }
-    const currentMessage = messagesRef.current.find(message => message.id === messageId && message.role === "user");
+    const currentIndex = messagesRef.current.findIndex(message => message.id === messageId && message.role === "user");
+    const currentMessage = currentIndex >= 0 ? messagesRef.current[currentIndex] : null;
     if (!currentMessage) return false;
     if (editedContent === currentMessage.content) return true;
+    let visionDescription = "";
+    for (let index = currentIndex + 1; index < messagesRef.current.length && messagesRef.current[index]?.role !== "user"; index++) {
+      const candidate = messagesRef.current[index];
+      if (candidate?.role === "assistant" && typeof candidate.visionDescription === "string") {
+        visionDescription = candidate.visionDescription.slice(0, 12_000);
+        break;
+      }
+    }
     const branch = createEditedTurnVersion(messagesRef.current, messageId, editedContent, makeId);
     if (!branch) return false;
+    if (visionDescription) {
+      const assistantWithVision = { ...branch.assistantMessage, visionDescription };
+      branch.assistantMessage = assistantWithVision;
+      branch.messages = branch.messages.map(message => message.id === assistantWithVision.id ? assistantWithVision : message);
+    }
     setRetryRequest(null);
     setError("");
     pendingScrollToBottomRef.current = true;
@@ -1487,6 +1796,7 @@ export default function TempAIChatPage() {
       await requestAssistant(history, branch.assistantMessage, "Could not submit your edited message.", {
         generateTitle,
         currentHistoryForMemory: branch.messages,
+        ...(visionDescription ? { visionDescription } : {}),
       });
     })();
     return true;
@@ -1512,9 +1822,10 @@ export default function TempAIChatPage() {
       setError("Could not regenerate this answer because its original question is missing.");
       return;
     }
-    const newAnswer = { id: makeId(), role: "assistant", content: "", artifacts: [], regeneratedFrom: messageId };
+    const visionDescription = String(oldAnswer.visionDescription || "").slice(0, 12_000);
+    const newAnswer = { id: makeId(), role: "assistant", content: "", artifacts: [], regeneratedFrom: messageId, ...(visionDescription ? { visionDescription } : {}) };
     setConversation(current => [...current.map(message => message.id === messageId ? { ...message, superseded: true } : message), newAnswer]);
-    await requestAssistant(history, newAnswer, "Could not regenerate this answer.");
+    await requestAssistant(history, newAnswer, "Could not regenerate this answer.", { visionDescription });
   }
 
   async function retryLastRequest() {
@@ -1538,7 +1849,7 @@ export default function TempAIChatPage() {
     }
     // Reuse the existing assistant row and stored request history. The user turn
     // remains in the conversation exactly once; retry does not append another turn.
-    await requestAssistant(failed.history, assistantMessage, failed.failureText, { generateTitle: failed.generateTitle === true });
+    await requestAssistant(failed.history, assistantMessage, failed.failureText, { generateTitle: failed.generateTitle === true, visionDescription: failed.visionDescription });
   }
 
   function clearChatView(chat) {
@@ -1875,6 +2186,9 @@ export default function TempAIChatPage() {
       <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} role="dialog" aria-modal={sidebarOpen ? "true" : undefined} aria-label="Chat history">
         <div className="temp-ai-sidebar-heading"><div><b>Chat history</b><small>Saved in this browser</small></div><button type="button" className="temp-ai-sidebar-dismiss" aria-label="Close chat history" onClick={() => setSidebarOpen(false)}>×</button></div>
         <button type="button" className="temp-ai-new" disabled={!memoryLoaded || busy || storageCleaning} onClick={createNewChat}><span aria-hidden="true">＋</span> New chat</button>
+        <button type="button" className="temp-ai-file-library-button" disabled={!memoryLoaded || busy || fileLibraryBusy} onClick={() => void openFileLibrary()}>
+          <b>Private File Library</b><small>Database-backed · durable across devices</small>
+        </button>
         <div className="temp-ai-chat-list" aria-label="Saved chats">
           <h2>Recent</h2>
           {chats.length === 0 ? <p className="temp-ai-history-empty">No saved chats yet.</p> : chats.map(chat => {
@@ -1935,7 +2249,13 @@ export default function TempAIChatPage() {
           <button type="button" onClick={() => { setError(""); setRetryRequest(null); setStorageError(""); setMemoryWarning(""); setWorkspaceNotice(""); }}>Dismiss</button>
         </div>}
         <form className="temp-ai-composer" onSubmit={sendMessage}>
-          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || storageCleaning || workspaceClearing || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : storageCleaning ? "Cleaning saved storage…" : workspaceClearing ? "Clearing active workspace…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
+          <input ref={visionImagePickerRef} className="temp-ai-hidden-file-input" type="file" accept="image/jpeg,image/png,image/webp" onChange={selectVisionImage} />
+          {visionImage && <div className="temp-ai-image-attachment" aria-live="polite">
+            <span className="temp-ai-image-attachment-icon" aria-hidden="true">▧</span>
+            <div><b>{visionImage.name}</b><small>{(visionImage.size / 1024).toFixed(1)} KB · JPEG / PNG / WebP · image data is not saved to chat history</small></div>
+            <button type="button" aria-label="Remove attached image" disabled={imageProcessing} onClick={() => setVisionImage(null)}>×</button>
+          </div>}
+          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : storageCleaning ? "Cleaning saved storage…" : workspaceClearing ? "Clearing active workspace…" : imageProcessing ? "Analyzing selected image…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
@@ -1944,8 +2264,9 @@ export default function TempAIChatPage() {
               }
             }} />
           <div className="temp-ai-composer-footer"><span>Enter for a new line · Click Send (or Ctrl+Enter) to send</span><span>{draft.length.toLocaleString()} / 8,000</span>
-            {busy && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
-            <button type="submit" className="temp-ai-send-button" disabled={!draft.trim() || !memoryLoaded || busy || storageCleaning || workspaceClearing || retrySeconds > 0}>Send <b>↑</b></button>
+            <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label="Attach a JPEG, PNG, or WebP image">＋ Image</button>
+            {(busy || imageProcessing) && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
+            <button type="submit" className="temp-ai-send-button" disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Analyzing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
           </div>
         </form>
         <p className="temp-ai-disclaimer">Chats are saved in this browser · powered by AI · verify important information.</p>
@@ -1968,6 +2289,49 @@ export default function TempAIChatPage() {
           <p><b>{chatDialog.title || "This chat"}</b> will be removed from this browser. This cannot be undone.</p>
           <footer><button type="button" className="temp-ai-dialog-secondary" onClick={() => setChatDialog(null)}>Keep chat</button><button type="button" className="is-danger" disabled={busy} onClick={() => void deleteChat()}>Delete chat</button></footer>
         </>}
+      </section>
+    </div>}
+    {fileLibraryOpen && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setFileLibraryOpen(false); }}>
+      <section className="temp-ai-dialog temp-ai-file-library-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-file-library-title">
+        <header><div><small>PRIVATE STORAGE</small><h2 id="temp-ai-file-library-title">Your file library</h2></div><button type="button" aria-label="Close file library" onClick={() => setFileLibraryOpen(false)}>×</button></header>
+        <p className="temp-ai-file-library-intro">Files and account memory are stored in the existing private database under your signed-in account. The browser does not send file contents to AI unless you choose <b>Load into AI context</b>.</p>
+        <input ref={filePickerRef} className="temp-ai-hidden-file-input" type="file" accept={AI_FILE_UPLOAD_ACCEPT} multiple onChange={event => void uploadPrivateFiles(event)} />
+        <div className="temp-ai-file-library-actions">
+          <button type="button" disabled={fileLibraryBusy || busy} onClick={() => filePickerRef.current?.click()}>{fileLibraryBusy ? "Saving…" : "Upload files"}</button>
+          <button type="button" className="temp-ai-dialog-secondary" disabled={fileLibraryLoading || fileLibraryBusy} onClick={() => { void refreshPrivateFiles(); void refreshPersistentMemory(); }}>Refresh</button>
+          <a href="/ai-file-support.md" target="_blank" rel="noreferrer">Supported formats &amp; limits</a>
+        </div>
+        {privateFileUsage && <div className="temp-ai-file-usage" aria-label="Private storage usage">
+          <div><b>{(privateFileUsage.storageBytes / (1024 * 1024)).toFixed(2)} / {(privateFileUsage.maxStorageBytes / (1024 * 1024)).toFixed(0)} MiB</b><span>{privateFileUsage.fileCount} / {privateFileUsage.maxFiles} files · extracted text also counts toward quota</span></div>
+          <progress max={privateFileUsage.maxStorageBytes} value={Math.min(privateFileUsage.storageBytes, privateFileUsage.maxStorageBytes)} />
+        </div>}
+        {fileLibraryNotice && <p className="temp-ai-file-library-notice" role="status">{fileLibraryNotice}</p>}
+        <div className="temp-ai-file-library-list" aria-label="Private files">
+          {fileLibraryLoading ? <p>Loading private files…</p> : privateFiles.length ? privateFiles.map(file => {
+            const loaded = loadedPrivateFiles.some(item => item.id === file.id);
+            const ready = file.extractionStatus === "ready";
+            return <article className="temp-ai-private-file" key={file.id}>
+              <div className="temp-ai-private-file-copy"><b>{file.filename}</b><small>{(file.size / 1024).toFixed(file.size < 1024 * 1024 ? 1 : 0)} KB · {file.extractionMode} · {ready ? `${file.extractedCharacters.toLocaleString()} extracted characters` : "stored; no safe text available"}</small></div>
+              <div className="temp-ai-private-file-actions">
+                {ready && <button type="button" disabled={fileLibraryBusy || busy} onClick={() => void loadPrivateFileIntoContext(file)}>{loaded ? "Remove from context" : "Load into AI context"}</button>}
+                <a href={`/api/files/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">Download</a>
+                <button type="button" className="is-danger" disabled={fileLibraryBusy || busy} onClick={() => void deletePrivateFile(file)}>Delete</button>
+              </div>
+            </article>;
+          }) : <p>{fileLibraryLoading ? "" : "No private files yet. Upload a supported file to begin."}</p>}
+        </div>
+        <section className="temp-ai-loaded-private-files" aria-label="Files loaded into AI context">
+          <div><b>Loaded into this chat</b><small>{loadedPrivateFiles.length} / {AI_FILE_CONTEXT_MAX_FILES} files · {loadedPrivateFiles.reduce((total, file) => total + file.content.length, 0).toLocaleString()} / {AI_FILE_CONTEXT_MAX_CHARS.toLocaleString()} characters</small></div>
+          {loadedPrivateFiles.length > 0 && <ul>{loadedPrivateFiles.map(file => <li key={file.id}><span>{file.filename.split("/").at(-1)}{file.truncated ? " · clipped" : ""}</span><button type="button" disabled={busy} onClick={() => setLoadedPrivateFiles(current => current.filter(item => item.id !== file.id))}>Remove</button></li>)}</ul>}
+          <p>Text sent to the AI is capped at 8 files, 12,000 characters per file, and 24,000 characters total. Images saved in this private library are not processed; use the chat's one-off image button for JPEG, PNG, or WebP analysis.</p>
+        </section>
+        <section className="temp-ai-account-memory" aria-label="Persistent account memory">
+          <div><b>Persistent account memory</b><small>{persistentMemoryNotes.length} / 20 non-secret notes · shared across your signed-in chats</small></div>
+          {persistentMemoryNotes.length > 0 ? <ul>{persistentMemoryNotes.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}</ul> : <p>No preferences saved yet. Ask Nish AI to remember a non-secret preference, such as how you prefer to be addressed.</p>}
+          <button type="button" className="temp-ai-dialog-secondary" disabled={memoryActionBusy || !persistentMemoryNotes.length} onClick={() => void clearAccountMemory()}>{memoryActionBusy ? "Clearing…" : "Clear account memory"}</button>
+        </section>
+        <p className="temp-ai-file-safety-note">Uploads are never executed. HTML, code, SQL, macros, and embedded content are treated as inert data. This library has a 4 MiB per-file and 25 MiB / 50-file per-account quota; uploads fail safely at quota.</p>
+        <footer><button type="button" className="temp-ai-dialog-secondary" onClick={() => setFileLibraryOpen(false)}>Close</button></footer>
       </section>
     </div>}
   </main>;
