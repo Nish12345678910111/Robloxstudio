@@ -195,7 +195,7 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
     window.setTimeout(() => setCopyState("Copy source"), 1600);
   }
   const updateZoom = amount => setZoom(current => Math.max(0.5, Math.min(2.5, Math.round((current + amount) * 10) / 10)));
-  const canStyledPdf = isPdf && Boolean(previewSpec?.kind?.startsWith("nish-pdf"));
+  const canStyledPdf = isPdf && ["designed-pdf", "vector-pdf", "nish-pdf-design", "nish-pdf-svg"].includes(previewSpec?.kind);
   const sourceButton = (label = "Source") => <button type="button" className={mode === "source" ? "is-active" : ""} onClick={() => setMode("source")}>{label}</button>;
   const previewButton = (label = "Preview") => <button type="button" className={mode === "preview" ? "is-active" : ""} onClick={() => setMode("preview")}>{label}</button>;
 
@@ -206,14 +206,14 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
         {isPdf && <><button type="button" className={mode === "preview" ? "is-active" : ""} onClick={() => setMode("preview")}>PDF</button>{canStyledPdf && <button type="button" className={mode === "styled" ? "is-active" : ""} onClick={() => setMode("styled")}>Styled preview</button>}</>}
         {!isPdf && (isImage || isSvg || isHtml || isMarkdown || isCsv || isJson || isText) && <>{previewButton()}{(isSvg || isHtml || isMarkdown || isCsv || isJson || isText) && sourceButton()}</>}
         {!isPdf && isInteractiveChart && <button type="button" className={mode === "chart" ? "is-active" : ""} onClick={() => setMode("chart")}>Interactive chart</button>}
-        {(isImage || isSvg || isPdf && (mode === "styled" || previewSpec?.kind === "nish-pdf-svg")) && mode !== "chart" && <div className="workspace-viewer-zoom"><button type="button" aria-label="Zoom out" onClick={() => updateZoom(-0.1)} disabled={zoom <= 0.5}>−</button><span>{Math.round(zoom * 100)}%</span><button type="button" aria-label="Zoom in" onClick={() => updateZoom(0.1)} disabled={zoom >= 2.5}>+</button></div>}
+        {(isImage || isSvg || isPdf && (mode === "styled" || ["vector-pdf", "nish-pdf-svg"].includes(previewSpec?.kind))) && mode !== "chart" && <div className="workspace-viewer-zoom"><button type="button" aria-label="Zoom out" onClick={() => updateZoom(-0.1)} disabled={zoom <= 0.5}>−</button><span>{Math.round(zoom * 100)}%</span><button type="button" aria-label="Zoom in" onClick={() => updateZoom(0.1)} disabled={zoom >= 2.5}>+</button></div>}
         {isImage && <label className="workspace-transparency-toggle"><input type="checkbox" checked={transparent} onChange={event => setTransparent(event.target.checked)} /> Transparency</label>}
         {isPdf && mode === "styled" && <div className="workspace-viewer-pages"><button type="button" aria-label="Previous page" onClick={() => setPage(current => Math.max(1, current - 1))} disabled={page <= 1}>‹</button><span>Page {page} of {pageCount}</span><button type="button" aria-label="Next page" onClick={() => setPage(current => Math.min(pageCount, current + 1))} disabled={page >= pageCount}>›</button></div>}
         {(isSvg || isHtml) && mode === "preview" && <span className="workspace-viewer-sandbox-note">Sandboxed preview</span>}
       </div>
       <div className={`temp-ai-preview-content workspace-viewer-content${transparent ? " is-transparent" : ""}`}>
         {!blobUrl ? <p>Preparing preview…</p> : isPdf ? mode === "styled" && canStyledPdf
-          ? previewSpec.kind === "nish-pdf-svg" ? <div className="workspace-svg-pdf-preview"><img src={svgUrl} alt={`Vector artwork from ${filename}`} style={{ width: `${100 * zoom}%` }} /></div>
+          ? ["vector-pdf", "nish-pdf-svg"].includes(previewSpec.kind) ? <div className="workspace-svg-pdf-preview"><img src={svgUrl} alt={`Vector artwork from ${filename}`} style={{ width: `${100 * zoom}%` }} /></div>
             : <div className="workspace-styled-pdf-scroll"><StyledPdfPreview spec={previewSpec} pageIndex={page - 1} zoom={zoom} /></div>
           : <iframe title={`PDF preview of ${filename}`} src={`${blobUrl}#toolbar=1&navpanes=0`} />
           : isInteractiveChart && mode === "chart" ? <iframe title={`Interactive chart preview of ${filename}`} sandbox="allow-scripts" srcDoc={interactiveChartPreview(artifact.interactiveChart)} />

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
+import { strFromU8, unzipSync } from "fflate";
 import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
@@ -138,7 +139,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_ai_database_files", "read_ai_database_file", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_svg_image", "understand_video"]);
+  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_ai_database_files", "read_ai_database_file", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "understand_video"]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, ["text/plain", "text/markdown", "application/json", "text/html", "text/css", "text/javascript", "text/x-typescript", "text/jsx", "text/tsx", "application/xml", "text/yaml", "application/toml", "text/x-python", "text/x-java", "application/sql", "text/x-shellscript", "text/x-go", "text/x-rust", "text/x-c", "text/x-c++src"]);
@@ -156,7 +157,8 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /full current-chat history and compact saved-chat index arrive from the browser for this request only/);
   assert.match(AI_SYSTEM_PROMPT, /create_svg_image to make an original, self-contained SVG/);
   assert.match(AI_SYSTEM_PROMPT, /user requests a PDF deliverable.*MUST call create_pdf_file/);
-  assert.match(AI_SYSTEM_PROMPT, /structured sections, metadata\/cards, callouts, checklists, tables, code, charts, and diagrams/);
+  assert.match(AI_SYSTEM_PROMPT, /For a designed PDF, create an original, polished document tailored to the user's topic and audience/);
+  assert.match(AI_SYSTEM_PROMPT, /Do not add unrequested product\/vendor branding.*unless the user's current request explicitly asks for that attribution/);
   assert.match(AI_SYSTEM_PROMPT, /onePage=true, keep content concise/);
   assert.match(AI_SYSTEM_PROMPT, /SVG-to-PDF conversion, call svg_to_pdf/);
   assert.match(AI_SYSTEM_PROMPT, /Never pretend to run Python, ReportLab, WeasyPrint, or external CLI libraries that do not exist in this browser sandbox/);
@@ -223,6 +225,10 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   assert.match(page, /className="temp-ai-status-pill"/);
+  assert.match(page, /event\.type === "request" \|\| event\.type === "heartbeat"/);
+  assert.match(page, /className="temp-ai-request-info"/);
+  assert.match(page, /formatRequestElapsed\(message\.requestInfo\.elapsedMs\)/);
+  assert.match(styles, /\.temp-ai-request-info/);
   assert.match(page, /friendlyWorkingStatus\(message\)/);
   assert.doesNotMatch(page, /ThinkingProcess|Thinking Process|message\.reasoningText/);
   assert.match(page, /function AssistantTimeline\(/);
@@ -288,6 +294,7 @@ test("assistant timeline saves answers and tool activity but drops legacy privat
   ];
   const assistant = sanitizeStoredMessage({
     id: "timeline-assistant", role: "assistant", content: "The final answer uses the successful retry.", timeline: phases,
+    requestInfo: { requestId: "123e4567-e89b-42d3-a456-426614174000", elapsedMs: 4_250 },
     toolUsage: [
       { key: "attempt-1-search-1", name: "search_web", state: "complete", summary: "Example source" },
       { key: "failed-command", name: "run_virtual_cli", state: "failed", summary: "Missing file", command: "cat missing.txt", stdout: "", stderr: "No such file", exitCode: 1 },
@@ -300,6 +307,7 @@ test("assistant timeline saves answers and tool activity but drops legacy privat
   assert.equal(assistant.timeline[1].status, "interrupted");
   assert.equal(assistant.toolUsage[1].stderr, "No such file");
   assert.equal(assistant.toolUsage[2].stdout, "recovered");
+  assert.deepEqual(assistant.requestInfo, { requestId: "123e4567-e89b-42d3-a456-426614174000", elapsedMs: 4_250 });
   assert.doesNotMatch(JSON.stringify(assistant), /PRIVATE MODEL REASONING|Another secret/);
 
   const store = createBrowserChatStore({ indexedDBImpl: null, storage: memoryStorage() });
@@ -313,6 +321,7 @@ test("assistant timeline saves answers and tool activity but drops legacy privat
   assert.doesNotMatch(JSON.stringify(restored), /PRIVATE MODEL REASONING|Another secret/);
   assert.equal(restored.messages[1].toolUsage[1].exitCode, 1);
   assert.equal(restored.messages[1].toolUsage[2].exitCode, 0);
+  assert.deepEqual(restored.messages[1].requestInfo, { requestId: "123e4567-e89b-42d3-a456-426614174000", elapsedMs: 4_250 });
 
   const retryStart = page.indexOf("async function retryLastRequest()");
   const retryEnd = page.indexOf("function clearChatView", retryStart);
@@ -794,6 +803,81 @@ test("browser-tool argument sanitization strips strict-schema extras and maps co
   assert.deepEqual(JSON.parse(JSON.stringify(queueArgs)), { steps: [{ action: "write", filename: "app.js", content: "console.log(1)" }] });
 });
 
+test("virtual workspace reads redact secrets and refuse to echo or execute secret-bearing content", async () => {
+  const apiKey = "virtual-workspace-secret-key-123456";
+  const bearer = "virtual-bearer-secret-token-123456";
+  const file = [{ filename: "settings.env", content: `API_KEY=${apiKey}\nAuthorization: Bearer ${bearer}` }];
+  const read = await runNishAIClientTool("run_virtual_cli", { command: "cat settings.env" }, {
+    workspaceId: "credential-redaction-cli-test",
+    workspaceFiles: file,
+  });
+  assert.ok(read.content.includes("[REDACTED]"));
+  assert.doesNotMatch(read.content, new RegExp(`${apiKey}|${bearer}`));
+
+  await assert.rejects(runNishAIClientTool("verify_output", {
+    content: `API_KEY=${apiKey}`,
+    checks: [{ kind: "contains", value: apiKey }],
+  }), error => {
+    assert.match(error.message, /Verification failed/);
+    assert.doesNotMatch(error.message, new RegExp(apiKey));
+    return true;
+  });
+
+  let scriptExecuted = false;
+  const blockedScript = await runNishAIClientTool("run_virtual_cli", {
+    command: "js", code: `const API_KEY = "${apiKey}"; console.log(API_KEY);`,
+  }, { runJavaScript: async () => { scriptExecuted = true; return "unexpected"; } });
+  assert.equal(blockedScript.ok, false);
+  assert.match(blockedScript.error, /credential-like values/);
+  assert.doesNotMatch(JSON.stringify(blockedScript), new RegExp(apiKey));
+  assert.equal(scriptExecuted, false, "secret-bearing JavaScript is blocked before isolated execution");
+
+  let assertionExecuted = false;
+  await assert.rejects(runNishAIClientTool("verify_output", {
+    content: "ordinary output",
+    tests: `const PASSWORD = "${apiKey}"; assert.ok(true);`,
+  }, { runJavaScript: async () => { assertionExecuted = true; return "unexpected"; } }), /credential-like values/);
+  assert.equal(assertionExecuted, false, "secret-bearing verification assertions are blocked before isolated execution");
+
+  const shellSecret = await runNishAIClientTool("run_virtual_cli", {
+    command: `bash -c 'echo API_KEY=${apiKey}'`,
+  });
+  assert.equal(shellSecret.ok, false);
+  assert.doesNotMatch(JSON.stringify(shellSecret), new RegExp(apiKey));
+
+  const hadWindow = Object.hasOwn(globalThis, "window");
+  const previousWindow = globalThis.window;
+  const hadIsolationFlag = Object.hasOwn(globalThis, "crossOriginIsolated");
+  const previousIsolationFlag = globalThis.crossOriginIsolated;
+  try {
+    globalThis.window = { isSecureContext: true };
+    globalThis.crossOriginIsolated = true;
+    let webContainerExecuted = false;
+    const webContainerSecret = await runNishAIClientTool("run_virtual_cli", { command: "npm test" }, {
+      workspaceId: "credential-redaction-webcontainer-test",
+      workspaceFiles: [{ filename: "config.env", content: `API_KEY=${apiKey}` }],
+      runWebContainer: async () => { webContainerExecuted = true; return { exitCode: 0, output: "unexpected" }; },
+    });
+    assert.equal(webContainerSecret.ok, false);
+    assert.match(webContainerSecret.error, /credential-like values/);
+    assert.doesNotMatch(JSON.stringify(webContainerSecret), new RegExp(apiKey));
+    assert.equal(webContainerExecuted, false, "WebContainer commands are blocked while credentials are visible in workspace files");
+
+    const safeWebContainer = await runNishAIClientTool("run_virtual_cli", { command: "npm test" }, {
+      workspaceId: "safe-webcontainer-test",
+      workspaceFiles: [{ filename: "package.json", content: "{}" }],
+      runWebContainer: async () => ({ exitCode: 0, output: "tests passed" }),
+    });
+    assert.notEqual(safeWebContainer.ok, false);
+    assert.match(safeWebContainer.content, /tests passed/);
+  } finally {
+    if (hadWindow) globalThis.window = previousWindow;
+    else delete globalThis.window;
+    if (hadIsolationFlag) globalThis.crossOriginIsolated = previousIsolationFlag;
+    else delete globalThis.crossOriginIsolated;
+  }
+});
+
 test("all twenty autonomous browser tools can be handed off in one parallel batch", async () => {
   const samples = [
     ["web_search", { query: "local browser tools" }],
@@ -1093,6 +1177,7 @@ test("virtual-workspace inspection and exact patches produce bounded file downlo
     { filename: "web/index.html", content: "<h1>Hi</h1>" },
     { filename: "docs/README.md", content: "# Notes" },
     { filename: "notes.txt", content: "plain text" },
+    { filename: "data/report.xlsx", content: "base64:UEs=" },
   ];
   let savedFiles = initialFiles;
   const saveWorkspace = async files => { savedFiles = structuredClone(files); };
@@ -1115,12 +1200,19 @@ test("virtual-workspace inspection and exact patches produce bounded file downlo
   const mediaTypes = new Map([
     [".json", "application/json"], [".csv", "text/csv;charset=utf-8"], [".lua", "text/plain"],
     [".luau", "text/plain"], [".js", "text/javascript"], [".html", "text/html"],
-    [".md", "text/markdown"], [".txt", "text/plain"],
+    [".md", "text/markdown"], [".txt", "text/plain"], [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   ]);
   for (const [filename, mediaType] of mediaTypes) {
-    const exported = await runNishAIClientTool("export_virtual_file", { path: filename === ".json" ? "data/config.json" : filename === ".csv" ? "data/rows.csv" : filename === ".lua" ? "src/main.lua" : filename === ".luau" ? "src/module.luau" : filename === ".js" ? "src/app.js" : filename === ".html" ? "web/index.html" : filename === ".md" ? "docs/README.md" : "notes.txt" }, { workspaceFiles: savedFiles });
+    const exported = await runNishAIClientTool("export_virtual_file", { path: filename === ".json" ? "data/config.json" : filename === ".csv" ? "data/rows.csv" : filename === ".lua" ? "src/main.lua" : filename === ".luau" ? "src/module.luau" : filename === ".js" ? "src/app.js" : filename === ".html" ? "web/index.html" : filename === ".md" ? "docs/README.md" : filename === ".xlsx" ? "data/report.xlsx" : "notes.txt" }, { workspaceFiles: savedFiles });
     assert.equal(exported.artifacts[0].mediaType, mediaType);
+    if (filename === ".xlsx") {
+      assert.equal(exported.artifacts[0].encoding, "base64");
+      assert.equal(exported.artifacts[0].content, "UEs=");
+    }
   }
+  await assert.rejects(runNishAIClientTool("generate_downloadable_file", {
+    filename: "not-a-workbook.xlsx", content: "plain text is not a valid XLSX package",
+  }), /downloadable text extension/);
   let zipEntries;
   const zip = await runNishAIClientTool("export_virtual_file", { path: "project.zip" }, {
     workspaceFiles: savedFiles,
@@ -2106,6 +2198,34 @@ test("direct API attachments accept only bounded UTF-8 text and normalize to a v
   assert.throws(() => validateAIFileAttachments(Array.from({ length: 9 }, (_, index) => ({ filename: `${index}.txt`, content: "x" }))), /at most 8 files/);
 });
 
+test("credential-like values in server-side file context are redacted before provider requests", async () => {
+  const secrets = [
+    "private-workspace-api-key-123456",
+    "private-pinned-password-123456",
+    "private-upload-token-123456",
+    "private-attachment-db-password",
+  ];
+  let providerMessages = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Review the supplied configuration files." }],
+    workspaceFiles: [{ filename: "settings.env", content: `API_KEY=${secrets[0]}\nAuthorization: Bearer ${secrets[1]}` }],
+    pinnedFiles: [{ filename: "notes.txt", content: `PASSWORD=${secrets[1]}` }],
+    attachments: [
+      { filename: "upload.txt", mediaType: "text/plain", content: `TOKEN=${secrets[2]}` },
+      { filename: "database.txt", mediaType: "text/plain", content: `database_url: postgres://user:${secrets[3]}@db.example/private` },
+    ],
+    env: { BAZAARLINK_API_KEY: "provider-test-key" },
+    fetchImpl: async (_url, options) => {
+      providerMessages = JSON.parse(options.body).messages;
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The configuration files were reviewed." } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  await response.text();
+  const context = JSON.stringify(providerMessages);
+  assert.ok(context.includes("[REDACTED]"));
+  for (const secret of secrets) assert.ok(!context.includes(secret), `provider context should not include ${secret}`);
+});
+
 test("API attachment text reaches Nish AI and is available to server tools as a temporary workspace file", async () => {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect x="2" y="2" width="76" height="36" fill="#2563eb"/></svg>';
   const result = await runToolCall("svg_to_pdf", { path: "uploads/diagram.svg", filename: "diagram" }, {
@@ -2474,6 +2594,21 @@ test("all server tools execute successfully and return usable results or artifac
       assert.equal(artifact.filename, "scores.csv");
       assert.equal(artifact.mediaType, "text/csv;charset=utf-8");
       assert.equal(artifact.content, '\"Name\",\"Score\"\r\n\"Ada\",\"4\"\r\n\"\'=1+1\",\"-5\"');
+    } },
+    { name: "create_xlsx_file", args: { filename: "budget", sheetName: "Budget & Planning", headers: ["Name & item", "Score", "Enabled", "Formula-looking text"], rows: [["Ada", 42, true, "=1+1"]] }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "budget.xlsx");
+      assert.equal(artifact.mediaType, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      assert.equal(artifact.encoding, "base64");
+      const bytes = Buffer.from(artifact.content, "base64");
+      assert.equal(artifact.size, bytes.byteLength);
+      const entries = unzipSync(new Uint8Array(bytes));
+      const workbook = strFromU8(entries["xl/workbook.xml"]);
+      const sheet = strFromU8(entries["xl/worksheets/sheet1.xml"]);
+      assert.match(workbook, /name="Budget &amp; Planning"/);
+      assert.ok(sheet.includes('<c r="B2"><v>42</v></c>'));
+      assert.ok(sheet.includes('<c r="C2" t="b"><v>1</v></c>'));
+      assert.ok(sheet.includes('<c r="D2" t="inlineStr"><is><t xml:space="preserve">=1+1</t></is></c>'));
+      assert.doesNotMatch(sheet, /<f[ >]/i, "formula-looking strings remain inert inline text");
     } },
     { name: "create_svg_image", args: { filename: "badge", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><text x="4" y="20">Ready</text><script>bad()</script></svg>' }, verify: ({ artifact }) => {
       assert.equal(artifact.filename, "badge.svg");
@@ -3143,6 +3278,8 @@ test("the SSE response starts before waiting for the initial provider response w
     messages: [{ role: "user", content: "Search for current AI safety news." }],
     env: { BAZAARLINK_API_KEY: "test-key" },
     userId: "user-1",
+    requestId: "123e4567-e89b-42d3-a456-426614174000",
+    requestStartedAt: Date.now() - 1_000,
     fetchImpl: () => {
       providerCalled = true;
       return providerResponse;
@@ -3154,6 +3291,7 @@ test("the SSE response starts before waiting for the initial provider response w
   assert.match(response.headers.get("cache-control"), /no-store/);
   assert.equal(response.headers.get("x-accel-buffering"), "no");
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("x-request-id"), "123e4567-e89b-42d3-a456-426614174000");
   assert.equal(providerCalled, true);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -3163,7 +3301,11 @@ test("the SSE response starts before waiting for the initial provider response w
     assert.equal(done, false, "the SSE response should start before the provider response resolves");
     output += decoder.decode(value, { stream: true });
   }
-  assert.equal(serverEvents(output)[0]?.type, "heartbeat", "an immediate heartbeat precedes provider work events");
+  const initialEvents = serverEvents(output);
+  assert.equal(initialEvents[0]?.type, "heartbeat", "an immediate heartbeat precedes provider work events");
+  assert.equal(initialEvents[1]?.type, "request");
+  assert.equal(initialEvents[1]?.requestId, "123e4567-e89b-42d3-a456-426614174000");
+  assert.ok(initialEvents[1]?.elapsedMs >= 1_000, "elapsed time includes setup before the stream began");
   assert.doesNotMatch(output, /Reviewing your request and preparing a direct response|Private chain-of-thought is never displayed/);
 
   resolveProvider(new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The search request completed." } }] }), {
@@ -3176,7 +3318,9 @@ test("the SSE response starts before waiting for the initial provider response w
   }
   output += decoder.decode();
   assert.match(output, /The search request completed\./);
-  assert.match(output, /"type":"done"/);
+  const doneEvent = serverEvents(output).find(event => event.type === "done");
+  assert.equal(doneEvent?.requestId, "123e4567-e89b-42d3-a456-426614174000");
+  assert.ok(doneEvent?.elapsedMs >= initialEvents[1].elapsedMs, "completion reports monotonic elapsed time");
 });
 
 test("configured provider priorities use OpenRouter, Groq, Cerebras, Gemini, OpenAI, and configured fallbacks", () => {
@@ -3784,14 +3928,17 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
     fetchImpl: async (url, options) => {
       upstreamUrl = String(url);
       forwardedBody = JSON.parse(options.body);
-      return vercelEventStream([
+      const upstream = vercelEventStream([
         { type: "artifact", artifact: generatedArtifact },
         { type: "content", delta: "I read the attachment and made the reply file." },
         { type: "done" },
       ]);
+      upstream.headers.set("x-request-id", "123e4567-e89b-42d3-a456-426614174000");
+      return upstream;
     },
   });
   assert.equal(response.status, 200);
+  assert.equal(response.headers.get("x-request-id"), "123e4567-e89b-42d3-a456-426614174000");
   assert.equal(upstreamUrl, "https://nishcloudphone.vercel.app/api/ai-chat");
   assert.deepEqual(forwardedBody, requestBody, "the authenticated Pages API relays bounded text attachments without rewriting them");
   const responseText = await response.text();
@@ -3833,9 +3980,13 @@ test("Pages file API returns safe client validation statuses without leaking ups
 test("Pages direct API preserves a genuine CLI handoff event without treating status as execution", async () => {
   const origin = "https://nishproductions.pages.dev";
   const token = testTempAIChatToken("cli-handoff-relay");
+  const heartbeat = { type: "heartbeat", requestId: "123e4567-e89b-42d3-a456-426614174000", elapsedMs: 0 };
+  const requestInfo = { type: "request", requestId: heartbeat.requestId, elapsedMs: 1 };
   const status = { type: "tool", id: 1, name: "run_virtual_cli", state: "running" };
   const handoff = {
     type: "handoff",
+    requestId: heartbeat.requestId,
+    elapsedMs: 25,
     continuation: [{ role: "assistant", content: null, tool_calls: [{
       id: "relay-cli-call",
       type: "function",
@@ -3850,11 +4001,11 @@ test("Pages direct API preserves a genuine CLI handoff event without treating st
       body: JSON.stringify({ messages: [{ role: "user", content: "Print the virtual working directory." }] }),
     }),
     env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "cli-handoff-relay-key" },
-    fetchImpl: async () => vercelEventStream([status, handoff]),
+    fetchImpl: async () => vercelEventStream([heartbeat, requestInfo, status, handoff]),
   });
   assert.equal(response.status, 200);
   const events = serverEvents(await response.text());
-  assert.deepEqual(events, [status, handoff], "the relay passes the structured handoff unchanged and adds no synthetic error/done event");
+  assert.deepEqual(events, [heartbeat, requestInfo, status, handoff], "the relay passes request timing and structured handoff events unchanged without synthetic error/done events");
 
   const resumeBody = {
     messages: [{ role: "user", content: "Print the virtual working directory." }],
@@ -4680,11 +4831,12 @@ test("provider failures stay silent through every configured model and expose on
   const errors = events.filter(event => event.type === "error");
   assert.equal(attempts.length, candidateChain.length);
   assert.deepEqual(attempts, candidateChain.map(candidate => ({ url: candidate.url, model: candidate.model })));
-  assert.deepEqual(errors, [{
-    type: "error",
-    error: "The AI service is temporarily unavailable. Please try again.",
-    code: "AI_PROVIDER_FAILURE",
-  }]);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].type, "error");
+  assert.equal(errors[0].error, "The AI service is temporarily unavailable. Please try again.");
+  assert.equal(errors[0].code, "AI_PROVIDER_FAILURE");
+  assert.match(errors[0].requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.ok(errors[0].elapsedMs >= 0);
   const resets = events.filter(event => event.type === "reset");
   assert.equal(resets.length, candidateChain.length);
   assert.ok(resets.every(event => event.scope === "provider"));
@@ -4710,11 +4862,11 @@ test("explicit API diagnostics reveal only provider, attempt, HTTP status, and s
     type: "provider_diagnostics",
     attempts: [{ provider: "openai", attempt: 1, status: 401, reason: "http_error" }],
   });
-  assert.deepEqual(events.at(-1), {
-    type: "error",
-    error: "The AI service is temporarily unavailable. Please try again.",
-    code: "AI_PROVIDER_FAILURE",
-  });
+  assert.equal(events.at(-1).type, "error");
+  assert.equal(events.at(-1).error, "The AI service is temporarily unavailable. Please try again.");
+  assert.equal(events.at(-1).code, "AI_PROVIDER_FAILURE");
+  assert.match(events.at(-1).requestId, /^[0-9a-f-]{36}$/i);
+  assert.ok(events.at(-1).elapsedMs >= 0);
   assert.doesNotMatch(output, /private-openai-provider-secret|private detail|Authorization|Bearer/);
 });
 
@@ -5262,7 +5414,7 @@ test("designed PDFs contain colored vector layout, structured content, and a dur
   assert.equal(artifact.filename, "quarterly-plan.pdf");
   assert.equal(artifact.mediaType, "application/pdf");
   assert.equal(artifact.encoding, "base64");
-  assert.ok(artifact.previewSpec && artifact.previewSpec.kind === "nish-pdf-design");
+  assert.ok(artifact.previewSpec && artifact.previewSpec.kind === "designed-pdf");
   assert.ok(artifact.previewSpec.blocks.some(block => block.type === "checklist"));
   assert.ok(artifact.previewSpec.blocks.some(block => block.type === "table"));
   assert.ok(artifact.previewSpec.blocks.some(block => block.type === "chart"));
@@ -5270,7 +5422,7 @@ test("designed PDFs contain colored vector layout, structured content, and a dur
   const artifacts = execution.events.filter(event => event.type === "artifact").map(event => event.artifact);
   assert.equal(artifacts.length, 2, "the PDF and its styled-preview sidecar are both emitted");
   const sidecar = artifacts.find(item => item.filename === "quarterly-plan.pdf.design.json");
-  assert.equal(JSON.parse(sidecar.content).kind, "nish-pdf-design");
+  assert.equal(JSON.parse(sidecar.content).kind, "designed-pdf");
   const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
   assert.ok(pdf.startsWith("%PDF-1.4"));
   assert.match(pdf, /1 0\.227 0\.541 rg/, "the selected accent is emitted as a PDF fill color");
@@ -5309,6 +5461,37 @@ test("PDFs default to unbranded metadata and produce distinct editorial, report,
     assert.ok(pdf.includes(`<${Buffer.from("Page 1 of 1", "ascii").toString("hex")}>`), "the page-number-only footer is present");
     assert.match(artifact.previewSpec.layout, /^(editorial|report|minimal|poster)$/);
   }
+  const attributionPdf = await runToolCall("create_pdf_file", {
+    filename: "unattributed-plan", title: "Simple plan", author: "Nish AI", creator: "Nish Productions",
+    producer: "Created by Nish AI", brand: "Nish AI", badge: "Nish AI", footer: "Created by Nish AI",
+    text: "Created by Nish AI\n\nThe requested plan is ready.",
+  });
+  const attributionSpec = JSON.stringify(attributionPdf.artifact.previewSpec);
+  const attributionDocument = Buffer.from(attributionPdf.artifact.content, "base64").toString("ascii");
+  const visiblePdfStrings = [...attributionDocument.matchAll(/<([0-9a-f]{2,})>/gi)]
+    .map(match => Buffer.from(match[1], "hex").toString("latin1")).join("\\n");
+  assert.doesNotMatch(attributionSpec, /Nish|Created by|Generated by/i);
+  assert.doesNotMatch(visiblePdfStrings, /Nish|Created by|Generated by/i);
+
+  const explicitlyRequestedAttribution = await runToolCall("create_pdf_file", {
+    filename: "requested-credit", title: "Requested credit", author: "Nish AI", creator: "Nish Productions",
+    footer: "Created by Nish AI", text: "The requested document is ready.",
+  }, { messages: [{ role: "user", content: "Create a report PDF and explicitly include a footer credit reading Created by Nish AI." }] });
+  assert.equal(explicitlyRequestedAttribution.artifact.previewSpec.author, "Nish AI");
+  assert.equal(explicitlyRequestedAttribution.artifact.previewSpec.creator, "Nish Productions");
+  assert.equal(explicitlyRequestedAttribution.artifact.previewSpec.footer, "Created by Nish AI");
+  const requestedCreditPdf = Buffer.from(explicitlyRequestedAttribution.artifact.content, "base64").toString("ascii");
+  const requestedCreditStrings = [...requestedCreditPdf.matchAll(/<([0-9a-f]{2,})>/gi)]
+    .map(match => Buffer.from(match[1], "hex").toString("latin1")).join("\\n");
+  assert.match(requestedCreditStrings, /Created by Nish AI/);
+
+  const declinedAttribution = await runToolCall("create_pdf_file", {
+    filename: "declined-credit", title: "Declined credit", author: "Nish AI", footer: "Created by Nish AI",
+    text: "The requested document is ready.",
+  }, { messages: [{ role: "user", content: "Create a report PDF, but do not include a Nish AI credit." }] });
+  assert.equal(declinedAttribution.artifact.previewSpec.author, "");
+  assert.equal(declinedAttribution.artifact.previewSpec.footer, "");
+
   const reportPdf = Buffer.from(generated[1].artifact.content, "base64").toString("ascii");
   const editorialPdf = Buffer.from(generated[0].artifact.content, "base64").toString("ascii");
   const minimalPdf = Buffer.from(generated[2].artifact.content, "base64").toString("ascii");

@@ -49,7 +49,7 @@ test("PDF artifacts open in the universal file viewer and retain styled preview 
   const viewer = read("../cloudflare-pages/src/shared/WorkspaceFileViewerModal.jsx");
   assert.match(page, /if \(event\.artifact\.mediaType === "application\/pdf"\) setPreviewArtifact\(event\.artifact\)/);
   assert.match(page, /<WorkspaceFileViewerModal artifact=\{previewArtifact\}/);
-  assert.match(viewer, /previewSpec\?\.kind\?\.startsWith\("nish-pdf"\)/);
+  assert.match(viewer, /\["designed-pdf", "vector-pdf", "nish-pdf-design", "nish-pdf-svg"\]\.includes\(previewSpec\?\.kind\)/);
   assert.match(viewer, /Page \{page\} of \{pageCount\}/);
 });
 

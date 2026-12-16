@@ -147,7 +147,8 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiServer, /AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS = 12_000/);
   assert.match(aiServer, /AI_PROVIDER_IDLE_TIMEOUT_MS = 90_000/);
   assert.doesNotMatch(aiServer, /Trying another AI service|emitStatus/);
-  assert.match(aiServer, /setInterval\(\(\) => \{\s*if \(!abort\.signal\.aborted\) emit\(controller, \{ type: "heartbeat" \}\);\s*\}, 10_000\)/);
+  assert.match(aiServer, /emit\(controller, \{ type: "heartbeat", requestId, elapsedMs: elapsedMs\(\) \}\);\s*emit\(controller, \{ type: "request", requestId, elapsedMs: elapsedMs\(\) \}\);/);
+  assert.match(aiServer, /setInterval\(\(\) => \{\s*if \(!abort\.signal\.aborted\) emit\(controller, \{ type: "heartbeat", requestId, elapsedMs: elapsedMs\(\) \}\);\s*\}, 10_000\)/);
   assert.doesNotMatch(aiStyles, /temp-ai-progress-mark|temp-ai-progress-note/);
   assert.match(aiServer, /MAX_TOOL_CALLS_PER_RESPONSE = 20/);
   assert.match(aiPage, /Promise\.all\(calls\.map/);

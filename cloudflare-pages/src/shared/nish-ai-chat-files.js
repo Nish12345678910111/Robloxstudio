@@ -1,7 +1,7 @@
 import { normalizeVirtualFiles, resolveVirtualPath, safeVirtualPath } from "./nish-ai-virtual-tools.js";
 
 const FILE_MEDIA_TYPES = new Map([
-  [".pdf", "application/pdf"], [".zip", "application/zip"], [".svg", "image/svg+xml"], [".png", "image/png"],
+  [".pdf", "application/pdf"], [".zip", "application/zip"], [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], [".svg", "image/svg+xml"], [".png", "image/png"],
   [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"], [".webp", "image/webp"], [".gif", "image/gif"], [".avif", "image/avif"],
   [".html", "text/html"], [".htm", "text/html"], [".css", "text/css"], [".js", "text/javascript"], [".mjs", "text/javascript"],
   [".json", "application/json"], [".csv", "text/csv;charset=utf-8"], [".md", "text/markdown"], [".txt", "text/plain"],
@@ -76,7 +76,7 @@ export function resolveSavedChatFile(value, { messages = [], workspaceFiles = []
     if (sidecar && !sidecar.startsWith("base64:")) {
       try {
         const previewSpec = JSON.parse(sidecar);
-        if (previewSpec && typeof previewSpec === "object" && ["nish-pdf-design", "nish-pdf-svg"].includes(previewSpec.kind)) artifact.previewSpec = previewSpec;
+        if (previewSpec && typeof previewSpec === "object" && ["designed-pdf", "vector-pdf", "nish-pdf-design", "nish-pdf-svg"].includes(previewSpec.kind)) artifact.previewSpec = previewSpec;
       } catch {}
     }
   }
