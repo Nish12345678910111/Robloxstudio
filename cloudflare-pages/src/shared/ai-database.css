@@ -18,3 +18,4 @@
 
 .aidb-upload-progress{display:block;margin-top:9px;color:#b9adff;font-size:9px;line-height:1.5;overflow-wrap:anywhere}
 .aidb-db-card:disabled{opacity:.58;cursor:not-allowed;transform:none}
+.aidb-migration-status{display:grid;gap:5px;margin-top:12px;padding:11px 12px;border:1px solid rgba(250,193,98,.3);border-radius:10px;background:rgba(97,68,25,.19);color:#e8d7aa;font-size:9px;line-height:1.55}.aidb-migration-status span{color:#b9ab84}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { Pool } from "pg";
 import {
   AI_DATABASE_DEFAULT_QUOTA_BYTES,
@@ -51,6 +51,11 @@ const UPLOAD_COLUMN_TYPES = [
   ["created_at", "timestamptz"], ["expires_at", "timestamptz"],
 ];
 const MIGRATION_COLUMN_TYPES = [["name", "text"], ["completed_at", "timestamptz"]];
+const FILE_MIGRATION_COLUMN_TYPES = [
+  ["source_name", "text"], ["status", "text"], ["cursor_id", "uuid"], ["migrated_count", "int8"],
+  ["pending_count", "int8"], ["pending_reason", "text"], ["updated_at", "timestamptz"],
+];
+const PIN_COLUMN_TYPES = [["user_id", "uuid"], ["file_id", "uuid"], ["created_at", "timestamptz"]];
 
 function column(name, udtName, { nullable = false, defaultValue = null } = {}) {
   return {
@@ -66,7 +71,7 @@ function column(name, udtName, { nullable = false, defaultValue = null } = {}) {
 function tableDefinition(entries, keyColumns, { nullable = new Set(), types = {} } = {}) {
   return {
     relkind: "r",
-    columns: new Map(entries.map(([name, type]) => [name, column(name, types[name] || type, { nullable: nullable.has(name), defaultValue: ["extension", "media_type", "extraction_mode", "extraction_status", "extracted_text", "upload_bytes", "created_at", "completed_at"].includes(name) ? "test_default" : null })])),
+    columns: new Map(entries.map(([name, type]) => [name, column(name, types[name] || type, { nullable: nullable.has(name), defaultValue: ["extension", "media_type", "extraction_mode", "extraction_status", "extracted_text", "upload_bytes", "created_at", "completed_at", "migrated_count", "pending_count", "pending_reason", "updated_at"].includes(name) ? "test_default" : null })])),
     keys: keyColumns,
   };
 }
@@ -75,6 +80,8 @@ function compatibleFilesTable() { return tableDefinition(FILE_COLUMN_TYPES, [["i
 function compatibleMemoryTable(options = {}) { return tableDefinition(MEMORY_COLUMN_TYPES, [["user_id", "note"]], options); }
 function compatibleUploadsTable(options = {}) { return tableDefinition(UPLOAD_COLUMN_TYPES, [["id"]], options); }
 function compatibleMigrationTable() { return tableDefinition(MIGRATION_COLUMN_TYPES, [["name"]]); }
+function compatibleFileMigrationsTable() { return tableDefinition(FILE_MIGRATION_COLUMN_TYPES, [["source_name"]], { nullable: new Set(["cursor_id"]) }); }
+function compatiblePinsTable() { return tableDefinition(PIN_COLUMN_TYPES, [["user_id", "file_id"]]); }
 
 function metadata(row) {
   return {
@@ -91,6 +98,8 @@ class FakePostgres {
     this.fileRows = [];
     this.memoryRows = [];
     this.uploadRows = [];
+    this.pinRows = [];
+    this.fileMigrationRows = new Map();
     this.migrationConflicts = new Set();
     this.migrations = new Set();
     this.queryLog = [];
@@ -100,9 +109,10 @@ class FakePostgres {
     const sql = String(sqlValue).replace(/\s+/g, " ").trim();
     const lower = sql.toLowerCase();
     this.queryLog.push({ sql, params: [...params] });
+    const fileMetadata = row => metadata(row);
 
-    if (/^(begin|commit|rollback)$/i.test(sql) || lower.startsWith("set local ") || lower.startsWith("select pg_advisory_xact_lock")) return { rows: [] };
-
+    if (/^(begin|commit|rollback|savepoint .+|release savepoint .+|rollback to savepoint .+)$/i.test(sql)
+      || lower.startsWith("set local ") || lower.startsWith("select pg_advisory_xact_lock")) return { rows: [] };
     if (lower.includes("from pg_catalog.pg_class")) {
       const table = this.tables.get(String(params[0]));
       return { rows: table ? [{ relkind: table.relkind }] : [] };
@@ -115,13 +125,12 @@ class FakePostgres {
       const name = String(params[0] || "").split(".").at(-1);
       return { rows: (this.tables.get(name)?.keys || []).map(key_columns => ({ key_columns })) };
     }
-
     if (lower.startsWith("create table public.nish_ai_manager_schema_migrations")) {
       this.tables.set("nish_ai_manager_schema_migrations", compatibleMigrationTable());
       return { rows: [] };
     }
-    if (lower.startsWith("create table public.files")) {
-      this.tables.set("files", compatibleFilesTable());
+    if (lower.startsWith("create table public.ai_database (")) {
+      this.tables.set("ai_database", compatibleFilesTable());
       return { rows: [] };
     }
     if (lower.startsWith("create table public.ai_memory")) {
@@ -132,7 +141,90 @@ class FakePostgres {
       this.tables.set("nish_ai_manager_file_uploads", compatibleUploadsTable());
       return { rows: [] };
     }
+    if (lower.startsWith("create table public.nish_ai_manager_file_migrations")) {
+      this.tables.set("nish_ai_manager_file_migrations", compatibleFileMigrationsTable());
+      return { rows: [] };
+    }
+    if (lower.startsWith("create table public.ai_database_pins")) {
+      this.tables.set("ai_database_pins", tableDefinition(PIN_COLUMN_TYPES, [["user_id", "file_id"]]));
+      return { rows: [] };
+    }
     if (lower.startsWith("create index ")) return { rows: [] };
+    if (lower.startsWith("select source_name,status,cursor_id,migrated_count,pending_count,pending_reason from public.nish_ai_manager_file_migrations")) {
+      const row = this.fileMigrationRows.get(String(params[0]));
+      return { rows: row ? [{ ...row }] : [] };
+    }
+    if (lower.startsWith("insert into public.nish_ai_manager_file_migrations")) {
+      const [source_name, status, cursor_id, migrated_count, pending_count, pending_reason] = params;
+      this.fileMigrationRows.set(source_name, { source_name, status, cursor_id, migrated_count, pending_count, pending_reason });
+      return { rows: [] };
+    }
+    if (lower.startsWith("select name from public.nish_ai_manager_schema_migrations")) {
+      return { rows: this.migrations.has(String(params[0])) ? [{ name: params[0] }] : [] };
+    }
+    if (lower.startsWith("insert into public.nish_ai_manager_schema_migrations")) {
+      this.migrations.add(String(params[0]));
+      return { rows: [] };
+    }
+    if (lower.startsWith("select source.id,source.user_id")) {
+      const sourceName = lower.match(/from public\.([a-z0-9_]+) source/)?.[1];
+      const [cursor, limit] = params;
+      const rows = (this.legacyRows.get(sourceName) || []).filter(row => row.user_id != null
+        && (!cursor || String(row.id) > String(cursor))
+        && (!lower.includes("source.deleted_at is null") || row.deleted_at == null));
+      rows.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      return { rows: rows.slice(0, limit).map(row => ({
+        id: row.id, user_id: row.user_id, filename: row.filename, extension: row.extension, media_type: row.media_type,
+        file_size: Buffer.byteLength(row.file_bytes || []), sha256: row.sha256, extraction_mode: row.extraction_mode,
+        extraction_status: row.extraction_status, extracted_text: row.extracted_text, storage_bytes: row.storage_bytes,
+        created_at: row.created_at,
+      })) };
+    }
+    if (lower.startsWith("select file_bytes from public.")) {
+      const sourceName = lower.match(/from public\.([a-z0-9_]+)/)?.[1];
+      const [id, owner] = params;
+      const row = (this.legacyRows.get(sourceName) || []).find(item => item.id === id && item.user_id === owner && (!lower.includes("deleted_at is null") || item.deleted_at == null));
+      return { rows: row ? [{ file_bytes: Buffer.from(row.file_bytes || []) }] : [] };
+    }
+    if (lower.startsWith("select target.user_id is not distinct from source.user_id")) {
+      const sourceName = lower.match(/from public\.([a-z0-9_]+) source/)?.[1];
+      const row = (this.legacyRows.get(sourceName) || []).find(item => item.id === params[0]);
+      const target = this.fileRows.find(item => item.id === params[0]);
+      if (!row || !target) return { rows: [] };
+      return { rows: [{
+        owner_match: target.user_id === row.user_id,
+        filename_match: target.filename === row.filename,
+        extension_match: target.extension === row.extension,
+        media_type_match: target.media_type === row.media_type,
+        bytes_match: Buffer.from(target.file_bytes).equals(Buffer.from(row.file_bytes || [])),
+        sha256_match: target.sha256 === row.sha256,
+        mode_match: target.extraction_mode === row.extraction_mode,
+        status_match: target.extraction_status === row.extraction_status,
+        text_match: target.extracted_text === row.extracted_text,
+        storage_match: Number(target.storage_bytes) === Number(row.storage_bytes),
+        created_match: new Date(target.created_at).getTime() === new Date(row.created_at).getTime(),
+      }] };
+    }
+    if (lower.startsWith("insert into public.ai_database") && params.length === 12) {
+      const [id, user_id, filename, extension, media_type, bytes, sha256, extraction_mode, extraction_status, extracted_text, storage_bytes, created_at] = params;
+      if (this.fileRows.some(item => item.id === id)) return { rows: [] };
+      const row = { id, user_id, filename, extension, media_type, file_bytes: Buffer.from(bytes), sha256, extraction_mode, extraction_status, extracted_text, storage_bytes, created_at };
+      this.fileRows.push(row);
+      return { rows: [{ id, file_size: row.file_bytes.byteLength, sha256 }] };
+    }
+    if (lower.startsWith("select 1 from public.") && lower.includes(" join public.ai_memory target on target.user_id=source.user_id")) {
+      const sourceName = lower.match(/from public\.([a-z0-9_]+) source/)?.[1];
+      return { rows: this.migrationConflicts.has(sourceName) ? [{ conflict: true }] : [] };
+    }
+    if (lower.startsWith("insert into public.ai_memory") && lower.includes(" select ")) {
+      const sourceName = lower.match(/from public\.([a-z0-9_]+) source/)?.[1];
+      for (const row of this.legacyRows.get(sourceName) || []) {
+        if (row.user_id == null || (lower.includes("source.deleted_at is null") && row.deleted_at != null)) continue;
+        if (!this.memoryRows.some(existing => existing.user_id === row.user_id && existing.note === row.note)) this.memoryRows.push({ ...row });
+      }
+      return { rows: [] };
+    }
+    if (lower.startsWith("select pg_database_size")) return { rows: [{ database_size_bytes: "4096" }] };
     if (lower.startsWith("delete from public.nish_ai_manager_file_uploads where expires_at<=now()")) return { rows: [], rowCount: 0 };
     if (lower.startsWith("select count(*)::integer as upload_count")) {
       const [owner, excludedId] = params;
@@ -171,42 +263,33 @@ class FakePostgres {
       this.uploadRows = this.uploadRows.filter(item => !removed.includes(item));
       return { rows: lower.includes("returning id") ? removed.map(item => ({ id: item.id })) : [], rowCount: removed.length };
     }
-    if (lower.startsWith("select name from public.nish_ai_manager_schema_migrations")) {
-      return { rows: this.migrations.has(String(params[0])) ? [{ name: params[0] }] : [] };
+    if (lower.startsWith("select 1 from public.ai_database_pins")) {
+      const [owner, fileId] = params;
+      return { rows: this.pinRows.some(row => row.user_id === owner && row.file_id === fileId) ? [{ present: 1 }] : [] };
     }
-    if (lower.startsWith("insert into public.nish_ai_manager_schema_migrations")) {
-      this.migrations.add(String(params[0]));
+    if (lower.startsWith("select count(*)::integer as pin_count from public.ai_database_pins")) {
+      return { rows: [{ pin_count: this.pinRows.filter(row => row.user_id === params[0]).length }] };
+    }
+    if (lower.startsWith("insert into public.ai_database_pins")) {
+      const [user_id, file_id] = params;
+      if (!this.pinRows.some(row => row.user_id === user_id && row.file_id === file_id)) this.pinRows.push({ user_id, file_id, created_at: new Date() });
       return { rows: [] };
     }
-
-    if (lower.startsWith("select 1 from public.") && lower.includes(" join public.files target on target.id=source.id")) {
-      const sourceName = lower.match(/from public\.([a-z0-9_]+) source/)?.[1];
-      return { rows: this.migrationConflicts.has(sourceName) ? [{ conflict: true }] : [] };
+    if (lower.startsWith("delete from public.ai_database_pins")) {
+      const [owner, fileId] = params;
+      const removed = this.pinRows.filter(row => row.user_id === owner && (!fileId || row.file_id === fileId));
+      this.pinRows = this.pinRows.filter(row => !removed.includes(row));
+      return { rows: [], rowCount: removed.length };
     }
-    if (lower.startsWith("select 1 from public.") && lower.includes(" join public.ai_memory target on target.user_id=source.user_id")) {
-      const sourceName = lower.match(/from public\.([a-z0-9_]+) source/)?.[1];
-      return { rows: this.migrationConflicts.has(sourceName) ? [{ conflict: true }] : [] };
+    if (lower.startsWith("select file.id,file.filename,file.extension,file.media_type") && lower.includes("from public.ai_database_pins pin join public.ai_database file")) {
+      const [owner, limit, textChars] = params;
+      const rows = this.pinRows.filter(pin => pin.user_id === owner).flatMap(pin => {
+        const file = this.fileRows.find(item => item.id === pin.file_id && item.user_id === owner);
+        return file ? [{ ...metadata(file), text_preview: String(file.extracted_text || "").slice(0, textChars), created_at: file.created_at }] : [];
+      }).slice(0, limit);
+      return { rows };
     }
-    if (lower.startsWith("insert into public.files") && lower.includes(" select ")) {
-      const sourceName = lower.match(/from public\.([a-z0-9_]+) source/)?.[1];
-      const sourceRows = this.legacyRows.get(sourceName) || [];
-      for (const row of sourceRows) {
-        if (row.user_id == null || (lower.includes("source.deleted_at is null") && row.deleted_at != null)) continue;
-        if (!this.fileRows.some(existing => existing.id === row.id)) this.fileRows.push({ ...row, file_bytes: Buffer.from(row.file_bytes || []) });
-      }
-      return { rows: [] };
-    }
-    if (lower.startsWith("insert into public.ai_memory") && lower.includes(" select ")) {
-      const sourceName = lower.match(/from public\.([a-z0-9_]+) source/)?.[1];
-      for (const row of this.legacyRows.get(sourceName) || []) {
-        if (row.user_id == null || (lower.includes("source.deleted_at is null") && row.deleted_at != null)) continue;
-        if (!this.memoryRows.some(existing => existing.user_id === row.user_id && existing.note === row.note)) this.memoryRows.push({ ...row });
-      }
-      return { rows: [] };
-    }
-
-    if (lower.startsWith("select pg_database_size")) return { rows: [{ database_size_bytes: "4096" }] };
-    if (lower.startsWith("select count(*)::integer as file_count") && lower.includes("from public.files")) {
+    if (lower.startsWith("select count(*)::integer as file_count") && lower.includes("from public.ai_database")) {
       const rows = this.fileRows.filter(row => row.user_id === params[0]);
       return { rows: [{ file_count: rows.length, storage_bytes: String(rows.reduce((sum, row) => sum + Number(row.storage_bytes || 0), 0)) }] };
     }
@@ -221,7 +304,13 @@ class FakePostgres {
         query,
       })) };
     }
-    if (lower.startsWith("select id,filename") && lower.includes("from public.files")) {
+    if (lower.startsWith("select file.id,file.filename") && lower.includes("from public.ai_database file")) {
+      let rows = this.fileRows.filter(row => row.user_id === params[0]);
+      rows.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      if (lower.includes("limit $2")) rows = rows.slice(0, params[1]);
+      return { rows: rows.map(row => ({ ...metadata(row), is_pinned: this.pinRows.some(pin => pin.user_id === row.user_id && pin.file_id === row.id) })) };
+    }
+    if (lower.startsWith("select id,filename") && lower.includes("from public.ai_database")) {
       let rows = this.fileRows.filter(row => row.user_id === params[0]);
       if (lower.includes("and id=$2")) rows = rows.filter(row => row.id === params[1]);
       else if (lower.includes("lower(filename)=lower($2)")) rows = rows.filter(row => row.filename.toLowerCase() === String(params[1]).toLowerCase());
@@ -229,7 +318,7 @@ class FakePostgres {
       if (lower.includes("limit $2")) rows = rows.slice(0, params[1]);
       return { rows: rows.map(metadata) };
     }
-    if (lower.startsWith("insert into public.files") && lower.includes("values (")) {
+    if (lower.startsWith("insert into public.ai_database") && params.length === 11) {
       const row = {
         id: params[0], user_id: params[1], filename: params[2], extension: params[3], media_type: params[4],
         file_bytes: Buffer.from(params[5]), sha256: params[6], extraction_mode: params[7], extraction_status: params[8],
@@ -238,13 +327,12 @@ class FakePostgres {
       this.fileRows.push(row);
       return { rows: [metadata(row)] };
     }
-    if (lower.startsWith("delete from public.files")) {
+    if (lower.startsWith("delete from public.ai_database")) {
       const before = this.fileRows.length;
       const removed = this.fileRows.filter(row => row.user_id === params[0] && (!lower.includes("and id=$2") || row.id === params[1]));
       this.fileRows = this.fileRows.filter(row => !removed.includes(row));
       return { rows: lower.includes("returning id") ? removed.map(row => ({ id: row.id })) : [], rowCount: before - this.fileRows.length };
     }
-
     if (lower.startsWith("select note") && lower.includes("from public.ai_memory")) {
       let rows = this.memoryRows.filter(row => row.user_id === params[0]);
       rows.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime() || a.note.localeCompare(b.note));
@@ -261,7 +349,6 @@ class FakePostgres {
       this.memoryRows = this.memoryRows.filter(row => !removed.includes(row));
       return { rows: lower.includes("returning note") ? removed.map(row => ({ note: row.note })) : [], rowCount: before - this.memoryRows.length };
     }
-
     return { rows: [] };
   }
 }
@@ -295,11 +382,12 @@ function storedFile(id, filename, owner, content) {
     extension: ".txt",
     mediaType: "text/plain",
     bytes,
-    sha256: "a".repeat(64),
+    sha256: createHash("sha256").update(bytes).digest("hex"),
     extractionMode: "direct-text",
     extractionStatus: "ready",
     extractedText: content,
     storageBytes: bytes.byteLength + content.length,
+    createdAt: new Date("2026-01-01T00:00:00.000Z"),
     owner,
   };
 }
@@ -405,9 +493,9 @@ test("numbered database files and durable memory are owner-scoped through CRUD, 
     assert.deepEqual((await listAIDatabaseMemoryNotes(target, OWNER_B, env)).map(row => row.note), ["This is a separate private note."]);
 
     const statements = fake.stateFor(env.AI_DATABASE_URL_1).queryLog;
-    const fileDataQueries = statements.filter(({ sql }) => /(?:from|into|delete from) public\.files/i.test(sql));
+    const fileDataQueries = statements.filter(({ sql }) => /(?:from|into|delete from) public\.ai_database/i.test(sql));
     for (const entry of fileDataQueries) {
-      if (/where user_id=\$1/i.test(entry.sql) || /insert into public\.files/i.test(entry.sql)) {
+      if (/where user_id=\$1/i.test(entry.sql) || /insert into public\.ai_database/i.test(entry.sql)) {
         assert.ok(entry.params.includes(OWNER_A) || entry.params.includes(OWNER_B), "owner IDs are bound parameters rather than shared service credentials");
       }
     }
@@ -459,7 +547,7 @@ test("numbered AI database uploads accept ordered 3 MiB chunks up to 16 MiB and 
     assert.ok(Buffer.from(staged.bytes).equals(Buffer.from(bytes)));
 
     const saved = await saveAIDatabaseFile(target, OWNER_A, {
-      id: FILE_A, filename, extension: ".bin", mediaType, bytes, sha256: "a".repeat(64),
+      id: FILE_A, filename, extension: ".bin", mediaType, bytes, sha256: createHash("sha256").update(bytes).digest("hex"),
       extractionMode: "storage-only", extractionStatus: "storage_only", extractedText: "", storageBytes: bytes.byteLength,
     }, env, { uploadId });
     assert.equal(saved.filename, filename);
@@ -479,13 +567,18 @@ test("legacy unowned numbered-database files are left untouched and are never as
     state.tables.set("nish_ai_database_files", tableDefinition(FILE_COLUMN_TYPES.filter(([name]) => name !== "user_id"), [["id"]]));
     const legacy = storedFile(FILE_A, "old-unowned.txt", OWNER_A, "This row used to have no owner column.");
     delete legacy.owner;
-    const { owner: _notPersisted, ...legacyRow } = legacy;
+    const legacyRow = {
+      id: legacy.id, filename: legacy.filename, extension: legacy.extension, media_type: legacy.mediaType,
+      file_bytes: Buffer.from(legacy.bytes), sha256: legacy.sha256, extraction_mode: legacy.extractionMode,
+      extraction_status: legacy.extractionStatus, extracted_text: legacy.extractedText,
+      storage_bytes: legacy.storageBytes, created_at: legacy.createdAt,
+    };
     state.legacyRows.set("nish_ai_database_files", [{ ...legacyRow, user_id: undefined }]);
 
     await ensureAIDatabaseSchema(getAIDatabaseTarget(env, 1), env);
     assert.equal(state.fileRows.length, 0);
     assert.equal(state.legacyRows.get("nish_ai_database_files").length, 1);
-    assert.ok(!state.queryLog.some(({ sql }) => /insert into public\.files[\s\S]*from public\.nish_ai_database_files/i.test(sql)));
+    assert.ok(!state.queryLog.some(({ sql }) => /insert into public\.ai_database/i.test(sql) && /VALUES\(/i.test(sql)));
     assert.ok(!state.queryLog.some(({ sql }) => /update public\.nish_ai_database_files|delete from public\.nish_ai_database_files/i.test(sql)));
     assert.deepEqual((await listAIDatabaseFiles(getAIDatabaseTarget(env, 1), OWNER_A, env)).files, []);
   } finally { fake.restore(); }
@@ -500,22 +593,28 @@ test("migration copies only legacy records with explicit owners and rejects conf
     state.tables.set("nish_ai_database_files", tableDefinition(FILE_COLUMN_TYPES, [["id"]], { nullable: new Set(["user_id"]) }));
     const owned = storedFile(FILE_A, "owned-legacy.txt", OWNER_A, "This record has an explicit account UUID.");
     const unowned = storedFile(FILE_B, "still-unowned.txt", OWNER_B, "This row has no explicit database owner.");
-    const toLegacyRow = ({ owner, ...file }) => ({ ...file, user_id: owner ?? null, file_bytes: Buffer.from(file.bytes) });
+    const toLegacyRow = file => ({
+      id: file.id, user_id: file.owner ?? null, filename: file.filename, extension: file.extension,
+      media_type: file.mediaType, file_bytes: Buffer.from(file.bytes), sha256: file.sha256,
+      extraction_mode: file.extractionMode, extraction_status: file.extractionStatus,
+      extracted_text: file.extractedText, storage_bytes: file.storageBytes, created_at: file.createdAt,
+    });
     state.legacyRows.set("nish_ai_database_files", [toLegacyRow(owned), { ...toLegacyRow(unowned), user_id: null }]);
 
     const target = getAIDatabaseTarget(env, 1);
     await ensureAIDatabaseSchema(target, env);
     assert.equal((await listAIDatabaseFiles(target, OWNER_A, env)).files[0].filename, "owned-legacy.txt");
     assert.deepEqual((await listAIDatabaseFiles(target, OWNER_B, env)).files, []);
-    const copy = state.queryLog.find(({ sql }) => /insert into public\.files[\s\S]*from public\.nish_ai_database_files/i.test(sql));
-    assert.ok(copy);
-    assert.match(copy.sql, /source\.user_id is not null/i);
+    const candidateScan = state.queryLog.find(({ sql }) => /select source\.id,source\.user_id[\s\S]*from public\.nish_ai_database_files source/i.test(sql));
+    assert.ok(candidateScan);
+    assert.match(candidateScan.sql, /source\.user_id is not null/i);
+    assert.ok(state.fileMigrationRows.get("nish_ai_database_files").status === "complete");
     assert.equal(state.legacyRows.get("nish_ai_database_files").length, 2, "migration preserves the source table");
 
     const conflictUrl = postgresUrl("conflicting-legacy-migration");
     const conflictEnv = { AI_DATABASE_URL_1: conflictUrl };
     const conflictState = fake.stateFor(conflictUrl);
-    conflictState.tables.set("files", compatibleFilesTable());
+    conflictState.tables.set("ai_database", compatibleFilesTable());
     conflictState.tables.set("ai_memory", compatibleMemoryTable());
     conflictState.tables.set("nish_ai_database_files", tableDefinition(FILE_COLUMN_TYPES, [["id"]]));
     conflictState.fileRows.push({
@@ -527,9 +626,11 @@ test("migration copies only legacy records with explicit owners and rejects conf
     conflictState.legacyRows.set("nish_ai_database_files", [toLegacyRow(conflictFile)]);
     conflictState.migrationConflicts.add("nish_ai_database_files");
 
-    await assert.rejects(() => ensureAIDatabaseSchema(getAIDatabaseTarget(conflictEnv, 1), conflictEnv), { code: "AI_DATABASE_MIGRATION_CONFLICT" });
+    const conflictStatus = await ensureAIDatabaseSchema(getAIDatabaseTarget(conflictEnv, 1), conflictEnv);
+    assert.equal(conflictStatus.status, "pending", "conflicting destination IDs are deferred for review without replacing data");
     assert.equal(conflictState.fileRows[0].filename, "different-existing.txt");
-    assert.ok(!conflictState.queryLog.some(({ sql }) => /insert into public\.files[\s\S]*from public\.nish_ai_database_files/i.test(sql)));
+    assert.equal(conflictState.fileMigrationRows.get("nish_ai_database_files").status, "pending");
+    assert.ok(!conflictState.queryLog.some(({ sql }) => /insert into public\.ai_database/i.test(sql) && /VALUES\(/i.test(sql)));
   } finally { fake.restore(); }
 });
 
@@ -542,13 +643,14 @@ test("completed legacy migrations never resurrect account data deleted from a sh
     state.tables.set("nish_ai_files_cloudphone", tableDefinition(FILE_COLUMN_TYPES, [["id"]]));
     state.tables.set("nish_ai_memory_cloudphone", tableDefinition(MEMORY_COLUMN_TYPES, [["user_id", "note"]]));
     const coreFile = storedFile(FILE_A, "account-file.txt", OWNER_A, "Owned data copied to the numbered vault.");
-    const { owner, ...fileWithoutOwner } = coreFile;
-    state.legacyRows.set("nish_ai_files_cloudphone", [{
-      ...fileWithoutOwner,
-      user_id: owner,
-      file_bytes: Buffer.from(fileWithoutOwner.bytes),
+    const legacyCoreFile = {
+      id: coreFile.id, user_id: coreFile.owner, filename: coreFile.filename, extension: coreFile.extension,
+      media_type: coreFile.mediaType, file_bytes: Buffer.from(coreFile.bytes), sha256: coreFile.sha256,
+      extraction_mode: coreFile.extractionMode, extraction_status: coreFile.extractionStatus,
+      extracted_text: coreFile.extractedText, storage_bytes: coreFile.storageBytes,
       created_at: new Date("2026-01-01T00:00:00Z"),
-    }]);
+    };
+    state.legacyRows.set("nish_ai_files_cloudphone", [legacyCoreFile]);
     state.legacyRows.set("nish_ai_memory_cloudphone", [{
       user_id: OWNER_A,
       note: "A core account note copied once.",
@@ -559,7 +661,7 @@ test("completed legacy migrations never resurrect account data deleted from a sh
     await ensureAIDatabaseSchema(target, env);
     assert.equal(state.fileRows.length, 1);
     assert.equal(state.memoryRows.length, 1);
-    assert.ok(state.migrations.has("legacy-files-v1:nish_ai_files_cloudphone"));
+    assert.equal(state.fileMigrationRows.get("nish_ai_files_cloudphone").status, "complete");
     assert.ok(state.migrations.has("legacy-memory-v1:nish_ai_memory_cloudphone"));
 
     await deleteAIDatabaseUserData(OWNER_A, env);
@@ -580,7 +682,7 @@ test("incompatible public schemas are rejected before any schema DDL or data mig
     const url = postgresUrl("incompatible-schema");
     const env = { AI_DATABASE_URL_1: url };
     const state = fake.stateFor(url);
-    state.tables.set("files", compatibleFilesTable());
+    state.tables.set("ai_database", compatibleFilesTable());
     state.tables.set("ai_memory", compatibleMemoryTable({ types: { note: "varchar" } }));
     state.tables.set("nish_ai_database_files", tableDefinition(FILE_COLUMN_TYPES, [["id"]]));
     state.legacyRows.set("nish_ai_database_files", [storedFile(FILE_A, "must-not-migrate.txt", OWNER_A, "not copied")]);
@@ -592,8 +694,8 @@ test("incompatible public schemas are rejected before any schema DDL or data mig
     const noDefaultUrl = postgresUrl("missing-required-default");
     const noDefaultEnv = { AI_DATABASE_URL_1: noDefaultUrl };
     const noDefaultState = fake.stateFor(noDefaultUrl);
-    noDefaultState.tables.set("files", compatibleFilesTable());
-    noDefaultState.tables.get("files").columns.get("created_at").column_default = null;
+    noDefaultState.tables.set("ai_database", compatibleFilesTable());
+    noDefaultState.tables.get("ai_database").columns.get("created_at").column_default = null;
     noDefaultState.tables.set("ai_memory", compatibleMemoryTable());
     await assert.rejects(() => ensureAIDatabaseSchema(getAIDatabaseTarget(noDefaultEnv, 1), noDefaultEnv), { code: "AI_DATABASE_SCHEMA_CONFLICT" });
     assert.ok(!noDefaultState.queryLog.some(({ sql }) => /^(create table|create index|alter table|insert into|update |delete from)/i.test(sql)));
@@ -601,7 +703,7 @@ test("incompatible public schemas are rejected before any schema DDL or data mig
     const migrationTableUrl = postgresUrl("incompatible-migration-ledger");
     const migrationTableEnv = { AI_DATABASE_URL_1: migrationTableUrl };
     const migrationTableState = fake.stateFor(migrationTableUrl);
-    migrationTableState.tables.set("files", compatibleFilesTable());
+    migrationTableState.tables.set("ai_database", compatibleFilesTable());
     migrationTableState.tables.set("ai_memory", compatibleMemoryTable());
     migrationTableState.tables.set("nish_ai_manager_schema_migrations", compatibleMigrationTable());
     migrationTableState.tables.get("nish_ai_manager_schema_migrations").columns.get("completed_at").column_default = null;
@@ -924,6 +1026,11 @@ test("direct Bearer chat remains temporary-only, while a signed-in selected acco
       ownerSeen = userId;
       databaseMemoryCalls++;
       return [{ note: "Account-wide note." }, { note: "Private selected-database note." }];
+    },
+    listPinnedAIDatabaseFilesImpl: async (target, userId) => {
+      assert.equal(target.id, "AI_Database_1");
+      assert.equal(userId, OWNER_A);
+      return [];
     },
     createAIStreamResponseImpl: async options => { captured = options; return new Response("signed-in response"); },
   });

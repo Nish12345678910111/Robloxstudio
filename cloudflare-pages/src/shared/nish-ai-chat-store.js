@@ -1,5 +1,6 @@
 import { createBrowserWorkspaceStore, MAX_LOCAL_WORKSPACE_BYTES } from "./nish-ai-workspace-storage.js";
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
+import { normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 import { synchronizeTurnVersions } from "./nish-ai-chat-versions.js";
 
 const DB_NAME = "nish-ai-chat-browser";
@@ -263,10 +264,12 @@ export function sanitizeStoredMessage(message, index = 0, { includeVersions = tr
   }
   const toolUsage = safeToolUsage(message.toolUsage);
   const artifacts = safeArtifacts(message.artifacts);
+  const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
   const timeline = safeTimeline(message.timeline);
   const pinnedFiles = safePinnedFileRefs(message.pinnedFiles);
   if (toolUsage.length) stored.toolUsage = toolUsage;
   if (artifacts.length) stored.artifacts = artifacts;
+  if (databaseFileCards.length) stored.databaseFileCards = databaseFileCards;
   if (timeline.length) stored.timeline = timeline;
   if (pinnedFiles.length) stored.pinnedFiles = pinnedFiles;
 

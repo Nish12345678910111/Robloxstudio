@@ -51,6 +51,8 @@ test("PDF artifacts open in the universal file viewer and retain styled preview 
   assert.match(page, /<WorkspaceFileViewerModal artifact=\{previewArtifact\}/);
   assert.match(viewer, /\["designed-pdf", "vector-pdf", "nish-pdf-design", "nish-pdf-svg"\]\.includes\(previewSpec\?\.kind\)/);
   assert.match(viewer, /Page \{page\} of \{pageCount\}/);
+  assert.match(viewer, /Array\.isArray\(previewSpec\?\.pages\) \? previewSpec\.pages\[page - 1\] : previewSpec\?\.svg/);
+  assert.match(viewer, /\[page, previewSpec\]/);
 });
 
 test("the chat exposes a confirmed active-workspace clear action without deleting chats or pins", () => {

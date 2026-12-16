@@ -150,6 +150,7 @@ function safeFileRecord(file) {
     extractedCharacters: file.extractedCharacters,
     createdAt: file.createdAt,
     storageBytes: file.storageBytes,
+    ...(file.isPinned ? { isPinned: true } : {}),
   };
 }
 
