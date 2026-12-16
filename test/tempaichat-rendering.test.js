@@ -35,7 +35,8 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.match(page, /<CommandSlide tool=\{\{ \.\.\.tool, command, state \}\}/);
   assert.match(page, /stdout<\/h4>/);
   assert.match(page, /stderr \/ error<\/h4>/);
-  assert.match(page, /TOOL_PROGRESS_BANNERS\.has\(addition\.trim\(\)\)/);
+  assert.match(page, /if \(event\.type === "reasoning"\) return/);
+  assert.doesNotMatch(page, /TOOL_PROGRESS_BANNERS|Thinking Process|reasoningText/);
   assert.match(styles, /\.temp-ai-answer-block\{[^}]*border:0/);
   assert.match(styles, /\.temp-ai-tool-group-summary::after\{content:"↓"/);
   assert.match(styles, /\.temp-ai-tool-group\[open\]>.temp-ai-tool-group-summary::after\{content:"↑"/);

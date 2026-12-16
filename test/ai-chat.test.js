@@ -224,32 +224,24 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   assert.match(page, /className="temp-ai-status-pill"/);
   assert.match(page, /friendlyWorkingStatus\(message\)/);
-  assert.match(page, /function ThinkingProcess\(/);
+  assert.doesNotMatch(page, /ThinkingProcess|Thinking Process|message\.reasoningText/);
   assert.match(page, /function AssistantTimeline\(/);
   assert.match(page, /const appendTimelineText = \(type, rawText\) =>/);
-  assert.match(page, /scroller\.scrollTop = scroller\.scrollHeight/);
-  assert.match(page, /distanceFromBottom = scroller\.scrollHeight - scroller\.clientHeight - scroller\.scrollTop/);
-  assert.match(page, /followStreamRef\.current = distanceFromBottom <= 40/);
-  assert.match(page, /is-streaming.*is-settled/);
-  assert.match(styles, /thinking-accordion\.is-streaming/);
-  assert.match(styles, /prefers-reduced-motion:reduce\)\{\.thinking-accordion\.is-streaming/);
   assert.match(styles, /\.temp-ai-answer-block\{[^}]*padding:0;border:0;border-radius:0;background:transparent\}/);
   assert.match(page, /function ToolActivityGroup\(/);
-  assert.match(page, /message\.reasoningText/);
-  assert.match(page, /event\.type === "reasoning"/);
+  assert.match(page, /if \(event\.type === "reasoning"\) return/);
+  assert.doesNotMatch(page, /reasoningText|reasoningActive/);
   assert.match(page, /stripToolMarkupForDisplay\(content\)/);
   assert.match(page, /const nextContent = stripToolMarkupForDisplay\(`\$\{currentContent\}\$\{contentDelta\}`\)/);
-  assert.match(page, /appendTimelineText\("thinking", addition\)/);
+  assert.match(page, /type !== "answer"/);
   assert.match(page, /appendTimelineText\("answer", visibleDelta\)/);
   assert.match(page, /const appendTimelineTool = toolKey =>/);
-  assert.match(page, /TOOL_PROGRESS_BANNERS\.has\(addition\.trim\(\)\)/);
+  assert.doesNotMatch(page, /TOOL_PROGRESS_BANNERS|appendReasoningText/);
   assert.match(page, /block\.type === "tool"/);
   assert.match(page, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} \/>/);
   assert.match(page, /persistActiveChat\(\{ title, titleSource: "ai" \}\)/);
   assert.match(page, /temp-ai-current-title" title=\{activeChat\.title\}/);
   assert.match(page, /temp-ai-history-title">\{chat\.title/);
-  assert.match(page, /reasoningActive: requestActive && currentTimeline\.at\(-1\)\?\.type === "thinking"/);
-  assert.match(page, /reasoningActive: false/);
   const resetStart = page.indexOf('} else if (event.type === "reset") {');
   const resetEnd = page.indexOf('} else if (event.type === "title") {', resetStart);
   const resetHandler = page.slice(resetStart, resetEnd);
@@ -258,16 +250,12 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(resetHandler, /if \(event\.scope === "provider"\)/);
   assert.match(resetHandler, /currentTimeline = currentTimeline\.filter\(block => checkpointTimelineIds\.has\(block\.id\)\)/);
   assert.match(resetHandler, /markTimelineAfter\(event\.scope === "request" \? requestStartTimelineIds : checkpointTimelineIds\)/);
-  assert.match(resetHandler, /reasoningActive: requestActive && currentTimeline\.at\(-1\)\?\.type === "thinking"/);
-  assert.doesNotMatch(resetHandler, /setError|setRetryRequest|interrupted|reasoningActive: false/);
+  assert.doesNotMatch(resetHandler, /setError|setRetryRequest|interrupted|reasoningText|reasoningActive/);
   assert.match(page, /if \(event\?\.code === "AI_PROVIDER_FAILURE"\) return "The AI service is temporarily unavailable\. Please try again\."/);
   assert.match(page, /const statusValue = Number\(event\?\.status/);
   assert.match(page, /toolLabel\(tool\.name\)/);
   assert.doesNotMatch(page, /This view shows user-facing tool activity|private model reasoning is not displayed|Reasoning unavailable|Approach: checking/);
-  const detailsStart = page.indexOf('return <details className={`thinking-accordion');
-  const detailsEnd = page.indexOf("</details>;", detailsStart);
-  assert.ok(detailsStart >= 0 && detailsEnd > detailsStart);
-  assert.doesNotMatch(page.slice(detailsStart, detailsEnd), /ToolUsageCards|toolUsage|toolLabel/);
+  assert.doesNotMatch(page, /thinking-accordion|Thinking Process/);
   const messageMarkup = page.slice(page.indexOf("const MessageBubble = memo(function MessageBubble"), page.indexOf("function retryAfterSeconds"));
   assert.ok(messageMarkup.indexOf("<AssistantTimeline") < messageMarkup.indexOf("<MessageContent"), "assistant content is rendered through the unified chronological timeline");
   assert.doesNotMatch(messageMarkup, /<ToolUsageCards/, "tool activity is no longer front-loaded outside the timeline");
@@ -285,16 +273,17 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
   assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
   assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);
-  assert.equal(page.split('return <details className={`thinking-accordion').length - 1, 1, "ThinkingProcess is a reusable disclosure rendered once per timeline phase");
+  assert.doesNotMatch(styles, /thinking-accordion/);
 });
 
-test("assistant timeline persists each thinking and answer phase across tool failure and retry", async () => {
+test("assistant timeline saves answers and tool activity but drops legacy private reasoning", async () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const privateReasoning = "PRIVATE MODEL REASONING MUST NOT BE STORED";
   const phases = [
-    { id: "think-1", attemptId: "attempt-1", type: "thinking", text: "Inspecting the request." },
+    { id: "think-1", attemptId: "attempt-1", type: "thinking", text: privateReasoning },
     { id: "tool-1", attemptId: "attempt-1", type: "tool", toolKey: "attempt-1-search-1" },
     { id: "answer-1", attemptId: "attempt-1", type: "answer", text: "The first answer was incomplete.", status: "interrupted" },
-    { id: "think-2", attemptId: "attempt-2", type: "thinking", text: "A command failed; checking a safe workaround." },
+    { id: "think-2", attemptId: "attempt-2", type: "thinking", text: `Another secret: ${privateReasoning}` },
     { id: "answer-2", attemptId: "attempt-2", type: "answer", text: "The final answer uses the successful retry." },
   ];
   const assistant = sanitizeStoredMessage({
@@ -305,31 +294,35 @@ test("assistant timeline persists each thinking and answer phase across tool fai
       { key: "retried-command", name: "run_virtual_cli", state: "complete", summary: "Output ready", command: "echo recovered", stdout: "recovered", stderr: "", exitCode: 0 },
     ],
   });
-  assert.deepEqual(assistant.timeline.map(block => block.type), ["thinking", "tool", "answer", "thinking", "answer"]);
-  assert.equal(assistant.timeline[1].toolKey, "attempt-1-search-1");
-  assert.equal(assistant.timeline[2].text, "The first answer was incomplete.");
-  assert.equal(assistant.timeline[2].status, "interrupted");
+  assert.deepEqual(assistant.timeline.map(block => block.type), ["tool", "answer", "answer"]);
+  assert.equal(assistant.timeline[0].toolKey, "attempt-1-search-1");
+  assert.equal(assistant.timeline[1].text, "The first answer was incomplete.");
+  assert.equal(assistant.timeline[1].status, "interrupted");
   assert.equal(assistant.toolUsage[1].stderr, "No such file");
   assert.equal(assistant.toolUsage[2].stdout, "recovered");
+  assert.doesNotMatch(JSON.stringify(assistant), /PRIVATE MODEL REASONING|Another secret/);
+
   const store = createBrowserChatStore({ indexedDBImpl: null, storage: memoryStorage() });
   const chat = createChatRecord("timeline-owner", { id: "timeline-chat" });
   chat.messages = [{ id: "timeline-user", role: "user", content: "Run and explain." }, assistant];
   await store.save(chat);
   const restored = await store.get("timeline-owner", "timeline-chat");
-  assert.deepEqual(restored.messages[1].timeline.map(block => block.id), phases.map(block => block.id));
-  assert.equal(restored.messages[1].timeline[1].toolKey, "attempt-1-search-1");
-  assert.equal(restored.messages[1].timeline[3].text, phases[3].text);
+  assert.deepEqual(restored.messages[1].timeline.map(block => block.id), ["tool-1", "answer-1", "answer-2"]);
+  assert.equal(restored.messages[1].timeline[0].toolKey, "attempt-1-search-1");
+  assert.equal(restored.messages[1].timeline[1].text, "The first answer was incomplete.");
+  assert.doesNotMatch(JSON.stringify(restored), /PRIVATE MODEL REASONING|Another secret/);
   assert.equal(restored.messages[1].toolUsage[1].exitCode, 1);
   assert.equal(restored.messages[1].toolUsage[2].exitCode, 0);
 
   const retryStart = page.indexOf("async function retryLastRequest()");
   const retryEnd = page.indexOf("function clearChatView", retryStart);
   const retry = page.slice(retryStart, retryEnd);
-  assert.match(retry, /reasoningText: ""/);
+  assert.doesNotMatch(retry, /reasoningText|reasoningActive/);
   assert.doesNotMatch(retry, /timeline: \[\]|toolUsage: \[\]|artifacts: \[\]/);
+  assert.match(page, /if \(event\.type === "reasoning"\) return/);
   assert.match(page, /markTimelineAfter\(requestStartTimelineIds\)/, "a failed attempt is retained and labeled interrupted before the next attempt is appended");
   assert.match(page, /const currentTimeline =|let currentTimeline =/);
-  assert.match(page, /key=\{item\.id \|\| `thinking-\$\{index\}`\}/);
+  assert.doesNotMatch(page, /type: "thinking"|ThinkingProcess|Thinking Process/);
   assert.match(page, /key=\{item\.id \|\| `answer-\$\{index\}`\}/);
 });
 
@@ -741,7 +734,7 @@ test("mobile assistant, thinking, code, and CLI containers are bounded and keep 
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   assert.match(styles, /@media\(max-width:768px\)\{/);
   const mobile = styles.slice(styles.lastIndexOf("@media(max-width:768px)"));
-  for (const selector of [".temp-ai-message-content", ".temp-ai-timeline", ".thinking-accordion", ".temp-ai-command-slide", ".temp-ai-command-output", ".temp-ai-code-block"]) {
+  for (const selector of [".temp-ai-message-content", ".temp-ai-timeline", ".temp-ai-command-slide", ".temp-ai-command-output", ".temp-ai-code-block"]) {
     assert.ok(mobile.includes(selector), `${selector} has mobile overflow constraints`);
   }
   assert.match(mobile, /box-sizing:border-box;max-width:100%;min-width:0/);
@@ -912,8 +905,10 @@ test("a failed browser tool and a successful sibling result still resume through
       ]);
     },
   });
-  const resumedEvents = serverEvents(await resumed.text());
-  assert.ok(resumedEvents.some(event => event.type === "reasoning" && /Markdown fetch succeeded/.test(event.delta)));
+  const resumedOutput = await resumed.text();
+  const resumedEvents = serverEvents(resumedOutput);
+  assert.deepEqual(resumedEvents.filter(event => event.type === "reasoning"), []);
+  assert.doesNotMatch(resumedOutput, /Markdown fetch succeeded/);
   assert.match(resumedEvents.filter(event => event.type === "content").map(event => event.delta).join(""), /Example Domain is a simple website/);
   assert.equal(resumedEvents.at(-1).type, "done");
   assert.equal(resumedEvents.some(event => event.type === "error"), false);
@@ -1351,6 +1346,85 @@ test("assistant browser-tool calls hand off to the client and resume with bounde
   assert.ok(toolResults.some(message => message.tool_call_id === "call-weather" && JSON.parse(message.content).content.includes("30 °C")));
   assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("30 °C")));
   assert.equal(resumedEvents.at(-1).type, "done");
+});
+
+test("browser tool handoffs encrypt provider reasoning and restore it server-side on continuation", async () => {
+  const env = { BAZAARLINK_API_KEY: "handoff-reasoning-test-key" };
+  const messages = [{ role: "user", content: "Run pwd in the browser workspace." }];
+  const first = await createAIStreamResponse({
+    messages,
+    directApiClient: true,
+    env,
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+      role: "assistant",
+      reasoning_details: [{ type: "reasoning.text", text: "PRIVATE PROVIDER REASONING MUST STAY SERVER-SIDE." }],
+      tool_calls: [{ id: "reasoned-cli-call", type: "function", function: {
+        name: "run_virtual_cli", arguments: JSON.stringify({ command: "pwd" }),
+      } }],
+    } }] }), { headers: { "content-type": "application/json" } }),
+  });
+  const firstOutput = await first.text();
+  const handoff = serverEvents(firstOutput).find(event => event.type === "handoff");
+  assert.ok(handoff);
+  assert.doesNotMatch(firstOutput, /PRIVATE PROVIDER REASONING MUST STAY SERVER-SIDE|reasoning_details|_reasoningProviderKey/);
+  assert.match(handoff.continuation[0].reasoning_envelope, /^v1\.BAZAARLINK_API_KEY\.[a-f0-9]{24}\.[a-f0-9]+$/i);
+  assert.equal(handoff.continuation[0].reasoning_details, undefined);
+  assert.equal(handoff.continuation[0]._reasoningProviderKey, undefined);
+
+  let resumedContinuation;
+  const resumedResponse = await aiChat({
+    trustedTempAIChat: true,
+    env,
+    getUserImpl: async () => null,
+    createAIStreamResponseImpl: async options => {
+      resumedContinuation = options.continuationMessages;
+      return new Response("resumed", { status: 200 });
+    },
+    request: new Request("https://chat.example.test/api/ai-chat", {
+      method: "POST",
+      headers: { origin: "https://chat.example.test", "content-type": "application/json" },
+      body: JSON.stringify({
+        messages,
+        continuation: handoff.continuation,
+        clientToolResults: [{ id: "reasoned-cli-call", name: "run_virtual_cli", ok: true, content: "exit code: 0\\nstdout:\\n/workspace", summary: "pwd completed" }],
+      }),
+    }),
+  });
+  assert.equal(resumedResponse.status, 200);
+  const resumedAssistant = resumedContinuation.find(message => message.role === "assistant" && message.tool_calls);
+  assert.deepEqual(resumedAssistant.reasoning_details, [{ type: "reasoning.text", text: "PRIVATE PROVIDER REASONING MUST STAY SERVER-SIDE." }]);
+  assert.equal(resumedAssistant._reasoningProviderKey, "BAZAARLINK_API_KEY");
+  assert.equal(JSON.stringify(handoff).includes("PRIVATE PROVIDER REASONING MUST STAY SERVER-SIDE"), false);
+
+  const tamperedContinuation = structuredClone(handoff.continuation);
+  const originalEnvelope = tamperedContinuation[0].reasoning_envelope;
+  tamperedContinuation[0].reasoning_envelope = `${originalEnvelope.slice(0, -1)}${originalEnvelope.endsWith("0") ? "1" : "0"}`;
+  tamperedContinuation[0].reasoning_details = [{ type: "reasoning.text", text: "FORGED CLIENT REASONING MUST BE DISCARDED." }];
+  tamperedContinuation[0]._reasoningProviderKey = "BAZAARLINK_API_KEY";
+  let tamperedServerContinuation;
+  const tamperedResponse = await aiChat({
+    trustedTempAIChat: true,
+    env,
+    getUserImpl: async () => null,
+    createAIStreamResponseImpl: async options => {
+      tamperedServerContinuation = options.continuationMessages;
+      return new Response("resumed", { status: 200 });
+    },
+    request: new Request("https://chat.example.test/api/ai-chat", {
+      method: "POST",
+      headers: { origin: "https://chat.example.test", "content-type": "application/json" },
+      body: JSON.stringify({
+        messages,
+        continuation: tamperedContinuation,
+        clientToolResults: [{ id: "reasoned-cli-call", name: "run_virtual_cli", ok: true, content: "exit code: 0\\nstdout: /workspace", summary: "pwd completed" }],
+      }),
+    }),
+  });
+  assert.equal(tamperedResponse.status, 200);
+  const tamperedAssistant = tamperedServerContinuation.find(message => message.role === "assistant" && message.tool_calls);
+  assert.equal(tamperedAssistant.reasoning_details, undefined);
+  assert.equal(tamperedAssistant._reasoningProviderKey, undefined);
+  assert.doesNotMatch(JSON.stringify(tamperedServerContinuation), /FORGED CLIENT REASONING MUST BE DISCARDED/);
 });
 
 test("direct API hands off a validated virtual CLI call and resumes with matching bounded client results", async () => {
@@ -2648,10 +2722,7 @@ test("first-turn current-news requests can title, search_web, and synthesize a c
   assert.ok(requests[2].tools.some(tool => tool.function.name === "search_web"));
   assert.match(searchQuery, /news/i);
   assert.equal(events.filter(event => event.type === "title").length, 1);
-  assert.deepEqual(events.filter(event => event.type === "reasoning"), [
-    { type: "reasoning", delta: "Setting a concise title for this chat.\n" },
-    { type: "reasoning", delta: "Searching the public web for recent, dated sources.\n" },
-  ]);
+  assert.deepEqual(events.filter(event => event.type === "reasoning"), [], "the stream must not expose provider reasoning or reasoning-like progress text");
   assert.ok(events.some(event => event.type === "tool" && event.name === "search_web" && event.state === "complete"));
   const searchResult = events.find(event => event.type === "tool_result" && event.name === "search_web");
   assert.equal(searchResult.results[0].source, "Example News");
@@ -2939,6 +3010,46 @@ test("a rejected forced-tool payload cannot become a false text-only success", a
   assert.ok(resetIndex > 0, "rejected text-only output is rolled back before trying the next provider");
   assert.ok(events.slice(resetIndex + 1).some(event => event.type === "artifact" && event.artifact.filename === "checklist.pdf"));
   assert.match(events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join(""), /Your one-page checklist is ready/);
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("a forced PDF selection that returns text falls through to a backup model instead of succeeding without an artifact", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create a one-page checklist PDF." }],
+    env: { GROQ_API_KEY: "groq-forced-pdf-fallback-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push(body);
+      if (attempts.length === 1) return upstreamSse([
+        { choices: [{ delta: { content: "The PDF is ready, although no file was created." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+      if (attempts.length === 2) return new Response(JSON.stringify({ choices: [{
+        finish_reason: "tool_calls",
+        message: { role: "assistant", tool_calls: [{
+          id: "fallback-checklist-pdf", type: "function",
+          function: { name: "create_pdf_file", arguments: JSON.stringify({ filename: "fallback-checklist.pdf", title: "Checklist", text: "Review the plan.\\nComplete the task." }) },
+        }] },
+      }] }), { headers: { "content-type": "application/json" } });
+      return upstreamSse([
+        { choices: [{ delta: { content: "The checklist PDF was created and is ready." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const resetIndex = events.findIndex(event => event.type === "reset");
+  assert.ok(resetIndex > 0, "the false text-only claim is rolled back before fallback");
+  assert.equal(attempts.length, 3);
+  assert.deepEqual(attempts[0].tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+  assert.deepEqual(attempts[1].tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+  assert.notEqual(attempts[0].model, attempts[1].model, "the next configured Groq model is tried after the first ignores the forced tool");
+  assert.equal(attempts[2].tool_choice, "auto");
+  assert.ok(events.slice(resetIndex + 1).some(event => event.type === "artifact" && event.artifact.filename === "fallback-checklist.pdf"));
+  assert.match(events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join(""), /created and is ready/);
+  assert.doesNotMatch(events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join(""), /although no file was created/);
   assert.equal(events.some(event => event.type === "error"), false);
   assert.equal(events.at(-1).type, "done");
 });
@@ -4690,7 +4801,7 @@ test("a bounded final-synthesis retry returns assistant prose after an empty pos
   assert.equal(events.some(event => event.type === "error"), false);
 });
 
-test("JSON provider reasoning fields and inline think blocks stream separately from final content", async () => {
+test("JSON provider reasoning fields and inline think blocks never leave the server", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],
     env: { BAZAARLINK_API_KEY: "test-key" },
@@ -4706,19 +4817,15 @@ test("JSON provider reasoning fields and inline think blocks stream separately f
   });
   const output = await response.text();
   const events = serverEvents(output);
-  assert.deepEqual(events.filter(event => event.type === "reasoning").map(event => event.delta), [
-    "Provider JSON reasoning.",
-    "Provider JSON reasoning content.",
-    "Inline JSON thought.",
-  ]);
+  assert.deepEqual(events.filter(event => event.type === "reasoning"), []);
   const finalContent = events.filter(event => event.type === "content").map(event => event.delta).join("");
   assert.equal(finalContent, "Hello! I am done.");
   assert.doesNotMatch(finalContent, /<\/?think>|Inline JSON thought/);
-  assert.doesNotMatch(output, /<\/?think>/);
+  assert.doesNotMatch(output, /<\/?think>|Provider JSON reasoning|Provider JSON reasoning content|Inline JSON thought/);
   assert.equal(events.some(event => event.type === "status"), false);
 });
 
-test("streamed provider reasoning and split think tags stream separately while final content stays clean", async () => {
+test("streamed provider reasoning and split think tags never leave the server", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Explain the answer briefly." }],
     env: { BAZAARLINK_API_KEY: "test-key" },
@@ -4739,18 +4846,12 @@ test("streamed provider reasoning and split think tags stream separately while f
   const events = serverEvents(output);
   assert.equal(events.some(event => event.type === "status"), false);
   assert.equal(events.some(event => event.type === "provider_activity"), false);
-  assert.deepEqual(events.filter(event => event.type === "reasoning").map(event => event.delta), [
-    "PRIVATE STREAM REASONING A.",
-    "PRIVATE STREAM REASONING B.",
-    "PRIVATE TAGGED THOUGHT A.",
-    " PRIVATE TAGGED THOUGHT B.",
-    "PRIVATE SPLIT TAG THOUGHT",
-  ]);
+  assert.deepEqual(events.filter(event => event.type === "reasoning"), []);
   const finalContent = events.filter(event => event.type === "content").map(event => event.delta).join("");
   assert.equal(finalContent, "The answer is forty-two.  Done.");
   assert.doesNotMatch(finalContent, /<\/?think>|PRIVATE TAGGED THOUGHT|PRIVATE SPLIT TAG THOUGHT/);
   assert.equal(events.some(event => event.type === "delta"), false);
-  assert.doesNotMatch(output, /<\/?think>/);
+  assert.doesNotMatch(output, /<\/?think>|PRIVATE STREAM REASONING|PRIVATE TAGGED THOUGHT|PRIVATE SPLIT TAG THOUGHT/);
 });
 
 test("JSON function calls execute web search and emit allowlisted tool activity", async () => {
@@ -4805,7 +4906,8 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
   assert.match(output, /"name":"search_web","state":"complete","summary":"Google News · 2 results"/);
   assert.match(output, /I found two recent public reports\./);
   const reasoning = serverEvents(output).filter(event => event.type === "reasoning");
-  assert.deepEqual(reasoning, [{ type: "reasoning", delta: "Public reasoning for searching." }]);
+  assert.deepEqual(reasoning, []);
+  assert.doesNotMatch(output, /Public reasoning for searching\./);
   assert.match(output, /\"name\":\"search_web\",\"state\":\"running\"/);
   assert.doesNotMatch(output, /Searching the public web for recent, dated sources|High-level progress:/);
 });
@@ -5443,6 +5545,53 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
   assert.deepEqual(events.filter(event => event.type === "tool").map(event => event.state), ["running", "complete"]);
   assert.equal(events.filter(event => event.type === "artifact").length, 2);
   assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Approach: I prepared the checklist as a PDF. Your one-page PDF is ready to download.");
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("new-chat PDF requests still force PDF generation after the title tool completes", async () => {
+  const providerRequests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create a one-page PDF checklist for launching the website." }],
+    generateTitle: true,
+    env: { BAZAARLINK_API_KEY: "test-key" },
+    userId: "user-1",
+    fetchImpl: async (_url, options) => {
+      const providerRequest = JSON.parse(options.body);
+      providerRequests.push(providerRequest);
+      if (providerRequests.length === 1) {
+        assert.deepEqual(providerRequest.tool_choice, { type: "function", function: { name: "set_chat_title" } });
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", tool_calls: [{ id: "title-before-pdf", type: "function", function: {
+            name: "set_chat_title", arguments: JSON.stringify({ title: "Website Launch Checklist" }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      if (providerRequests.length === 2) {
+        assert.deepEqual(providerRequest.tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+        assert.ok(providerRequest.messages.some(message => message.role === "tool" && message.tool_call_id === "title-before-pdf"));
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", tool_calls: [{ id: "pdf-after-title", type: "function", function: {
+            name: "create_pdf_file", arguments: JSON.stringify({ filename: "launch-checklist", title: "Website launch checklist", text: "Verify the domain\\nRun the smoke tests" }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      assert.equal(providerRequest.tool_choice, "auto", "after the required PDF call the model may synthesize its final answer");
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: {
+        role: "assistant", content: "The one-page PDF is ready to download.",
+      } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+
+  const output = await response.text();
+  const events = serverEvents(output);
+  const artifact = events.find(event => event.type === "artifact")?.artifact;
+  assert.equal(providerRequests.length, 3);
+  assert.equal(artifact.filename, "launch-checklist.pdf");
+  assert.equal(artifact.mediaType, "application/pdf");
+  assert.ok(Buffer.from(artifact.content, "base64").toString("ascii").startsWith("%PDF-1.4"));
+  assert.equal(events.filter(event => event.type === "title").length, 1);
+  assert.equal(events.filter(event => event.type === "tool" && event.name === "create_pdf_file" && event.state === "complete").length, 1);
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /ready to download/);
   assert.equal(events.at(-1).type, "done");
 });
 

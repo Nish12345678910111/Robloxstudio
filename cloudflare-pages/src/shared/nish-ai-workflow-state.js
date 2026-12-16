@@ -3,25 +3,18 @@ const MAX_WORKFLOW_MESSAGES = 64;
 const MAX_WORKFLOW_CALLS = 20;
 const MAX_WORKFLOW_ARGUMENT_CHARS = 48_000;
 const MAX_WORKFLOW_TOOL_RESULT_CHARS = 8_000;
+const MAX_WORKFLOW_REASONING_ENVELOPE_CHARS = 64_200;
+const WORKFLOW_REASONING_ENVELOPE_PATTERN = /^v1\.[A-Za-z0-9_-]{1,64}\.[a-f0-9]{24}\.[a-f0-9]{32,64000}$/i;
 
 function cleanText(value, limit) {
   return typeof value === "string" && value.length <= limit ? value : null;
 }
 
 function safeReasoningFields(item) {
-  const fields = {};
-  if (Array.isArray(item.reasoning_details)) {
-    try {
-      const details = JSON.parse(JSON.stringify(item.reasoning_details.slice(0, 32)));
-      const serialized = JSON.stringify(details);
-      if (serialized.length <= 16_000 && details.every(detail => detail && typeof detail === "object" && !Array.isArray(detail) && typeof detail.type === "string" && detail.type.trim())) {
-        fields.reasoning_details = details;
-      }
-    } catch {}
-  }
-  const providerKey = cleanText(item._reasoningProviderKey, 64);
-  if (providerKey && /^[A-Za-z0-9_-]+$/.test(providerKey)) fields._reasoningProviderKey = providerKey;
-  return fields;
+  const envelope = cleanText(item.reasoning_envelope, MAX_WORKFLOW_REASONING_ENVELOPE_CHARS);
+  return envelope && WORKFLOW_REASONING_ENVELOPE_PATTERN.test(envelope)
+    ? { reasoning_envelope: envelope }
+    : {};
 }
 
 function cleanContinuationMessage(item) {

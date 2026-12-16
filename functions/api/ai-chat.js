@@ -337,28 +337,94 @@ function completionReasoningFields(completion) {
   return { reasoning_details: details, _reasoningProviderKey: providerKey };
 }
 
-function userFacingToolProgress(name, directApiClient = false) {
-  if (name === "set_chat_title") return directApiClient ? "Preparing a title suggestion.\n" : "Setting a concise title for this chat.\n";
-  if (name === "search_web") return "Searching the public web for recent, dated sources.\n";
-  if (name === "browse_public_page") return "Reading a public webpage safely.\n";
-  if (name === "search_ai_database_files") return "Searching files in the selected AI database.\n";
-  if (name === "read_ai_database_file") return "Reading the requested file from the AI database.\n";
-  if (name === "run_virtual_cli") return directApiClient ? "Requesting a client-side virtual CLI operation.\n" : "Running the requested command in the browser-only workspace.\n";
-  if (directApiClient && AI_EXTENDED_CLIENT_TOOL_NAMES.has(name)) return "Checking a supported client operation.\n";
-  if (name === "create_workspace_file" || name === "patch_workspace_file" || name === "patch_virtual_file") return "Preparing the requested file in the browser workspace.\n";
-  if (name === "read_workspace_file") return "Reading the requested browser workspace file.\n";
-  if (name === "search_workspace_grep") return "Searching the browser workspace files.\n";
-  if (name === "inspect_workspace_tree" || name === "inspect_workspace") return "Inspecting the browser workspace.\n";
-  if (name === "clear_workspace_files") return "Clearing the entire requested virtual workspace.\n";
-  if (name === "queue_agent_steps") return "Preparing the requested browser workspace steps.\n";
-  if (name.startsWith("create_")) return "Creating the requested file artifact.\n";
-  if (AI_EXTENDED_CLIENT_TOOL_NAMES.has(name)) return `Running ${name.replace(/[_-]+/g, " ")} in your browser.\n`;
-  if (name === "calculate") return "Calculating the requested value.\n";
-  if (name === "convert_units") return "Converting the requested units.\n";
-  if (name === "get_current_time") return "Checking the requested time and timezone.\n";
-  if (name === "understand_video") return "Analyzing sampled video frames.\n";
-  if (name === "recall_chat_memory") return "Looking through this browser's saved chat excerpts.\n";
-  return "Working on the requested tool step.\n";
+const HANDOFF_REASONING_AAD = encoder.encode("nish-ai-chat-workflow-reasoning-v1");
+
+function bytesToHex(value) {
+  return Array.from(value, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(value) {
+  if (typeof value !== "string" || !/^(?:[a-f0-9]{2})+$/i.test(value)) return null;
+  const bytes = new Uint8Array(value.length / 2);
+  for (let index = 0; index < bytes.length; index++) bytes[index] = Number.parseInt(value.slice(index * 2, index * 2 + 2), 16);
+  return bytes;
+}
+
+async function handoffReasoningCryptoKey(providerKey, env) {
+  if (!AI_PROVIDERS.some(provider => provider.key === providerKey) || !globalThis.crypto?.subtle || !globalThis.crypto?.getRandomValues) return null;
+  const secret = String(env?.[providerKey] || "").trim();
+  if (!secret) return null;
+  const material = encoder.encode(`nish-ai-chat-workflow-reasoning-v1:${providerKey}:${secret}`);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", material);
+  return globalThis.crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+function withoutRawReasoning(item) {
+  const copy = { ...item };
+  delete copy.reasoning_details;
+  delete copy._reasoningProviderKey;
+  return copy;
+}
+
+/** Encrypt provider-only reasoning before browser tool continuations cross to the client. */
+async function sealAIWorkflowReasoning(messages, env) {
+  if (!Array.isArray(messages)) return messages;
+  const sealed = [];
+  for (const item of messages) {
+    if (!item || typeof item !== "object" || Array.isArray(item) || item.role !== "assistant") {
+      sealed.push(item);
+      continue;
+    }
+    const copy = withoutRawReasoning(item);
+    delete copy.reasoning_envelope;
+    const providerKey = String(item._reasoningProviderKey || "");
+    const details = sanitizeReasoningDetails(item.reasoning_details);
+    if (!details.length || !AI_PROVIDERS.some(provider => provider.key === providerKey)) {
+      sealed.push(copy);
+      continue;
+    }
+    try {
+      const key = await handoffReasoningCryptoKey(providerKey, env);
+      if (!key) { sealed.push(copy); continue; }
+      const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+      const plaintext = encoder.encode(JSON.stringify({ providerKey, details }));
+      const ciphertext = new Uint8Array(await globalThis.crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: HANDOFF_REASONING_AAD }, key, plaintext));
+      copy.reasoning_envelope = `v1.${providerKey}.${bytesToHex(iv)}.${bytesToHex(ciphertext)}`;
+    } catch {}
+    sealed.push(copy);
+  }
+  return sealed;
+}
+
+/** Restore an authenticated envelope only on the server; discard any raw client-supplied reasoning fields. */
+async function unsealAIWorkflowReasoning(messages, env) {
+  if (!Array.isArray(messages)) return messages;
+  const restored = [];
+  for (const item of messages) {
+    if (!item || typeof item !== "object" || Array.isArray(item) || item.role !== "assistant") {
+      restored.push(item);
+      continue;
+    }
+    const copy = withoutRawReasoning(item);
+    const envelope = typeof item.reasoning_envelope === "string" ? item.reasoning_envelope : "";
+    delete copy.reasoning_envelope;
+    const match = envelope.match(/^v1\.([A-Za-z0-9_-]{1,64})\.([a-f0-9]{24})\.([a-f0-9]{32,64000})$/i);
+    if (!match) { restored.push(copy); continue; }
+    const [, providerKey, ivHex, ciphertextHex] = match;
+    const iv = hexToBytes(ivHex);
+    const ciphertext = hexToBytes(ciphertextHex);
+    if (!iv || !ciphertext) { restored.push(copy); continue; }
+    try {
+      const key = await handoffReasoningCryptoKey(providerKey, env);
+      if (!key) { restored.push(copy); continue; }
+      const plaintext = await globalThis.crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: HANDOFF_REASONING_AAD }, key, ciphertext);
+      const payload = JSON.parse(new TextDecoder().decode(plaintext));
+      const details = sanitizeReasoningDetails(payload?.details);
+      if (payload?.providerKey !== providerKey || !details.length) { restored.push(copy); continue; }
+      restored.push({ ...copy, reasoning_details: details, _reasoningProviderKey: providerKey });
+    } catch { restored.push(copy); }
+  }
+  return restored;
 }
 
 function toolUsageSummary(name, result, failed, directApiClient = false) {
@@ -1423,7 +1489,6 @@ function normalizeToolCall(call, index) {
 }
 
 const MAX_PROVIDER_CONTENT_CHARS = 100_000;
-const MAX_PROVIDER_REASONING_CHARS = 8_000;
 const THINK_OPEN_TAG = "<think>";
 const THINK_CLOSE_TAG = "</think>";
 
@@ -1541,7 +1606,6 @@ async function consumeCompletion(response, controller, signal, onActivity = () =
   let finishReason = null;
   let completionText = "";
   let repetitionStopped = false;
-  let reasoningCharacterCount = 0;
   const reasoningDetails = [];
   const emitContent = text => {
     if (typeof text !== "string" || !text || repetitionStopped) return;
@@ -1561,14 +1625,9 @@ async function consumeCompletion(response, controller, signal, onActivity = () =
     completionText = candidate;
     emit(controller, { type: "content", delta });
   };
-  const emitReasoning = text => {
-    if (typeof text !== "string" || !text) return;
-    const delta = text.slice(0, Math.max(0, MAX_PROVIDER_REASONING_CHARS - reasoningCharacterCount));
-    if (!delta) return;
-    reasoningCharacterCount += delta.length;
-    emit(controller, { type: "reasoning", delta });
-  };
-  const reasoningMarkupParser = createToolMarkupStreamParser(text => emitReasoning(text));
+  // Provider reasoning and <think> text are private; parse potential tool markup
+  // without ever forwarding this channel to the browser.
+  const reasoningMarkupParser = createToolMarkupStreamParser(() => {});
   const markupToolCalls = [];
   const markupParser = createToolMarkupStreamParser(text => emitContent(text), parsed => {
     if (markupToolCalls.length >= MAX_TOOL_CALLS_PER_RESPONSE || !parsed || typeof parsed.name !== "string") return;
@@ -1617,7 +1676,6 @@ async function consumeCompletion(response, controller, signal, onActivity = () =
       finishReason: choice?.finish_reason || null,
       sawDone: true,
       content: completionText,
-      hasReasoning: reasoningCharacterCount > 0,
       reasoningDetails,
       repetitionStopped,
     };
@@ -1657,7 +1715,7 @@ async function consumeCompletion(response, controller, signal, onActivity = () =
   const toolCalls = mergeToolCalls(nativeToolCalls);
   if (!sawDone && !finishReason && !repetitionStopped) throw new Error("AI provider stream ended before completion.");
   if (!toolCalls.length && !completionText.trim()) throw new Error("AI provider returned an empty response.");
-  return { toolCalls, finishReason, sawDone, content: completionText, hasReasoning: reasoningCharacterCount > 0, reasoningDetails, repetitionStopped };
+  return { toolCalls, finishReason, sawDone, content: completionText, reasoningDetails, repetitionStopped };
 }
 
 function decodeHtml(text) {
@@ -3894,7 +3952,7 @@ function providerFailureCategory(error, providerSignal) {
   return "provider_error";
 }
 
-async function requestProviderCompletion({ providers, messages, controller, signal, fetchImpl, toolChoice, tools = AI_PROVIDER_TOOLS, healthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS }) {
+async function requestProviderCompletion({ providers, messages, controller, signal, fetchImpl, toolChoice, requireSelectedTool = false, tools = AI_PROVIDER_TOOLS, healthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS }) {
   // Keep every configured provider and model candidate in the attempt list. A
   // circuit opened by one failed model must not hide another backup for this turn.
   const attemptProviders = providers;
@@ -3990,7 +4048,8 @@ async function requestProviderCompletion({ providers, messages, controller, sign
         ? String(toolChoice.function?.name || "") : "";
       if (toolChoice === "none" && completion.toolCalls.length) throw new Error("AI provider did not honor the final text-only turn.");
       completion.toolCalls = completion.toolCalls.filter(call => allowedToolNames.has(call.function.name) || AI_SERVER_TOOL_NAMES.has(call.function.name) || AI_EXTENDED_CLIENT_TOOL_NAMES.has(call.function.name));
-      if (usedMinimalRetry && requiredToolName && !completion.toolCalls.some(call => call.function.name === requiredToolName)) {
+      if (requiredToolName && (requireSelectedTool || usedMinimalRetry)
+        && !completion.toolCalls.some(call => call.function.name === requiredToolName)) {
         throw new Error("AI provider did not return the required function call.");
       }
       if (!completion.toolCalls.length && !completion.content.trim()) throw new Error("AI provider returned an empty final answer.");
@@ -4066,6 +4125,18 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
       ? { type: "function", function: { name: "create_pdf_file" } }
       : "auto";
   const titleToolChoice = { type: "function", function: { name: "set_chat_title" } };
+  const requiredPdfToolName = pdfToolChoice?.type === "function" ? String(pdfToolChoice.function?.name || "") : "";
+  const priorToolNamesByCallId = new Map();
+  const priorCompletedToolNames = new Set();
+  for (const message of toolContext) {
+    if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
+      for (const call of message.tool_calls) priorToolNamesByCallId.set(call.id, call.function.name);
+    } else if (message.role === "tool") {
+      const name = priorToolNamesByCallId.get(message.tool_call_id);
+      if (name) priorCompletedToolNames.add(name);
+    }
+  }
+  let requiredPdfToolPending = Boolean(requiredPdfToolName && !priorCompletedToolNames.has(requiredPdfToolName));
   const initialToolChoice = generateTitle ? titleToolChoice : pdfToolChoice;
   const stream = new ReadableStream({
     start(controller) {
@@ -4081,8 +4152,10 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
         emit(controller, { type: "checkpoint" });
         const availableTools = providerToolsForRequest(directApiClient, canUseAIDatabase);
         const tools = availableTools.filter(tool => allowChatTitle || tool.function.name !== "set_chat_title");
+        const requireSelectedTool = Boolean(requiredPdfToolPending && requiredPdfToolName
+          && toolChoice?.type === "function" && toolChoice.function?.name === requiredPdfToolName);
         return requestProviderCompletion({
-          providers, messages: contextMessages, controller, signal: abort.signal, fetchImpl, toolChoice, tools, healthStore: providerHealthStore, providerFirstByteTimeoutMs, providerIdleTimeoutMs,
+          providers, messages: contextMessages, controller, signal: abort.signal, fetchImpl, toolChoice, requireSelectedTool, tools, healthStore: providerHealthStore, providerFirstByteTimeoutMs, providerIdleTimeoutMs,
         });
       };
       const requestCompletionWithRecovery = async (contextMessages, toolChoice, continuationToolChoice = toolChoice, allowFinalSynthesisRetry = false) => {
@@ -4148,8 +4221,11 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
           if (message.role !== "tool") return false;
           try { return String(JSON.parse(message.content)?.error || "").includes("Identical tool call blocked"); } catch { return false; }
         });
-        const continuationToolChoice = hasToolResults && blockedDuplicateInContinuation ? "none" : hasToolResults ? "auto" : initialToolChoice;
-        let result = await requestCompletionWithRecovery(context, continuationToolChoice, continuationToolChoice, hasToolResults && textFileBuffers.size === 0);
+        const continuationToolChoice = requiredPdfToolPending && hasToolResults
+          ? pdfToolChoice
+          : hasToolResults && blockedDuplicateInContinuation ? "none" : hasToolResults ? "auto" : initialToolChoice;
+        let result = await requestCompletionWithRecovery(context, continuationToolChoice, continuationToolChoice,
+          hasToolResults && textFileBuffers.size === 0 && !requiredPdfToolPending);
         if (generateTitle && !result.toolCalls.some(call => call.function.name === "set_chat_title") && !result.toolCalls.length) {
           result = await requestCompletionWithRecovery(context, nextToolChoice);
           nextToolChoice = "auto";
@@ -4172,11 +4248,11 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
           const browserCalls = [];
           for (const toolCall of result.toolCalls) {
             const name = toolCall.function.name;
+            if (name === requiredPdfToolName) requiredPdfToolPending = false;
             const id = ++nextToolId;
             const isBrowserTool = AI_EXTENDED_CLIENT_TOOL_NAMES.has(name);
             if (directApiClient) updateDirectToolUsage(directToolsUsed, toolCall.id, name, "running", "Tool is running.");
             emit(controller, { type: "tool", id, name, state: "running" });
-            if (!result.hasReasoning) emit(controller, { type: "reasoning", delta: userFacingToolProgress(name, directApiClient) });
             let toolResult = null;
             let failed = false;
             let resultText;
@@ -4247,7 +4323,7 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
             context.push({ role: "tool", tool_call_id: toolCall.id, content: (resultText || "{}").slice(0, resultLimit) });
           }
           if (browserCalls.length) {
-            const continuation = context.slice(contextPrefix.length + safeMessages.length);
+            const continuation = await sealAIWorkflowReasoning(context.slice(contextPrefix.length + safeMessages.length), env);
             if (JSON.stringify(continuation).length > MAX_CONTINUATION_CHARS) {
               for (const call of browserCalls) {
                 const id = ++nextToolId;
@@ -4267,8 +4343,10 @@ export async function createAIStreamResponse({ messages, continuation = [], clie
           // corrected retries, and safe workarounds can run before final synthesis.
           const fileToolChoice = { type: "function", function: { name: "create_text_file" } };
           nextToolChoice = textFileBuffers.size ? fileToolChoice
-            : roundExhausted || nextToolId >= MAX_TOTAL_TOOL_CALLS ? "none" : "auto";
-          result = await requestCompletionWithRecovery(context, nextToolChoice, nextToolChoice, textFileBuffers.size === 0);
+            : requiredPdfToolPending ? pdfToolChoice
+              : roundExhausted || nextToolId >= MAX_TOTAL_TOOL_CALLS ? "none" : "auto";
+          result = await requestCompletionWithRecovery(context, nextToolChoice, nextToolChoice,
+            textFileBuffers.size === 0 && !requiredPdfToolPending);
         }
         if (!abort.signal.aborted && !handedOff) {
           if (textFileBuffers.size) {
@@ -4391,7 +4469,8 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
     try {
       messages = validateHistory(body?.messages);
       const allowedClientToolNames = trustedTempAIChat ? DIRECT_API_CLIENT_TOOL_NAMES : AI_EXTENDED_CLIENT_TOOL_NAMES;
-      continuationMessages = validateClientToolContinuation(body?.continuation, body?.clientToolResults, allowedClientToolNames, { allowAIDatabaseTools });
+      const continuation = await unsealAIWorkflowReasoning(body?.continuation, env);
+      continuationMessages = validateClientToolContinuation(continuation, body?.clientToolResults, allowedClientToolNames, { allowAIDatabaseTools });
       memorySummary = validateMemorySummary(body?.memorySummary);
       memoryNotes = mergeMemoryNotes(body?.memoryNotes, accountMemoryNotes);
       memoryLimit = validateMemoryLimit(body?.memoryLimit);
