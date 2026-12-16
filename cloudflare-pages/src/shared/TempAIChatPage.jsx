@@ -72,7 +72,7 @@ const CLIENT_TOOL_DEFINITIONS = [...BASE_AI_CLIENT_TOOL_DEFINITIONS, ...EXTRA_BR
 const SERVER_TOOL_LABELS = Object.freeze({
   search_web: "Search the web", calculate: "Calculate", convert_units: "Convert units",
   get_current_time: "Check the time", recall_chat_memory: "Recall chat memory", set_chat_title: "Name this chat", create_text_file: "Create a text file",
-  create_pdf_file: "Create a PDF", create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file",
+  create_pdf_file: "Create a PDF", create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file", create_xlsx_file: "Create a spreadsheet",
   create_svg_image: "Create an SVG image",
 });
 const humanizeToolName = name => String(name || "tool").replace(/_/g, " ");
@@ -81,6 +81,12 @@ const toolLabels = Object.freeze({
   ...Object.fromEntries(CLIENT_TOOL_DEFINITIONS.map(tool => [tool.function.name, humanizeToolName(tool.function.name)])),
 });
 const toolLabel = name => toolLabels?.[name] || String(name || "tool").replace(/_/g, " ");
+const formatRequestElapsed = value => {
+  const elapsed = Number(value);
+  if (!Number.isFinite(elapsed) || elapsed < 0) return "";
+  if (elapsed >= 60_000) return `${Math.floor(elapsed / 60_000)}m ${((elapsed % 60_000) / 1_000).toFixed(1)}s`;
+  return `${(elapsed / 1_000).toFixed(1)}s`;
+};
 const WORKSPACE_CLIENT_TOOL_IDS = new Set([
   "run_virtual_cli", "verify_output", "queue_agent_steps", "pin_files_to_context",
   "patch_virtual_file", "inspect_workspace", "export_virtual_file",
@@ -110,7 +116,7 @@ const FRIENDLY_TOOL_STATUS = Object.freeze({
   search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
   http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
   run_virtual_cli: "Running command…", create_workspace_file: "Creating file…", create_text_file: "Creating file…",
-  create_pdf_file: "Creating PDF…", create_json_file: "Creating file…", create_csv_file: "Creating file…", create_svg_image: "Creating image…",
+  create_pdf_file: "Creating PDF…", create_json_file: "Creating file…", create_csv_file: "Creating file…", create_xlsx_file: "Creating spreadsheet…", create_svg_image: "Creating image…",
   patch_workspace_file: "Updating file…", patch_virtual_file: "Updating file…", read_workspace_file: "Opening file…",
   inspect_workspace_tree: "Checking project files…", inspect_workspace: "Checking project files…", search_workspace_grep: "Searching project files…",
   delete_workspace_file: "Removing file…", clear_workspace_files: "Clearing virtual workspace…", generate_downloadable_file: "Preparing download…", export_virtual_file: "Preparing download…",
@@ -125,7 +131,7 @@ function friendlyWorkingStatus(message) {
   return String(message?.content || "").trim() ? "Writing your answer…" : "Thinking…";
 }
 
-const FILE_LINK_EXTENSIONS = "(?:js|jsx|ts|tsx|mjs|cjs|lua|luau|json|csv|txt|md|pdf|zip|svg|png|jpe?g|webp|gif|avif|html|css|xml|yaml|yml|toml|py|sh|sql)";
+const FILE_LINK_EXTENSIONS = "(?:js|jsx|ts|tsx|mjs|cjs|lua|luau|json|csv|xlsx|txt|md|pdf|zip|svg|png|jpe?g|webp|gif|avif|html|css|xml|yaml|yml|toml|py|sh|sql)";
 function modelWorkspaceContext(value, maximumChars = 24_000) {
   const maxChars = Math.max(0, Math.min(24_000, Number(maximumChars) || 0));
   const files = Array.isArray(value) ? value : value && typeof value === "object" ? Object.entries(value).map(([filename, content]) => ({ filename, content })) : [];
@@ -441,6 +447,9 @@ const MessageBubble = memo(function MessageBubble({
     <div className="temp-ai-message-content">
       <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
       {message.role === "assistant" && isWorking && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
+      {message.role === "assistant" && message.requestInfo?.requestId && <small className="temp-ai-request-info" aria-label={`Request ID ${message.requestInfo.requestId}${formatRequestElapsed(message.requestInfo.elapsedMs) ? `, elapsed ${formatRequestElapsed(message.requestInfo.elapsedMs)}` : ""}`}>
+        Request <code>{message.requestInfo.requestId}</code>{formatRequestElapsed(message.requestInfo.elapsedMs) ? ` · ${formatRequestElapsed(message.requestInfo.elapsedMs)}` : ""}
+      </small>}
       {message.role === "assistant" && <AssistantTimeline message={message} onOpenFileLink={onOpenFileLink} />}
       {editing ? <form className="temp-ai-message-edit" onSubmit={submitEdit}>
         <textarea aria-label="Edit your message" autoFocus maxLength={8_000} rows={3} value={editDraft} onChange={event => setEditDraft(event.target.value)} />
@@ -1247,6 +1256,12 @@ export default function TempAIChatPage() {
     const attemptId = makeId();
     abortRef.current = abort;
     activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, visionDescription, attemptId, workflowState };
+    updateMessage(assistantMessage.id, message => {
+      if (!message.requestInfo) return message;
+      const next = { ...message };
+      delete next.requestInfo;
+      return next;
+    });
     setError(""); setRetryRequest(null); setBusy(true); setActiveAssistantId(assistantMessage.id);
     let streamError = "";
     let completed = false;
@@ -1432,6 +1447,19 @@ export default function TempAIChatPage() {
         await readEvents(response, event => {
           // Ignore legacy reasoning events defensively; private provider reasoning is never rendered or saved.
           if (event.type === "reasoning") return;
+          if (["request", "heartbeat", "done", "handoff", "error"].includes(event.type)) {
+            const requestId = typeof event.requestId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(event.requestId)
+              ? event.requestId : "";
+            const elapsedMs = Number(event.elapsedMs);
+            if (requestId) updateMessage(assistantMessage.id, message => ({
+              ...message,
+              requestInfo: {
+                requestId,
+                elapsedMs: Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.min(Math.floor(elapsedMs), 86_400_000) : 0,
+              },
+            }));
+            if (event.type === "request" || event.type === "heartbeat") return;
+          }
           const contentDelta = event.type === "content" && typeof event.delta === "string"
             ? event.delta
             : event.type === "delta" && typeof event.text === "string" ? event.text : null;

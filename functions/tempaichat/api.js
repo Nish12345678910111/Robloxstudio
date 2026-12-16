@@ -186,6 +186,8 @@ function upstreamResponseHeaders(response, streaming) {
     "cache-control": "no-store, no-cache, must-revalidate, proxy-revalidate",
     "x-content-type-options": "nosniff",
   });
+  const requestId = String(response.headers.get("x-request-id") || "");
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) headers.set("x-request-id", requestId);
   if (streaming) headers.set("x-accel-buffering", "no");
   const retryAfter = response.headers.get("retry-after");
   if (retryAfter && /^\d{1,6}$/.test(retryAfter)) headers.set("retry-after", retryAfter);

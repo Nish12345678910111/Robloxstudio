@@ -235,6 +235,14 @@ export function sanitizeStoredMessage(message, index = 0, { includeVersions = tr
   };
   if (message.superseded === true) stored.superseded = true;
   if (message.interrupted === true) stored.interrupted = true;
+  const requestId = message.role === "assistant" && typeof message.requestInfo?.requestId === "string"
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(message.requestInfo.requestId)
+    ? message.requestInfo.requestId : "";
+  const requestElapsedMs = Number(message.requestInfo?.elapsedMs);
+  if (requestId) stored.requestInfo = {
+    requestId,
+    elapsedMs: Number.isFinite(requestElapsedMs) && requestElapsedMs >= 0 ? Math.min(Math.floor(requestElapsedMs), 86_400_000) : 0,
+  };
   if (message.incomplete === true) {
     stored.incomplete = true;
     stored.incompleteReason = message.incompleteReason === "text_file" ? "text_file" : "output_limit";

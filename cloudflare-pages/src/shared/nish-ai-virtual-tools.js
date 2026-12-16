@@ -2,6 +2,7 @@ import { fetchBytes, lintLuaInSandbox, normalizePublicUrl, runBrowserTool, runJa
 import { runSafeAwk } from "./nish-ai-virtual-awk.js";
 import { runInBrowserWebContainer, webContainerSupported } from "./nish-ai-webcontainer.js";
 import { normalizeQueuedAction } from "./nish-ai-browser-tools.js";
+import { redactCredentialContext } from "../../../functions/_lib/ai-context-redaction.js";
 
 const MAX_TOOL_OUTPUT = 7_500;
 const MAX_FILENAME_CHARS = 180;
@@ -11,11 +12,11 @@ const VIRTUAL_DOWNLOAD_TYPES = new Map([
   [".html", "text/html"], [".htm", "text/html"], [".md", "text/markdown"], [".txt", "text/plain"], [".css", "text/css"],
   [".xml", "application/xml"], [".yaml", "text/yaml"], [".yml", "text/yaml"], [".toml", "application/toml"],
   [".py", "text/x-python"], [".sh", "text/x-shellscript"], [".sql", "application/sql"], [".pdf", "application/pdf"],
-  [".zip", "application/zip"], [".svg", "image/svg+xml"], [".png", "image/png"], [".jpg", "image/jpeg"],
+  [".zip", "application/zip"], [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], [".svg", "image/svg+xml"], [".png", "image/png"], [".jpg", "image/jpeg"],
   [".jpeg", "image/jpeg"], [".webp", "image/webp"], [".gif", "image/gif"], [".avif", "image/avif"],
 ]);
 const TEXT_DOWNLOAD_TYPES = new Map([
-  ...VIRTUAL_DOWNLOAD_TYPES,
+  ...[...VIRTUAL_DOWNLOAD_TYPES].filter(([extension]) => extension !== ".xlsx"),
   [".py", "text/x-python"], [".css", "text/css"], [".xml", "application/xml"],
   [".yaml", "text/yaml"], [".yml", "text/yaml"], [".toml", "application/toml"],
   [".sql", "application/sql"], [".sh", "text/x-shellscript"], [".ts", "text/x-typescript"],
@@ -155,10 +156,25 @@ function parsePinList(value) {
   return files;
 }
 
-function mapToObject(files) {
+function mapToObject(files, { redactCredentials = true } = {}) {
   const result = Object.create(null);
-  for (const [filename, content] of files) result[filename] = content;
+  for (const [filename, content] of files) {
+    result[filename] = redactCredentials && !content.startsWith("base64:") ? redactCredentialContext(content) : content;
+  }
   return result;
+}
+
+function rejectSecretBearingCode(source) {
+  if (redactCredentialContext(source) !== source) throw new Error("This script contains credential-like values and was not executed. Remove secrets from code and use a server-side secret store instead.");
+  return source;
+}
+
+function rejectSecretBearingWorkspace(files) {
+  for (const content of files.values()) {
+    if (!content.startsWith("base64:") && redactCredentialContext(content) !== content) {
+      throw new Error("The browser WebContainer will not run while credential-like values are present in the virtual workspace. Remove them before retrying.");
+    }
+  }
 }
 
 function textFilesForPythonSandbox(files) {
@@ -167,8 +183,9 @@ function textFilesForPythonSandbox(files) {
   for (const [filename, content] of files) {
     if (content.startsWith("base64:")) continue;
     if (total + content.length > 24_000) break;
-    result[filename] = content;
-    total += content.length;
+    const safeContent = redactCredentialContext(content);
+    result[filename] = safeContent;
+    total += safeContent.length;
   }
   return result;
 }
@@ -298,7 +315,7 @@ function displayText(value, limit = MAX_TOOL_OUTPUT) {
 }
 
 function virtualFileDisplay(filename, content) {
-  if (!content.startsWith("base64:")) return content;
+  if (!content.startsWith("base64:")) return redactCredentialContext(content);
   const encoded = content.slice("base64:".length);
   const padding = encoded.match(/=+$/)?.[0].length || 0;
   const bytes = Math.max(0, Math.floor(encoded.length * 3 / 4) - padding);
@@ -322,7 +339,7 @@ function readCliOperand(filename, files, context, stdin) {
   const resolved = resolveWorkingFile(filename, files, context);
   const content = files.get(resolved);
   if (content.startsWith("base64:")) throw new Error(`${resolved} is binary; use a safe base64 command to inspect it.`);
-  return content;
+  return redactCredentialContext(content);
 }
 
 function listEntries(files, directory = "", directories = new Set()) {
@@ -605,7 +622,7 @@ async function readWorkspaceFile(args, context) {
   const filename = resolveVirtualPath(args.path, files);
   const content = files.get(filename);
   if (content.startsWith("base64:")) return { content: `${filename} · ${virtualFileDisplay(filename, content)}`, summary: `Located binary file ${filename}`, query: filename };
-  const lines = content.split(/\r\n|\n|\r/);
+  const lines = redactCredentialContext(content).split(/\r\n|\n|\r/);
   const start = Number.isInteger(args.startLine) ? args.startLine : 1;
   const end = Number.isInteger(args.endLine) ? args.endLine : lines.length;
   if (start < 1 || end < start) throw new Error("Choose a valid inclusive line range.");
@@ -664,7 +681,7 @@ async function searchWorkspaceGrep(args, context) {
   const matches = [];
   for (const [filename, content] of entries) {
     if (content.startsWith("base64:")) continue;
-    content.split(/\r\n|\n|\r/).forEach((line, index) => {
+    redactCredentialContext(content).split(/\r\n|\n|\r/).forEach((line, index) => {
       const candidate = args.caseSensitive === true ? line : line.toLowerCase();
       if (candidate.includes(needle) && matches.length < 100) matches.push(`${filename}:${index + 1}:${line}`);
     });
@@ -825,6 +842,9 @@ async function formatAndLintCode(args, context) {
   let source = args.content;
   if (filename) source = files.get(filename);
   source = safeTextValue(source, 12_000, "Code source", true);
+  const redactedSource = redactCredentialContext(source);
+  if (args.save === true && redactedSource !== source) throw new Error("This source contains credential-like values; they were not formatted or saved to avoid using or altering secrets.");
+  source = redactedSource;
   const language = String(args.language || "").toLowerCase();
   if (!["json", "js", "javascript", "html", "css", "lua", "luau"].includes(language)) throw new Error("Choose JSON, JavaScript, HTML, CSS, Lua, or Luau.");
   let formatted = source.trim() ? `${source.trim()}\n` : "";
@@ -1102,6 +1122,7 @@ async function runPythonCommand(tokens, args, files, context) {
     if (operands.length) throw new Error("The browser Python runner does not pass command-line arguments to scripts; read inputs from virtual workspace files instead.");
   }
   if (!source) throw new Error("Use python <file.py>, python -c 'print(1 + 1)', or supply code.");
+  source = rejectSecretBearingCode(source);
   const pythonInputFiles = textFilesForPythonSandbox(files);
   let execution;
   try {
@@ -1175,6 +1196,7 @@ async function runVirtualShellScript(tokens, files, context) {
   else if (tokens[1] && !tokens[1].startsWith("-")) script = files.get(resolveVirtualPath(tokens[1], files)) || "";
   else throw new Error("The mobile/Safari shell fallback supports bash -c 'safe commands' or a virtual .sh script file.");
   if (!script.trim() || script.length > 500) throw new Error("The browser shell fallback needs a nonempty script up to 500 characters.");
+  rejectSecretBearingCode(script);
   const safeLines = script.replace(/^#![^\r\n]*/, "").split(/\r\n|\n|\r/).map(line => line.trim()).filter(line => line && !line.startsWith("#"));
   const source = safeLines.join(" ; ");
   const segments = parseVirtualCommand(source);
@@ -1260,7 +1282,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     for (const [filename, contents] of selected) {
       if (contents.startsWith("base64:")) continue;
       const found = [];
-      contents.split(/\r\n|\n|\r/).forEach((line, index) => {
+      redactCredentialContext(contents).split(/\r\n|\n|\r/).forEach((line, index) => {
         const haystack = ignoreCase ? line.toLowerCase() : line;
         const needle = ignoreCase ? query.toLowerCase() : query;
         const at = haystack.indexOf(needle);
@@ -1581,7 +1603,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     const selector = operands.shift() || ".";
     const filename = path || operands.shift();
     if (operands.length) throw new Error("jq accepts one virtual JSON file or pipeline input.");
-    const source = filename ? files.get(resolveWorkingFile(filename, files, context)) : inputText;
+    const source = filename ? redactCredentialContext(files.get(resolveWorkingFile(filename, files, context))) : inputText;
     if (!source) throw new Error("Use jq '.' <file.json> or pipe JSON into jq.");
     let selected;
     try { selected = JSON.parse(source); } catch { throw new Error("jq input is not valid JSON."); }
@@ -1666,6 +1688,8 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     commandError = String(result.error || "");
     summary = result.summary;
   } else if (["npm", "npx"].includes(command) || command === "node" && webContainerSupported() && !args.code && !["-e", "--eval"].includes(tokens[1])) {
+    rejectSecretBearingCode(tokens.join(" "));
+    rejectSecretBearingWorkspace(files);
     if (!webContainerSupported()) throw new Error(`${command} needs the lazy in-browser WebContainer, which this browser does not support. Use safe in-memory commands and the isolated JavaScript/Python Worker fallbacks where available; no host shell is invoked.`);
     try {
       const result = await runWebContainerCommand(command, tokens, args, files, context, environment);
@@ -1679,6 +1703,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
       const filename = path || tokens[1] || "";
       const source = filename && !filename.startsWith("-") ? files.get(resolveWorkingFile(filename, files, context)) : "";
       if (!source) throw error;
+      rejectSecretBearingCode(source);
       const result = await context.runJavaScript(source, { input: { files: mapToObject(files) }, virtualNode: true, signal: context.signal, timeoutMs: 8_000 });
       output = String(result || "");
       summary = "JavaScript Worker fallback completed";
@@ -1689,6 +1714,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     const filename = rawFilename ? resolveWorkingFile(rawFilename, files, context) : "";
     const source = String(inline || (filename ? files.get(filename) : "") || "");
     if (!source) throw new Error("Provide JavaScript in code or name a JavaScript file in the virtual workspace.");
+    rejectSecretBearingCode(source);
     const result = await context.runJavaScript(source, { input: { files: mapToObject(files) }, virtualNode: true, signal: context.signal, timeoutMs: 8_000 });
     output = String(result || "");
     summary = command === "node" ? "JavaScript Worker fallback completed" : "JavaScript Worker completed";
@@ -1697,6 +1723,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     const filename = rawFilename ? resolveWorkingFile(rawFilename, files, context) : "";
     const source = String(args.code || (filename ? files.get(filename) : "") || "");
     if (!source) throw new Error("Provide Lua in code or name a Lua file in the virtual workspace.");
+    rejectSecretBearingCode(source);
     const result = await context.runLua(source, { input: { files: mapToObject(files) }, signal: context.signal, timeoutMs: 15_000 });
     output = String(result || "");
     summary = "Lua virtual-workspace script completed";
@@ -1806,15 +1833,19 @@ async function runVirtualCli(args, context) {
     const displayOutput = [commandOutput, pipelineStderr ? `stderr:\n${pipelineStderr}` : ""].filter(Boolean).join("\n\n");
     output.push(`${segmentIndex + 1}. ${description}${segment.redirect ? ` → ${segment.redirect.path}` : ""}\n${displayOutput}`);
   }
-  const content = `Browser virtual workspace · ${segments.length === 1 ? "command" : "command sequence"}\n\n${displayText(output.join("\n\n"))}`;
+  const safeFailures = failures.map(redactCredentialContext);
+  const rawOutput = redactCredentialContext(output.join("\n\n"));
+  const stdout = redactCredentialContext(stdoutOutput.join("\n\n"));
+  const stderr = redactCredentialContext(stderrOutput.join("\n\n"));
+  const content = `Browser virtual workspace · ${segments.length === 1 ? "command" : "command sequence"}\n\n${displayText(rawOutput)}`;
   return {
-    ...(failures.length ? { ok: false, error: failures.at(-1), failures } : {}),
+    ...(safeFailures.length ? { ok: false, error: safeFailures.at(-1), failures: safeFailures } : {}),
     content,
-    rawOutput: output.join("\n\n"),
-    stdout: stdoutOutput.join("\n\n"),
-    stderr: stderrOutput.join("\n\n"),
+    rawOutput,
+    stdout,
+    stderr,
     summary: failures.length ? `${failures.length} virtual command${failures.length === 1 ? "" : "s"} failed` : `${segments.length} virtual command${segments.length === 1 ? "" : "s"} completed`,
-    query: args.command,
+    query: redactCredentialContext(args.command),
     exitCode: failures.length ? 1 : 0,
     artifacts: artifacts.slice(0, 12),
   };
@@ -1834,6 +1865,7 @@ async function verifyOutput(args, context) {
     if (checks.length || args.schema || args.tests) throw new Error(`Found ${filename || "the supplied output"} as a binary workspace artifact, but text/JSON verification checks do not apply to base64 files.`);
     return { content: `Verification passed for ${filename || "the supplied output"}: the binary artifact exists in the virtual workspace. Text-specific checks were not requested.`, summary: "Binary workspace artifact located", query: filename || "Output verification" };
   }
+  text = redactCredentialContext(text);
   const passed = [];
   const failures = [];
   let parsed;
@@ -1843,9 +1875,10 @@ async function verifyOutput(args, context) {
     if (!check || typeof check !== "object" || Array.isArray(check)) throw new Error(`Verification check ${index + 1} is invalid.`);
     let ok = false;
     let detail = "";
-    if (check.kind === "contains") { ok = typeof check.value === "string" && Boolean(check.value) && text.includes(check.value); detail = `contains ${JSON.stringify(check.value)}`; }
-    else if (check.kind === "not_contains") { ok = typeof check.value === "string" && Boolean(check.value) && !text.includes(check.value); detail = `does not contain ${JSON.stringify(check.value)}`; }
-    else if (check.kind === "equals") { ok = typeof check.value === "string" && text === check.value; detail = "matches the expected text exactly"; }
+    const value = check.value;
+    if (check.kind === "contains") { ok = typeof value === "string" && Boolean(value) && text.includes(value); detail = "contains the requested text"; }
+    else if (check.kind === "not_contains") { ok = typeof value === "string" && Boolean(value) && !text.includes(value); detail = "does not contain the excluded text"; }
+    else if (check.kind === "equals") { ok = typeof value === "string" && text === value; detail = "matches the expected text exactly"; }
     else if (check.kind === "valid_json") {
       try { parsed = JSON.parse(text); parsedJson = true; ok = true; } catch { ok = false; }
       detail = "is valid JSON";
@@ -1867,6 +1900,7 @@ async function verifyOutput(args, context) {
   }
   if (args.tests) {
     const testCode = `const assert=Object.freeze({ok:(condition,message="assert.ok failed")=>{if(!condition)throw new Error(message)},equal:(actual,expected,message="assert.equal failed")=>{if(!Object.is(actual,expected))throw new Error(message)},deepEqual:(actual,expected,message="assert.deepEqual failed")=>{const sort=value=>Array.isArray(value)?value.map(sort):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sort(value[key])])):value;if(JSON.stringify(sort(actual))!==JSON.stringify(sort(expected)))throw new Error(message)}});\n${String(args.tests)}`;
+    rejectSecretBearingCode(testCode);
     try {
       await context.runJavaScript(testCode, { input: { text, filename, parsedJson: parsedJson ? parsed : null }, signal: context.signal, timeoutMs: 8_000 });
       passed.push("JavaScript assertions: passed");
