@@ -109,7 +109,7 @@ function safeTimeline(value) {
   const blocks = [];
   let totalChars = 0;
   for (const [index, block] of value.slice(-100).entries()) {
-    if (!block || typeof block !== "object" || !["thinking", "answer", "tool"].includes(block.type)) continue;
+    if (!block || typeof block !== "object" || !["answer", "tool"].includes(block.type)) continue;
     const stored = {
       id: cleanText(String(block.id || `timeline-${index}`), 160),
       ...(typeof block.attemptId === "string" ? { attemptId: cleanText(block.attemptId, 160) } : {}),

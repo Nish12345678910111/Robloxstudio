@@ -138,9 +138,8 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /event\.type === "title"/);
   assert.match(aiPage, /REQUEST_IDLE_TIMEOUT_MS = 45_000/);
   assert.match(aiPage, /REQUEST_TOTAL_TIMEOUT_MS = 270_000/);
-  assert.match(aiPage, /function ThinkingProcess\(/);
-  assert.match(aiPage, /<span>Thinking Process<\/span>/);
-  assert.match(aiPage, /message\.reasoningText/);
+  assert.doesNotMatch(aiPage, /ThinkingProcess|Thinking Process|reasoningText|reasoningActive/);
+  assert.match(aiPage, /if \(event\.type === "reasoning"\) return/);
   assert.match(aiPage, /function ToolActivityGroup\(/);
   assert.doesNotMatch(aiPage, /This view shows user-facing tool activity|private model reasoning is not displayed/);
   assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
@@ -161,7 +160,8 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiServer, /typeof delta\?\.reasoning === "string"/);
   assert.match(aiServer, /messages: sanitizeProviderMessages\(messages, \{ providerKey: provider\.key, minimal(?:, allowedToolNames)? \}\)/);
   assert.match(aiServer, /typeof delta\?\.reasoning_content === "string"/);
-  assert.match(aiServer, /MAX_PROVIDER_REASONING_CHARS = 8_000/);
+  assert.match(aiServer, /createToolMarkupStreamParser\(\(\) => \{\}\)/);
+  assert.doesNotMatch(aiServer, /type: "reasoning"/);
   assert.match(aiPage, /temp-ai-status-pill/);
   assert.match(aiPage, /friendlyWorkingStatus\(message\)/);
   assert.doesNotMatch(aiPage, /temp-ai-tool-timeline|temp-ai-search-results/);

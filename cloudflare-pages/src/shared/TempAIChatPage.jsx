@@ -106,16 +106,6 @@ const cleanAIChatTitle = value => {
 };
 const REQUEST_IDLE_TIMEOUT_MS = 45_000;
 const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
-const TOOL_PROGRESS_BANNERS = new Set([
-  "Setting a concise title for this chat.", "Searching the public web for recent, dated sources.",
-  "Running the requested command in the browser-only workspace.", "Preparing the requested file in the browser workspace.",
-  "Reading the requested browser workspace file.", "Searching the browser workspace files.",
-  "Inspecting the browser workspace.", "Preparing the requested browser workspace steps.",
-  "Clearing the entire requested virtual workspace.", "Creating the requested file artifact.", "Calculating the requested value.",
-  "Converting the requested units.", "Checking the requested time and timezone.",
-  "Looking through this browser's saved chat excerpts.", "Working on the requested tool step.",
-  ...[...CLIENT_TOOL_IDS].map(name => `Running ${name.replace(/[_-]+/g, " ")} in your browser.`),
-]);
 const FRIENDLY_TOOL_STATUS = Object.freeze({
   search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
   http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
@@ -132,7 +122,6 @@ const FRIENDLY_TOOL_STATUS = Object.freeze({
 function friendlyWorkingStatus(message) {
   const running = [...(message?.toolUsage || [])].reverse().find(item => item.state === "running");
   if (running) return FRIENDLY_TOOL_STATUS[running.name] || `${toolLabel(running.name)}…`;
-  if (message?.reasoningActive) return "Thinking…";
   return String(message?.content || "").trim() ? "Writing your answer…" : "Thinking…";
 }
 
@@ -176,11 +165,11 @@ function normalizeAssistantTimeline(value) {
       const toolKey = String(block.toolKey || "");
       return toolKey ? [{ ...common, type: "tool", toolKey }] : [];
     }
-    if (!["thinking", "answer"].includes(block.type) || typeof block.text !== "string" || remaining <= 0) return [];
+    if (block.type !== "answer" || typeof block.text !== "string" || remaining <= 0) return [];
     const text = block.text.slice(0, Math.min(100_000, remaining));
     if (!text) return [];
     remaining -= text.length;
-    return [{ ...common, type: block.type, text }];
+    return [{ ...common, type: "answer", text }];
   });
 }
 
@@ -192,8 +181,7 @@ function markTimelineInterrupted(value, attemptId = "") {
     for (let index = timeline.length - 1; index >= 0; index--) if (predicate(timeline[index])) return index;
     return -1;
   };
-  let interruptedIndex = findLastIndex(block => block.type === "answer" && belongsToAttempt(block));
-  if (interruptedIndex < 0) interruptedIndex = findLastIndex(block => block.type === "thinking" && belongsToAttempt(block));
+  const interruptedIndex = findLastIndex(block => block.type === "answer" && belongsToAttempt(block));
   return interruptedIndex < 0 ? timeline : timeline.map((block, index) => index === interruptedIndex ? { ...block, status: "interrupted" } : block);
 }
 
@@ -273,42 +261,15 @@ function MessageContent({ content, onOpenFileLink }) {
     : <p key={`text-${index}`}>{linkedText(block.text, onOpenFileLink)}</p>)}</div>;
 }
 
-function ThinkingProcess({ text = "", active = false, label = "Thinking Process", status = "" }) {
-  const [expanded, setExpanded] = useState(active);
-  const textScrollerRef = useRef(null);
-  const followStreamRef = useRef(active);
-  const previousActiveRef = useRef(active);
-  useEffect(() => {
-    if (active && !previousActiveRef.current) followStreamRef.current = true;
-    previousActiveRef.current = active;
-    setExpanded(active);
-  }, [active]);
-  useLayoutEffect(() => {
-    const scroller = textScrollerRef.current;
-    if (active && expanded && followStreamRef.current && scroller) scroller.scrollTop = scroller.scrollHeight;
-  }, [text, active, expanded]);
-  if (!String(text).trim()) return null;
-  const handleThinkingScroll = event => {
-    const scroller = event.currentTarget;
-    const distanceFromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-    followStreamRef.current = distanceFromBottom <= 40;
-  };
-  return <details className={`thinking-accordion ${active ? "is-streaming" : "is-settled"}`} open={expanded} aria-busy={active} onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary>{label === "Thinking Process" ? <span>Thinking Process</span> : <span>{label}</span>}{(active || status === "interrupted") && <small>{active ? "Working…" : "Interrupted"}</small>}</summary>
-    <div className="thinking-accordion-text" ref={textScrollerRef} onScroll={handleThinkingScroll}><p>{text}</p></div>
-  </details>;
-}
-
-function AssistantTimeline({ message, active = false, onOpenFileLink }) {
+function AssistantTimeline({ message, onOpenFileLink }) {
   const timeline = normalizeAssistantTimeline(message.timeline);
   const tools = Array.isArray(message.toolUsage) ? message.toolUsage : [];
   const timelineToolKeys = new Set(timeline.filter(block => block.type === "tool").map(block => block.toolKey));
   const legacyTools = tools.filter((tool, index) => !timelineToolKeys.has(String(tool.key || `${tool.name}-${index}`)));
   const toolsByKey = new Map(tools.map((tool, index) => [String(tool.key || `${tool.name}-${index}`), tool]));
-  if (!timeline.length && !legacyTools.length) return <>
-    <ThinkingProcess text={message.reasoningText} active={Boolean(message.reasoningActive && active)} />
-    {message.content && <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />}
-  </>;
+  if (!timeline.length && !legacyTools.length) return message.content
+    ? <MessageContent content={message.content} onOpenFileLink={path => onOpenFileLink?.(path, message.id)} />
+    : null;
 
   const timelineItems = [];
   for (let index = 0; index < timeline.length;) {
@@ -328,17 +289,10 @@ function AssistantTimeline({ message, active = false, onOpenFileLink }) {
     if (group.length) timelineItems.push({ id: groupId, type: "tool-group", tools: group });
   }
 
-  const thinkingPhase = { current: 0 };
   const lastInterruptedAnswer = new Map();
-  const lastInterruptedThinking = new Map();
-  const attemptsWithInterruptedAnswer = new Set();
   for (const block of timeline) {
     const attemptKey = block.attemptId || "legacy";
-    if (block.type === "answer" && block.status === "interrupted") {
-      lastInterruptedAnswer.set(attemptKey, block.id);
-      attemptsWithInterruptedAnswer.add(attemptKey);
-    }
-    if (block.type === "thinking" && block.status === "interrupted") lastInterruptedThinking.set(attemptKey, block.id);
+    if (block.type === "answer" && block.status === "interrupted") lastInterruptedAnswer.set(attemptKey, block.id);
   }
   const latestAttemptKey = timeline.at(-1)?.attemptId || "legacy";
   const hasAnswer = timeline.some(block => block.type === "answer");
@@ -346,14 +300,7 @@ function AssistantTimeline({ message, active = false, onOpenFileLink }) {
     {legacyTools.length > 0 && <ToolActivityGroup tools={legacyTools} />}
     {timelineItems.map((item, index) => {
       if (item.type === "tool-group") return <ToolActivityGroup key={item.id} tools={item.tools} />;
-      const current = active && item.id === timeline.at(-1)?.id;
       const attemptKey = item.attemptId || "legacy";
-      if (item.type === "thinking") {
-        const showInterrupted = item.status === "interrupted" && lastInterruptedThinking.get(attemptKey) === item.id
-          && !attemptsWithInterruptedAnswer.has(attemptKey) && !(message.interrupted && attemptKey === latestAttemptKey);
-        return <ThinkingProcess key={item.id || `thinking-${index}`} text={item.text}
-          active={current} label={`Thinking Process · ${++thinkingPhase.current}`} status={showInterrupted ? item.status : ""} />;
-      }
       const showInterrupted = item.status === "interrupted" && lastInterruptedAnswer.get(attemptKey) === item.id
         && !(message.interrupted && attemptKey === latestAttemptKey);
       return <section key={item.id || `answer-${index}`} className="temp-ai-answer-block">
@@ -494,7 +441,7 @@ const MessageBubble = memo(function MessageBubble({
     <div className="temp-ai-message-content">
       <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
       {message.role === "assistant" && isWorking && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
-      {message.role === "assistant" && <AssistantTimeline message={message} active={isWorking} onOpenFileLink={onOpenFileLink} />}
+      {message.role === "assistant" && <AssistantTimeline message={message} onOpenFileLink={onOpenFileLink} />}
       {editing ? <form className="temp-ai-message-edit" onSubmit={submitEdit}>
         <textarea aria-label="Edit your message" autoFocus maxLength={8_000} rows={3} value={editDraft} onChange={event => setEditDraft(event.target.value)} />
         <div className="temp-ai-message-edit-actions">
@@ -1302,7 +1249,6 @@ export default function TempAIChatPage() {
     activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, visionDescription, attemptId, workflowState };
     setError(""); setRetryRequest(null); setBusy(true); setActiveAssistantId(assistantMessage.id);
     let streamError = "";
-    let requestActive = true;
     let completed = false;
     let handoffEvent = null;
     let artifactPersistence = Promise.resolve();
@@ -1310,17 +1256,13 @@ export default function TempAIChatPage() {
     let idleTimer = null;
     let workflowCalls = workflowState?.calls || [];
     let currentContent = "";
-    let currentReasoningText = String(assistantMessage.reasoningText || "").slice(0, 8_000);
     let currentTimeline = normalizeAssistantTimeline(assistantMessage.timeline);
-    if (!currentTimeline.length) {
-      if (currentReasoningText) currentTimeline.push({ id: makeId(), type: "thinking", text: currentReasoningText });
-      if (assistantMessage.content) currentTimeline.push({ id: makeId(), type: "answer", text: String(assistantMessage.content).slice(0, 100_000) });
+    if (!currentTimeline.length && assistantMessage.content) {
+      currentTimeline.push({ id: makeId(), type: "answer", text: String(assistantMessage.content).slice(0, 100_000) });
     }
     const requestStartContent = currentContent;
-    const requestStartReasoningText = currentReasoningText;
     const requestStartTimelineIds = new Set(currentTimeline.map(block => block.id));
     let checkpointContent = currentContent;
-    let checkpointReasoningText = currentReasoningText;
     let checkpointTimelineIds = new Set(requestStartTimelineIds);
     let activeTimelineType = "";
     let activeTimelineId = "";
@@ -1338,7 +1280,7 @@ export default function TempAIChatPage() {
     };
     const appendTimelineText = (type, rawText) => {
       const addition = String(rawText || "");
-      if (!addition || !["thinking", "answer"].includes(type) || timelineChars >= 300_000) return;
+      if (!addition || type !== "answer" || timelineChars >= 300_000) return;
       const text = addition.slice(0, Math.min(100_000, 300_000 - timelineChars));
       if (!text) return;
       let index = activeTimelineId ? currentTimeline.findIndex(block => block.id === activeTimelineId) : -1;
@@ -1373,17 +1315,6 @@ export default function TempAIChatPage() {
       ...(currentTimeline.length ? { timeline: currentTimeline } : {}),
       pinnedFiles: requestPinnedFiles,
     }));
-    const appendReasoningText = delta => {
-      const addition = String(delta || "");
-      if (!addition || TOOL_PROGRESS_BANNERS.has(addition.trim()) || currentReasoningText.length >= 8_000) return;
-      currentReasoningText = `${currentReasoningText}${addition}`.slice(0, 8_000);
-      appendTimelineText("thinking", addition);
-      updateMessage(assistantMessage.id, message => ({
-        ...message,
-        reasoningText: currentReasoningText,
-        reasoningActive: true,
-      }));
-    };
     const abortForTimeout = message => {
       if (abort.signal.aborted) return;
       timeoutMessage = message;
@@ -1499,26 +1430,21 @@ export default function TempAIChatPage() {
           throw new Error(error);
         }
         await readEvents(response, event => {
+          // Ignore legacy reasoning events defensively; private provider reasoning is never rendered or saved.
+          if (event.type === "reasoning") return;
           const contentDelta = event.type === "content" && typeof event.delta === "string"
             ? event.delta
             : event.type === "delta" && typeof event.text === "string" ? event.text : null;
-          if (event.type === "reasoning" && typeof event.delta === "string") {
-            appendReasoningText(event.delta);
-          } else if (contentDelta !== null) {
+          if (contentDelta !== null) {
             const nextContent = stripToolMarkupForDisplay(`${currentContent}${contentDelta}`);
             const visibleDelta = nextContent.startsWith(currentContent) ? nextContent.slice(currentContent.length) : nextContent;
             currentContent = nextContent;
             appendTimelineText("answer", visibleDelta);
-            updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent, reasoningActive: false }));
+            updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
           } else if (event.type === "checkpoint") {
             closeTimelinePhase();
             checkpointContent = currentContent;
-            checkpointReasoningText = currentReasoningText;
             checkpointTimelineIds = new Set(currentTimeline.map(block => block.id));
-            updateMessage(assistantMessage.id, message => ({
-              ...message,
-              reasoningActive: requestActive && currentTimeline.at(-1)?.type === "thinking",
-            }));
           } else if (event.type === "reset") {
             if (event.scope === "provider") {
               currentTimeline = currentTimeline.filter(block => checkpointTimelineIds.has(block.id));
@@ -1528,13 +1454,10 @@ export default function TempAIChatPage() {
               markTimelineAfter(event.scope === "request" ? requestStartTimelineIds : checkpointTimelineIds);
             }
             currentContent = event.scope === "request" ? requestStartContent : checkpointContent;
-            currentReasoningText = event.scope === "request" ? requestStartReasoningText : checkpointReasoningText;
             updateMessage(assistantMessage.id, message => ({
               ...message,
               content: currentContent,
-              reasoningText: currentReasoningText,
               timeline: currentTimeline,
-              reasoningActive: requestActive && currentTimeline.at(-1)?.type === "thinking",
             }));
           } else if (event.type === "title") {
             const title = cleanAIChatTitle(event.title);
@@ -1583,14 +1506,10 @@ export default function TempAIChatPage() {
             updateMessage(assistantMessage.id, message => ({ ...message, incomplete: true, incompleteReason }));
           } else if (event.type === "error") {
             closeTimelinePhase();
-            requestActive = false;
             streamError = aiStreamErrorMessage(event);
-            updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
           } else if (event.type === "done") {
             closeTimelinePhase();
-            requestActive = false;
             completed = true;
-            updateMessage(assistantMessage.id, message => ({ ...message, reasoningActive: false }));
           }
         }, resetIdleTimer);
         }
@@ -1750,9 +1669,8 @@ export default function TempAIChatPage() {
       }
       return false;
     } catch (reason) {
-      requestActive = false;
       markTimelineAfter(requestStartTimelineIds);
-      updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline, reasoningActive: false }));
+      updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline }));
       if (timeoutMessage || reason?.name !== "AbortError") {
         const failureMessage = timeoutMessage || (typeof reason?.message === "string" && reason.message.trim()
           ? reason.message
@@ -1775,7 +1693,6 @@ export default function TempAIChatPage() {
       }
       return false;
     } finally {
-      requestActive = false;
       window.clearTimeout(idleTimer);
       window.clearTimeout(totalTimer);
       if (abortRef.current === abort) {
@@ -1944,8 +1861,6 @@ export default function TempAIChatPage() {
     updateMessage(assistantId, message => ({
       ...message,
       content: "",
-      reasoningText: "",
-      reasoningActive: false,
       interrupted: false,
       incomplete: false,
       incompleteReason: "",

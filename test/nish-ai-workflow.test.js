@@ -19,8 +19,9 @@ function pendingWorkflowState(overrides = {}) {
         role: "assistant",
         content: null,
         tool_calls: [{ id: "provider-call-1", type: "function", function: { name: "run_virtual_cli", arguments: JSON.stringify({ command: "pwd" }) } }],
-        reasoning_details: [{ type: "reasoning.text", text: "Keep this bounded recovery detail." }],
+        reasoning_details: [{ type: "reasoning.text", text: "PRIVATE PROVIDER REASONING MUST NOT BE STORED IN THE BROWSER." }],
         _reasoningProviderKey: "BAZAARLINK_API_KEY",
+        reasoning_envelope: "v1.BAZAARLINK_API_KEY.0123456789abcdef01234567.0123456789abcdef0123456789abcdef",
       },
     ],
     calls: [
@@ -51,8 +52,10 @@ test("workflow snapshots validate partial tool progress and preserve started cal
   assert.equal(state.resumePendingHandoff, true);
   assert.deepEqual(state.clientToolResults.map(result => result.id), ["client-call-1"]);
   assert.deepEqual(state.startedClientToolCallIds, ["client-call-1", "client-call-2"]);
-  assert.deepEqual(state.continuation[0].reasoning_details[0], { type: "reasoning.text", text: "Keep this bounded recovery detail." });
-  assert.equal(state.continuation[0]._reasoningProviderKey, "BAZAARLINK_API_KEY");
+  assert.equal(state.continuation[0].reasoning_envelope, "v1.BAZAARLINK_API_KEY.0123456789abcdef01234567.0123456789abcdef0123456789abcdef");
+  assert.equal(state.continuation[0].reasoning_details, undefined);
+  assert.equal(state.continuation[0]._reasoningProviderKey, undefined);
+  assert.doesNotMatch(JSON.stringify(state), /PRIVATE PROVIDER REASONING MUST NOT BE STORED/);
 
   const temporary = serializeTemporaryConversation([
     { id: "user-task", role: "user", content: "Inspect the workspace." },
@@ -62,6 +65,8 @@ test("workflow snapshots validate partial tool progress and preserve started cal
   assert.equal(restored[1].workflowState.resumePendingHandoff, true);
   assert.deepEqual(restored[1].workflowState.startedClientToolCallIds, ["client-call-1", "client-call-2"]);
   assert.deepEqual(restored[1].workflowState.clientToolResults.map(result => result.id), ["client-call-1"]);
+  assert.equal(restored[1].workflowState.continuation[0].reasoning_envelope, state.continuation[0].reasoning_envelope);
+  assert.doesNotMatch(temporary, /PRIVATE PROVIDER REASONING MUST NOT BE STORED/);
 
   const store = createBrowserChatStore({ indexedDBImpl: null, storage: memoryStorage() });
   const chat = createChatRecord("workflow-owner", { id: "workflow-chat" });
@@ -73,6 +78,8 @@ test("workflow snapshots validate partial tool progress and preserve started cal
   const saved = await store.get("workflow-owner", chat.id);
   assert.equal(saved.messages[1].workflowState.resumePendingHandoff, true);
   assert.deepEqual(saved.messages[1].workflowState.startedClientToolCallIds, ["client-call-1", "client-call-2"]);
+  assert.equal(saved.messages[1].workflowState.continuation[0].reasoning_envelope, state.continuation[0].reasoning_envelope);
+  assert.doesNotMatch(JSON.stringify(saved), /PRIVATE PROVIDER REASONING MUST NOT BE STORED/);
 });
 
 test("workflow snapshots reject mismatched, duplicate, incomplete, and oversized recovery state", () => {
@@ -82,6 +89,14 @@ test("workflow snapshots reject mismatched, duplicate, incomplete, and oversized
   assert.equal(sanitizeAIWorkflowState(pendingWorkflowState({ startedClientToolCallIds: ["client-call-1", "client-call-1"] })), null);
   assert.equal(sanitizeAIWorkflowState(pendingWorkflowState({ startedClientToolCallIds: ["unknown-call"] })), null);
   assert.equal(sanitizeAIWorkflowState(pendingWorkflowState({ resumePendingHandoff: false })), null);
+
+  const malformedEnvelope = pendingWorkflowState();
+  malformedEnvelope.continuation[0].reasoning_envelope = "v1.BAZAARLINK_API_KEY.not-hex.not-ciphertext";
+  const sanitizedMalformedEnvelope = sanitizeAIWorkflowState(malformedEnvelope);
+  assert.ok(sanitizedMalformedEnvelope);
+  assert.equal(sanitizedMalformedEnvelope.continuation[0].reasoning_envelope, undefined);
+  assert.equal(sanitizedMalformedEnvelope.continuation[0].reasoning_details, undefined);
+  assert.equal(sanitizedMalformedEnvelope.continuation[0]._reasoningProviderKey, undefined);
 
   const oversized = {
     continuation: Array.from({ length: 4 }, (_, index) => ({ role: "assistant", content: `${index}${"x".repeat(99_999)}` })),
