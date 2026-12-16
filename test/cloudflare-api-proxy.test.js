@@ -177,6 +177,72 @@ test("the production Pages proxy bounds and preserves private-file multipart upl
   }
 });
 
+test("the production Pages proxy preserves bounded 3 MiB numbered-database chunks and keeps direct uploads capped at 4 MiB", async () => {
+  let upstreamRequest;
+  let outboundFetches = 0;
+  globalThis.fetch = async request => {
+    outboundFetches++;
+    upstreamRequest = request;
+    return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
+  };
+  try {
+    const uploadId = "a44a2a26-12d3-4a4c-9e3b-4e47c12f749a";
+    const chunk = new Uint8Array(3 * 1024 * 1024).fill(0x5a);
+    const forwarded = await onRequest({
+      request: new Request(`https://nishproductions.pages.dev/api/ai-database/files/uploads/${uploadId}?database=AI_Database_1`, {
+        method: "PUT",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/octet-stream", "content-range": `bytes 0-${chunk.byteLength - 1}/${chunk.byteLength}` },
+        body: chunk,
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "chunk-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(forwarded.status, 200);
+    assert.equal(outboundFetches, 1);
+    assert.equal(upstreamRequest.method, "PUT");
+    assert.equal(upstreamRequest.headers.get("content-range"), `bytes 0-${chunk.byteLength - 1}/${chunk.byteLength}`);
+    assert.equal((await upstreamRequest.arrayBuffer()).byteLength, 3 * 1024 * 1024);
+
+    const oversizedChunk = await onRequest({
+      request: new Request(`https://nishproductions.pages.dev/api/ai-database/files/uploads/${uploadId}?database=AI_Database_1`, {
+        method: "PUT",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/octet-stream", "content-range": `bytes 0-${3 * 1024 * 1024}/${3 * 1024 * 1024 + 1}` },
+        body: new Uint8Array(3 * 1024 * 1024 + 1),
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "chunk-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(oversizedChunk.status, 413);
+    assert.equal(outboundFetches, 1, "oversized chunks are rejected before proxying");
+
+    const oversizedSessionRequest = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/ai-database/files/uploads", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
+        body: new Uint8Array(8 * 1024 + 1),
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "chunk-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(oversizedSessionRequest.status, 413);
+    assert.equal(outboundFetches, 1, "oversized upload metadata is bounded too");
+
+    const oversizedDirect = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/ai-database/files", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "multipart/form-data; boundary=unused" },
+        body: new Uint8Array(4 * 1024 * 1024 + 64 * 1024 + 1),
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "chunk-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(oversizedDirect.status, 413, "the 16 MiB file maximum does not raise the direct-request body limit");
+    assert.equal(outboundFetches, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("the production Pages proxy bounds account-memory writes before forwarding", async () => {
   let outboundFetches = 0;
   let upstreamRequest;
