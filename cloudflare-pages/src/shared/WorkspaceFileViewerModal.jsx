@@ -168,11 +168,12 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
     return () => URL.revokeObjectURL(url);
   }, [artifact]);
   useEffect(() => {
-    if (!previewSpec?.svg) { setSvgUrl(""); return undefined; }
-    const url = URL.createObjectURL(new Blob([String(previewSpec.svg)], { type: "image/svg+xml;charset=utf-8" }));
+    const svgPage = Array.isArray(previewSpec?.pages) ? previewSpec.pages[page - 1] : previewSpec?.svg;
+    if (!svgPage) { setSvgUrl(""); return undefined; }
+    const url = URL.createObjectURL(new Blob([String(svgPage)], { type: "image/svg+xml;charset=utf-8" }));
     setSvgUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [previewSpec]);
+  }, [page, previewSpec]);
   useEffect(() => {
     setMode(isInteractiveChart ? "chart" : "preview");
     setZoom(1);
@@ -213,7 +214,7 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
       </div>
       <div className={`temp-ai-preview-content workspace-viewer-content${transparent ? " is-transparent" : ""}`}>
         {!blobUrl ? <p>Preparing preview…</p> : isPdf ? mode === "styled" && canStyledPdf
-          ? ["vector-pdf", "nish-pdf-svg"].includes(previewSpec.kind) ? <div className="workspace-svg-pdf-preview"><img src={svgUrl} alt={`Vector artwork from ${filename}`} style={{ width: `${100 * zoom}%` }} /></div>
+          ? ["vector-pdf", "nish-pdf-svg"].includes(previewSpec.kind) ? <div className="workspace-svg-pdf-preview"><img src={svgUrl} alt={`Vector artwork page ${page} from ${filename}`} style={{ width: `${100 * zoom}%` }} /></div>
             : <div className="workspace-styled-pdf-scroll"><StyledPdfPreview spec={previewSpec} pageIndex={page - 1} zoom={zoom} /></div>
           : <iframe title={`PDF preview of ${filename}`} src={`${blobUrl}#toolbar=1&navpanes=0`} />
           : isInteractiveChart && mode === "chart" ? <iframe title={`Interactive chart preview of ${filename}`} sandbox="allow-scripts" srcDoc={interactiveChartPreview(artifact.interactiveChart)} />

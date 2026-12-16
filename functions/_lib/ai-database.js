@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
-import { AI_FILE_MAX_EXTRACTED_BYTES } from "./ai-file-extract.js";
+import { AI_FILE_MAX_EXTRACTED_BYTES, aiFileContextText } from "./ai-file-extract.js";
 
 export const AI_DATABASE_MAX_FILE_BYTES = 16 * 1024 * 1024;
 export const AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
@@ -172,6 +172,28 @@ const MIGRATION_COLUMNS = Object.freeze({
   name: { type: "text", notNull: true },
   completed_at: { type: "timestamptz", notNull: true, requireDefault: true },
 });
+const FILE_MIGRATION_COLUMNS = Object.freeze({
+  source_name: { type: "text", notNull: true },
+  status: { type: "text", notNull: true },
+  cursor_id: { type: "uuid", notNull: false },
+  migrated_count: { type: "int8", notNull: true },
+  pending_count: { type: "int8", notNull: true },
+  pending_reason: { type: "text", notNull: true },
+  updated_at: { type: "timestamptz", notNull: true, requireDefault: true },
+});
+const PIN_COLUMNS = Object.freeze({
+  user_id: { type: "uuid", notNull: true },
+  file_id: { type: "uuid", notNull: true },
+  created_at: { type: "timestamptz", notNull: true, requireDefault: true },
+});
+const AI_DATABASE_TABLE = "ai_database";
+const FILE_MIGRATION_TABLE = "nish_ai_manager_file_migrations";
+const FILE_MIGRATION_SOURCES = Object.freeze(["files", "nish_ai_files_cloudphone", "nish_ai_database_files"]);
+const FILE_MIGRATION_BATCH_ROWS = 8;
+const FILE_MIGRATION_BATCH_BYTES = 32 * 1024 * 1024;
+const AI_DATABASE_MAX_PINS = 10;
+const AI_DATABASE_PIN_TEXT_CHARS = 3_000;
+const AI_DATABASE_PIN_TOTAL_TEXT_CHARS = 24_000;
 
 function typeMatches(column, expected) {
   return String(column?.udt_name || "").toLowerCase() === expected;
@@ -245,39 +267,183 @@ function legacyVisibility(table) {
 }
 
 const FILE_COPY_COLUMNS = "id,user_id,filename,extension,media_type,file_bytes,sha256,extraction_mode,extraction_status,extracted_text,storage_bytes,created_at";
+const LEGACY_OBJECT_REFERENCE_COLUMNS = new Set(["bucket_key", "object_key", "r2_key", "storage_key", "storage_url", "file_url", "download_url"]);
+
+function migrationReasonText(value) {
+  const reason = String(value || "").replace(/[\\r\\n\\t]+/g, " ").trim();
+  return reason.slice(0, 240);
+}
+
+async function writeFileMigrationState(client, sourceName, state) {
+  await client.query(`INSERT INTO public.${FILE_MIGRATION_TABLE}
+      (source_name,status,cursor_id,migrated_count,pending_count,pending_reason,updated_at)
+    VALUES($1,$2,$3,$4,$5,$6,now())
+    ON CONFLICT(source_name) DO UPDATE SET status=EXCLUDED.status,cursor_id=EXCLUDED.cursor_id,
+      migrated_count=EXCLUDED.migrated_count,pending_count=EXCLUDED.pending_count,
+      pending_reason=EXCLUDED.pending_reason,updated_at=now()`, [
+    sourceName,
+    state.status,
+    state.cursorId || null,
+    Math.max(0, Number(state.migratedCount) || 0),
+    Math.max(0, Number(state.pendingCount) || 0),
+    migrationReasonText(state.pendingReason),
+  ]);
+}
+
+async function targetFileMatchesLegacySource(client, sourceName, fileId) {
+  const { rows } = await client.query(`SELECT
+      target.user_id IS NOT DISTINCT FROM source.user_id AS owner_match,
+      target.filename IS NOT DISTINCT FROM source.filename AS filename_match,
+      target.extension IS NOT DISTINCT FROM source.extension AS extension_match,
+      target.media_type IS NOT DISTINCT FROM source.media_type AS media_type_match,
+      target.file_bytes IS NOT DISTINCT FROM source.file_bytes AS bytes_match,
+      target.sha256 IS NOT DISTINCT FROM source.sha256 AS sha256_match,
+      target.extraction_mode IS NOT DISTINCT FROM source.extraction_mode AS mode_match,
+      target.extraction_status IS NOT DISTINCT FROM source.extraction_status AS status_match,
+      target.extracted_text IS NOT DISTINCT FROM source.extracted_text AS text_match,
+      target.storage_bytes IS NOT DISTINCT FROM source.storage_bytes AS storage_match,
+      target.created_at IS NOT DISTINCT FROM source.created_at AS created_match
+    FROM public.${sourceName} source
+    JOIN public.${AI_DATABASE_TABLE} target ON target.id=source.id
+    WHERE source.id=$1 LIMIT 1`, [fileId]);
+  return rows[0] || null;
+}
+
+async function migrateLegacyFileSource(client, sourceName) {
+  const sourceTable = await inspectTable(client, sourceName);
+  if (!sourceTable) return null;
+  const stateResult = await client.query(`SELECT source_name,status,cursor_id,migrated_count,pending_count,pending_reason
+    FROM public.${FILE_MIGRATION_TABLE} WHERE source_name=$1 FOR UPDATE`, [sourceName]);
+  const previous = stateResult.rows[0] || {};
+  const state = {
+    status: String(previous.status || "pending"),
+    cursorId: previous.cursor_id ? String(previous.cursor_id) : "",
+    migratedCount: Number(previous.migrated_count) || 0,
+    pendingCount: Number(previous.pending_count) || 0,
+    pendingReason: String(previous.pending_reason || ""),
+  };
+  if (state.status === "complete") return { source: sourceName, ...state };
+
+  const source = await isCompatibleLegacyTable(client, sourceName, FILE_COLUMNS);
+  if (!source) {
+    const references = [...sourceTable.columns.keys()].filter(name => LEGACY_OBJECT_REFERENCE_COLUMNS.has(name));
+    state.status = "pending";
+    state.pendingReason = references.length
+      ? "Legacy object-storage references were found, but this source has no supported BYTEA migration schema. The source table and references were left untouched."
+      : "The legacy source schema is incompatible with safe BYTEA migration. The source table was left untouched.";
+    state.pendingCount = Math.max(1, state.pendingCount);
+    await writeFileMigrationState(client, sourceName, state);
+    return { source: sourceName, ...state };
+  }
+
+  const visible = legacyVisibility(source);
+  const candidateResult = await client.query(`SELECT source.id,source.user_id,source.filename,source.extension,source.media_type,
+      octet_length(source.file_bytes)::integer AS file_size,source.sha256,source.extraction_mode,source.extraction_status,
+      source.extracted_text,source.storage_bytes,source.created_at
+    FROM public.${sourceName} source
+    WHERE source.user_id IS NOT NULL${visible}
+      AND ($1::uuid IS NULL OR source.id>$1::uuid)
+    ORDER BY source.id ASC LIMIT $2 FOR SHARE OF source`, [state.cursorId || null, FILE_MIGRATION_BATCH_ROWS + 1]);
+  const candidates = candidateResult.rows;
+  let processed = 0;
+  let bytesRead = 0;
+  let hasMore = candidates.length > FILE_MIGRATION_BATCH_ROWS;
+  let pendingReason = state.pendingReason;
+
+  for (const row of candidates.slice(0, FILE_MIGRATION_BATCH_ROWS)) {
+    const fileSize = Number(row.file_size);
+    if (processed >= FILE_MIGRATION_BATCH_ROWS || (Number.isSafeInteger(fileSize) && fileSize > 0 && bytesRead + fileSize > FILE_MIGRATION_BATCH_BYTES)) {
+      hasMore = true;
+      break;
+    }
+    processed++;
+    state.cursorId = String(row.id);
+    if (!Number.isSafeInteger(fileSize) || fileSize < 1 || fileSize > AI_DATABASE_MAX_FILE_BYTES) {
+      state.pendingCount++;
+      pendingReason ||= "One or more legacy originals are empty or exceed the current 16 MiB per-file migration bound; source records remain intact.";
+      continue;
+    }
+    const declaredStorageBytes = Number(row.storage_bytes);
+    if (!Number.isSafeInteger(declaredStorageBytes) || declaredStorageBytes < fileSize) {
+      state.pendingCount++;
+      pendingReason ||= "A legacy storage byte count is invalid; the source record was retained without copying.";
+      continue;
+    }
+
+    await client.query("SAVEPOINT ai_database_legacy_file");
+    try {
+      const byteResult = await client.query(`SELECT file_bytes FROM public.${sourceName}
+        WHERE id=$1 AND user_id=$2${source?.columns?.has("deleted_at") ? " AND deleted_at IS NULL" : ""}
+        FOR SHARE`, [row.id, row.user_id]);
+      const bytes = byteResult.rows[0]?.file_bytes instanceof Uint8Array
+        ? byteResult.rows[0].file_bytes
+        : new Uint8Array(byteResult.rows[0]?.file_bytes || []);
+      if (bytes.byteLength !== fileSize) throw Object.assign(new Error("Legacy byte count did not validate."), { migrationPending: true });
+      const actualSha256 = createHash("sha256").update(bytes).digest("hex");
+      if (!/^[0-9a-f]{64}$/i.test(String(row.sha256 || "")) || actualSha256 !== String(row.sha256).toLowerCase()) {
+        throw Object.assign(new Error("Legacy SHA-256 did not validate."), { migrationPending: true });
+      }
+      bytesRead += bytes.byteLength;
+
+      const existing = await targetFileMatchesLegacySource(client, sourceName, row.id);
+      if (existing) {
+        if (!Object.values(existing).every(value => value === true)) throw Object.assign(new Error("A destination file ID already contains different data."), { migrationPending: true });
+      } else {
+        const inserted = await client.query(`INSERT INTO public.${AI_DATABASE_TABLE} (${FILE_COPY_COLUMNS})
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+          ON CONFLICT(id) DO NOTHING
+          RETURNING id,octet_length(file_bytes)::integer AS file_size,sha256`, [
+          row.id, row.user_id, row.filename, row.extension, row.media_type, Buffer.from(bytes), actualSha256,
+          row.extraction_mode, row.extraction_status, row.extracted_text, declaredStorageBytes, row.created_at,
+        ]);
+        if (inserted.rows[0]) {
+          if (Number(inserted.rows[0].file_size) !== bytes.byteLength || String(inserted.rows[0].sha256 || "").toLowerCase() !== actualSha256) {
+            throw Object.assign(new Error("Destination byte count or SHA-256 did not validate."), { migrationPending: true });
+          }
+          state.migratedCount++;
+        } else {
+          const concurrentCopy = await targetFileMatchesLegacySource(client, sourceName, row.id);
+          if (!concurrentCopy || !Object.values(concurrentCopy).every(value => value === true)) {
+            throw Object.assign(new Error("A destination file ID already contains different data."), { migrationPending: true });
+          }
+        }
+      }
+      await client.query("RELEASE SAVEPOINT ai_database_legacy_file");
+    } catch (error) {
+      await client.query("ROLLBACK TO SAVEPOINT ai_database_legacy_file").catch(() => {});
+      await client.query("RELEASE SAVEPOINT ai_database_legacy_file").catch(() => {});
+      if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) throw error;
+      state.pendingCount++;
+      pendingReason ||= migrationReasonText(error?.message) || "A legacy file could not be validated and copied; its source row remains intact.";
+    }
+  }
+
+  if (!hasMore && candidates.length > processed) hasMore = true;
+  state.status = hasMore || state.pendingCount > 0 ? "pending" : "complete";
+  state.pendingReason = hasMore
+    ? "Legacy originals are being copied in bounded batches; source records remain intact."
+    : state.pendingCount > 0 ? (pendingReason || "One or more legacy files need manual review; source records remain intact.") : "";
+  await writeFileMigrationState(client, sourceName, state);
+  return { source: sourceName, ...state };
+}
 
 async function migrateLegacyFiles(client, targetHasFiles) {
-  if (!targetHasFiles) return;
-  for (const sourceName of ["nish_ai_files_cloudphone", "nish_ai_database_files"]) {
-    const migrationName = `legacy-files-v1:${sourceName}`;
-    if (await migrationComplete(client, migrationName)) continue;
-    const source = await isCompatibleLegacyTable(client, sourceName, FILE_COLUMNS);
-    // Older numbered vault rows have no authenticated owner. They are left in
-    // place and are deliberately not exposed or assigned to an account.
-    if (!source) continue;
-    const visible = legacyVisibility(source);
-    const mismatch = await client.query(`SELECT 1 FROM public.${sourceName} source
-      JOIN public.files target ON target.id=source.id
-      WHERE source.user_id IS NOT NULL${visible}
-        AND (target.user_id IS DISTINCT FROM source.user_id
-          OR target.filename IS DISTINCT FROM source.filename
-          OR target.extension IS DISTINCT FROM source.extension
-          OR target.media_type IS DISTINCT FROM source.media_type
-          OR target.file_bytes IS DISTINCT FROM source.file_bytes
-          OR target.sha256 IS DISTINCT FROM source.sha256
-          OR target.extraction_mode IS DISTINCT FROM source.extraction_mode
-          OR target.extraction_status IS DISTINCT FROM source.extraction_status
-          OR target.extracted_text IS DISTINCT FROM source.extracted_text
-          OR target.storage_bytes IS DISTINCT FROM source.storage_bytes
-          OR target.created_at IS DISTINCT FROM source.created_at)
-      LIMIT 1`);
-    if (mismatch.rows.length) throw migrationConflict("files");
-    await client.query(`INSERT INTO public.files (${FILE_COPY_COLUMNS})
-      SELECT ${FILE_COPY_COLUMNS} FROM public.${sourceName} source
-      WHERE source.user_id IS NOT NULL${visible}
-      ON CONFLICT (id) DO NOTHING`);
-    await markMigrationComplete(client, migrationName);
+  if (!targetHasFiles) return [];
+  const status = [];
+  for (const sourceName of FILE_MIGRATION_SOURCES) {
+    try {
+      const result = await migrateLegacyFileSource(client, sourceName);
+      if (result) status.push(result);
+    } catch (error) {
+      if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) throw error;
+      await writeFileMigrationState(client, sourceName, {
+        status: "pending", cursorId: "", migratedCount: 0, pendingCount: 1,
+        pendingReason: "A legacy source could not be read safely; source data remains intact.",
+      });
+      status.push({ source: sourceName, status: "pending", pendingCount: 1, pendingReason: "A legacy source could not be read safely; source data remains intact." });
+    }
   }
+  return status;
 }
 
 async function migrateLegacyMemory(client, targetHasMemory) {
@@ -314,12 +480,14 @@ async function initializeAIDatabaseSchema(target) {
 
     // Inspect every application-owned table before creating any of them. A
     // conflicting application schema aborts before DDL or migration is attempted.
-    const hasFiles = await requireCompatibleTable(client, "files", FILE_COLUMNS, [["id"]]);
+    const hasFiles = await requireCompatibleTable(client, AI_DATABASE_TABLE, FILE_COLUMNS, [["id"]]);
     const hasMemory = await requireCompatibleTable(client, "ai_memory", MEMORY_COLUMNS, [["user_id", "note"]]);
     const hasUploads = await requireCompatibleTable(client, "nish_ai_manager_file_uploads", UPLOAD_COLUMNS, [["id"]]);
     const hasMigrations = await requireCompatibleTable(client, MIGRATION_TABLE, MIGRATION_COLUMNS, [["name"]]);
+    const hasFileMigrations = await requireCompatibleTable(client, FILE_MIGRATION_TABLE, FILE_MIGRATION_COLUMNS, [["source_name"]]);
+    const hasPins = await requireCompatibleTable(client, "ai_database_pins", PIN_COLUMNS, [["user_id", "file_id"]]);
 
-    if (!hasFiles) await client.query(`CREATE TABLE public.files (
+    if (!hasFiles) await client.query(`CREATE TABLE public.${AI_DATABASE_TABLE} (
       id UUID NOT NULL,
       user_id UUID NOT NULL,
       filename TEXT NOT NULL,
@@ -332,7 +500,7 @@ async function initializeAIDatabaseSchema(target) {
       extracted_text TEXT NOT NULL DEFAULT '',
       storage_bytes BIGINT NOT NULL CHECK (storage_bytes >= 0),
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      CONSTRAINT nish_ai_manager_files_pk PRIMARY KEY (id)
+      CONSTRAINT nish_ai_manager_ai_database_pk PRIMARY KEY (id)
     )`);
     if (!hasMemory) await client.query(`CREATE TABLE public.ai_memory (
       user_id UUID NOT NULL,
@@ -357,19 +525,36 @@ async function initializeAIDatabaseSchema(target) {
       completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       CONSTRAINT nish_ai_manager_migrations_pk PRIMARY KEY (name)
     )`);
+    if (!hasFileMigrations) await client.query(`CREATE TABLE public.${FILE_MIGRATION_TABLE} (
+      source_name TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending','complete')),
+      cursor_id UUID,
+      migrated_count BIGINT NOT NULL DEFAULT 0 CHECK (migrated_count >= 0),
+      pending_count BIGINT NOT NULL DEFAULT 0 CHECK (pending_count >= 0),
+      pending_reason TEXT NOT NULL DEFAULT '',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT nish_ai_manager_file_migrations_pk PRIMARY KEY (source_name)
+    )`);
+    if (!hasPins) await client.query(`CREATE TABLE public.ai_database_pins (
+      user_id UUID NOT NULL,
+      file_id UUID NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT nish_ai_manager_ai_database_pins_pk PRIMARY KEY (user_id,file_id)
+    )`);
 
-    // Verify newly created tables and compatible existing ones before adding
-    // application-owned indexes or copying any legacy records.
-    await requireCompatibleTable(client, "files", FILE_COLUMNS, [["id"]]);
+    // Verify every newly created/managed table before adding indexes or migrations.
+    await requireCompatibleTable(client, AI_DATABASE_TABLE, FILE_COLUMNS, [["id"]]);
     await requireCompatibleTable(client, "ai_memory", MEMORY_COLUMNS, [["user_id", "note"]]);
     await requireCompatibleTable(client, "nish_ai_manager_file_uploads", UPLOAD_COLUMNS, [["id"]]);
     await requireCompatibleTable(client, MIGRATION_TABLE, MIGRATION_COLUMNS, [["name"]]);
-    await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_files_owner_created_idx ON public.files(user_id,created_at DESC,id DESC)");
-    await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_files_owner_filename_idx ON public.files(user_id,lower(filename))");
+    await requireCompatibleTable(client, FILE_MIGRATION_TABLE, FILE_MIGRATION_COLUMNS, [["source_name"]]);
+    await requireCompatibleTable(client, "ai_database_pins", PIN_COLUMNS, [["user_id", "file_id"]]);
+    await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_ai_database_owner_created_idx ON public.ai_database(user_id,created_at DESC,id DESC)");
+    await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_ai_database_owner_filename_idx ON public.ai_database(user_id,lower(filename))");
     await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_memory_owner_created_idx ON public.ai_memory(user_id,created_at ASC,note ASC)");
     await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_file_uploads_owner_expiry_idx ON public.nish_ai_manager_file_uploads(user_id,expires_at)");
+    await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_ai_database_pins_owner_created_idx ON public.ai_database_pins(user_id,created_at ASC)");
 
-    await migrateLegacyFiles(client, true);
     await migrateLegacyMemory(client, true);
     await client.query("COMMIT");
     transaction = false;
@@ -381,16 +566,45 @@ async function initializeAIDatabaseSchema(target) {
   } finally { client.release(releaseError); }
 }
 
+async function runLegacyFileMigrations(target) {
+  const client = await poolForUrl(target.url).connect();
+  let transaction = false;
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    transaction = true;
+    await client.query("SET LOCAL lock_timeout = '4s'");
+    const databaseKey = createHash("sha256").update(target.url).digest("hex");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-schema:${databaseKey}`]);
+    const migrations = await migrateLegacyFiles(client, true);
+    await client.query("COMMIT");
+    transaction = false;
+    const pending = migrations.filter(item => item.status !== "complete");
+    return {
+      status: pending.length ? "pending" : "complete",
+      migratedCount: migrations.reduce((total, item) => total + (Number(item.migratedCount) || 0), 0),
+      pendingSources: pending.map(item => ({ source: item.source, reason: migrationReasonText(item.pendingReason) })),
+    };
+  } catch (error) {
+    if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) releaseError = error;
+    if (transaction) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
 export async function ensureAIDatabaseSchema(targetValue, env) {
   const target = resolveTarget(targetValue, env);
   const key = target.url;
-  if (schemaCache.has(key)) return schemaCache.get(key);
-  const promise = initializeAIDatabaseSchema(target).catch(error => {
-    schemaCache.delete(key);
-    throw error;
-  });
-  schemaCache.set(key, promise);
-  return promise;
+  let promise = schemaCache.get(key);
+  if (!promise) {
+    promise = initializeAIDatabaseSchema(target).catch(error => {
+      schemaCache.delete(key);
+      throw error;
+    });
+    schemaCache.set(key, promise);
+  }
+  await promise;
+  return await runLegacyFileMigrations(target);
 }
 
 function publicFileRow(row) {
@@ -407,22 +621,24 @@ function publicFileRow(row) {
     extractedCharacters: Number(row.extracted_chars ?? 0) || 0,
     createdAt: row.created_at ?? null,
     storageBytes: Number(row.storage_bytes) || 0,
+    ...(row.is_pinned === true || row.is_pinned === "t" ? { isPinned: true } : {}),
   };
 }
 
 export async function listAIDatabaseFiles(targetValue, userId, env) {
   const target = resolveTarget(targetValue, env);
   const owner = requireAccountOwner(userId);
-  await ensureAIDatabaseSchema(target, env);
+  const storageMigration = await ensureAIDatabaseSchema(target, env);
   const client = await poolForUrl(target.url).connect();
   try {
     await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
     const [filesResult, usageResult, sizeResult] = await Promise.all([
-      client.query(`SELECT id,filename,extension,media_type,octet_length(file_bytes)::integer AS file_size,sha256,
-          extraction_mode,extraction_status,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes
-        FROM public.files WHERE user_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2`, [owner, target.maxFiles]),
+      client.query(`SELECT file.id,file.filename,file.extension,file.media_type,octet_length(file.file_bytes)::integer AS file_size,file.sha256,
+          file.extraction_mode,file.extraction_status,char_length(file.extracted_text)::integer AS extracted_chars,file.created_at,file.storage_bytes,
+          EXISTS(SELECT 1 FROM public.ai_database_pins pin WHERE pin.user_id=file.user_id AND pin.file_id=file.id) AS is_pinned
+        FROM public.ai_database file WHERE file.user_id=$1 ORDER BY file.created_at DESC,file.id DESC LIMIT $2`, [owner, target.maxFiles]),
       client.query(`SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes
-        FROM public.files WHERE user_id=$1`, [owner]),
+        FROM public.ai_database WHERE user_id=$1`, [owner]),
       client.query("SELECT pg_database_size(current_database())::bigint AS database_size_bytes").catch(() => ({ rows: [{ database_size_bytes: null }] })),
     ]);
     const fileCount = Number(usageResult.rows[0]?.file_count) || 0;
@@ -437,6 +653,7 @@ export async function listAIDatabaseFiles(targetValue, userId, env) {
       fileStorageRemainingBytes: Math.max(0, maxStorageBytes - storageBytes),
       databaseSizeBytes: sizeResult.rows[0]?.database_size_bytes === null ? null : Number(sizeResult.rows[0]?.database_size_bytes) || 0,
       storageLimitSource: env?.[`AI_DATABASE_MAX_STORAGE_BYTES_${target.index}`] || env?.AI_DATABASE_MAX_STORAGE_BYTES ? "configured" : "application-file-vault-default",
+      storageMigration,
     };
   } finally { client.release(); }
 }
@@ -463,7 +680,7 @@ export async function startAIDatabaseFileUpload(targetValue, userId, upload, env
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-files:${databaseKey}:${owner}`]);
     await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
     const files = await client.query(`SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes
-      FROM public.files WHERE user_id=$1`, [owner]);
+      FROM public.ai_database WHERE user_id=$1`, [owner]);
     const uploads = await client.query(`SELECT count(*)::integer AS upload_count,
         COALESCE(sum(expected_size + $2),0)::bigint AS reserved_bytes
       FROM public.nish_ai_manager_file_uploads WHERE user_id=$1 AND expires_at>now()`, [owner, AI_FILE_MAX_EXTRACTED_BYTES]);
@@ -585,6 +802,20 @@ export async function saveAIDatabaseFile(targetValue, userId, file, env, { uploa
   if (!file || !UUID_RE.test(String(file.id || "")) || !(file.bytes instanceof Uint8Array) || !file.bytes.byteLength || file.bytes.byteLength > AI_DATABASE_MAX_FILE_BYTES) {
     throw Object.assign(new Error(`Files must contain 1 byte to ${AI_DATABASE_MAX_FILE_BYTES / (1024 * 1024)} MiB.`), { code: "AI_DATABASE_FILE_TOO_LARGE", status: 413 });
   }
+  const fileBytes = file.bytes;
+  const actualSha256 = createHash("sha256").update(fileBytes).digest("hex");
+  const declaredSha256 = String(file.sha256 || "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(declaredSha256) || declaredSha256 !== actualSha256) {
+    throw Object.assign(new Error("The file's SHA-256 checksum did not validate; no bytes were stored."), { code: "AI_DATABASE_FILE_HASH_INVALID", status: 422 });
+  }
+  const extractedText = String(file.extractedText || "");
+  if (Buffer.byteLength(extractedText, "utf8") > AI_FILE_MAX_EXTRACTED_BYTES) {
+    throw Object.assign(new Error("Extracted file text exceeds the safe storage limit."), { code: "AI_DATABASE_FILE_TEXT_TOO_LARGE", status: 413 });
+  }
+  const storedStorageBytes = Number(file.storageBytes);
+  if (!Number.isSafeInteger(storedStorageBytes) || storedStorageBytes < fileBytes.byteLength || storedStorageBytes > fileBytes.byteLength + AI_FILE_MAX_EXTRACTED_BYTES) {
+    throw Object.assign(new Error("File storage accounting did not validate."), { code: "AI_DATABASE_FILE_SIZE_INVALID", status: 400 });
+  }
   await ensureAIDatabaseSchema(target, env);
   const client = await poolForUrl(target.url).connect();
   let transaction = false;
@@ -605,28 +836,32 @@ export async function saveAIDatabaseFile(targetValue, userId, file, env, { uploa
         throw aiDatabaseUploadError("The upload is incomplete or its bytes changed. Please upload the file again.", "AI_DATABASE_UPLOAD_INCOMPLETE", 409);
       }
     }
-    const { rows } = await client.query("SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes FROM public.files WHERE user_id=$1", [owner]);
+    const { rows } = await client.query("SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes FROM public.ai_database WHERE user_id=$1", [owner]);
     const pending = await client.query(`SELECT count(*)::integer AS upload_count,
         COALESCE(sum(expected_size + $3),0)::bigint AS reserved_bytes
       FROM public.nish_ai_manager_file_uploads WHERE user_id=$1 AND expires_at>now() AND ($2::uuid IS NULL OR id<>$2::uuid)`, [owner, uploadId || null, AI_FILE_MAX_EXTRACTED_BYTES]);
     const fileCount = Number(rows[0]?.file_count) || 0;
-    const storageBytes = Number(rows[0]?.storage_bytes) || 0;
+    const currentStorageBytes = Number(rows[0]?.storage_bytes) || 0;
     const uploadCount = Number(pending.rows[0]?.upload_count) || 0;
     const reservedBytes = Number(pending.rows[0]?.reserved_bytes) || 0;
     const maxFiles = Number(target.maxFiles) || AI_DATABASE_MAX_FILE_COUNT;
     const maxStorageBytes = Number(target.maxStorageBytes) || AI_DATABASE_DEFAULT_QUOTA_BYTES;
     if (fileCount + uploadCount >= maxFiles) throw Object.assign(new Error(`This AI database's file vault is full (${maxFiles} files). Delete an older file first.`), { code: "AI_DATABASE_FILE_COUNT_QUOTA", status: 409 });
-    if (storageBytes + reservedBytes + Number(file.storageBytes || 0) > maxStorageBytes) throw Object.assign(new Error("This AI database's file vault is full. Delete an older file or upload a smaller file."), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
-    const result = await client.query(`INSERT INTO public.files
+    if (currentStorageBytes + reservedBytes + storedStorageBytes > maxStorageBytes) throw Object.assign(new Error("This AI database's file vault is full. Delete an older file or upload a smaller file."), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
+    const result = await client.query(`INSERT INTO public.ai_database
         (id,user_id,filename,extension,media_type,file_bytes,sha256,extraction_mode,extraction_status,extracted_text,storage_bytes)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
       RETURNING id,filename,extension,media_type,octet_length(file_bytes)::integer AS file_size,sha256,
         extraction_mode,extraction_status,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes`,
-    [file.id, owner, file.filename, file.extension, file.mediaType, Buffer.from(file.bytes), file.sha256, file.extractionMode, file.extractionStatus, file.extractedText, file.storageBytes]);
+    [file.id, owner, file.filename, file.extension, file.mediaType, Buffer.from(fileBytes), actualSha256, file.extractionMode, file.extractionStatus, extractedText, storedStorageBytes]);
+    const stored = result.rows[0];
+    if (!stored || Number(stored.file_size) !== fileBytes.byteLength || String(stored.sha256 || "").toLowerCase() !== actualSha256) {
+      throw Object.assign(new Error("Stored file byte count or SHA-256 did not validate; the transaction was rolled back."), { code: "AI_DATABASE_FILE_HASH_INVALID", status: 503 });
+    }
     if (uploadId) await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE id=$1 AND user_id=$2", [uploadId, owner]);
     await client.query("COMMIT");
     transaction = false;
-    return publicFileRow(result.rows[0]);
+    return publicFileRow(stored);
   } catch (error) {
     if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) releaseError = error;
     if (transaction) await client.query("ROLLBACK").catch(() => {});
@@ -642,7 +877,7 @@ export async function getAIDatabaseFile(targetValue, fileId, userId, env) {
   try {
     const { rows } = await client.query(`SELECT id,filename,extension,media_type,file_bytes,sha256,extraction_mode,extraction_status,
         extracted_text,octet_length(file_bytes)::integer AS file_size,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes
-      FROM public.files WHERE user_id=$1 AND id=$2 LIMIT 1`, [owner, fileId]);
+      FROM public.ai_database WHERE user_id=$1 AND id=$2 LIMIT 1`, [owner, fileId]);
     const row = rows[0];
     return row ? { ...publicFileRow(row), bytes: row.file_bytes instanceof Uint8Array ? row.file_bytes : new Uint8Array(row.file_bytes || []), extractedText: String(row.extracted_text || "") } : null;
   } finally { client.release(); }
@@ -656,9 +891,80 @@ export async function findAIDatabaseFileByName(targetValue, filename, userId, en
   try {
     const { rows } = await client.query(`SELECT id,filename,extension,media_type,file_bytes,sha256,extraction_mode,extraction_status,
         extracted_text,octet_length(file_bytes)::integer AS file_size,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes
-      FROM public.files WHERE user_id=$1 AND lower(filename)=lower($2) ORDER BY created_at DESC,id DESC LIMIT 1`, [owner, filename]);
+      FROM public.ai_database WHERE user_id=$1 AND lower(filename)=lower($2) ORDER BY created_at DESC,id DESC LIMIT 1`, [owner, filename]);
     const row = rows[0];
     return row ? { ...publicFileRow(row), bytes: row.file_bytes instanceof Uint8Array ? row.file_bytes : new Uint8Array(row.file_bytes || []), extractedText: String(row.extracted_text || "") } : null;
+  } finally { client.release(); }
+}
+
+export async function setAIDatabaseFilePinned(targetValue, fileId, userId, pinned, env) {
+  const target = resolveTarget(targetValue, env);
+  const owner = requireAccountOwner(userId);
+  if (!UUID_RE.test(String(fileId || ""))) throw Object.assign(new Error("Choose a valid AI database file."), { code: "AI_DATABASE_FILE_NOT_FOUND", status: 404 });
+  await ensureAIDatabaseSchema(target, env);
+  const client = await poolForUrl(target.url).connect();
+  let transaction = false;
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    transaction = true;
+    const databaseKey = createHash("sha256").update(target.url).digest("hex");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-pins:${databaseKey}:${owner}`]);
+    const selected = await client.query(`SELECT id,filename,extension,media_type,octet_length(file_bytes)::integer AS file_size,sha256,
+        extraction_mode,extraction_status,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes
+      FROM public.ai_database WHERE user_id=$1 AND id=$2 LIMIT 1 FOR KEY SHARE`, [owner, fileId]);
+    const row = selected.rows[0];
+    if (!row) throw Object.assign(new Error("File not found in the selected AI database."), { code: "AI_DATABASE_FILE_NOT_FOUND", status: 404 });
+    let isPinned = Boolean(pinned);
+    if (isPinned) {
+      const current = await client.query("SELECT 1 FROM public.ai_database_pins WHERE user_id=$1 AND file_id=$2 LIMIT 1", [owner, fileId]);
+      if (!current.rows.length) {
+        const { rows } = await client.query("SELECT count(*)::integer AS pin_count FROM public.ai_database_pins WHERE user_id=$1", [owner]);
+        if ((Number(rows[0]?.pin_count) || 0) >= AI_DATABASE_MAX_PINS) {
+          throw Object.assign(new Error(`Pin up to ${AI_DATABASE_MAX_PINS} files per selected AI database.`), { code: "AI_DATABASE_PIN_QUOTA", status: 409 });
+        }
+        await client.query("INSERT INTO public.ai_database_pins(user_id,file_id) VALUES($1,$2) ON CONFLICT(user_id,file_id) DO NOTHING", [owner, fileId]);
+      }
+    } else {
+      await client.query("DELETE FROM public.ai_database_pins WHERE user_id=$1 AND file_id=$2", [owner, fileId]);
+      isPinned = false;
+    }
+    await client.query("COMMIT");
+    transaction = false;
+    return { file: publicFileRow(row), isPinned, database: target.id };
+  } catch (error) {
+    if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) releaseError = error;
+    if (transaction) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
+export async function listPinnedAIDatabaseFiles(targetValue, userId, env, { limit = AI_DATABASE_MAX_PINS, textChars = AI_DATABASE_PIN_TEXT_CHARS } = {}) {
+  const target = resolveTarget(targetValue, env);
+  const owner = requireAccountOwner(userId);
+  await ensureAIDatabaseSchema(target, env);
+  const client = await poolForUrl(target.url).connect();
+  try {
+    const safeLimit = Math.max(1, Math.min(AI_DATABASE_MAX_PINS, Math.floor(Number(limit) || AI_DATABASE_MAX_PINS)));
+    const safeTextChars = Math.max(0, Math.min(AI_DATABASE_PIN_TEXT_CHARS, Math.floor(Number(textChars) || AI_DATABASE_PIN_TEXT_CHARS)));
+    const { rows } = await client.query(`SELECT file.id,file.filename,file.extension,file.media_type,
+        octet_length(file.file_bytes)::integer AS file_size,file.sha256,file.extraction_mode,file.extraction_status,
+        char_length(file.extracted_text)::integer AS extracted_chars,file.created_at,file.storage_bytes,
+        left(file.extracted_text,$3) AS text_preview
+      FROM public.ai_database_pins pin
+      JOIN public.ai_database file ON file.id=pin.file_id AND file.user_id=pin.user_id
+      WHERE pin.user_id=$1 ORDER BY pin.created_at ASC,pin.file_id ASC LIMIT $2`, [owner, safeLimit, safeTextChars]);
+    let remainingChars = Math.min(AI_DATABASE_PIN_TOTAL_TEXT_CHARS, safeTextChars * Math.min(safeLimit, rows.length));
+    return rows.map(row => {
+      const preview = aiFileContextText(row.text_preview || "", remainingChars);
+      remainingChars = Math.max(0, remainingChars - preview.text.length);
+      return {
+        ...publicFileRow({ ...row, is_pinned: true }),
+        database: target.id,
+        text: preview.text,
+        truncated: preview.truncated || Number(row.extracted_chars) > String(row.text_preview || "").length,
+      };
+    });
   } finally { client.release(); }
 }
 
@@ -677,7 +983,7 @@ export async function searchAIDatabaseFiles(targetValue, queryValue, env, { user
           left(extracted_text,$2) AS text_preview,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes,
           (SELECT count(*)::integer FROM unnest($4::text[]) AS tokens(term) WHERE position(term in lower(filename))>0) AS filename_matches,
           (SELECT count(*)::integer FROM unnest($4::text[]) AS tokens(term) WHERE position(term in lower(extracted_text))>0) AS text_matches
-        FROM public.files
+        FROM public.ai_database
         WHERE user_id=$5 AND EXISTS (SELECT 1 FROM unnest($4::text[]) AS tokens(term) WHERE position(term in lower(filename))>0 OR position(term in lower(extracted_text))>0)
       )
       SELECT * FROM file_matches
@@ -705,7 +1011,8 @@ export async function deleteAIDatabaseFile(targetValue, fileId, userId, env) {
     transaction = true;
     const databaseKey = createHash("sha256").update(target.url).digest("hex");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-files:${databaseKey}:${owner}`]);
-    const { rows } = await client.query("DELETE FROM public.files WHERE user_id=$1 AND id=$2 RETURNING id", [owner, fileId]);
+    await client.query("DELETE FROM public.ai_database_pins WHERE user_id=$1 AND file_id=$2", [owner, fileId]);
+    const { rows } = await client.query("DELETE FROM public.ai_database WHERE user_id=$1 AND id=$2 RETURNING id", [owner, fileId]);
     await client.query("COMMIT");
     transaction = false;
     return Boolean(rows[0]);
@@ -732,7 +1039,8 @@ export async function deleteAIDatabaseUserData(userId, env = {}) {
       const databaseKey = createHash("sha256").update(target.url).digest("hex");
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-files:${databaseKey}:${owner}`]);
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-memory:${databaseKey}:${owner}`]);
-      const files = await client.query("DELETE FROM public.files WHERE user_id=$1", [owner]);
+      await client.query("DELETE FROM public.ai_database_pins WHERE user_id=$1", [owner]);
+      const files = await client.query("DELETE FROM public.ai_database WHERE user_id=$1", [owner]);
       const memory = await client.query("DELETE FROM public.ai_memory WHERE user_id=$1", [owner]);
       await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE user_id=$1", [owner]);
       await client.query("COMMIT");

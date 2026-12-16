@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
 import { strFromU8, unzipSync } from "fflate";
-import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
+import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, generateDesignedPdf, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
@@ -27,7 +27,8 @@ import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } f
 
 const testTempAIChatToken = purpose => `test-tempaichat-${purpose}-0123456789abcdef0123456789abcdef`;
 const testTempAIAuthenticationAttempt = async ({ valid }) => ({ ok: true, allowed: valid === true, locked: false, failures: 0 });
-const DIRECT_API_TEMPORARY_TOOL_NAMES = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name => !["search_ai_database_files", "read_ai_database_file"].includes(name));
+const DIRECT_API_TEMPORARY_TOOL_NAMES = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name)
+  .filter(name => !["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf"].includes(name));
 
 function invokeTempAIChat(options) {
   return tempAIChatApiHandler({ ...options, authAttemptImpl: options.authAttemptImpl || testTempAIAuthenticationAttempt });
@@ -72,7 +73,7 @@ function serverEvents(output) {
   });
 }
 
-async function runToolCall(name, args, { generateTitle = false, messages = [{ role: "user", content: `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [], attachments = [] } = {}) {
+async function runToolCall(name, args, { generateTitle = false, messages = [{ role: "user", content: name === "svg_to_pdf" ? "Convert this SVG file to a PDF." : name === "create_pdf_file" ? "Create a PDF document." : `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [], attachments = [] } = {}) {
   let providerCalls = 0;
   let firstRequestMessages = [];
   let continuedMessages = [];
@@ -115,6 +116,170 @@ async function runToolCall(name, args, { generateTitle = false, messages = [{ ro
   };
 }
 
+test("a current Delhi temperature request forces a current-information search before synthesis", async () => {
+  const providerRequests = [];
+  let searchedQuery = "";
+  let providerCalls = 0;
+  const response = await createAIStreamResponse({
+    messages: [
+      { role: "user", content: "Convert the attached .jpg.txt file to a PDF." },
+      { role: "assistant", content: "The old SVG conversion failed." },
+      { role: "user", content: "Can u tell current temp of dehli?" },
+    ],
+    workspaceFiles: [{ filename: "uploads/2a5c0fc543ef92d023a78f5e_photo.jpg.txt", content: "not an SVG" }],
+    env: { BAZAARLINK_API_KEY: "current-weather-test-key" },
+    userId: "current-weather-test",
+    searchImpl: async query => {
+      searchedQuery = query;
+      return [{ title: "Delhi current temperature", url: "https://weather.example/current", snippet: "Delhi's current temperature is 31 °C at 14:00 IST.", publishedAt: "2026-12-12T14:00:00+05:30" }];
+    },
+    fetchImpl: async (_url, options) => {
+      providerCalls += 1;
+      const request = JSON.parse(options.body);
+      providerRequests.push(request);
+      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "current-delhi-weather-search", type: "function", function: { name: "search_web", arguments: JSON.stringify({ query: "Delhi current temperature now" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The latest search result reports 31 °C in Delhi at 14:00 IST. [Weather source](https://weather.example/current)" } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(providerCalls, 2);
+  assert.deepEqual(providerRequests[0].tool_choice, { type: "function", function: { name: "search_web" } });
+  assert.ok(providerRequests[0].tools.some(tool => tool.function.name === "search_web"));
+  assert.equal(providerRequests[0].tools.some(tool => ["create_pdf_file", "svg_to_pdf"].includes(tool.function.name)), false);
+  assert.match(searchedQuery, /Delhi current temperature now/i);
+  assert.ok(providerRequests[1].messages.some(message => message.role === "tool" && message.content.includes("31 °C")));
+  assert.equal(events.some(event => event.type === "artifact"), false);
+  assert.ok(events.some(event => event.type === "content" && event.delta.includes("31 °C")));
+});
+
+test("current Delhi temperature search recovers with live Open-Meteo data after an upstream search failure", async () => {
+  const requestedHosts = [];
+  let geocodingName = "";
+  let weatherUrl;
+  const results = await searchPublicWeb("Dehli current temperature today", {
+    env: { SEARCH_API_PROVIDER: "tavily", TAVILY_API_KEY: "private-search-key" },
+    fetchImpl: async (input, options) => {
+      const url = new URL(input);
+      requestedHosts.push(url.hostname);
+      if (url.hostname === "api.tavily.com") return new Response("provider unavailable", { status: 503 });
+      if (url.hostname === "en.wikipedia.org" || url.hostname === "api.duckduckgo.com") return new Response("{}", { headers: { "content-type": "application/json" } });
+      if (url.hostname === "geocoding-api.open-meteo.com") {
+        geocodingName = url.searchParams.get("name");
+        return new Response(JSON.stringify({ results: [{ name: "Delhi", admin1: "National Capital Territory", country: "India", latitude: 28.6139, longitude: 77.209 }] }), { headers: { "content-type": "application/json" } });
+      }
+      if (url.hostname === "api.open-meteo.com") {
+        weatherUrl = url;
+        return new Response(JSON.stringify({ timezone: "Asia/Kolkata", current: { temperature_2m: 31.5, apparent_temperature: 33.2, time: "2026-12-12T14:00" } }), { headers: { "content-type": "application/json" } });
+      }
+      assert.fail(`unexpected search host ${url.hostname}`);
+    },
+  });
+  assert.ok(requestedHosts.includes("api.tavily.com"), "the configured current-information search is attempted first");
+  assert.ok(requestedHosts.includes("en.wikipedia.org") && requestedHosts.includes("api.duckduckgo.com"), "public search fallbacks are attempted after the configured provider fails");
+  assert.equal(requestedHosts.includes("news.google.com"), false, "a temperature request is not misrouted to news search because it says today");
+  assert.equal(geocodingName, "Delhi", "a common Delhi spelling variant is normalized for location lookup");
+  assert.equal(weatherUrl.searchParams.get("timezone"), "auto");
+  assert.match(weatherUrl.searchParams.get("current"), /temperature_2m/);
+  assert.equal(results[0].provider, "Open-Meteo");
+  assert.match(results[0].title, /Delhi.*India/);
+  assert.match(results[0].snippet, /31\.5 °C/);
+  assert.match(results[0].snippet, /2026-12-12T14:00 Asia\/Kolkata/);
+  assert.doesNotMatch(JSON.stringify(results), /private-search-key/);
+});
+
+test("the HTTP API validates and forwards the latest user request and explicit resume target", async () => {
+  let forwarded = null;
+  const handlerOptions = {
+    trustedTempAIChat: true,
+    env: { BAZAARLINK_API_KEY: "intent-validation-test-key" },
+    getUserImpl: async () => null,
+    createAIStreamResponseImpl: async options => { forwarded = options; return new Response("ok"); },
+  };
+  const request = body => new Request("https://chat.example.test/api/ai-chat", {
+    method: "POST",
+    headers: { origin: "https://chat.example.test", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const oldPdfAndCurrentWeather = [
+    { role: "user", content: "Convert the old attachment to a PDF." },
+    { role: "assistant", content: "The old conversion failed." },
+    { role: "user", content: "Can u tell current temp of dehli?" },
+  ];
+  const accepted = await aiChat({ ...handlerOptions, request: request({
+    messages: oldPdfAndCurrentWeather,
+    currentUserRequest: "Can u tell current temp of dehli?",
+  }) });
+  assert.equal(accepted.status, 200);
+  assert.equal(forwarded.currentUserRequest, "Can u tell current temp of dehli?");
+  assert.equal(forwarded.resumeTaskRequest, "");
+
+  let downstreamCalled = false;
+  const mismatch = await aiChat({
+    ...handlerOptions,
+    createAIStreamResponseImpl: async () => { downstreamCalled = true; return new Response("should not run"); },
+    request: request({ messages: oldPdfAndCurrentWeather, currentUserRequest: "Convert the old attachment to a PDF." }),
+  });
+  assert.equal(mismatch.status, 400);
+  assert.equal(downstreamCalled, false, "a stale client-provided task is rejected before provider execution");
+
+  const task = "Create a one-page PDF about trees.";
+  const continuation = [
+    { role: "user", content: task },
+    { role: "assistant", content: "I started the layout but did not finish the file." },
+    { role: "user", content: `Continue the most recent task in this conversation.\n\nLatest user request: ${task}\n\nProgress already delivered: I started the layout.\n\nThe user's continuation message was: Continue\n\nResume from the exact stopping point.` },
+  ];
+  const resumed = await aiChat({ ...handlerOptions, request: request({
+    messages: continuation,
+    currentUserRequest: "Continue",
+    resumeTaskRequest: task,
+  }) });
+  assert.equal(resumed.status, 200);
+  assert.equal(forwarded.currentUserRequest, "Continue");
+  assert.equal(forwarded.resumeTaskRequest, task);
+
+  const unrelatedNewerTask = [
+    { role: "user", content: task },
+    { role: "assistant", content: "The earlier PDF task was interrupted." },
+    { role: "user", content: "Tell me what Nish AI can do." },
+    { role: "assistant", content: "Nish AI can answer questions and use supported tools." },
+    { role: "user", content: `Continue the most recent task in this conversation.\n\nLatest user request: ${task}\n\nProgress already delivered: The PDF task is unfinished.\n\nThe user's continuation message was: Continue` },
+  ];
+  const staleResume = await aiChat({ ...handlerOptions, request: request({
+    messages: unrelatedNewerTask,
+    currentUserRequest: "Continue",
+    resumeTaskRequest: task,
+  }) });
+  assert.equal(staleResume.status, 400, "an old PDF request cannot be resumed across a newer unrelated completed turn");
+});
+
+test("a curl capability question does not execute or hand off a guessed request", async () => {
+  let providerCalls = 0;
+  let followupMessages = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Can u run curl cmds?" }],
+    directApiClient: true,
+    env: { BAZAARLINK_API_KEY: "curl-capability-test-key" },
+    fetchImpl: async (_url, options) => {
+      providerCalls += 1;
+      const request = JSON.parse(options.body);
+      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "guessed-curl-call", type: "function", function: { name: "run_curl", arguments: JSON.stringify({ method: "GET", url: "https://example.com" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+      followupMessages = request.messages;
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Yes, I can use only the bounded public curl capability. No request was run because you did not provide a URL or command." } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const events = serverEvents(await response.text());
+  const deniedResult = followupMessages.find(message => message.role === "tool");
+  assert.equal(providerCalls, 2);
+  assert.equal(events.some(event => event.type === "handoff"), false, "a capability question cannot launch a guessed browser request");
+  assert.equal(events.some(event => event.type === "artifact"), false);
+  assert.equal(JSON.parse(deniedResult.content).ok, false);
+  assert.match(JSON.parse(deniedResult.content).error, /not a request to run a command or make a web request/);
+});
+
 test("persistent account notes take precedence without overflowing combined chat-memory limits", () => {
   const accountNotes = Array.from({ length: 20 }, (_value, index) => { const prefix = `account-${index}-`; return prefix + "x".repeat(500 - prefix.length); });
   assert.ok(accountNotes.every(note => note.length === 500));
@@ -139,7 +304,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_ai_database_files", "read_ai_database_file", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "understand_video"]);
+  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_database_files", "load_database_file", "pin_file", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "understand_video"]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, ["text/plain", "text/markdown", "application/json", "text/html", "text/css", "text/javascript", "text/x-typescript", "text/jsx", "text/tsx", "application/xml", "text/yaml", "application/toml", "text/x-python", "text/x-java", "application/sql", "text/x-shellscript", "text/x-go", "text/x-rust", "text/x-c", "text/x-c++src"]);
@@ -156,13 +321,19 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /Automatically call recall_chat_memory whenever the user references past conversations, earlier messages in this chat, or asks what they said or what you talked about before/);
   assert.match(AI_SYSTEM_PROMPT, /full current-chat history and compact saved-chat index arrive from the browser for this request only/);
   assert.match(AI_SYSTEM_PROMPT, /create_svg_image to make an original, self-contained SVG/);
-  assert.match(AI_SYSTEM_PROMPT, /user requests a PDF deliverable.*MUST call create_pdf_file/);
-  assert.match(AI_SYSTEM_PROMPT, /For a designed PDF, create an original, polished document tailored to the user's topic and audience/);
+  assert.match(AI_SYSTEM_PROMPT, /user requests any PDF deliverable.*MUST call create_pdf_file/);
+  assert.match(AI_SYSTEM_PROMPT, /a bespoke SVG page in svg \(one page\) or ordered pages/);
+  assert.match(AI_SYSTEM_PROMPT, /never use the server's fixed text-document renderer or any canned page template/);
+  assert.match(AI_PROVIDER_TOOLS.find(tool => tool.function.name === "create_pdf_file").function.parameters.properties.svg.description, /bespoke vector page/);
+  assert.match(AI_PROVIDER_TOOLS.find(tool => tool.function.name === "create_pdf_file").function.parameters.properties.pages.description, /bespoke multi-page PDF/);
   assert.match(AI_SYSTEM_PROMPT, /Do not add unrequested product\/vendor branding.*unless the user's current request explicitly asks for that attribution/);
-  assert.match(AI_SYSTEM_PROMPT, /onePage=true, keep content concise/);
+  assert.match(AI_SYSTEM_PROMPT, /supply exactly one SVG page sized to the complete intended page/);
+  assert.match(AI_SYSTEM_PROMPT, /checkbox states as part of the SVG/);
   assert.match(AI_SYSTEM_PROMPT, /SVG-to-PDF conversion, call svg_to_pdf/);
   assert.match(AI_SYSTEM_PROMPT, /Never pretend to run Python, ReportLab, WeasyPrint, or external CLI libraries that do not exist in this browser sandbox/);
-  assert.match(AI_SYSTEM_PROMPT, /checkbox markers \(☐, \[ \], or \[x\]\) are drawn as vector squares\/checks with safe text fallbacks/);
+  const pdfProperties = AI_PROVIDER_TOOLS.find(tool => tool.function.name === "create_pdf_file").function.parameters.properties;
+  assert.equal(pdfProperties.blocks, undefined, "requested PDFs cannot use the old preset block renderer");
+  assert.equal(pdfProperties.layout, undefined, "requested PDFs cannot select a canned page template");
   assert.match(AI_SYSTEM_PROMPT, /fenced Markdown code blocks with a language label/);
   assert.match(AI_SYSTEM_PROMPT, /For a large file, create the first chunk/);
   assert.throws(() => normalizeAIClientToolArguments("not_a_tool", {}), /Invalid browser-tool request/);
@@ -173,8 +344,9 @@ test("direct API tools are scoped to server tools plus client-owned virtual CLI 
   assert.deepEqual(DIRECT_API_CLIENT_TOOL_IDS, ["run_virtual_cli", "run_curl"]);
   assert.deepEqual(DIRECT_API_SERVER_TOOL_IDS, ["get_ai_provider_status"]);
   assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "browse_public_page"));
-  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "search_ai_database_files"));
-  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "read_ai_database_file"));
+  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "search_database_files"));
+  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "load_database_file"));
+  assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "pin_file"));
   assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "understand_video"));
   for (const name of DIRECT_API_SERVER_TOOL_IDS) {
     assert.equal(AI_PROVIDER_TOOLS.some(tool => tool.function.name === name), false, `${name} stays out of the website provider tool set`);
@@ -206,7 +378,7 @@ test("direct API tools are scoped to server tools plus client-owned virtual CLI 
   assert.match(curl.function.description, /client-side bounded HTTP operation/);
   assert.match(curl.function.parameters.properties.url.description, /public HTTPS URL only/i);
   assert.deepEqual(curl.function.parameters.properties.method.enum, ["GET", "HEAD", "POST"]);
-  assert.match(AI_SYSTEM_PROMPT, /built-in, safe, isolated in-browser Linux\/Ubuntu virtual workspace/);
+  assert.match(AI_SYSTEM_PROMPT, /browser-only isolated virtual workspace with a constrained CLI/);
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"), "website chat retains its original browser tool set");
 });
 
@@ -215,7 +387,7 @@ test("Nish AI Chat composer omits website and database controls while direct API
   assert.doesNotMatch(page, /Website URL|Public website URL to research|temp-ai-source-row|temp-ai-website-field/);
   assert.doesNotMatch(page, /selectedAIDatabase|databaseAccessStatus|aiDatabaseRequest|getStoredAIDatabase|persistSelectedAIDatabase/);
   assert.doesNotMatch(page, /nish-ai-database-composer\.css/);
-  for (const name of ["search_web", "browse_public_page", "search_ai_database_files", "read_ai_database_file"]) {
+  for (const name of ["search_web", "browse_public_page", "search_database_files", "load_database_file", "pin_file"]) {
     assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === name), `${name} remains available to direct API clients`);
   }
   assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"), "browser website tools do not leak into the direct API tool set");
@@ -2574,7 +2746,7 @@ test("all server tools execute successfully and return usable results or artifac
       assert.equal(artifact.mediaType, "text/markdown");
       assert.equal(artifact.content, "\n# Retained formatting\n");
     } },
-    { name: "create_pdf_file", args: { filename: "brief", title: "Brief", text: "One line\nSecond line" }, verify: ({ artifact }) => {
+    { name: "create_pdf_file", args: { filename: "brief", title: "Brief", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792" viewBox="0 0 612 792"><rect width="612" height="792" fill="#ffffff"/><text x="48" y="80" font-size="24" fill="#111827">One line</text><text x="48" y="120" font-size="24" fill="#111827">Second line</text></svg>' }, verify: ({ artifact }) => {
       assert.equal(artifact.filename, "brief.pdf");
       assert.equal(artifact.mediaType, "application/pdf");
       assert.ok(Buffer.from(artifact.content, "base64").toString("ascii").startsWith("%PDF-1.4"));
@@ -2617,7 +2789,7 @@ test("all server tools execute successfully and return usable results or artifac
       assert.doesNotMatch(artifact.content, /script|bad\(\)/);
     } },
   ];
-  const separatelyTestedTools = new Set(["browse_public_page", "search_ai_database_files", "read_ai_database_file", "understand_video"]);
+  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "understand_video"]);
   assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
     const execution = await runToolCall(exercise.name, exercise.args, { generateTitle: exercise.generateTitle === true });
@@ -2939,11 +3111,12 @@ test("first-turn JavaScript workspace requests create the file after naming and 
   assert.equal(finalEvents.at(-1).type, "done");
 });
 
-test("SVG artifact sanitizer removes scripts, handlers, and external links", () => {
-  const clean = sanitizeSvg('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" onload="alert(1)"><script>alert(1)</script><circle cx="50" cy="50" r="20" fill="#aabbcc" onclick="alert(2)"/><image href="https://bad.example/x.png"/></svg>');
+test("SVG artifact sanitizer removes scripts, handlers, and external links while retaining safe inline presentation", () => {
+  const clean = sanitizeSvg('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" onload="alert(1)"><script>alert(1)</script><circle cx="50" cy="50" r="20" fill="#aabbcc" onclick="alert(2)"/><image href="https://bad.example/x.png"/><rect width="12" height="8" style="fill:#123456;stroke:#ffffff;stroke-width:2;position:fixed"/></svg>');
   assert.match(clean, /<svg/);
   assert.match(clean, /<circle/);
-  assert.doesNotMatch(clean, /script|onload|onclick|image|bad\.example/);
+  assert.match(clean, /style="fill:#123456;stroke:#ffffff;stroke-width:2"/);
+  assert.doesNotMatch(clean, /script|onload|onclick|image|bad\.example|position/);
 });
 
 test("AI completion streams separate content events and never returns the server key", async () => {
@@ -3064,8 +3237,8 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   });
   await response.text();
   assert.equal(requestBody.tool_choice, "auto");
-  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - 2, "database tools are omitted until a signed-in account selects a configured database");
-  assert.ok(!requestBody.tools.some(tool => ["search_ai_database_files", "read_ai_database_file"].includes(tool.function.name)));
+  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - 5, "database and PDF artifact tools are omitted unless this request authorizes them");
+  assert.ok(!requestBody.tools.some(tool => ["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf"].includes(tool.function.name)));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "set_chat_title"), "existing chats may request a title change");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "zip"));
@@ -3120,7 +3293,7 @@ test("a rejected forced-tool payload cannot become a false text-only success", a
         finish_reason: "tool_calls",
         message: { role: "assistant", tool_calls: [{
           id: "required-checklist-pdf", type: "function",
-          function: { name: "create_pdf_file", arguments: JSON.stringify({ filename: "checklist.pdf", title: "Checklist", text: "1. Review the plan.\n2. Finish the task." }) },
+          function: { name: "create_pdf_file", arguments: JSON.stringify({ filename: "checklist.pdf", title: "Checklist", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><rect width="400" height="300" fill="#ffffff"/><text x="30" y="60" font-size="20" fill="#111827">1. Review the plan</text><text x="30" y="100" font-size="20" fill="#111827">2. Finish the task</text></svg>' }) },
         }] },
       }] }), { headers: { "content-type": "application/json" } });
       return upstreamSse([
@@ -3140,7 +3313,7 @@ test("a rejected forced-tool payload cannot become a false text-only success", a
   assert.deepEqual(Object.keys(attempts[1].body).sort(), ["messages", "model", "stream"]);
   assert.deepEqual(attempts[2].body.tool_choice, { type: "function", function: { name: "create_pdf_file" } });
   assert.equal(attempts[3].body.tool_choice, "auto");
-  assert.ok(attempts[3].body.tools.some(tool => tool.function.name === "create_pdf_file"));
+  assert.equal(attempts[3].body.tools.some(tool => tool.function.name === "create_pdf_file"), false, "after the requested PDF succeeds, the tool is removed so the provider cannot create a duplicate");
   const resetIndex = events.findIndex(event => event.type === "reset");
   assert.ok(resetIndex > 0, "rejected text-only output is rolled back before trying the next provider");
   assert.ok(events.slice(resetIndex + 1).some(event => event.type === "artifact" && event.artifact.filename === "checklist.pdf"));
@@ -3165,7 +3338,7 @@ test("a forced PDF selection that returns text falls through to a backup model i
         finish_reason: "tool_calls",
         message: { role: "assistant", tool_calls: [{
           id: "fallback-checklist-pdf", type: "function",
-          function: { name: "create_pdf_file", arguments: JSON.stringify({ filename: "fallback-checklist.pdf", title: "Checklist", text: "Review the plan.\\nComplete the task." }) },
+          function: { name: "create_pdf_file", arguments: JSON.stringify({ filename: "fallback-checklist.pdf", title: "Checklist", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><text x="30" y="60" font-size="20" fill="#111827">Review the plan</text><text x="30" y="100" font-size="20" fill="#111827">Complete the task</text></svg>' }) },
         }] },
       }] }), { headers: { "content-type": "application/json" } });
       return upstreamSse([
@@ -3240,8 +3413,7 @@ test("provider requests use only common supported parameters and validated tool 
     assert.equal(captured.body.presence_penalty, 0.25);
     assert.equal(captured.body.tool_choice, "auto");
     assert.ok(captured.body.tools.every(tool => tool.function.parameters.additionalProperties === false));
-    assert.ok(captured.body.tools.some(tool => tool.function.name === "create_pdf_file"), "the designed PDF tool schema is accepted by the provider adapter");
-    assert.ok(captured.body.tools.some(tool => tool.function.name === "svg_to_pdf"), "the SVG-to-PDF tool schema is accepted by the provider adapter");
+    assert.ok(!captured.body.tools.some(tool => ["create_pdf_file", "svg_to_pdf"].includes(tool.function.name)), "PDF artifact schemas are omitted from unrelated requests");
     for (const field of ["reasoning_effort", "include_reasoning", "reasoning_format", "generationConfig", "parallel_tool_calls"]) {
       assert.equal(Object.hasOwn(captured.body, field), false, `${providerCase.key} does not receive unsupported optional parameter ${field}`);
     }
@@ -5368,18 +5540,18 @@ test("styled PDF workspace previews use theme colors and render ASCII/Unicode ch
   assert.match(styles, /\.workspace-pdf-chart-row>div\{background:var\(--pdf-surface,#e2e8f0\)\}/);
 });
 
-test("PDF text keeps WinAnsi characters and represents unsupported Unicode code points without lossy question marks", async () => {
+test("PDF text keeps WinAnsi characters and visibly escapes unsupported Unicode in bespoke SVG pages", async () => {
   const source = "Café — नमस्ते, 世界 😀";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792" viewBox="0 0 612 792"><rect x="0" y="0" width="612" height="792" fill="#ffffff"/><text x="32" y="80" font-size="16" fill="#111827">${source}</text></svg>`;
   const execution = await runToolCall("create_pdf_file", {
-    filename: "unicode-safe", title: "Unicode-safe output",
-    blocks: [{ type: "paragraph", text: source }],
+    filename: "unicode-safe", title: "Unicode-safe output", svg,
   });
   const artifact = execution.artifact;
   const bytes = Buffer.from(artifact.content, "base64");
   const pdf = bytes.toString("latin1");
   const parsed = await PDFDocument.load(bytes);
   assert.equal(parsed.getPageCount(), 1, "the escaped Unicode PDF remains a valid one-page document");
-  assert.equal(artifact.previewSpec.blocks[0].text, source, "the styled preview sidecar retains the original Unicode text");
+  assert.ok(artifact.previewSpec.svg.includes(source), "the browser-local preview sidecar retains the original Unicode text");
   const renderedText = [...pdf.matchAll(/<([0-9a-f]+)> Tj/g)].map(match => Buffer.from(match[1], "hex").toString("latin1")).join(" ");
   assert.ok(renderedText.includes(`Café ${String.fromCharCode(0x97)}`), "Latin text and supported WinAnsi punctuation keep their glyphs");
   assert.ok(renderedText.includes("[U+0928][U+092E][U+0938][U+094D][U+0924][U+0947]"), "Devanagari code points remain visible and exact in the PDF");
@@ -5388,8 +5560,8 @@ test("PDF text keeps WinAnsi characters and represents unsupported Unicode code 
   assert.doesNotMatch(renderedText, /\[U\+[0-9A-F]{4,6}\]\?/);
 });
 
-test("designed PDFs contain colored vector layout, structured content, and a durable preview spec", async () => {
-  const execution = await runToolCall("create_pdf_file", {
+test("legacy block-based PDF renderer produces structured vector documents and preview metadata", () => {
+  const generated = generateDesignedPdf({
     filename: "quarterly-plan",
     title: "Quarterly Growth Plan",
     subtitle: "A concise operational roadmap",
@@ -5410,20 +5582,15 @@ test("designed PDFs contain colored vector layout, structured content, and a dur
       { type: "diagram", title: "Workflow", nodes: ["Plan", "Build", "Review"] },
     ],
   });
-  const artifact = execution.artifact;
-  assert.equal(artifact.filename, "quarterly-plan.pdf");
-  assert.equal(artifact.mediaType, "application/pdf");
-  assert.equal(artifact.encoding, "base64");
-  assert.ok(artifact.previewSpec && artifact.previewSpec.kind === "designed-pdf");
-  assert.ok(artifact.previewSpec.blocks.some(block => block.type === "checklist"));
-  assert.ok(artifact.previewSpec.blocks.some(block => block.type === "table"));
-  assert.ok(artifact.previewSpec.blocks.some(block => block.type === "chart"));
-  assert.ok(artifact.previewSpec.pageBlocks.length >= 1);
-  const artifacts = execution.events.filter(event => event.type === "artifact").map(event => event.artifact);
-  assert.equal(artifacts.length, 2, "the PDF and its styled-preview sidecar are both emitted");
-  const sidecar = artifacts.find(item => item.filename === "quarterly-plan.pdf.design.json");
-  assert.equal(JSON.parse(sidecar.content).kind, "designed-pdf");
-  const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
+  const spec = generated.previewSpec;
+  assert.equal(generated.pageCount, spec.pageCount);
+  assert.ok(generated.base64);
+  assert.ok(spec && spec.kind === "designed-pdf");
+  assert.ok(spec.blocks.some(block => block.type === "checklist"));
+  assert.ok(spec.blocks.some(block => block.type === "table"));
+  assert.ok(spec.blocks.some(block => block.type === "chart"));
+  assert.ok(spec.pageBlocks.length >= 1);
+  const pdf = Buffer.from(generated.base64, "base64").toString("ascii");
   assert.ok(pdf.startsWith("%PDF-1.4"));
   assert.match(pdf, /1 0\.227 0\.541 rg/, "the selected accent is emitted as a PDF fill color");
   assert.match(pdf, / re /, "cards and table cells are vector rectangles");
@@ -5434,23 +5601,19 @@ test("designed PDFs contain colored vector layout, structured content, and a dur
   assert.doesNotMatch(pdf, /\/Subtype \/Image\b/, "the design is drawn with vectors instead of a page screenshot");
 });
 
-test("PDFs default to unbranded metadata and produce distinct editorial, report, minimal, and poster layouts", async () => {
+test("legacy PDF layouts default to unbranded metadata while SVG artifact generation honors explicit attribution", async () => {
   const layouts = ["editorial", "report", "minimal", "poster"];
-  const generated = [];
-  for (const layout of layouts) {
-    generated.push(await runToolCall("create_pdf_file", {
-      filename: `layout-${layout}`,
-      title: `A ${layout} brief`,
-      layout,
-      blocks: [{ type: "paragraph", text: "A concise section about the requested subject." }],
-    }));
-  }
-  const accentColors = new Set(generated.map(item => item.artifact.previewSpec.accentColor));
+  const generated = layouts.map(layout => generateDesignedPdf({
+    filename: `layout-${layout}`,
+    title: `A ${layout} brief`,
+    layout,
+    blocks: [{ type: "paragraph", text: "A concise section about the requested subject." }],
+  }));
+  const accentColors = new Set(generated.map(item => item.previewSpec.accentColor));
   assert.equal(accentColors.size, layouts.length, "layout defaults select visibly different palettes");
   for (let index = 0; index < generated.length; index++) {
-    const { artifact } = generated[index];
-    const spec = artifact.previewSpec;
-    const pdf = Buffer.from(artifact.content, "base64").toString("ascii");
+    const { previewSpec: spec, base64 } = generated[index];
+    const pdf = Buffer.from(base64, "base64").toString("ascii");
     assert.equal(spec.layout, layouts[index]);
     assert.equal(spec.brand, "");
     assert.equal(spec.badge, "");
@@ -5459,15 +5622,15 @@ test("PDFs default to unbranded metadata and produce distinct editorial, report,
     assert.equal(spec.footer, "");
     assert.doesNotMatch(pdf, /\/Author\b|\/Producer\b|\/Creator\b|Nish Productions|Generated by Nish AI/);
     assert.ok(pdf.includes(`<${Buffer.from("Page 1 of 1", "ascii").toString("hex")}>`), "the page-number-only footer is present");
-    assert.match(artifact.previewSpec.layout, /^(editorial|report|minimal|poster)$/);
+    assert.match(spec.layout, /^(editorial|report|minimal|poster)$/);
   }
-  const attributionPdf = await runToolCall("create_pdf_file", {
+  const attributionPdf = generateDesignedPdf({
     filename: "unattributed-plan", title: "Simple plan", author: "Nish AI", creator: "Nish Productions",
     producer: "Created by Nish AI", brand: "Nish AI", badge: "Nish AI", footer: "Created by Nish AI",
     text: "Created by Nish AI\n\nThe requested plan is ready.",
   });
-  const attributionSpec = JSON.stringify(attributionPdf.artifact.previewSpec);
-  const attributionDocument = Buffer.from(attributionPdf.artifact.content, "base64").toString("ascii");
+  const attributionSpec = JSON.stringify(attributionPdf.previewSpec);
+  const attributionDocument = Buffer.from(attributionPdf.base64, "base64").toString("ascii");
   const visiblePdfStrings = [...attributionDocument.matchAll(/<([0-9a-f]{2,})>/gi)]
     .map(match => Buffer.from(match[1], "hex").toString("latin1")).join("\\n");
   assert.doesNotMatch(attributionSpec, /Nish|Created by|Generated by/i);
@@ -5475,7 +5638,7 @@ test("PDFs default to unbranded metadata and produce distinct editorial, report,
 
   const explicitlyRequestedAttribution = await runToolCall("create_pdf_file", {
     filename: "requested-credit", title: "Requested credit", author: "Nish AI", creator: "Nish Productions",
-    footer: "Created by Nish AI", text: "The requested document is ready.",
+    footer: "Created by Nish AI", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240"><text x="32" y="72" font-size="20" fill="#111827">The requested document is ready.</text><text x="32" y="128" font-size="16" fill="#111827">Created by Nish AI</text></svg>',
   }, { messages: [{ role: "user", content: "Create a report PDF and explicitly include a footer credit reading Created by Nish AI." }] });
   assert.equal(explicitlyRequestedAttribution.artifact.previewSpec.author, "Nish AI");
   assert.equal(explicitlyRequestedAttribution.artifact.previewSpec.creator, "Nish Productions");
@@ -5487,36 +5650,36 @@ test("PDFs default to unbranded metadata and produce distinct editorial, report,
 
   const declinedAttribution = await runToolCall("create_pdf_file", {
     filename: "declined-credit", title: "Declined credit", author: "Nish AI", footer: "Created by Nish AI",
-    text: "The requested document is ready.",
+    svg: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240"><text x="32" y="72" font-size="20" fill="#111827">The requested document is ready.</text></svg>',
   }, { messages: [{ role: "user", content: "Create a report PDF, but do not include a Nish AI credit." }] });
   assert.equal(declinedAttribution.artifact.previewSpec.author, "");
   assert.equal(declinedAttribution.artifact.previewSpec.footer, "");
 
-  const reportPdf = Buffer.from(generated[1].artifact.content, "base64").toString("ascii");
-  const editorialPdf = Buffer.from(generated[0].artifact.content, "base64").toString("ascii");
-  const minimalPdf = Buffer.from(generated[2].artifact.content, "base64").toString("ascii");
-  const posterPdf = Buffer.from(generated[3].artifact.content, "base64").toString("ascii");
+  const reportPdf = Buffer.from(generated[1].base64, "base64").toString("ascii");
+  const editorialPdf = Buffer.from(generated[0].base64, "base64").toString("ascii");
+  const minimalPdf = Buffer.from(generated[2].base64, "base64").toString("ascii");
+  const posterPdf = Buffer.from(generated[3].base64, "base64").toString("ascii");
   assert.match(editorialPdf, /28 Tf/);
   assert.match(reportPdf, /24 Tf/);
   assert.match(minimalPdf, /23 Tf/);
   assert.match(posterPdf, /32 Tf/);
 
-  const metadataPdf = await runToolCall("create_pdf_file", {
+  const metadataPdf = generateDesignedPdf({
     filename: "caller-metadata", title: "Caller metadata", author: "A. Rao", producer: "Report Engine", footer: "Internal review",
     blocks: [{ type: "paragraph", text: "Metadata is explicit." }],
   });
-  const metadataBytes = Buffer.from(metadataPdf.artifact.content, "base64");
+  const metadataBytes = Buffer.from(metadataPdf.base64, "base64");
   const metadataDocument = await PDFDocument.load(metadataBytes);
   assert.equal(metadataDocument.getAuthor(), "A. Rao");
   const encodedProducer = `<${Buffer.from("Report Engine", "ascii").toString("hex")}>`;
   assert.ok(metadataBytes.toString("ascii").includes(`/Producer ${encodedProducer}`), "the explicitly requested producer is stored in PDF metadata");
   assert.ok(metadataBytes.toString("ascii").includes(Buffer.from("Internal review", "ascii").toString("hex")), "the requested footer text is drawn on the PDF page");
-  assert.equal(metadataPdf.artifact.previewSpec.producer, "Report Engine");
-  assert.equal(metadataPdf.artifact.previewSpec.footer, "Internal review");
+  assert.equal(metadataPdf.previewSpec.producer, "Report Engine");
+  assert.equal(metadataPdf.previewSpec.footer, "Internal review");
 });
 
-test("PDF theme colors reach headers and body blocks, checkbox markers retain state, and onePage rejects overflow", async () => {
-  const custom = await runToolCall("create_pdf_file", {
+test("legacy PDF renderer applies palettes and checkbox states and rejects requested single-page overflow", () => {
+  const custom = generateDesignedPdf({
     filename: "dark-release-checklist",
     title: "Release checklist",
     subtitle: "Custom dark palette",
@@ -5538,8 +5701,8 @@ test("PDF theme colors reach headers and body blocks, checkbox markers retain st
       { type: "chart", title: "Coverage", labels: ["Unit", "Integration"], values: [92, 78] },
     ],
   });
-  const spec = custom.artifact.previewSpec;
-  const pdf = Buffer.from(custom.artifact.content, "base64").toString("ascii");
+  const spec = custom.previewSpec;
+  const pdf = Buffer.from(custom.base64, "base64").toString("ascii");
   assert.equal(spec.theme, "dark");
   assert.equal(spec.onePage, true);
   assert.equal(spec.pageCount, 1);
@@ -5559,35 +5722,27 @@ test("PDF theme colors reach headers and body blocks, checkbox markers retain st
   assert.equal((pdf.match(/ 10 10 re S Q/g) || []).length, 4, "all four checklist markers render as vector squares");
   assert.equal((pdf.match(/1\.5 w [\d.]+ [\d.]+ m [\d.]+ [\d.]+ l [\d.]+ [\d.]+ l S/g) || []).length, 2, "checked ASCII and Unicode markers both render check strokes");
 
-  const minimalDark = await runToolCall("create_pdf_file", {
+  const minimalDark = generateDesignedPdf({
     filename: "minimal-dark",
     title: "Minimal dark",
     theme: "minimal-dark",
     blocks: [{ type: "paragraph", text: "Minimal theme body" }],
   });
-  assert.equal(minimalDark.artifact.previewSpec.theme, "minimal-dark");
-  assert.match(Buffer.from(minimalDark.artifact.content, "base64").toString("ascii"), /0\.047 0\.063 0\.094 rg/);
+  assert.equal(minimalDark.previewSpec.theme, "minimal-dark");
+  assert.match(Buffer.from(minimalDark.base64, "base64").toString("ascii"), /0\.047 0\.063 0\.094 rg/);
 
   const longParagraph = "single-page overflow ".repeat(280);
-  const overflow = await runToolCall("create_pdf_file", {
+  assert.throws(() => generateDesignedPdf({
     filename: "overflow", title: "Overflow test", onePage: true,
     blocks: [{ type: "paragraph", text: longParagraph }],
-  });
-  assert.equal(overflow.artifact, undefined);
-  assert.equal(overflow.toolResult.ok, false);
-  assert.match(overflow.toolResult.error, /does not fit on one page/);
-  assert.match(overflow.toolResult.recovery, /retry this step with materially changed inputs/);
-  assert.equal(overflow.toolResult.attempt, 1);
-  assert.equal(overflow.toolResult.maxAttempts, 12);
-  assert.equal(overflow.toolResult.retryable, true);
-  assert.ok(overflow.events.some(event => event.type === "tool" && event.name === "create_pdf_file" && event.state === "failed"));
+  }), /does not fit on one page/);
 
-  const paginated = await runToolCall("create_pdf_file", {
+  const paginated = generateDesignedPdf({
     filename: "paginated", title: "Pagination test", onePage: false,
     blocks: [{ type: "paragraph", text: longParagraph }],
   });
-  assert.ok(paginated.artifact.previewSpec.pageCount > 1, "onePage=false allows the same content to paginate");
-  assert.equal(paginated.artifact.previewSpec.onePage, false);
+  assert.ok(paginated.previewSpec.pageCount > 1, "onePage=false allows the same internal layout to paginate");
+  assert.equal(paginated.previewSpec.onePage, false);
 });
 
 test("svg_to_pdf converts a workspace SVG path into colored vector PDF content and preview metadata", async () => {
@@ -5630,7 +5785,7 @@ test("PDF tool creates a downloadable, previewable PDF artifact", async () => {
       callCount += 1;
       if (callCount === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
         role: "assistant", tool_calls: [{ id: "call-pdf", type: "function", function: {
-          name: "create_pdf_file", arguments: JSON.stringify({ filename: "checklist", title: "Project checklist", text: "Plan\nBuild\nReview" }),
+          name: "create_pdf_file", arguments: JSON.stringify({ filename: "checklist", title: "Project checklist", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><rect width="400" height="300" fill="#ffffff"/><text x="30" y="60" font-size="20" fill="#111827">Plan</text><text x="30" y="100" font-size="20" fill="#111827">Build</text><text x="30" y="140" font-size="20" fill="#111827">Review</text></svg>' }),
         } }],
       } }] }), { headers: { "content-type": "application/json" } });
       return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: {
@@ -5686,13 +5841,13 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
             name: "create_pdf_file", arguments: '{"filename":"website-checklist.pdf","title":"Website launch checklist",',
           } }] }, finish_reason: null }] },
           { choices: [{ delta: { tool_calls: [{ index: 0, function: {
-            arguments: '"text":"Verify the domain\\nRun the smoke tests\\nReview the release notes"}',
+            arguments: '"svg":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"400\\" height=\\"300\\" viewBox=\\"0 0 400 300\\"><text x=\\"30\\" y=\\"60\\" font-size=\\"20\\" fill=\\"#111827\\">Verify the domain</text><text x=\\"30\\" y=\\"100\\" font-size=\\"20\\" fill=\\"#111827\\">Run the smoke tests</text><text x=\\"30\\" y=\\"140\\" font-size=\\"20\\" fill=\\"#111827\\">Review the release notes</text></svg>"}',
           } }] }, finish_reason: null }] },
           { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
         ]);
       }
       assert.equal(providerRequest.tool_choice, "auto");
-      assert.ok(providerRequest.tools.some(tool => tool.function.name === "create_pdf_file"));
+      assert.equal(providerRequest.tools.some(tool => ["create_pdf_file", "svg_to_pdf"].includes(tool.function.name)), false, "a successful PDF is not generated again during final synthesis");
       return upstreamSse([
         { choices: [{ delta: { content: "Approach: I prepared the checklist as a PDF." }, finish_reason: null }] },
         { choices: [{ delta: { content: " Your one-page PDF is ready to download." }, finish_reason: null }] },
@@ -5754,7 +5909,7 @@ test("new-chat PDF requests still force PDF generation after the title tool comp
         assert.ok(providerRequest.messages.some(message => message.role === "tool" && message.tool_call_id === "title-before-pdf"));
         return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
           role: "assistant", tool_calls: [{ id: "pdf-after-title", type: "function", function: {
-            name: "create_pdf_file", arguments: JSON.stringify({ filename: "launch-checklist", title: "Website launch checklist", text: "Verify the domain\\nRun the smoke tests" }),
+            name: "create_pdf_file", arguments: JSON.stringify({ filename: "launch-checklist", title: "Website launch checklist", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><text x="30" y="60" font-size="20" fill="#111827">Verify the domain</text><text x="30" y="100" font-size="20" fill="#111827">Run the smoke tests</text></svg>' }),
           } }],
         } }] }), { headers: { "content-type": "application/json" } });
       }

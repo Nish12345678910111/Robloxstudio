@@ -9,11 +9,12 @@ import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "./nish-ai-virt
 import { filterPinnedChatArtifacts, normalizeChatFileLink, resolveSavedChatFile } from "./nish-ai-chat-files.js";
 import { parseFencedBlocks } from "./tempaichat-markdown.js";
 import { stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
-import { buildContinuationHistory, buildContinuationPrompt, buildConversationContext, buildConversationHistory, findLatestConversationTask, findLatestInterruptedTask, isContinuationRequest } from "./tempaichat-history.js";
+import { buildContinuationHistory, buildContinuationPrompt, buildConversationContext, buildConversationHistory, findLatestInterruptedTask, isContinuationRequest } from "./tempaichat-history.js";
 import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
 import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages } from "./nish-ai-chat-memory.js";
 import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versions.js";
+import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
 
@@ -23,10 +24,17 @@ const TEMP_AI_CHAT_API_URL = "/api/ai-chat";
 const AI_FILE_CONTEXT_MAX_FILES = 8;
 const AI_FILE_CONTEXT_MAX_CHARS = 24_000;
 const AI_FILE_CONTEXT_MAX_FILE_CHARS = 12_000;
-const AI_FILE_UPLOAD_ACCEPT = ".txt,.md,.markdown,.log,.rtf,.html,.htm,.xml,.xhtml,.svg,.pdf,.doc,.docx,.odt,.pages,.wps,.ppt,.pptx,.odp,.key,.epub,.mobi,.csv,.tsv,.xls,.xlsx,.xlsm,.xlsb,.ods,.numbers,.json,.jsonl,.yaml,.yml,.toml,.ini,.env,.sql,.db,.sqlite,.sqlite3,.mdb,.accdb,.parquet,.avro,.eml,.msg,.mbox,.pst,.ost,.ics,.vcf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.mp3,.wav,.m4a,.aac,.ogg,.flac,.wma,.opus,.mp4,.mov,.avi,.mkv,.webm,.wmv,.js,.ts,.jsx,.tsx,.py,.java,.c,.cpp,.cs,.go,.rs,.php,.rb,.sh,.bat,.ps1,.zip,.rar,.7z,.tar,.gz,.tgz";
 const MAX_VISION_IMAGE_BYTES = 1024 * 1024;
 const VISION_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+function resumableTaskRequest(task) {
+  const userRequest = String(task?.userMessage?.content || "").trim();
+  if (!userRequest || userRequest.length > 8_000) return "";
+  const hasDeliveredPdf = (Array.isArray(task?.assistantMessage?.artifacts) ? task.assistantMessage.artifacts : [])
+    .some(artifact => artifact?.mediaType === "application/pdf");
+  return hasDeliveredPdf ? "" : userRequest;
+}
 
 function fileAsBase64(file, signal) {
   return new Promise((resolve, reject) => {
@@ -400,6 +408,7 @@ const MessageBubble = memo(function MessageBubble({
     ? Math.max(0, Math.min(versions.length - 1, Number(message.activeVersionIndex)))
     : 0;
   const fileCards = filterPinnedChatArtifacts(message.artifacts, message.pinnedFiles);
+  const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
 
   useEffect(() => {
     if (!editing) setEditDraft(String(message.content || ""));
@@ -467,6 +476,11 @@ const MessageBubble = memo(function MessageBubble({
         <span aria-hidden="true">{artifact.mediaType?.startsWith("image/") ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : artifact.mediaType === "application/zip" ? "▣" : "▤"}</span>
         <div><b>{artifact.filename}</b><small>{artifact.expired ? "File content is unavailable in this chat" : `Saved in this browser · ${artifact.mediaType}`}</small></div>
         {!artifact.expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
+      </div>)}</div>}
+      {databaseFileCards.length > 0 && <div className="temp-ai-database-file-cards" aria-label="Private AI database files">{databaseFileCards.map(file => <div className="temp-ai-database-file-card" key={`${file.database}:${file.id}`}>
+        <span aria-hidden="true">{file.mediaType === "application/pdf" ? "▧" : file.mediaType.startsWith("image/") ? "◈" : "▤"}</span>
+        <div><b title={file.filename}>{file.filename}</b><small>{file.database} · {formatAIDatabaseBytes(file.size)} · {file.isPinned === true ? "Pinned for AI context" : file.isPinned === false ? "Not pinned" : "Private original"}</small></div>
+        <a href={aiDatabaseFileDownloadUrl(file.database, file.id)} download={file.filename} aria-label={`Download original ${file.filename}`}>Download original</a>
       </div>)}</div>}
       <div className="temp-ai-message-actions">
         <button type="button" className={`temp-ai-message-action${copyState === "Copied ✓" ? " is-copied" : ""}`} aria-label={copyState === "Copied ✓" ? "Copied message" : "Copy message"} onClick={copyMessage}>
@@ -698,7 +712,6 @@ export default function TempAIChatPage() {
   const activeRequestRef = useRef(null);
   const messagesRef = useRef([]);
   const speechRef = useRef(null);
-  const filePickerRef = useRef(null);
   const visionImagePickerRef = useRef(null);
   const visionAbortRef = useRef(null);
   const persistentMemoryNotesRef = useRef([]);
@@ -805,33 +818,6 @@ export default function TempAIChatPage() {
     setFileLibraryOpen(true);
     setFileLibraryNotice("");
     await Promise.all([refreshPrivateFiles(), refreshPersistentMemory()]);
-  }
-
-  async function uploadPrivateFiles(event) {
-    const selected = Array.from(event.target.files || []);
-    event.target.value = "";
-    if (!selected.length) return;
-    setFileLibraryBusy(true);
-    setFileLibraryNotice("");
-    let uploaded = 0;
-    const failures = [];
-    try {
-      for (const file of selected) {
-        const form = new FormData();
-        form.set("file", file, file.name);
-        try {
-          const response = await fetch("/api/files", { method: "POST", cache: "no-store", body: form });
-          const data = await response.json().catch(() => ({}));
-          if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return; }
-          if (!response.ok) throw new Error(data.error || `Upload failed (HTTP ${response.status}).`);
-          uploaded++;
-        } catch (reason) { failures.push(`${file.name}: ${reason?.message || "upload failed"}`); }
-      }
-      await refreshPrivateFiles();
-      setFileLibraryNotice(failures.length
-        ? `${uploaded} file${uploaded === 1 ? "" : "s"} saved. ${failures.slice(0, 3).join(" · ")}`
-        : `${uploaded} private file${uploaded === 1 ? "" : "s"} saved to the database.`);
-    } finally { setFileLibraryBusy(false); }
   }
 
   async function loadPrivateFileIntoContext(file) {
@@ -1003,6 +989,8 @@ export default function TempAIChatPage() {
             assistantMessage: interruptedTask.assistantMessage,
             workflowState: interruptedTask.assistantMessage.workflowState,
             generateTitle: active.titleSource === "default",
+            currentUserRequest: "Continue",
+            ...(resumableTaskRequest(interruptedTask) ? { resumeTaskRequest: resumableTaskRequest(interruptedTask) } : {}),
             mode: "continue",
           });
           setError("The latest reply was interrupted. Continue it to resume the saved task and tool progress.");
@@ -1117,6 +1105,8 @@ export default function TempAIChatPage() {
           failureText: active.failureText,
           generateTitle: active.generateTitle,
           visionDescription: active.visionDescription,
+          currentUserRequest: interruptedTask ? "Continue" : active.currentUserRequest,
+          ...(interruptedTask ? { resumeTaskRequest: resumableTaskRequest(interruptedTask) } : {}),
           mode: "continue",
         });
         setError("The latest reply was interrupted. Continue it to resume the saved task and tool progress.");
@@ -1196,7 +1186,7 @@ export default function TempAIChatPage() {
     activeRequestRef.current = null;
     setBusy(false);
     setActiveAssistantId(null);
-    setRetryRequest({ history, assistantMessage: stoppedAssistant, workflowState, failureText: active.failureText, generateTitle: active.generateTitle, visionDescription: active.visionDescription, mode: "continue" });
+    setRetryRequest({ history, assistantMessage: stoppedAssistant, workflowState, failureText: active.failureText, generateTitle: active.generateTitle, visionDescription: active.visionDescription, currentUserRequest: interruptedTask ? "Continue" : active.currentUserRequest, ...(interruptedTask ? { resumeTaskRequest: resumableTaskRequest(interruptedTask) } : {}), mode: "continue" });
     setError("Response stopped. Continue to resume the latest unfinished task.");
     textareaRef.current?.focus();
   }, [setConversation]);
@@ -1245,6 +1235,9 @@ export default function TempAIChatPage() {
     const previousVisionDescription = [...messagesRef.current].reverse().find(message => message?.role === "assistant" && typeof message.visionDescription === "string")?.visionDescription;
     const visionDescription = String(options.visionDescription ?? assistantMessage.visionDescription ?? previousVisionDescription ?? "").slice(0, 12_000);
     const currentHistoryForMemory = Array.isArray(options.currentHistoryForMemory) ? options.currentHistoryForMemory : messagesRef.current;
+    const currentUserRequest = String(options.currentUserRequest ?? [...currentHistoryForMemory].reverse().find(message => message?.role === "user")?.content ?? "").trim().slice(0, 8_000);
+    const resumeTaskRequest = String(options.resumeTaskRequest || "").trim().slice(0, 8_000);
+    const requestChatId = String(activeChatRef.current?.id || "");
     const requestCurrentHistoryIndex = buildCurrentHistoryIndex(currentHistoryForMemory);
     const requestSavedChatsIndex = buildSavedChatsIndex(chatsRef.current, activeChatRef.current?.id);
     let workflowState = sanitizeAIWorkflowState(options.workflowState ?? assistantMessage.workflowState);
@@ -1255,7 +1248,11 @@ export default function TempAIChatPage() {
     const abort = new AbortController();
     const attemptId = makeId();
     abortRef.current = abort;
-    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, visionDescription, attemptId, workflowState };
+    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, visionDescription, attemptId, workflowState, currentUserRequest, resumeTaskRequest };
+    const isRequestCurrent = () => !abort.signal.aborted && activeRequestRef.current?.abort === abort;
+    const throwIfRequestStale = () => {
+      if (!isRequestCurrent()) throw new DOMException("Request stopped.", "AbortError");
+    };
     updateMessage(assistantMessage.id, message => {
       if (!message.requestInfo) return message;
       const next = { ...message };
@@ -1341,6 +1338,7 @@ export default function TempAIChatPage() {
     };
     const totalTimer = window.setTimeout(() => abortForTimeout("This response timed out. Please try again."), REQUEST_TOTAL_TIMEOUT_MS);
     const updateAIClientTool = (call, state, summary, query = "", details = {}) => {
+      if (!isRequestCurrent()) return;
       const id = Number(call.id);
       if (!Number.isSafeInteger(id)) return;
       const key = `${attemptId}-${id}`;
@@ -1358,9 +1356,11 @@ export default function TempAIChatPage() {
       });
     };
     const queueArtifactPersistence = (messageId, incoming) => {
+      if (!isRequestCurrent()) return Promise.resolve();
       const additions = (Array.isArray(incoming) ? incoming : []).filter(artifact => artifact && typeof artifact.content === "string").slice(0, 12);
       if (!additions.length) return Promise.resolve();
       const task = artifactPersistence.catch(() => {}).then(async () => {
+        if (!isRequestCurrent() || activeChatRef.current?.id !== requestChatId) return;
         const nextMessages = messagesRef.current.map(message => {
           if (message.id !== messageId) return message;
           const current = Array.isArray(message.artifacts) ? message.artifacts : [];
@@ -1383,8 +1383,34 @@ export default function TempAIChatPage() {
       artifactPersistence = task;
       return task;
     };
+    const queueDatabaseFileCardPersistence = (messageId, incoming) => {
+      if (!isRequestCurrent()) return Promise.resolve();
+      const additions = normalizeAIDatabaseDownloadCards(incoming);
+      if (!additions.length) return Promise.resolve();
+      const task = artifactPersistence.catch(() => {}).then(async () => {
+        if (!isRequestCurrent() || activeChatRef.current?.id !== requestChatId) return;
+        const nextMessages = messagesRef.current.map(message => {
+          if (message.id !== messageId) return message;
+          const current = normalizeAIDatabaseDownloadCards(message.databaseFileCards);
+          const next = current.slice();
+          for (const card of additions) {
+            const index = next.findIndex(item => item.database === card.database && item.id === card.id);
+            const previous = index >= 0 ? next[index] : null;
+            if (index >= 0) next.splice(index, 1);
+            next.push({ ...card, ...(card.isPinned === undefined && previous?.isPinned !== undefined ? { isPinned: previous.isPinned } : {}) });
+          }
+          return { ...message, databaseFileCards: next.slice(-12) };
+        });
+        messagesRef.current = nextMessages;
+        setMessages(nextMessages);
+        await persistActiveChat({ messages: nextMessages });
+      });
+      artifactPersistence = task;
+      return task;
+    };
     let workflowPersistence = Promise.resolve();
     const persistWorkflowState = () => {
+      if (!isRequestCurrent()) return workflowPersistence;
       const hasWorkflow = continuation.length > 0 || workflowCalls.length > 0 || clientToolResults.length > 0 || startedClientToolCallIds.length > 0 || resumePendingHandoff;
       const state = hasWorkflow ? sanitizeAIWorkflowState({ continuation, calls: workflowCalls, clientToolResults, startedClientToolCallIds, resumePendingHandoff }) : null;
       workflowState = state;
@@ -1416,6 +1442,8 @@ export default function TempAIChatPage() {
           headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
+            currentUserRequest,
+            ...(resumeTaskRequest ? { resumeTaskRequest } : {}),
             currentHistoryIndex: requestCurrentHistoryIndex,
             savedChatsIndex: requestSavedChatsIndex,
             ...(activeChatRef.current?.memorySummary ? { memorySummary: activeChatRef.current.memorySummary } : {}),
@@ -1445,6 +1473,7 @@ export default function TempAIChatPage() {
           throw new Error(error);
         }
         await readEvents(response, event => {
+          if (!isRequestCurrent()) return;
           // Ignore legacy reasoning events defensively; private provider reasoning is never rendered or saved.
           if (event.type === "reasoning") return;
           if (["request", "heartbeat", "done", "handoff", "error"].includes(event.type)) {
@@ -1522,6 +1551,8 @@ export default function TempAIChatPage() {
               const tool = { key, name: "search_web", state: "running", summary: "", query, results };
               return { ...message, toolUsage: index < 0 ? [...current, tool] : current.map((entry, itemIndex) => itemIndex === index ? { ...entry, ...tool, state: entry.state } : entry) };
             });
+          } else if (event.type === "tool_result" && ["search_database_files", "load_database_file", "pin_file", "search_ai_database_files", "read_ai_database_file"].includes(event.name)) {
+            void queueDatabaseFileCardPersistence(assistantMessage.id, event.cards);
           } else if (event.type === "artifact" && event.artifact && typeof event.artifact.content === "string") {
             void queueArtifactPersistence(assistantMessage.id, [event.artifact]);
             if (event.artifact.mediaType === "application/pdf") setPreviewArtifact(event.artifact);
@@ -1542,6 +1573,7 @@ export default function TempAIChatPage() {
         }, resetIdleTimer);
         }
         await artifactPersistence;
+        if (!isRequestCurrent()) break;
         if (streamError) throw new Error(streamError);
         if (handoffEvent) {
           const calls = handoffEvent.calls;
@@ -1565,7 +1597,7 @@ export default function TempAIChatPage() {
             let commandDetails = toolName === "run_virtual_cli" ? { command: rawCommand.slice(0, 500), stdout: "", stderr: "" } : {};
             let progressTimer = null;
             try {
-              if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
+              throwIfRequestStale();
               if (!CLIENT_TOOL_IDS.has(toolName)) throw new Error("This browser tool is not available in the current chat session.");
               if (!/^[A-Za-z0-9_-]{1,120}$/.test(callId) || !Number.isSafeInteger(Number(call.id)) || !call.args || typeof call.args !== "object" || Array.isArray(call.args)) {
                 throw new Error("The browser-tool call had invalid arguments or an invalid call identifier.");
@@ -1582,16 +1614,16 @@ export default function TempAIChatPage() {
                   pinnedFiles: activeChatRef.current?.pinnedFiles || [],
                   memoryNotes: activeChatRef.current?.memoryNotes || [],
                   workspaceId: activeChatRef.current?.id || "default",
-                  saveWorkspace: files => persistActiveChat({ workspaceFiles: files }),
-                  savePinnedFiles: files => persistActiveChat({ pinnedFiles: files }),
-                  saveMemoryNotes: saveAccountMemoryNotes,
+                  saveWorkspace: files => { throwIfRequestStale(); return persistActiveChat({ workspaceFiles: files }); },
+                  savePinnedFiles: files => { throwIfRequestStale(); return persistActiveChat({ pinnedFiles: files }); },
+                  saveMemoryNotes: (...args) => { throwIfRequestStale(); return saveAccountMemoryNotes(...args); },
                 })
                 : await runBrowserTool(toolName, toolArgs, {
                   signal: abort.signal,
                   workspaceFiles: activeChatRef.current?.workspaceFiles || [],
-                  onSpeak: (text, voice, rate) => readAloud(text, assistantMessage.id, voice, rate),
+                  onSpeak: (text, voice, rate) => { if (isRequestCurrent()) readAloud(text, assistantMessage.id, voice, rate); },
                 });
-              if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
+              throwIfRequestStale();
               const artifacts = Array.isArray(result?.artifacts) ? result.artifacts.slice(0, 12) : [];
               const toolSucceeded = result?.ok !== false;
               const summary = toolSucceeded ? String(result?.summary || "Complete").slice(0, 120) : "Step failed; checking a corrected retry.";
@@ -1607,6 +1639,7 @@ export default function TempAIChatPage() {
                 updateMessage(assistantMessage.id, message => ({ ...message, pinnedFiles }));
               }
               await queueArtifactPersistence(assistantMessage.id, artifacts);
+              throwIfRequestStale();
               if (result?.openPreview && artifacts.length) setPreviewArtifact(artifacts[0]);
               const content = String(result?.content || `${toolLabel(toolName)} completed.`).slice(0, 7_500);
               const failureError = String(result?.error || result?.summary || content || `${toolLabel(toolName)} failed.`).slice(0, 1_000);
@@ -1622,7 +1655,7 @@ export default function TempAIChatPage() {
                 artifacts: artifacts.map(artifact => ({ filename: artifact.filename, mediaType: artifact.mediaType, ...(Number.isFinite(Number(artifact.size)) ? { size: Number(artifact.size) } : {}) })),
               };
             } catch (reason) {
-              if (abort.signal.aborted || reason?.name === "AbortError") throw new DOMException("Request stopped.", "AbortError");
+              if (!isRequestCurrent() || reason?.name === "AbortError") throw new DOMException("Request stopped.", "AbortError");
               if (!/^[A-Za-z0-9_-]{1,120}$/.test(callId) || !toolName) throw reason;
               const message = String(reason?.message || "The browser tool could not complete.").slice(0, 1_000);
               const failedCommandDetails = toolName === "run_virtual_cli" ? {
@@ -1645,7 +1678,7 @@ export default function TempAIChatPage() {
             if (priorResults.has(callId)) return priorResults.get(callId);
             const name = String(call?.name || "");
             const run = async () => {
-              if (abort.signal.aborted) throw new DOMException("Request stopped.", "AbortError");
+              throwIfRequestStale();
               if (startedClientToolCallIds.includes(callId)) {
                 const interruptedResult = {
                   id: callId,
@@ -1687,6 +1720,7 @@ export default function TempAIChatPage() {
           resumePendingHandoff = false;
           await persistWorkflowState();
         }
+        if (!isRequestCurrent() || activeChatRef.current?.id !== requestChatId) return false;
         if (generateTitle && activeChatRef.current?.titleSource === "default") {
           const firstUserMessage = history.find(message => message.role === "user");
           if (firstUserMessage) replaceActiveChat({ title: suggestedChatTitle(firstUserMessage.content, "New chat"), titleSource: "ai" });
@@ -1697,6 +1731,7 @@ export default function TempAIChatPage() {
       }
       return false;
     } catch (reason) {
+      if (activeRequestRef.current?.abort !== abort) return false;
       markTimelineAfter(requestStartTimelineIds);
       updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline }));
       if (timeoutMessage || reason?.name !== "AbortError") {
@@ -1716,6 +1751,8 @@ export default function TempAIChatPage() {
           failureText,
           generateTitle,
           visionDescription,
+          currentUserRequest: interruptedTask ? "Continue" : currentUserRequest,
+          ...(interruptedTask ? { resumeTaskRequest: resumableTaskRequest(interruptedTask) } : resumeTaskRequest ? { resumeTaskRequest } : {}),
           mode: "continue",
         });
       }
@@ -1788,7 +1825,7 @@ export default function TempAIChatPage() {
     const content = typedContent || "Please describe the image I attached.";
     const previousMessages = messagesRef.current;
     const continuationTask = !selectedImage && isContinuationRequest(content)
-      ? findLatestInterruptedTask(previousMessages) || findLatestConversationTask(previousMessages)
+      ? findLatestInterruptedTask(previousMessages)
       : null;
     setDraft("");
     setVisionImage(null);
@@ -1803,6 +1840,8 @@ export default function TempAIChatPage() {
     await requestAssistant(history, assistantMessage, "Could not send your message.", {
       generateTitle,
       currentHistoryForMemory,
+      currentUserRequest: content,
+      ...(continuationTask ? { resumeTaskRequest: resumableTaskRequest(continuationTask) } : {}),
       ...(continuationTask?.assistantMessage?.workflowState ? { workflowState: continuationTask.assistantMessage.workflowState } : {}),
       ...(continuationTask ? { mode: "continue" } : {}),
       ...(visionDescription ? { visionDescription } : {}),
@@ -1850,6 +1889,7 @@ export default function TempAIChatPage() {
       await requestAssistant(history, branch.assistantMessage, "Could not submit your edited message.", {
         generateTitle,
         currentHistoryForMemory: branch.messages,
+        currentUserRequest: editedContent,
         ...(visionDescription ? { visionDescription } : {}),
       });
     })();
@@ -1879,7 +1919,7 @@ export default function TempAIChatPage() {
     const visionDescription = String(oldAnswer.visionDescription || "").slice(0, 12_000);
     const newAnswer = { id: makeId(), role: "assistant", content: "", artifacts: [], regeneratedFrom: messageId, ...(visionDescription ? { visionDescription } : {}) };
     setConversation(current => [...current.map(message => message.id === messageId ? { ...message, superseded: true } : message), newAnswer]);
-    await requestAssistant(history, newAnswer, "Could not regenerate this answer.", { visionDescription });
+    await requestAssistant(history, newAnswer, "Could not regenerate this answer.", { visionDescription, currentUserRequest: history.at(-1)?.content || "" });
   }
 
   async function retryLastRequest() {
@@ -1904,12 +1944,22 @@ export default function TempAIChatPage() {
     await requestAssistant(failed.history, assistantMessage, failed.failureText, {
       generateTitle: failed.generateTitle === true,
       visionDescription: failed.visionDescription,
+      currentUserRequest: failed.currentUserRequest || (String(failed.history?.at(-1)?.content || "").includes("The user's continuation message was:") ? "Continue" : [...(failed.history || [])].reverse().find(message => message?.role === "user")?.content || ""),
+      ...(failed.resumeTaskRequest ? { resumeTaskRequest: failed.resumeTaskRequest } : {}),
       workflowState: failed.workflowState || assistantMessage.workflowState,
       mode: failed.mode,
     });
   }
 
   function clearChatView(chat) {
+    const staleRequest = activeRequestRef.current;
+    if (staleRequest) {
+      staleRequest.abort.abort();
+      activeRequestRef.current = null;
+      if (abortRef.current === staleRequest.abort) abortRef.current = null;
+      setBusy(false);
+      setActiveAssistantId(null);
+    }
     const selected = chat || createChatRecord(String(account?.id ?? account?.username ?? ""));
     activeChatRef.current = selected;
     messagesRef.current = selected.messages || [];
@@ -1931,6 +1981,8 @@ export default function TempAIChatPage() {
           workflowState: assistantMessage.workflowState,
           failureText: "The latest reply was interrupted. Continue it to resume the saved task and tool progress.",
           generateTitle: selected.titleSource === "default",
+          currentUserRequest: "Continue",
+          ...(resumableTaskRequest(interruptedTask) ? { resumeTaskRequest: resumableTaskRequest(interruptedTask) } : {}),
           mode: "continue",
         });
         setError("The latest reply was interrupted. Continue it to resume the saved task and tool progress.");
@@ -2355,10 +2407,9 @@ export default function TempAIChatPage() {
     {fileLibraryOpen && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setFileLibraryOpen(false); }}>
       <section className="temp-ai-dialog temp-ai-file-library-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-file-library-title">
         <header><div><small>PRIVATE STORAGE</small><h2 id="temp-ai-file-library-title">Your file library</h2></div><button type="button" aria-label="Close file library" onClick={() => setFileLibraryOpen(false)}>×</button></header>
-        <p className="temp-ai-file-library-intro">Files and account memory are stored in the existing private database under your signed-in account. The browser does not send file contents to AI unless you choose <b>Load into AI context</b>.</p>
-        <input ref={filePickerRef} className="temp-ai-hidden-file-input" type="file" accept={AI_FILE_UPLOAD_ACCEPT} multiple onChange={event => void uploadPrivateFiles(event)} />
+        <p className="temp-ai-file-library-intro">Files and account memory are stored under your signed-in account. Uploads to numbered AI databases are available only through the <a href="/nishaichat/api/web">secure AI Database Manager</a>. The browser does not send file contents to AI unless you choose <b>Load into AI context</b>.</p>
         <div className="temp-ai-file-library-actions">
-          <button type="button" disabled={fileLibraryBusy || busy} onClick={() => filePickerRef.current?.click()}>{fileLibraryBusy ? "Saving…" : "Upload files"}</button>
+          <a href="/nishaichat/api/web">Open secure database manager</a>
           <button type="button" className="temp-ai-dialog-secondary" disabled={fileLibraryLoading || fileLibraryBusy} onClick={() => { void refreshPrivateFiles(); void refreshPersistentMemory(); }}>Refresh</button>
           <a href="/ai-file-support.md" target="_blank" rel="noreferrer">Supported formats &amp; limits</a>
         </div>
@@ -2379,7 +2430,7 @@ export default function TempAIChatPage() {
                 <button type="button" className="is-danger" disabled={fileLibraryBusy || busy} onClick={() => void deletePrivateFile(file)}>Delete</button>
               </div>
             </article>;
-          }) : <p>{fileLibraryLoading ? "" : "No private files yet. Upload a supported file to begin."}</p>}
+          }) : <p>{fileLibraryLoading ? "" : "No private files yet. Upload files through the secure AI Database Manager."}</p>}
         </div>
         <section className="temp-ai-loaded-private-files" aria-label="Files loaded into AI context">
           <div><b>Loaded into this chat</b><small>{loadedPrivateFiles.length} / {AI_FILE_CONTEXT_MAX_FILES} files · {loadedPrivateFiles.reduce((total, file) => total + file.content.length, 0).toLocaleString()} / {AI_FILE_CONTEXT_MAX_CHARS.toLocaleString()} characters</small></div>

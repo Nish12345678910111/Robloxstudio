@@ -4,6 +4,41 @@ export const AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
 export const AI_DATABASE_UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024;
 const AI_DATABASE_UPLOAD_SESSION_KEY_PREFIX = "nish-ai-database-upload-v1:";
 const AI_DATABASE_API = "/api/ai-database";
+const AI_DATABASE_FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function normalizeAIDatabaseDownloadCards(value, limit = 12) {
+  if (!Array.isArray(value)) return [];
+  const safeLimit = Math.max(0, Math.min(12, Math.floor(Number(limit) || 12)));
+  const seen = new Set();
+  return value.slice(0, 24).flatMap(card => {
+    if (!card || typeof card !== "object" || !AI_DATABASE_FILE_ID_RE.test(String(card.id || ""))) return [];
+    const database = String(card.database || "").trim();
+    const databaseMatch = database.match(/^AI_Database_([1-9][0-9]*)$/);
+    if (!databaseMatch || !Number.isSafeInteger(Number(databaseMatch[1]))) return [];
+    const filename = String(card.filename || "").replaceAll("\\", "_").replaceAll("/", "_").replace(/[\u0000-\u001f\u007f]/g, "_").replace(/[. ]+$/g, "").slice(0, 180);
+    if (!filename || filename === "." || filename === "..") return [];
+    const key = `${database}:${card.id}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const size = Number(card.size);
+    return [{
+      id: String(card.id),
+      database,
+      filename,
+      mediaType: String(card.mediaType || "application/octet-stream").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 80) || "application/octet-stream",
+      size: Number.isSafeInteger(size) && size >= 0 ? size : 0,
+      ...(typeof card.isPinned === "boolean" ? { isPinned: card.isPinned } : {}),
+    }];
+  }).slice(0, safeLimit);
+}
+
+export function aiDatabaseFileDownloadUrl(database, fileId) {
+  const target = String(database || "").trim();
+  if (!/^AI_Database_[1-9][0-9]*$/.test(target) || !Number.isSafeInteger(Number(target.slice("AI_Database_".length))) || !AI_DATABASE_FILE_ID_RE.test(String(fileId || ""))) {
+    throw new Error("Invalid protected AI database file reference.");
+  }
+  return `${AI_DATABASE_API}/files/${encodeURIComponent(fileId)}/content?database=${encodeURIComponent(target)}`;
+}
 
 export function formatAIDatabaseBytes(value) {
   const bytes = Math.max(0, Number(value) || 0);

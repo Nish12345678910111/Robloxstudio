@@ -1,4 +1,5 @@
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
+import { normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 
 const MAX_HISTORY_MESSAGES = 64;
 const MAX_HISTORY_MESSAGE_CHARS = 8_000;
@@ -89,11 +90,12 @@ export function serializeTemporaryConversation(conversation, { interruptedAssist
     const content = typeof message.content === "string" ? message.content.slice(-MAX_SESSION_MESSAGE_CHARS) : "";
     let toolUsage = message.role === "assistant" ? safeToolUsage(message.toolUsage) : [];
     const artifacts = message.role === "assistant" ? safeStoredArtifacts(message.artifacts, true) : [];
+    const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
     const workflowState = message.role === "assistant" ? sanitizeAIWorkflowState(message.workflowState) : null;
     const id = String(message.id || `restored-${index}`).slice(0, 160);
     const interrupted = Boolean(message.interrupted || id === String(interruptedAssistantId));
     if (interrupted) toolUsage = toolUsage.map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool);
-    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !workflowState && !interrupted && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
+    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !databaseFileCards.length && !workflowState && !interrupted && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
     return [{
       id,
       role: message.role,
@@ -107,6 +109,7 @@ export function serializeTemporaryConversation(conversation, { interruptedAssist
       ...(workflowState ? { workflowState } : {}),
       ...(toolUsage.length ? { toolUsage } : {}),
       ...(artifacts.length ? { artifacts } : {}),
+      ...(databaseFileCards.length ? { databaseFileCards } : {}),
     }];
   });
   let serialized = JSON.stringify(stored);
@@ -128,8 +131,9 @@ export function restoreTemporaryConversation(serialized) {
       ? safeToolUsage(message.toolUsage).map(tool => tool.state === "running" ? { ...tool, state: "failed", summary: "Response interrupted" } : tool)
       : [];
     const artifacts = message.role === "assistant" ? safeStoredArtifacts(message.artifacts, true) : [];
+    const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
     const workflowState = message.role === "assistant" ? sanitizeAIWorkflowState(message.workflowState) : null;
-    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !workflowState && message.interrupted !== true && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
+    if (message.role === "assistant" && !content.trim() && !toolUsage.length && !artifacts.length && !databaseFileCards.length && !workflowState && message.interrupted !== true && message.incomplete !== true && !(typeof message.visionDescription === "string" && message.visionDescription.trim())) return [];
     return [{
       id: String(message.id || `restored-${index}`).slice(0, 160),
       role: message.role,
@@ -143,6 +147,7 @@ export function restoreTemporaryConversation(serialized) {
       ...(workflowState ? { workflowState } : {}),
       ...(toolUsage.length ? { toolUsage } : {}),
       ...(artifacts.length ? { artifacts } : {}),
+      ...(databaseFileCards.length ? { databaseFileCards } : {}),
     }];
   });
 }
