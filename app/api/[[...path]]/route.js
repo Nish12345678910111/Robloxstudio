@@ -130,6 +130,7 @@ async function dispatch(request, context, method) {
 
 export const GET = (request, context) => dispatch(request, context, "GET");
 export const POST = (request, context) => dispatch(request, context, "POST");
+export const PUT = (request, context) => dispatch(request, context, "PUT");
 export const DELETE = (request, context) => dispatch(request, context, "DELETE");
 export const PATCH = (request, context) => dispatch(request, context, "PATCH");
 export const OPTIONS = (request, context) => dispatch(request, context, "OPTIONS");

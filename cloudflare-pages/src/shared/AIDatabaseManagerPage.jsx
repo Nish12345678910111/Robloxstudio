@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { aiDatabaseRequest, formatAIDatabaseBytes, getSelectedAIDatabase, setSelectedAIDatabase } from "./nish-ai-database-client.js";
+import { AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_UPLOAD_CHUNK_BYTES, aiDatabaseRequest, formatAIDatabaseBytes, getSelectedAIDatabase, setSelectedAIDatabase, uploadAIDatabaseFile } from "./nish-ai-database-client.js";
 import "./ai-database.css";
 
 const API = "/api/ai-database";
@@ -38,6 +38,7 @@ export default function AIDatabaseManagerPage() {
   const [message, setMessage] = useState("");
   const [messageKind, setMessageKind] = useState("info");
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState("");
   const [preview, setPreview] = useState(null);
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [websiteBusy, setWebsiteBusy] = useState(false);
@@ -220,22 +221,30 @@ export default function AIDatabaseManagerPage() {
     event.target.value = "";
     if (!selected.length || !database || busy) return;
     setBusy(true);
+    setUploadProgress("");
     setNotice(`Uploading ${selected.length} file${selected.length === 1 ? "" : "s"} to ${database}…`, "info");
     let saved = 0;
     const failures = [];
     try {
       for (const file of selected) {
-        const form = new FormData();
-        form.append("database", database);
-        form.append("file", file, file.name);
-        const result = await aiDatabaseRequest(`${API}/files`, { method: "POST", body: form });
-        if (!result.response.ok || result.data?.ok !== true) failures.push(`${file.name}: ${result.data?.error || `HTTP ${result.response.status}`}`);
-        else saved++;
+        try {
+          await uploadAIDatabaseFile(file, database, {
+            onProgress: ({ uploadedBytes, totalBytes, resumable }) => {
+              setUploadProgress(`${file.name}: ${formatAIDatabaseBytes(uploadedBytes)} / ${formatAIDatabaseBytes(totalBytes)}${resumable ? " · resumable for 30 minutes" : ""}`);
+            },
+          });
+          saved++;
+        } catch (error) {
+          failures.push(`${file.name}: ${error?.message || "Upload failed."}`);
+        }
       }
       await refreshFiles(database, { quiet: true });
       if (failures.length) setNotice(`${saved} uploaded. ${failures.slice(0, 3).join(" · ")}${failures.length > 3 ? ` · and ${failures.length - 3} more` : ""}`, saved ? "warning" : "error");
       else setNotice(`${saved} file${saved === 1 ? "" : "s"} uploaded; source bytes and SHA-256 checksums were saved.`, "success");
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+      setUploadProgress("");
+    }
   }
 
   function closePreview() {
@@ -388,7 +397,7 @@ export default function AIDatabaseManagerPage() {
 
     {phase === "ready" && <>
       {!databases.length ? <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon">⌘</span><h2>No numbered databases configured</h2><p>Add one or more <code>AI_DATABASE_URL_1</code>, <code>AI_DATABASE_URL_2</code>, … variables to the Vercel project environment, then redeploy. Connection URLs remain server-side and are never returned to this page.</p><a href="/nishaichat/">Return to Nish AI Chat</a></section> : <>
-        <section className="aidb-db-strip" aria-label="Configured AI databases">{databases.map((item, index) => <button key={item.id} type="button" onClick={() => { if (database === item.id) return; memoryLoadRef.current++; setMemoryBusy(false); setMemoryLoading(false); setMemoryNotes([]); setMemoryError(""); setDatabase(item.id); setSelectedAIDatabase(item.id); setListing(null); setSearch(""); closePreview(); }} className={`aidb-db-card${database === item.id ? " is-active" : ""}`} aria-pressed={database === item.id}><span className="aidb-db-index">{String(item.index ?? index + 1).padStart(2, "0")}</span><span><b>{item.label || item.id}</b><small>{item.available === false ? "Connection unavailable" : `${item.maxFiles || 50} file slots · configured`}</small></span><i aria-hidden="true">{database === item.id ? "●" : "○"}</i></button>)}</section>
+        <section className="aidb-db-strip" aria-label="Configured AI databases">{databases.map((item, index) => <button key={item.id} type="button" disabled={busy} onClick={() => { if (database === item.id) return; memoryLoadRef.current++; setMemoryBusy(false); setMemoryLoading(false); setMemoryNotes([]); setMemoryError(""); setDatabase(item.id); setSelectedAIDatabase(item.id); setListing(null); setSearch(""); closePreview(); }} className={`aidb-db-card${database === item.id ? " is-active" : ""}`} aria-pressed={database === item.id}><span className="aidb-db-index">{String(item.index ?? index + 1).padStart(2, "0")}</span><span><b>{item.label || item.id}</b><small>{item.available === false ? "Connection unavailable" : `${item.maxFiles || 50} file slots · configured`}</small></span><i aria-hidden="true">{database === item.id ? "●" : "○"}</i></button>)}</section>
 
         <section className="aidb-workspace">
           <div className="aidb-main-column">
@@ -401,9 +410,10 @@ export default function AIDatabaseManagerPage() {
             </section>
 
             <section className="aidb-panel aidb-upload-panel">
-              <div className="aidb-section-heading"><div><div className="aidb-eyebrow">STORE ANY FILE TYPE</div><h2>Upload files</h2></div><span className="aidb-limit-chip">4 MiB per file</span></div>
-              <p>Files are stored as original bytes with a SHA-256 checksum. Known document types get bounded text extraction; other formats remain available for download and hex preview.</p>
-              <label className="aidb-dropzone" htmlFor="aidb-upload"><span aria-hidden="true">＋</span><b>Choose any files to upload</b><small>Files are sent directly to the selected database as binary multipart data.</small></label>
+              <div className="aidb-section-heading"><div><div className="aidb-eyebrow">STORE ANY FILE TYPE</div><h2>Upload files</h2></div><span className="aidb-limit-chip">{(AI_DATABASE_MAX_FILE_BYTES / (1024 * 1024)).toFixed(0)} MiB per file</span></div>
+              <p>Files are stored as original bytes with a SHA-256 checksum. Known document types get bounded text extraction; other formats remain available for download and hex preview. Files up to {(AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024)).toFixed(0)} MiB use a single request; larger files use sequential chunks up to {(AI_DATABASE_UPLOAD_CHUNK_BYTES / (1024 * 1024)).toFixed(0)} MiB and can resume for 30 minutes after the last chunk.</p>
+              <label className="aidb-dropzone" htmlFor="aidb-upload"><span aria-hidden="true">＋</span><b>Choose any files to upload</b><small>Large-file upload sessions can resume in this tab; reselect the same file after a network interruption.</small></label>
+              {uploadProgress && <small className="aidb-upload-progress" role="status">{uploadProgress}</small>}
               <input ref={uploadRef} id="aidb-upload" className="aidb-hidden-file" type="file" multiple onChange={uploadFiles} disabled={busy || !database} />
             </section>
 

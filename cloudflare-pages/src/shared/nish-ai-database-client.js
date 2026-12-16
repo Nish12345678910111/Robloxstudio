@@ -1,4 +1,9 @@
 export const AI_DATABASE_SELECTION_KEY = "nish-ai-selected-database-v1";
+export const AI_DATABASE_MAX_FILE_BYTES = 16 * 1024 * 1024;
+export const AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
+export const AI_DATABASE_UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024;
+const AI_DATABASE_UPLOAD_SESSION_KEY_PREFIX = "nish-ai-database-upload-v1:";
+const AI_DATABASE_API = "/api/ai-database";
 
 export function formatAIDatabaseBytes(value) {
   const bytes = Math.max(0, Number(value) || 0);
@@ -24,6 +29,151 @@ export async function aiDatabaseRequest(url, options = {}, { responseType = "jso
   if (responseType === "blob") data = response.ok ? await response.blob() : await response.json().catch(() => ({}));
   else data = await response.json().catch(() => ({}));
   return { response, data };
+}
+
+function currentUploadSessionStorage() {
+  try { return globalThis.sessionStorage || null; } catch { return null; }
+}
+
+function databaseUploadSessionKey(database, file, fingerprint) {
+  return `${AI_DATABASE_UPLOAD_SESSION_KEY_PREFIX}${encodeURIComponent(database)}:${encodeURIComponent(file.name)}:${file.size}:${Number(file.lastModified) || 0}:${fingerprint}`;
+}
+
+function safeUploadFilename(value) {
+  const basename = String(value || "file").replaceAll("\\", "/").split("/").at(-1) || "file";
+  const cleaned = basename.normalize("NFC").replace(/[\u0000-\u001f\u007f/\\]/g, "_").replace(/[. ]+$/g, "").slice(0, 180);
+  if (!cleaned || cleaned === "." || cleaned === "..") throw new Error("Choose a valid filename.");
+  return cleaned;
+}
+
+function uploadFailure(result, fallback) {
+  const detail = String(result?.data?.error || "").trim();
+  return new Error(detail || `${fallback} (HTTP ${result?.response?.status || "unknown"}).`);
+}
+
+async function fileSha256(file) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || typeof file.arrayBuffer !== "function") return "";
+  const digest = await subtle.digest("SHA-256", await file.arrayBuffer());
+  return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
+}
+
+export async function uploadAIDatabaseFile(file, database, { onProgress = () => {} } = {}) {
+  const target = String(database || "").trim();
+  if (!target || !/^AI_Database_[1-9]\d*$/.test(target)) throw new Error("Select a configured AI database before uploading.");
+  if (!file || !Number.isSafeInteger(Number(file.size)) || Number(file.size) < 1) throw new Error("Choose a non-empty file.");
+  if (Number(file.size) > AI_DATABASE_MAX_FILE_BYTES) throw new Error("AI database files are limited to 16 MiB each.");
+
+  if (Number(file.size) <= AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES) {
+    const form = new FormData();
+    form.append("database", target);
+    form.append("file", file, file.name);
+    const result = await aiDatabaseRequest(`${AI_DATABASE_API}/files`, { method: "POST", body: form });
+    if (!result.response.ok || result.data?.ok !== true) throw uploadFailure(result, "The file upload failed");
+    onProgress({ uploadedBytes: Number(file.size), totalBytes: Number(file.size), resumable: false });
+    return result.data;
+  }
+
+  const filename = safeUploadFilename(file.name);
+  const fingerprint = await fileSha256(file);
+  const storage = fingerprint ? currentUploadSessionStorage() : null;
+  const sessionKey = storage ? databaseUploadSessionKey(target, file, fingerprint) : "";
+  const query = `?database=${encodeURIComponent(target)}`;
+  let uploadId = "";
+  let offset = 0;
+  let chunkBytes = AI_DATABASE_UPLOAD_CHUNK_BYTES;
+
+  if (sessionKey) {
+    try { uploadId = String(storage.getItem(sessionKey) || ""); } catch { uploadId = ""; }
+  }
+  if (uploadId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uploadId)) {
+    try { storage.removeItem(sessionKey); } catch {}
+    uploadId = "";
+  }
+
+  if (uploadId) {
+    const status = await aiDatabaseRequest(`${AI_DATABASE_API}/files/uploads/${encodeURIComponent(uploadId)}${query}`);
+    if (status.response.ok && status.data?.ok === true
+      && Number(status.data.totalBytes) === Number(file.size)
+      && String(status.data.filename || "") === filename
+      && Number.isSafeInteger(Number(status.data.receivedBytes))
+      && Number(status.data.receivedBytes) >= 0
+      && Number(status.data.receivedBytes) <= Number(file.size)) {
+      offset = Number(status.data.receivedBytes);
+    } else if (status.response.status === 404) {
+      try { storage.removeItem(sessionKey); } catch {}
+      uploadId = "";
+    } else if (!status.response.ok || status.data?.ok !== true) {
+      throw uploadFailure(status, "The previous upload could not be resumed");
+    } else {
+      await aiDatabaseRequest(`${AI_DATABASE_API}/files/uploads/${encodeURIComponent(uploadId)}${query}`, { method: "DELETE" }).catch(() => {});
+      try { storage.removeItem(sessionKey); } catch {}
+      uploadId = "";
+    }
+  }
+
+  if (!uploadId) {
+    const started = await aiDatabaseRequest(`${AI_DATABASE_API}/files/uploads`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ database: target, filename, size: Number(file.size) }),
+    });
+    if (!started.response.ok || started.data?.ok !== true || !started.data?.uploadId) throw uploadFailure(started, "The upload could not be started");
+    uploadId = String(started.data.uploadId);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uploadId)) throw new Error("The server returned an invalid upload session.");
+    offset = Number(started.data.receivedBytes) || 0;
+    chunkBytes = Math.min(Number(started.data.chunkBytes) || AI_DATABASE_UPLOAD_CHUNK_BYTES, AI_DATABASE_UPLOAD_CHUNK_BYTES);
+    if (sessionKey) { try { storage.setItem(sessionKey, uploadId); } catch {} }
+  }
+
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > Number(file.size) || !Number.isSafeInteger(chunkBytes) || chunkBytes < 1) {
+    throw new Error("The upload session returned invalid chunk boundaries.");
+  }
+  onProgress({ uploadedBytes: offset, totalBytes: Number(file.size), resumable: true });
+  const uploadUrl = `${AI_DATABASE_API}/files/uploads/${encodeURIComponent(uploadId)}${query}`;
+
+  while (offset < Number(file.size)) {
+    const endExclusive = Math.min(offset + chunkBytes, Number(file.size));
+    const end = endExclusive - 1;
+    const chunk = file.slice(offset, endExclusive);
+    let result;
+    try {
+      result = await aiDatabaseRequest(uploadUrl, {
+        method: "PUT",
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-range": `bytes ${offset}-${end}/${Number(file.size)}`,
+        },
+        body: chunk,
+      });
+    } catch (error) {
+      const status = await aiDatabaseRequest(uploadUrl).catch(() => null);
+      if (status?.response.ok && status.data?.ok === true && Number(status.data.receivedBytes) === endExclusive) {
+        offset = endExclusive;
+        onProgress({ uploadedBytes: offset, totalBytes: Number(file.size), resumable: true });
+        continue;
+      }
+      throw error;
+    }
+    if (!result.response.ok || result.data?.ok !== true) {
+      const status = await aiDatabaseRequest(uploadUrl).catch(() => null);
+      if (status?.response.ok && status.data?.ok === true && Number(status.data.receivedBytes) === endExclusive) {
+        offset = endExclusive;
+        onProgress({ uploadedBytes: offset, totalBytes: Number(file.size), resumable: true });
+        continue;
+      }
+      throw uploadFailure(result, "An upload chunk failed");
+    }
+    const receivedBytes = Number(result.data.receivedBytes);
+    if (receivedBytes !== endExclusive) throw new Error("The server acknowledged an unexpected upload offset. Select the file again to resume.");
+    offset = receivedBytes;
+    onProgress({ uploadedBytes: offset, totalBytes: Number(file.size), resumable: true });
+  }
+
+  const completed = await aiDatabaseRequest(`${AI_DATABASE_API}/files/uploads/${encodeURIComponent(uploadId)}/complete${query}`, { method: "POST" });
+  if (!completed.response.ok || completed.data?.ok !== true) throw uploadFailure(completed, "The uploaded file could not be finalized");
+  if (sessionKey) { try { storage.removeItem(sessionKey); } catch {} }
+  return completed.data;
 }
 
 export function getSelectedAIDatabase() {

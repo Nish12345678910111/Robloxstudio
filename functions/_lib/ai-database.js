@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
+import { AI_FILE_MAX_EXTRACTED_BYTES } from "./ai-file-extract.js";
 
-export const AI_DATABASE_MAX_FILE_BYTES = 4 * 1024 * 1024;
+export const AI_DATABASE_MAX_FILE_BYTES = 16 * 1024 * 1024;
+export const AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
+export const AI_DATABASE_UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024;
+export const AI_DATABASE_UPLOAD_TTL_SECONDS = 30 * 60;
 export const AI_DATABASE_MAX_FILE_COUNT = 50;
 export const AI_DATABASE_DEFAULT_QUOTA_BYTES = 25 * 1024 * 1024;
 export const AI_DATABASE_MAX_QUOTA_BYTES = 1024 * 1024 * 1024;
@@ -153,6 +157,17 @@ const MEMORY_COLUMNS = Object.freeze({
   note: { type: "text", notNull: true },
   created_at: { type: "timestamptz", notNull: true, requireDefault: true },
 });
+const UPLOAD_COLUMNS = Object.freeze({
+  id: { type: "uuid", notNull: true },
+  user_id: { type: "uuid", notNull: true },
+  filename: { type: "text", notNull: true },
+  extension: { type: "text", notNull: true },
+  media_type: { type: "text", notNull: true },
+  expected_size: { type: "int4", notNull: true },
+  upload_bytes: { type: "bytea", notNull: true },
+  created_at: { type: "timestamptz", notNull: true, requireDefault: true },
+  expires_at: { type: "timestamptz", notNull: true },
+});
 const MIGRATION_COLUMNS = Object.freeze({
   name: { type: "text", notNull: true },
   completed_at: { type: "timestamptz", notNull: true, requireDefault: true },
@@ -301,6 +316,7 @@ async function initializeAIDatabaseSchema(target) {
     // conflicting application schema aborts before DDL or migration is attempted.
     const hasFiles = await requireCompatibleTable(client, "files", FILE_COLUMNS, [["id"]]);
     const hasMemory = await requireCompatibleTable(client, "ai_memory", MEMORY_COLUMNS, [["user_id", "note"]]);
+    const hasUploads = await requireCompatibleTable(client, "nish_ai_manager_file_uploads", UPLOAD_COLUMNS, [["id"]]);
     const hasMigrations = await requireCompatibleTable(client, MIGRATION_TABLE, MIGRATION_COLUMNS, [["name"]]);
 
     if (!hasFiles) await client.query(`CREATE TABLE public.files (
@@ -324,6 +340,18 @@ async function initializeAIDatabaseSchema(target) {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       CONSTRAINT nish_ai_manager_memory_pk PRIMARY KEY (user_id,note)
     )`);
+    if (!hasUploads) await client.query(`CREATE TABLE public.nish_ai_manager_file_uploads (
+      id UUID NOT NULL,
+      user_id UUID NOT NULL,
+      filename TEXT NOT NULL,
+      extension TEXT NOT NULL DEFAULT '',
+      media_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      expected_size INTEGER NOT NULL CHECK (expected_size BETWEEN 1 AND ${AI_DATABASE_MAX_FILE_BYTES}),
+      upload_bytes BYTEA NOT NULL DEFAULT ''::bytea,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ NOT NULL,
+      CONSTRAINT nish_ai_manager_file_uploads_pk PRIMARY KEY (id)
+    )`);
     if (!hasMigrations) await client.query(`CREATE TABLE public.${MIGRATION_TABLE} (
       name TEXT NOT NULL,
       completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -334,10 +362,12 @@ async function initializeAIDatabaseSchema(target) {
     // application-owned indexes or copying any legacy records.
     await requireCompatibleTable(client, "files", FILE_COLUMNS, [["id"]]);
     await requireCompatibleTable(client, "ai_memory", MEMORY_COLUMNS, [["user_id", "note"]]);
+    await requireCompatibleTable(client, "nish_ai_manager_file_uploads", UPLOAD_COLUMNS, [["id"]]);
     await requireCompatibleTable(client, MIGRATION_TABLE, MIGRATION_COLUMNS, [["name"]]);
     await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_files_owner_created_idx ON public.files(user_id,created_at DESC,id DESC)");
     await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_files_owner_filename_idx ON public.files(user_id,lower(filename))");
     await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_memory_owner_created_idx ON public.ai_memory(user_id,created_at ASC,note ASC)");
+    await client.query("CREATE INDEX IF NOT EXISTS nish_ai_manager_file_uploads_owner_expiry_idx ON public.nish_ai_manager_file_uploads(user_id,expires_at)");
 
     await migrateLegacyFiles(client, true);
     await migrateLegacyMemory(client, true);
@@ -386,6 +416,7 @@ export async function listAIDatabaseFiles(targetValue, userId, env) {
   await ensureAIDatabaseSchema(target, env);
   const client = await poolForUrl(target.url).connect();
   try {
+    await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
     const [filesResult, usageResult, sizeResult] = await Promise.all([
       client.query(`SELECT id,filename,extension,media_type,octet_length(file_bytes)::integer AS file_size,sha256,
           extraction_mode,extraction_status,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes
@@ -410,7 +441,145 @@ export async function listAIDatabaseFiles(targetValue, userId, env) {
   } finally { client.release(); }
 }
 
-export async function saveAIDatabaseFile(targetValue, userId, file, env) {
+function aiDatabaseUploadError(message, code, status = 409) {
+  return Object.assign(new Error(message), { code, status });
+}
+
+export async function startAIDatabaseFileUpload(targetValue, userId, upload, env) {
+  const target = resolveTarget(targetValue, env);
+  const owner = requireAccountOwner(userId);
+  const expectedBytes = Number(upload?.expectedBytes);
+  if (!UUID_RE.test(String(upload?.id || ""))) throw aiDatabaseUploadError("Invalid upload session identifier.", "AI_DATABASE_UPLOAD_INVALID", 400);
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1) throw aiDatabaseUploadError("Choose a non-empty file.", "AI_DATABASE_FILE_EMPTY", 400);
+  if (expectedBytes > AI_DATABASE_MAX_FILE_BYTES) throw aiDatabaseUploadError("Files are limited to 16 MiB each.", "AI_DATABASE_FILE_TOO_LARGE", 413);
+  await ensureAIDatabaseSchema(target, env);
+  const client = await poolForUrl(target.url).connect();
+  let transaction = false;
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    transaction = true;
+    const databaseKey = createHash("sha256").update(target.url).digest("hex");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-files:${databaseKey}:${owner}`]);
+    await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
+    const files = await client.query(`SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes
+      FROM public.files WHERE user_id=$1`, [owner]);
+    const uploads = await client.query(`SELECT count(*)::integer AS upload_count,
+        COALESCE(sum(expected_size + $2),0)::bigint AS reserved_bytes
+      FROM public.nish_ai_manager_file_uploads WHERE user_id=$1 AND expires_at>now()`, [owner, AI_FILE_MAX_EXTRACTED_BYTES]);
+    const fileCount = Number(files.rows[0]?.file_count) || 0;
+    const storageBytes = Number(files.rows[0]?.storage_bytes) || 0;
+    const uploadCount = Number(uploads.rows[0]?.upload_count) || 0;
+    const reservedBytes = Number(uploads.rows[0]?.reserved_bytes) || 0;
+    const maxFiles = Number(target.maxFiles) || AI_DATABASE_MAX_FILE_COUNT;
+    const maxStorageBytes = Number(target.maxStorageBytes) || AI_DATABASE_DEFAULT_QUOTA_BYTES;
+    if (fileCount + uploadCount >= maxFiles) throw Object.assign(new Error(`This AI database's file vault is full (${maxFiles} files). Delete an older file first.`), { code: "AI_DATABASE_FILE_COUNT_QUOTA", status: 409 });
+    if (storageBytes + reservedBytes + expectedBytes + AI_FILE_MAX_EXTRACTED_BYTES > maxStorageBytes) throw Object.assign(new Error("This AI database's file vault is full. Delete an older file or upload a smaller file."), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
+    await client.query(`INSERT INTO public.nish_ai_manager_file_uploads
+        (id,user_id,filename,extension,media_type,expected_size,upload_bytes,created_at,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,''::bytea,now(),now()+($7 * interval '1 second'))`,
+    [upload.id, owner, upload.filename, upload.extension || "", upload.mediaType || "application/octet-stream", expectedBytes, AI_DATABASE_UPLOAD_TTL_SECONDS]);
+    await client.query("COMMIT");
+    transaction = false;
+    return { id: upload.id, expectedBytes, bytesReceived: 0, expiresInSeconds: AI_DATABASE_UPLOAD_TTL_SECONDS };
+  } catch (error) {
+    if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) releaseError = error;
+    if (transaction) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
+export async function appendAIDatabaseFileUploadChunk(targetValue, userId, uploadId, { offset, total, bytes }, env) {
+  const target = resolveTarget(targetValue, env);
+  const owner = requireAccountOwner(userId);
+  const chunk = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  const start = Number(offset);
+  const expectedBytes = Number(total);
+  if (!chunk.byteLength || chunk.byteLength > AI_DATABASE_UPLOAD_CHUNK_BYTES || !Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(expectedBytes) || expectedBytes < 1 || expectedBytes > AI_DATABASE_MAX_FILE_BYTES || start + chunk.byteLength > expectedBytes) {
+    throw aiDatabaseUploadError("Invalid upload chunk boundaries.", "AI_DATABASE_UPLOAD_CHUNK_INVALID", 400);
+  }
+  await ensureAIDatabaseSchema(target, env);
+  const client = await poolForUrl(target.url).connect();
+  let releaseError;
+  try {
+    await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
+    const { rows } = await client.query(`UPDATE public.nish_ai_manager_file_uploads
+        SET upload_bytes=upload_bytes || $1,expires_at=now()+($6 * interval '1 second')
+      WHERE id=$2 AND user_id=$3 AND expected_size=$4 AND octet_length(upload_bytes)=$5 AND expires_at>now()
+        AND $5+octet_length($1)<=expected_size
+      RETURNING octet_length(upload_bytes)::integer AS bytes_received`,
+    [Buffer.from(chunk), uploadId, owner, expectedBytes, start, AI_DATABASE_UPLOAD_TTL_SECONDS]);
+    if (!rows[0]) throw aiDatabaseUploadError("The upload session expired or its next chunk is out of order. Start the upload again.", "AI_DATABASE_UPLOAD_POSITION_INVALID", 409);
+    return Number(rows[0].bytes_received) || 0;
+  } catch (error) {
+    if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) releaseError = error;
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
+export async function getAIDatabaseFileUploadStatus(targetValue, userId, uploadId, env) {
+  const target = resolveTarget(targetValue, env);
+  const owner = requireAccountOwner(userId);
+  await ensureAIDatabaseSchema(target, env);
+  const client = await poolForUrl(target.url).connect();
+  let releaseError;
+  try {
+    const { rows } = await client.query(`SELECT id,filename,expected_size,octet_length(upload_bytes)::integer AS bytes_received
+      FROM public.nish_ai_manager_file_uploads WHERE id=$1 AND user_id=$2 AND expires_at>now() LIMIT 1`, [uploadId, owner]);
+    const row = rows[0];
+    return row ? {
+      id: row.id,
+      filename: String(row.filename || ""),
+      expectedBytes: Number(row.expected_size) || 0,
+      bytesReceived: Number(row.bytes_received) || 0,
+    } : null;
+  } catch (error) {
+    if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) releaseError = error;
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
+export async function getAIDatabaseFileUpload(targetValue, userId, uploadId, env) {
+  const target = resolveTarget(targetValue, env);
+  const owner = requireAccountOwner(userId);
+  await ensureAIDatabaseSchema(target, env);
+  const client = await poolForUrl(target.url).connect();
+  let releaseError;
+  try {
+    const { rows } = await client.query(`SELECT id,filename,extension,media_type,expected_size,upload_bytes
+      FROM public.nish_ai_manager_file_uploads WHERE id=$1 AND user_id=$2 AND expires_at>now() LIMIT 1`, [uploadId, owner]);
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      filename: String(row.filename || ""),
+      extension: String(row.extension || ""),
+      mediaType: String(row.media_type || "application/octet-stream"),
+      expectedBytes: Number(row.expected_size) || 0,
+      bytes: row.upload_bytes instanceof Uint8Array ? row.upload_bytes : new Uint8Array(row.upload_bytes || []),
+    };
+  } catch (error) {
+    if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) releaseError = error;
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
+export async function deleteAIDatabaseFileUpload(targetValue, userId, uploadId, env) {
+  const target = resolveTarget(targetValue, env);
+  const owner = requireAccountOwner(userId);
+  await ensureAIDatabaseSchema(target, env);
+  const client = await poolForUrl(target.url).connect();
+  let releaseError;
+  try {
+    const { rows } = await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE id=$1 AND user_id=$2 RETURNING id", [uploadId, owner]);
+    return Boolean(rows[0]);
+  } catch (error) {
+    if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) releaseError = error;
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
+export async function saveAIDatabaseFile(targetValue, userId, file, env, { uploadId = "" } = {}) {
   const target = resolveTarget(targetValue, env);
   const owner = requireAccountOwner(userId);
   if (!file || !UUID_RE.test(String(file.id || "")) || !(file.bytes instanceof Uint8Array) || !file.bytes.byteLength || file.bytes.byteLength > AI_DATABASE_MAX_FILE_BYTES) {
@@ -425,17 +594,36 @@ export async function saveAIDatabaseFile(targetValue, userId, file, env) {
     transaction = true;
     const databaseKey = createHash("sha256").update(target.url).digest("hex");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-files:${databaseKey}:${owner}`]);
+    if (uploadId) {
+      const stagedResult = await client.query(`SELECT filename,extension,media_type,expected_size,upload_bytes
+        FROM public.nish_ai_manager_file_uploads WHERE id=$1 AND user_id=$2 AND expires_at>now() FOR UPDATE`, [uploadId, owner]);
+      const staged = stagedResult.rows[0];
+      const stagedBytes = staged?.upload_bytes instanceof Uint8Array ? staged.upload_bytes : new Uint8Array(staged?.upload_bytes || []);
+      const fileBytes = file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes || []);
+      if (!staged) throw aiDatabaseUploadError("The upload session expired. Please upload the file again.", "AI_DATABASE_UPLOAD_EXPIRED", 404);
+      if (String(staged.filename) !== String(file.filename) || String(staged.extension || "") !== String(file.extension || "") || String(staged.media_type || "application/octet-stream") !== String(file.mediaType || "application/octet-stream") || Number(staged.expected_size) !== fileBytes.byteLength || stagedBytes.byteLength !== fileBytes.byteLength || !Buffer.from(stagedBytes).equals(Buffer.from(fileBytes))) {
+        throw aiDatabaseUploadError("The upload is incomplete or its bytes changed. Please upload the file again.", "AI_DATABASE_UPLOAD_INCOMPLETE", 409);
+      }
+    }
     const { rows } = await client.query("SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes FROM public.files WHERE user_id=$1", [owner]);
+    const pending = await client.query(`SELECT count(*)::integer AS upload_count,
+        COALESCE(sum(expected_size + $3),0)::bigint AS reserved_bytes
+      FROM public.nish_ai_manager_file_uploads WHERE user_id=$1 AND expires_at>now() AND ($2::uuid IS NULL OR id<>$2::uuid)`, [owner, uploadId || null, AI_FILE_MAX_EXTRACTED_BYTES]);
     const fileCount = Number(rows[0]?.file_count) || 0;
     const storageBytes = Number(rows[0]?.storage_bytes) || 0;
-    if (fileCount >= target.maxFiles) throw Object.assign(new Error(`This AI database's file vault is full (${target.maxFiles} files). Delete an older file first.`), { code: "AI_DATABASE_FILE_COUNT_QUOTA", status: 409 });
-    if (storageBytes + Number(file.storageBytes || 0) > target.maxStorageBytes) throw Object.assign(new Error("This AI database's file vault is full. Delete an older file or upload a smaller file."), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
+    const uploadCount = Number(pending.rows[0]?.upload_count) || 0;
+    const reservedBytes = Number(pending.rows[0]?.reserved_bytes) || 0;
+    const maxFiles = Number(target.maxFiles) || AI_DATABASE_MAX_FILE_COUNT;
+    const maxStorageBytes = Number(target.maxStorageBytes) || AI_DATABASE_DEFAULT_QUOTA_BYTES;
+    if (fileCount + uploadCount >= maxFiles) throw Object.assign(new Error(`This AI database's file vault is full (${maxFiles} files). Delete an older file first.`), { code: "AI_DATABASE_FILE_COUNT_QUOTA", status: 409 });
+    if (storageBytes + reservedBytes + Number(file.storageBytes || 0) > maxStorageBytes) throw Object.assign(new Error("This AI database's file vault is full. Delete an older file or upload a smaller file."), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
     const result = await client.query(`INSERT INTO public.files
         (id,user_id,filename,extension,media_type,file_bytes,sha256,extraction_mode,extraction_status,extracted_text,storage_bytes)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
       RETURNING id,filename,extension,media_type,octet_length(file_bytes)::integer AS file_size,sha256,
         extraction_mode,extraction_status,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes`,
     [file.id, owner, file.filename, file.extension, file.mediaType, Buffer.from(file.bytes), file.sha256, file.extractionMode, file.extractionStatus, file.extractedText, file.storageBytes]);
+    if (uploadId) await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE id=$1 AND user_id=$2", [uploadId, owner]);
     await client.query("COMMIT");
     transaction = false;
     return publicFileRow(result.rows[0]);
@@ -546,6 +734,7 @@ export async function deleteAIDatabaseUserData(userId, env = {}) {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-memory:${databaseKey}:${owner}`]);
       const files = await client.query("DELETE FROM public.files WHERE user_id=$1", [owner]);
       const memory = await client.query("DELETE FROM public.ai_memory WHERE user_id=$1", [owner]);
+      await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE user_id=$1", [owner]);
       await client.query("COMMIT");
       transaction = false;
       deletedFiles += Number(files.rowCount) || 0;

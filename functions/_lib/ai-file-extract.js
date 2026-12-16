@@ -185,7 +185,7 @@ function safeArchivePath(rawName) {
   return safe && safe.length <= 240 ? safe : "";
 }
 
-function zipCentralEntries(bytes) {
+function zipCentralEntries(bytes, maximumInputBytes = AI_FILE_MAX_BYTES) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const start = Math.max(0, bytes.byteLength - 65_557);
   let end = -1;
@@ -229,7 +229,7 @@ function zipCentralEntries(bytes) {
     const isSymlink = (unixMode & 0xf000) === 0xa000;
     if (flags & 1) throw new Error("Encrypted ZIP entries are not supported.");
     if (![0, 8].includes(method)) throw new Error("This ZIP compression method is not supported.");
-    if (originalSize > AI_FILE_MAX_ARCHIVE_BYTES || compressedSize > AI_FILE_MAX_BYTES || expandedTotal + originalSize > AI_FILE_MAX_ARCHIVE_BYTES) throw new Error("The ZIP archive expands beyond the safe extraction limit.");
+    if (originalSize > AI_FILE_MAX_ARCHIVE_BYTES || compressedSize > maximumInputBytes || expandedTotal + originalSize > AI_FILE_MAX_ARCHIVE_BYTES) throw new Error("The ZIP archive expands beyond the safe extraction limit.");
     expandedTotal += originalSize;
     if (safeName && !name.endsWith("/") && !isSymlink) entries.push({ name: safeName, compressedSize, originalSize, method, crc, localOffset });
     offset = endOffset;
@@ -237,9 +237,9 @@ function zipCentralEntries(bytes) {
   return entries;
 }
 
-function unzipBounded(bytes) {
+function unzipBounded(bytes, maximumInputBytes = AI_FILE_MAX_BYTES) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const entries = zipCentralEntries(bytes);
+  const entries = zipCentralEntries(bytes, maximumInputBytes);
   const decoder = new TextDecoder("utf-8", { fatal: false });
   const extracted = [];
   for (const entry of entries) {
@@ -395,12 +395,14 @@ async function extractPdfText(bytes) {
   return { text: output.join("\n\n"), truncated };
 }
 
-export async function extractAIFileText(bytesValue, filenameValue, extensionValue) {
+export async function extractAIFileText(bytesValue, filenameValue, extensionValue, maximumInputBytes = AI_FILE_MAX_BYTES) {
   const bytes = bytesValue instanceof Uint8Array ? bytesValue : new Uint8Array(bytesValue || []);
   const extension = normalizeAIFileExtension(extensionValue || String(filenameValue || "").match(/\.[^.]+$/)?.[0]);
   const capability = aiFileCapability(extension);
   if (!capability.supported) return { status: "unsupported", mode: capability.mode, text: "", truncated: false };
-  if (bytes.byteLength > AI_FILE_MAX_BYTES) throw new Error(`Files are limited to ${AI_FILE_MAX_BYTES / (1024 * 1024)} MiB each.`);
+  const requestedLimit = Number(maximumInputBytes);
+  const inputLimit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 16 * 1024 * 1024) : AI_FILE_MAX_BYTES;
+  if (bytes.byteLength > inputLimit) throw new Error(`Files are limited to ${inputLimit / (1024 * 1024)} MiB each.`);
   let text = "";
   let truncated = false;
   if (TEXT_EXTENSIONS.has(extension)) {
@@ -424,7 +426,7 @@ export async function extractAIFileText(bytesValue, filenameValue, extensionValu
     }
   } else if ([".zip", ...ZIP_DOCUMENT_EXTENSIONS].includes(extension)) {
     let entries;
-    try { entries = unzipBounded(bytes); }
+    try { entries = unzipBounded(bytes, inputLimit); }
     catch (error) { return { status: "storage_only", mode: capability.mode, text: "", truncated: false, note: error.message }; }
     text = extension === ".zip" ? archiveText(entries) : textFromZipDocument(extension, entries);
   } else if ([".tar", ".tgz"].includes(extension)) {

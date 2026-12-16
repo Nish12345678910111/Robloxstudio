@@ -1,14 +1,14 @@
 import { createHmac, createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { aiFileCapability, aiFileSafeFilename, aiFileStorageBytes, aiFileMediaType, AI_FILE_MAX_BYTES, extractAIFileText, normalizeAIFileExtension } from "../_lib/ai-file-extract.js";
+import { aiFileCapability, aiFileSafeFilename, aiFileStorageBytes, aiFileMediaType, extractAIFileText, normalizeAIFileExtension } from "../_lib/ai-file-extract.js";
 import { getUser } from "../_lib/auth.js";
 import { hasValidDatabaseConnectionKey } from "../_lib/connection-key.js";
-import { recordAIApiAuthenticationAttempt, listAIDatabaseFiles, listAIDatabaseTargets, getAIDatabaseTarget, getAIDatabaseFile, saveAIDatabaseFile, deleteAIDatabaseFile, listAIDatabaseMemoryNotes, addAIDatabaseMemoryNote, deleteAIDatabaseMemoryNote, clearAIDatabaseMemoryNotes, AI_DATABASE_MAX_MEMORY_NOTE_CHARS } from "../_lib/ai-database.js";
+import { recordAIApiAuthenticationAttempt, appendAIDatabaseFileUploadChunk, deleteAIDatabaseFile, deleteAIDatabaseFileUpload, getAIDatabaseFile, getAIDatabaseFileUpload, getAIDatabaseFileUploadStatus, getAIDatabaseTarget, listAIDatabaseFiles, listAIDatabaseMemoryNotes, listAIDatabaseTargets, saveAIDatabaseFile, startAIDatabaseFileUpload, addAIDatabaseMemoryNote, deleteAIDatabaseMemoryNote, clearAIDatabaseMemoryNotes, AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_MAX_MEMORY_NOTE_CHARS, AI_DATABASE_UPLOAD_CHUNK_BYTES, AI_DATABASE_UPLOAD_TTL_SECONDS } from "../_lib/ai-database.js";
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 
 const SESSION_COOKIE = "nish_ai_api_web_session";
 const SESSION_TTL_SECONDS = 4 * 60 * 60;
 const MAX_JSON_BYTES = 8 * 1024;
-const MAX_UPLOAD_REQUEST_BYTES = AI_FILE_MAX_BYTES + 64 * 1024;
+const MAX_UPLOAD_REQUEST_BYTES = AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES + 64 * 1024;
 const CLOUDFLARE_PAGES_ORIGIN = "https://nishproductions.pages.dev";
 const PRIVATE_QUERY_KEY = /(?:api.?key|token|secret|password|passwd|authorization|credential|cookie|session)/i;
 const encoder = new TextEncoder();
@@ -170,6 +170,11 @@ export function createAIDatabaseHandlers({
   saveAIDatabaseFileImpl = saveAIDatabaseFile,
   getAIDatabaseFileImpl = getAIDatabaseFile,
   deleteAIDatabaseFileImpl = deleteAIDatabaseFile,
+  startAIDatabaseFileUploadImpl = startAIDatabaseFileUpload,
+  appendAIDatabaseFileUploadChunkImpl = appendAIDatabaseFileUploadChunk,
+  getAIDatabaseFileUploadImpl = getAIDatabaseFileUpload,
+  getAIDatabaseFileUploadStatusImpl = getAIDatabaseFileUploadStatus,
+  deleteAIDatabaseFileUploadImpl = deleteAIDatabaseFileUpload,
   listAIDatabaseMemoryNotesImpl = listAIDatabaseMemoryNotes,
   addAIDatabaseMemoryNoteImpl = addAIDatabaseMemoryNote,
   deleteAIDatabaseMemoryNoteImpl = deleteAIDatabaseMemoryNote,
@@ -273,7 +278,9 @@ export function createAIDatabaseHandlers({
     return json({
       ok: true,
       databases,
-      fileMaxBytes: AI_FILE_MAX_BYTES,
+      fileMaxBytes: AI_DATABASE_MAX_FILE_BYTES,
+      directUploadMaxBytes: AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES,
+      uploadChunkBytes: AI_DATABASE_UPLOAD_CHUNK_BYTES,
       fileMaxCount: 50,
       ...(!databases.length ? { error: "No numbered AI_DATABASE_URL_N connection variables are configured." } : {}),
     });
@@ -311,7 +318,7 @@ export function createAIDatabaseHandlers({
       target = getAIDatabaseTargetImpl(env, databaseValue[0][1]);
       const uploaded = selected[0][1];
       if (uploaded.size < 1) throw Object.assign(new Error("Empty files cannot be saved."), { status: 400, code: "AI_DATABASE_FILE_EMPTY" });
-      if (uploaded.size > AI_FILE_MAX_BYTES || boundedBytes.byteLength > MAX_UPLOAD_REQUEST_BYTES) throw Object.assign(new Error(`Files are limited to ${AI_FILE_MAX_BYTES / (1024 * 1024)} MiB each.`), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" });
+      if (uploaded.size > AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES || boundedBytes.byteLength > MAX_UPLOAD_REQUEST_BYTES) throw Object.assign(new Error(`Single-request uploads are limited to ${AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB; use the database manager for files up to ${AI_DATABASE_MAX_FILE_BYTES / (1024 * 1024)} MiB.`), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" });
       const filename = aiFileSafeFilename(uploaded.name);
       const bytes = new Uint8Array(await uploaded.arrayBuffer());
       if (!bytes.byteLength || bytes.byteLength !== uploaded.size) throw Object.assign(new Error("The selected file could not be read correctly."), { status: 400, code: "AI_DATABASE_FILE_INVALID" });
@@ -323,8 +330,8 @@ export function createAIDatabaseHandlers({
       catch {}
       if ((!extraction.text || extraction.status === "unsupported") && !knownExtension && !bytes.includes(0)) {
         try {
-          const plainText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-          if (plainText.trim()) extraction = { status: "ready", mode: "generic-utf8", text: plainText, truncated: false };
+          const plainText = await extractAIFileText(bytes, filename, ".txt");
+          if (plainText.text.trim()) extraction = { ...plainText, mode: "generic-utf8" };
         } catch {}
       }
       const text = String(extraction.text || "");
@@ -362,6 +369,103 @@ export function createAIDatabaseHandlers({
         fileStorageRemainingBytes: listing.fileStorageRemainingBytes,
       } } : {}) }, 201);
     } catch (error) { return privateError(error, "Could not save this file to the selected AI database."); }
+  }
+
+  async function startFileUpload(request, env) {
+    const auth = await authenticate(request, env, { mutation: true });
+    if (auth.response) return auth.response;
+    let body;
+    try { body = await parseJson(request, 8 * 1024); }
+    catch (error) { return privateError(error, "Send a valid filename, size, and database name."); }
+    let target;
+    try {
+      target = getAIDatabaseTargetImpl(env, body.database || "AI_Database_1");
+      const filename = aiFileSafeFilename(body.filename);
+      const extension = filename.match(/\.[^.]+$/)?.[0]?.toLowerCase().slice(0, 32) || "";
+      const knownExtension = normalizeAIFileExtension(extension);
+      const expectedBytes = Number(body.size);
+      if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1) throw Object.assign(new Error("Choose a non-empty file."), { code: "AI_DATABASE_FILE_EMPTY", status: 400 });
+      if (expectedBytes > AI_DATABASE_MAX_FILE_BYTES) throw Object.assign(new Error(`Files are limited to ${AI_DATABASE_MAX_FILE_BYTES / (1024 * 1024)} MiB each.`), { code: "AI_DATABASE_FILE_TOO_LARGE", status: 413 });
+      const id = randomUUID();
+      const upload = { id, filename, extension, mediaType: knownExtension ? aiFileMediaType(knownExtension) : "application/octet-stream", expectedBytes };
+      const session = await startAIDatabaseFileUploadImpl(target, auth.user.id, upload, env);
+      return json({ ok: true, database: target.id, uploadId: session.id, receivedBytes: session.bytesReceived, totalBytes: session.expectedBytes, chunkBytes: AI_DATABASE_UPLOAD_CHUNK_BYTES, directUploadMaxBytes: AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, maxFileBytes: AI_DATABASE_MAX_FILE_BYTES, expiresInSeconds: AI_DATABASE_UPLOAD_TTL_SECONDS });
+    } catch (error) { return privateError(error, "Could not start this AI database file upload."); }
+  }
+
+  async function getFileUpload(request, env, uploadId) {
+    const auth = await authenticate(request, env);
+    if (auth.response) return auth.response;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(uploadId || ""))) return json({ ok: false, error: "Upload session not found." }, 404);
+    try {
+      const target = getAIDatabaseTargetImpl(env, new URL(request.url).searchParams.get("database") || "AI_Database_1");
+      const session = await getAIDatabaseFileUploadStatusImpl(target, auth.user.id, uploadId, env);
+      if (!session) return json({ ok: false, error: "Upload session not found or expired." }, 404);
+      return json({ ok: true, database: target.id, uploadId, filename: session.filename, receivedBytes: session.bytesReceived, totalBytes: session.expectedBytes, expiresInSeconds: AI_DATABASE_UPLOAD_TTL_SECONDS });
+    } catch (error) { return privateError(error, "Could not check this AI database upload."); }
+  }
+
+  async function putFileUploadChunk(request, env, uploadId) {
+    const auth = await authenticate(request, env, { mutation: true });
+    if (auth.response) return auth.response;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(uploadId || ""))) return json({ ok: false, error: "Upload session not found." }, 404);
+    const range = String(request.headers.get("content-range") || "").match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+    if (!range) return json({ ok: false, error: "Send a valid Content-Range for this file chunk.", code: "AI_DATABASE_UPLOAD_CHUNK_INVALID" }, 400);
+    const offset = Number(range[1]), end = Number(range[2]), total = Number(range[3]);
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(end) || !Number.isSafeInteger(total) || end < offset || end - offset + 1 > AI_DATABASE_UPLOAD_CHUNK_BYTES) return json({ ok: false, error: "Invalid upload chunk boundaries.", code: "AI_DATABASE_UPLOAD_CHUNK_INVALID" }, 400);
+    let bytes;
+    try { bytes = await readUploadBytes(request, AI_DATABASE_UPLOAD_CHUNK_BYTES); }
+    catch (error) { return privateError(error, "Upload chunks are limited to 3 MiB."); }
+    if (bytes.byteLength !== end - offset + 1) return json({ ok: false, error: "The chunk length does not match its Content-Range.", code: "AI_DATABASE_UPLOAD_CHUNK_INVALID" }, 400);
+    try {
+      const target = getAIDatabaseTargetImpl(env, new URL(request.url).searchParams.get("database") || "AI_Database_1");
+      const receivedBytes = await appendAIDatabaseFileUploadChunkImpl(target, auth.user.id, uploadId, { offset, total, bytes }, env);
+      return json({ ok: true, database: target.id, uploadId, receivedBytes, totalBytes: total });
+    } catch (error) { return privateError(error, "Could not save this AI database upload chunk."); }
+  }
+
+  async function cancelFileUpload(request, env, uploadId) {
+    const auth = await authenticate(request, env, { mutation: true });
+    if (auth.response) return auth.response;
+    try {
+      const target = getAIDatabaseTargetImpl(env, new URL(request.url).searchParams.get("database") || "AI_Database_1");
+      const deleted = await deleteAIDatabaseFileUploadImpl(target, auth.user.id, uploadId, env);
+      return json({ ok: true, deleted, database: target.id });
+    } catch (error) { return privateError(error, "Could not cancel this AI database upload."); }
+  }
+
+  async function completeFileUpload(request, env, uploadId) {
+    const auth = await authenticate(request, env, { mutation: true });
+    if (auth.response) return auth.response;
+    try {
+      const target = getAIDatabaseTargetImpl(env, new URL(request.url).searchParams.get("database") || "AI_Database_1");
+      const session = await getAIDatabaseFileUploadImpl(target, auth.user.id, uploadId, env);
+      if (!session) return json({ ok: false, error: "Upload session not found or expired." }, 404);
+      if (session.bytes.byteLength !== session.expectedBytes) return json({ ok: false, error: "The upload is incomplete. Send all chunks before finishing.", code: "AI_DATABASE_UPLOAD_INCOMPLETE" }, 409);
+      const bytes = session.bytes instanceof Uint8Array ? session.bytes : new Uint8Array(session.bytes || []);
+      const ext = normalizeAIFileExtension(session.extension) || session.extension;
+      const capability = aiFileCapability(ext);
+      let extraction = { status: "storage_only", mode: capability.mode || "storage-only", text: "", truncated: false };
+      try { extraction = await extractAIFileText(bytes, session.filename, ext, AI_DATABASE_MAX_FILE_BYTES); } catch {}
+      if ((!extraction.text || extraction.status === "unsupported") && !normalizeAIFileExtension(ext) && !bytes.includes(0)) {
+        try {
+          const plainText = await extractAIFileText(bytes, session.filename, ".txt", AI_DATABASE_MAX_FILE_BYTES);
+          if (plainText.text.trim()) extraction = { ...plainText, mode: "generic-utf8" };
+        } catch {}
+      }
+      const text = String(extraction.text || "");
+      const file = {
+        id: randomUUID(), filename: session.filename, extension: session.extension, mediaType: session.mediaType, bytes,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        extractionMode: String(extraction.mode || capability.mode || "storage-only"),
+        extractionStatus: text ? "ready" : String(extraction.status || "storage_only"),
+        extractedText: text, storageBytes: aiFileStorageBytes(bytes, text),
+      };
+      const saved = await saveAIDatabaseFileImpl(target, auth.user.id, file, env, { uploadId });
+      let listing = null;
+      try { listing = await listAIDatabaseFilesImpl(target, auth.user.id, env); } catch {}
+      return json({ ok: true, database: target.id, file: saved, capability, extraction: { status: file.extractionStatus, mode: file.extractionMode, characters: text.length, truncated: extraction.truncated === true }, ...(listing ? { usage: { fileCount: listing.fileCount, storageBytes: listing.storageBytes, maxFiles: listing.maxFiles, maxStorageBytes: listing.maxStorageBytes, fileStorageRemainingBytes: listing.fileStorageRemainingBytes } } : {}) }, 201);
+    } catch (error) { return privateError(error, "Could not finish saving this AI database file."); }
   }
 
   async function getFile(request, env, fileId, { download = false } = {}) {
@@ -514,7 +618,7 @@ export function createAIDatabaseHandlers({
     }
   }
 
-  return { session, listDatabases, listFiles, uploadFile, getFile, removeFile, addPublicWebsiteSnapshot, listMemory, addMemory, deleteMemory, authAttempt };
+  return { session, listDatabases, listFiles, uploadFile, startFileUpload, getFileUpload, putFileUploadChunk, cancelFileUpload, completeFileUpload, getFile, removeFile, addPublicWebsiteSnapshot, listMemory, addMemory, deleteMemory, authAttempt };
 }
 
 const defaultHandlers = createAIDatabaseHandlers();
@@ -534,6 +638,24 @@ export async function dispatchAIDatabaseRequest(request, env = {}, path = []) {
     if (method === "GET") return defaultHandlers.listFiles(request, env);
     if (method === "POST") return defaultHandlers.uploadFile(request, env);
     return json({ ok: false, error: "Method not allowed." }, 405, { allow: "GET, POST" });
+  }
+  if (parts.length === 2 && parts[0] === "files" && parts[1] === "uploads") {
+    if (method === "POST") return defaultHandlers.startFileUpload(request, env);
+    return json({ ok: false, error: "Method not allowed." }, 405, { allow: "POST" });
+  }
+  if (parts.length === 3 && parts[0] === "files" && parts[1] === "uploads") {
+    const id = String(parts[2] || "");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) return json({ ok: false, error: "Upload session not found." }, 404);
+    if (method === "GET") return defaultHandlers.getFileUpload(request, env, id);
+    if (method === "PUT") return defaultHandlers.putFileUploadChunk(request, env, id);
+    if (method === "DELETE") return defaultHandlers.cancelFileUpload(request, env, id);
+    return json({ ok: false, error: "Method not allowed." }, 405, { allow: "GET, PUT, DELETE" });
+  }
+  if (parts.length === 4 && parts[0] === "files" && parts[1] === "uploads" && parts[3] === "complete") {
+    const id = String(parts[2] || "");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) return json({ ok: false, error: "Upload session not found." }, 404);
+    if (method === "POST") return defaultHandlers.completeFileUpload(request, env, id);
+    return json({ ok: false, error: "Method not allowed." }, 405, { allow: "POST" });
   }
   if (parts.length === 1 && parts[0] === "website-snapshot" && method === "POST") return defaultHandlers.addPublicWebsiteSnapshot(request, env);
   if (parts.length === 1 && parts[0] === "memory") {

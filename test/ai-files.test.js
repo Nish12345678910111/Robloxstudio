@@ -150,7 +150,17 @@ test("the upload allowlist covers the requested extensions and reports actual ex
   assert.equal(aiFileCapability(".zip").mode, "archive-text");
   assert.equal(aiFileCapability(".png").mode, "storage-only");
   assert.equal(aiFileCapability(".mp3").mode, "storage-only");
+  assert.equal(aiFileCapability(".exe").mode, "unsupported");
   assert.equal(normalizeAIFileExtension(".exe"), "");
+});
+
+test("numbered-database extraction can opt into 16 MiB inputs without raising the private-library cap", async () => {
+  const bytes = new Uint8Array(4 * 1024 * 1024 + 1).fill(0x61);
+  await assert.rejects(() => extractAIFileText(bytes, "large.txt", ".txt"), /4 MiB/);
+  const result = await extractAIFileText(bytes, "large.txt", ".txt", 16 * 1024 * 1024);
+  assert.equal(result.status, "ready");
+  assert.equal(result.truncated, true);
+  assert.ok(new TextEncoder().encode(result.text).byteLength <= AI_FILE_MAX_EXTRACTED_BYTES);
 });
 
 test("direct text and Office/XML extraction are bounded and never execute active content", async () => {

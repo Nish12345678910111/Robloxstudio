@@ -4,20 +4,29 @@ import { createHmac } from "node:crypto";
 import { Pool } from "pg";
 import {
   AI_DATABASE_DEFAULT_QUOTA_BYTES,
+  AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES,
+  AI_DATABASE_MAX_FILE_BYTES,
   AI_DATABASE_MAX_MEMORY_NOTE_CHARS,
+  AI_DATABASE_UPLOAD_CHUNK_BYTES,
+  AI_DATABASE_UPLOAD_TTL_SECONDS,
   addAIDatabaseMemoryNote,
+  appendAIDatabaseFileUploadChunk,
   clearAIDatabaseMemoryNotes,
   deleteAIDatabaseFile,
   deleteAIDatabaseMemoryNote,
   deleteAIDatabaseUserData,
+  deleteAIDatabaseFileUpload,
   ensureAIDatabaseSchema,
   getAIDatabaseFile,
+  getAIDatabaseFileUpload,
+  getAIDatabaseFileUploadStatus,
   getAIDatabaseTarget,
   listAIDatabaseFiles,
   listAIDatabaseMemoryNotes,
   listAIDatabaseTargets,
   saveAIDatabaseFile,
   searchAIDatabaseFiles,
+  startAIDatabaseFileUpload,
 } from "../functions/_lib/ai-database.js";
 import { createAIDatabaseHandlers, verifyAIDatabaseWebSession } from "../functions/api/ai-database.js";
 import { createAIStreamResponse, onRequestPost as aiChat } from "../functions/api/ai-chat.js";
@@ -36,6 +45,11 @@ const FILE_COLUMN_TYPES = [
   ["storage_bytes", "int8"], ["created_at", "timestamptz"],
 ];
 const MEMORY_COLUMN_TYPES = [["user_id", "uuid"], ["note", "text"], ["created_at", "timestamptz"]];
+const UPLOAD_COLUMN_TYPES = [
+  ["id", "uuid"], ["user_id", "uuid"], ["filename", "text"], ["extension", "text"],
+  ["media_type", "text"], ["expected_size", "int4"], ["upload_bytes", "bytea"],
+  ["created_at", "timestamptz"], ["expires_at", "timestamptz"],
+];
 const MIGRATION_COLUMN_TYPES = [["name", "text"], ["completed_at", "timestamptz"]];
 
 function column(name, udtName, { nullable = false, defaultValue = null } = {}) {
@@ -52,13 +66,14 @@ function column(name, udtName, { nullable = false, defaultValue = null } = {}) {
 function tableDefinition(entries, keyColumns, { nullable = new Set(), types = {} } = {}) {
   return {
     relkind: "r",
-    columns: new Map(entries.map(([name, type]) => [name, column(name, types[name] || type, { nullable: nullable.has(name), defaultValue: ["extension", "media_type", "extraction_mode", "extraction_status", "extracted_text", "created_at", "completed_at"].includes(name) ? "test_default" : null })])),
+    columns: new Map(entries.map(([name, type]) => [name, column(name, types[name] || type, { nullable: nullable.has(name), defaultValue: ["extension", "media_type", "extraction_mode", "extraction_status", "extracted_text", "upload_bytes", "created_at", "completed_at"].includes(name) ? "test_default" : null })])),
     keys: keyColumns,
   };
 }
 
 function compatibleFilesTable() { return tableDefinition(FILE_COLUMN_TYPES, [["id"]]); }
 function compatibleMemoryTable(options = {}) { return tableDefinition(MEMORY_COLUMN_TYPES, [["user_id", "note"]], options); }
+function compatibleUploadsTable(options = {}) { return tableDefinition(UPLOAD_COLUMN_TYPES, [["id"]], options); }
 function compatibleMigrationTable() { return tableDefinition(MIGRATION_COLUMN_TYPES, [["name"]]); }
 
 function metadata(row) {
@@ -75,6 +90,7 @@ class FakePostgres {
     this.legacyRows = new Map();
     this.fileRows = [];
     this.memoryRows = [];
+    this.uploadRows = [];
     this.migrationConflicts = new Set();
     this.migrations = new Set();
     this.queryLog = [];
@@ -112,7 +128,49 @@ class FakePostgres {
       this.tables.set("ai_memory", compatibleMemoryTable());
       return { rows: [] };
     }
+    if (lower.startsWith("create table public.nish_ai_manager_file_uploads")) {
+      this.tables.set("nish_ai_manager_file_uploads", compatibleUploadsTable());
+      return { rows: [] };
+    }
     if (lower.startsWith("create index ")) return { rows: [] };
+    if (lower.startsWith("delete from public.nish_ai_manager_file_uploads where expires_at<=now()")) return { rows: [], rowCount: 0 };
+    if (lower.startsWith("select count(*)::integer as upload_count")) {
+      const [owner, excludedId] = params;
+      const allowance = Number(params.at(-1)) || 0;
+      const rows = this.uploadRows.filter(row => row.user_id === owner && (!lower.includes("id<>$2::uuid") || !excludedId || row.id !== excludedId));
+      return { rows: [{ upload_count: rows.length, reserved_bytes: String(rows.reduce((sum, row) => sum + row.expected_size + allowance, 0)) }] };
+    }
+    if (lower.startsWith("insert into public.nish_ai_manager_file_uploads")) {
+      const [id, user_id, filename, extension, media_type, expected_size] = params;
+      this.uploadRows.push({ id, user_id, filename, extension, media_type, expected_size, upload_bytes: Buffer.alloc(0) });
+      return { rows: [] };
+    }
+    if (lower.startsWith("update public.nish_ai_manager_file_uploads")) {
+      const [bytes, id, owner, expectedSize, offset] = params;
+      const row = this.uploadRows.find(item => item.id === id && item.user_id === owner && item.expected_size === expectedSize && item.upload_bytes.byteLength === offset);
+      if (!row || offset + Buffer.byteLength(bytes) > expectedSize) return { rows: [] };
+      row.upload_bytes = Buffer.concat([row.upload_bytes, Buffer.from(bytes)]);
+      return { rows: [{ bytes_received: row.upload_bytes.byteLength }] };
+    }
+    if (lower.startsWith("select id,filename,expected_size,octet_length(upload_bytes)::integer as bytes_received from public.nish_ai_manager_file_uploads")) {
+      const [id, owner] = params;
+      const row = this.uploadRows.find(item => item.id === id && item.user_id === owner);
+      return { rows: row ? [{ id: row.id, filename: row.filename, expected_size: row.expected_size, bytes_received: row.upload_bytes.byteLength }] : [] };
+    }
+    if (lower.startsWith("select id,filename,extension,media_type,expected_size,upload_bytes from public.nish_ai_manager_file_uploads")
+      || lower.startsWith("select filename,extension,media_type,expected_size,upload_bytes from public.nish_ai_manager_file_uploads")) {
+      const [id, owner] = params;
+      const row = this.uploadRows.find(item => item.id === id && item.user_id === owner);
+      return { rows: row ? [{ ...row, upload_bytes: Buffer.from(row.upload_bytes) }] : [] };
+    }
+    if (lower.startsWith("delete from public.nish_ai_manager_file_uploads")) {
+      const [first, owner] = params;
+      const removed = lower.includes("where user_id=$1")
+        ? this.uploadRows.filter(item => item.user_id === first)
+        : this.uploadRows.filter(item => item.id === first && item.user_id === owner);
+      this.uploadRows = this.uploadRows.filter(item => !removed.includes(item));
+      return { rows: lower.includes("returning id") ? removed.map(item => ({ id: item.id })) : [], rowCount: removed.length };
+    }
     if (lower.startsWith("select name from public.nish_ai_manager_schema_migrations")) {
       return { rows: this.migrations.has(String(params[0])) ? [{ name: params[0] }] : [] };
     }
@@ -335,8 +393,12 @@ test("numbered database files and durable memory are owner-scoped through CRUD, 
     assert.equal(await deleteAIDatabaseMemoryNote(target, OWNER_A, "Legacy password note to remove", env), true, "users can remove legacy notes even when a secret filter would reject saving them");
 
     await addAIDatabaseMemoryNote(target, OWNER_A, "Remove this only when the account is deleted.", env);
+    await startAIDatabaseFileUpload(target, OWNER_A, {
+      id: "a44a2a26-12d3-4a4c-9e3b-4e47c12f749a", filename: "pending.txt", extension: ".txt", mediaType: "text/plain", expectedBytes: 1,
+    }, env);
     const removed = await deleteAIDatabaseUserData(OWNER_A, env);
     assert.equal(removed.databases, 1);
+    assert.equal(fake.stateFor(env.AI_DATABASE_URL_1).uploadRows.length, 0, "account deletion also removes staged upload bytes");
     assert.equal((await listAIDatabaseFiles(target, OWNER_A, env)).fileCount, 0);
     assert.deepEqual(await listAIDatabaseMemoryNotes(target, OWNER_A, env), []);
     assert.deepEqual((await listAIDatabaseFiles(target, OWNER_B, env)).files.map(file => file.filename), ["private.txt"]);
@@ -350,6 +412,61 @@ test("numbered database files and durable memory are owner-scoped through CRUD, 
       }
     }
     assert.ok(statements.some(({ sql, params }) => /pg_advisory_xact_lock/.test(sql) && String(params[0]).includes(`:${OWNER_A}`)));
+  } finally { fake.restore(); }
+});
+
+test("numbered AI database uploads accept ordered 3 MiB chunks up to 16 MiB and finalize under the owning account", async () => {
+  assert.equal(AI_DATABASE_MAX_FILE_BYTES, 16 * 1024 * 1024);
+  assert.equal(AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, 4 * 1024 * 1024);
+  assert.equal(AI_DATABASE_UPLOAD_CHUNK_BYTES, 3 * 1024 * 1024);
+  assert.equal(AI_DATABASE_UPLOAD_TTL_SECONDS, 30 * 60);
+  const fake = installFakePostgres();
+  try {
+    const env = { AI_DATABASE_URL_1: postgresUrl("chunked-upload"), AI_DATABASE_MAX_STORAGE_BYTES_1: String(6 * 1024 * 1024) };
+    const target = getAIDatabaseTarget(env, 1);
+    const uploadId = "a44a2a26-12d3-4a4c-9e3b-4e47c12f749a";
+    const filename = "large.bin";
+    const mediaType = "application/octet-stream";
+    const bytes = new Uint8Array(AI_DATABASE_UPLOAD_CHUNK_BYTES + 19);
+    for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251;
+
+    const started = await startAIDatabaseFileUpload(target, OWNER_A, {
+      id: uploadId, filename, extension: ".bin", mediaType, expectedBytes: bytes.byteLength,
+    }, env);
+    assert.deepEqual(started, { id: uploadId, expectedBytes: bytes.byteLength, bytesReceived: 0, expiresInSeconds: 30 * 60 });
+    await assert.rejects(() => startAIDatabaseFileUpload(target, OWNER_A, {
+      id: "b55b3b37-23e4-4b5d-a4f4-5f58d23a850b", filename: "second.bin", extension: ".bin", mediaType, expectedBytes: bytes.byteLength,
+    }, env), { code: "AI_DATABASE_FILE_QUOTA" }, "pending chunks reserve the expected file bytes plus extraction allowance");
+    assert.equal(await getAIDatabaseFileUpload(target, OWNER_B, uploadId, env), null, "another account cannot inspect the reserved bytes");
+
+    const first = bytes.subarray(0, AI_DATABASE_UPLOAD_CHUNK_BYTES);
+    const receivedAfterFirst = await appendAIDatabaseFileUploadChunk(target, OWNER_A, uploadId, {
+      offset: 0, total: bytes.byteLength, bytes: first,
+    }, env);
+    assert.equal(receivedAfterFirst, AI_DATABASE_UPLOAD_CHUNK_BYTES);
+    assert.deepEqual(await getAIDatabaseFileUploadStatus(target, OWNER_A, uploadId, env), {
+      id: uploadId, filename, expectedBytes: bytes.byteLength, bytesReceived: AI_DATABASE_UPLOAD_CHUNK_BYTES,
+    });
+    await assert.rejects(() => appendAIDatabaseFileUploadChunk(target, OWNER_A, uploadId, {
+      offset: 1, total: bytes.byteLength, bytes: bytes.subarray(1, 2),
+    }, env), { code: "AI_DATABASE_UPLOAD_POSITION_INVALID" });
+    const second = bytes.subarray(AI_DATABASE_UPLOAD_CHUNK_BYTES);
+    assert.equal(await appendAIDatabaseFileUploadChunk(target, OWNER_A, uploadId, {
+      offset: AI_DATABASE_UPLOAD_CHUNK_BYTES, total: bytes.byteLength, bytes: second,
+    }, env), bytes.byteLength);
+    const staged = await getAIDatabaseFileUpload(target, OWNER_A, uploadId, env);
+    assert.equal(staged.bytes.byteLength, bytes.byteLength);
+    assert.ok(Buffer.from(staged.bytes).equals(Buffer.from(bytes)));
+
+    const saved = await saveAIDatabaseFile(target, OWNER_A, {
+      id: FILE_A, filename, extension: ".bin", mediaType, bytes, sha256: "a".repeat(64),
+      extractionMode: "storage-only", extractionStatus: "storage_only", extractedText: "", storageBytes: bytes.byteLength,
+    }, env, { uploadId });
+    assert.equal(saved.filename, filename);
+    assert.equal(saved.size, bytes.byteLength);
+    assert.equal(fake.stateFor(env.AI_DATABASE_URL_1).uploadRows.length, 0, "successful finalization removes the temporary staging row");
+    assert.equal((await getAIDatabaseFile(target, FILE_A, OWNER_A, env)).size, bytes.byteLength);
+    assert.equal(await deleteAIDatabaseFileUpload(target, OWNER_B, uploadId, env), false);
   } finally { fake.restore(); }
 });
 
@@ -591,6 +708,10 @@ test("database-manager API session and shared Bearer password never substitute f
   const databasesText = await databasesResponse.text();
   assert.equal(databasesResponse.status, 200);
   assert.doesNotMatch(databasesText, /private-test-url-marker|postgres:\/\//, "connection URLs and credentials are never sent to the browser");
+  const databaseMetadata = JSON.parse(databasesText);
+  assert.equal(databaseMetadata.fileMaxBytes, 16 * 1024 * 1024);
+  assert.equal(databaseMetadata.directUploadMaxBytes, 4 * 1024 * 1024);
+  assert.equal(databaseMetadata.uploadChunkBytes, 3 * 1024 * 1024);
 
   const filesResponse = await handlers.listFiles(apiRequest("/files?database=AI_Database_1", { cookie }), env);
   assert.equal(filesResponse.status, 200);
@@ -618,6 +739,131 @@ test("database-manager API session and shared Bearer password never substitute f
   assert.equal(bearerOnly.status, 401);
   assert.equal(denied.code, "AI_DATABASE_ACCOUNT_REQUIRED");
   assert.equal(databaseReads, 0);
+});
+
+test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered chunk requests", async () => {
+  const secret = "test-only-session-secret";
+  const now = Date.now();
+  const target = {
+    id: "AI_Database_1", label: "AI_Database_1", index: 1,
+    url: postgresUrl("upload-api"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024,
+  };
+  const cookie = sessionCookie(secret, now);
+  const startedUploads = [];
+  const appended = [];
+  const uploadId = "a44a2a26-12d3-4a4c-9e3b-4e47c12f749a";
+  const handlers = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => ({ id: OWNER_A }),
+    getAIDatabaseTargetImpl: (_env, value) => {
+      assert.equal(value, "AI_Database_1");
+      return target;
+    },
+    startAIDatabaseFileUploadImpl: async (_target, owner, upload) => {
+      startedUploads.push({ owner, upload });
+      return { id: upload.id, expectedBytes: upload.expectedBytes, bytesReceived: 0, expiresInSeconds: 1_800 };
+    },
+    appendAIDatabaseFileUploadChunkImpl: async (_target, owner, id, chunk) => {
+      appended.push({ owner, id, chunk });
+      return chunk.offset + chunk.bytes.byteLength;
+    },
+    getAIDatabaseFileUploadStatusImpl: async (_target, owner, id) => {
+      assert.equal(owner, OWNER_A);
+      assert.equal(id, uploadId);
+      return { id, filename: "large.txt", expectedBytes: 8, bytesReceived: 4 };
+    },
+  });
+  const env = { SESSION_SECRET: secret };
+  const tooLarge = await handlers.startFileUpload(apiRequest("/files/uploads", {
+    method: "POST", cookie, body: { database: target.id, filename: "too-large.txt", size: AI_DATABASE_MAX_FILE_BYTES + 1 },
+  }), env);
+  assert.equal(tooLarge.status, 413);
+  assert.equal(startedUploads.length, 0);
+
+  const started = await handlers.startFileUpload(apiRequest("/files/uploads", {
+    method: "POST", cookie, body: { database: target.id, filename: "large.txt", size: 5 * 1024 * 1024 },
+  }), env);
+  assert.equal(started.status, 200);
+  const startBody = await started.json();
+  assert.equal(startBody.maxFileBytes, 16 * 1024 * 1024);
+  assert.equal(startBody.directUploadMaxBytes, 4 * 1024 * 1024);
+  assert.equal(startBody.chunkBytes, 3 * 1024 * 1024);
+  assert.equal(startedUploads[0].owner, OWNER_A);
+  assert.equal(startedUploads[0].upload.expectedBytes, 5 * 1024 * 1024);
+
+  const directForm = new FormData();
+  directForm.set("database", target.id);
+  directForm.set("file", new File([new Uint8Array(AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES + 1)], "direct-too-large.txt", { type: "text/plain" }));
+  const directRequest = new Request("https://nish.test/api/ai-database/files", {
+    method: "POST", headers: { origin: "https://nish.test", cookie }, body: directForm,
+  });
+  const directRejected = await handlers.uploadFile(directRequest, env);
+  assert.equal(directRejected.status, 413, "the direct API path remains capped at 4 MiB even though chunk sessions allow 16 MiB");
+
+  const request = new Request(`https://nish.test/api/ai-database/files/uploads/${uploadId}?database=${target.id}`, {
+    method: "PUT",
+    headers: {
+      origin: "https://nish.test", cookie,
+      "content-type": "application/octet-stream",
+      "content-range": "bytes 0-3/8",
+    },
+    body: new Uint8Array([1, 2, 3, 4]),
+  });
+  const appendedResponse = await handlers.putFileUploadChunk(request, env, uploadId);
+  assert.equal(appendedResponse.status, 200);
+  assert.equal((await appendedResponse.json()).receivedBytes, 4);
+  assert.equal(appended[0].owner, OWNER_A);
+  assert.equal(appended[0].id, uploadId);
+  assert.deepEqual([...appended[0].chunk.bytes], [1, 2, 3, 4]);
+  const statusResponse = await handlers.getFileUpload(apiRequest(`/files/uploads/${uploadId}?database=${target.id}`, { cookie }), env, uploadId);
+  assert.deepEqual(await statusResponse.json(), {
+    ok: true, database: target.id, uploadId, filename: "large.txt", receivedBytes: 4, totalBytes: 8, expiresInSeconds: 1_800,
+  });
+
+  const invalidRange = new Request(`https://nish.test/api/ai-database/files/uploads/${uploadId}?database=${target.id}`, {
+    method: "PUT",
+    headers: { origin: "https://nish.test", cookie, "content-type": "application/octet-stream", "content-range": "bytes 0-3/8" },
+    body: new Uint8Array([1, 2, 3]),
+  });
+  const rejected = await handlers.putFileUploadChunk(invalidRange, env, uploadId);
+  assert.equal(rejected.status, 400);
+  assert.equal(appended.length, 1, "malformed chunk lengths are rejected before persistence");
+});
+
+test("numbered database completion extracts text from files larger than the shared private-library limit", async () => {
+  const secret = "test-only-session-secret";
+  const now = Date.now();
+  const target = { id: "AI_Database_1", label: "AI_Database_1", index: 1, url: postgresUrl("large-completion"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024 };
+  const cookie = sessionCookie(secret, now);
+  const uploadId = "a44a2a26-12d3-4a4c-9e3b-4e47c12f749a";
+  const bytes = new Uint8Array(5 * 1024 * 1024).fill(0x61);
+  let savedFile;
+  const handlers = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => ({ id: OWNER_A }),
+    getAIDatabaseTargetImpl: () => target,
+    getAIDatabaseFileUploadImpl: async (_target, owner, id) => {
+      assert.equal(owner, OWNER_A);
+      assert.equal(id, uploadId);
+      return { id, filename: "large.txt", extension: ".txt", mediaType: "text/plain", expectedBytes: bytes.byteLength, bytes };
+    },
+    saveAIDatabaseFileImpl: async (_target, owner, file, _env, options) => {
+      assert.equal(owner, OWNER_A);
+      assert.equal(options.uploadId, uploadId);
+      savedFile = file;
+      return { id: file.id, filename: file.filename, size: file.bytes.byteLength, sha256: file.sha256 };
+    },
+    listAIDatabaseFilesImpl: async () => null,
+  });
+  const response = await handlers.completeFileUpload(apiRequest(`/files/uploads/${uploadId}/complete?database=AI_Database_1`, {
+    method: "POST", cookie,
+  }), { SESSION_SECRET: secret }, uploadId);
+  assert.equal(response.status, 201);
+  const result = await response.json();
+  assert.equal(result.file.size, 5 * 1024 * 1024);
+  assert.equal(savedFile.extractionStatus, "ready");
+  assert.equal(savedFile.extractionMode, "direct-text");
+  assert.ok(new TextEncoder().encode(savedFile.extractedText).byteLength <= 128 * 1024);
 });
 
 test("direct Bearer chat remains temporary-only, while a signed-in selected account loads separate database memory", async () => {
