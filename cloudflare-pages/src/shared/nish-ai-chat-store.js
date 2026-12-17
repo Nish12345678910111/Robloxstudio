@@ -2,6 +2,7 @@ import { createBrowserWorkspaceStore, MAX_LOCAL_WORKSPACE_BYTES } from "./nish-a
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
 import { normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 import { synchronizeTurnVersions } from "./nish-ai-chat-versions.js";
+import { normalizeServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
 
 const DB_NAME = "nish-ai-chat-browser";
 const DB_VERSION = 1;
@@ -167,6 +168,8 @@ function safeArtifacts(value) {
     if (!filename || !mediaType) return [];
     const stored = { id: cleanText(String(artifact.id || `file-${index}`), 160), filename, mediaType };
     if (artifact.isPinned === true) stored.isPinned = true;
+    const serverPdf = normalizeServerStoredPdfArtifact(artifact);
+    if (serverPdf) return [{ ...serverPdf, ...(artifact.isPinned === true ? { isPinned: true } : {}) }];
     if (typeof artifact.content === "string") {
       stored.content = artifact.content;
       if (artifact.encoding === "base64") stored.encoding = "base64";

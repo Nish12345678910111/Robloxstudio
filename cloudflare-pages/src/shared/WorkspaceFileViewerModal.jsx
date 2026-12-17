@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { interactiveChartPreview } from "./nish-ai-chart-preview.js";
+import { fetchVerifiedServerPdf, isServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
 
 function makeArtifactBlob(artifact) {
   const mediaType = artifact?.mediaType || "application/octet-stream";
@@ -140,6 +141,8 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
   const [page, setPage] = useState(1);
   const [transparent, setTransparent] = useState(false);
   const [copyState, setCopyState] = useState("Copy source");
+  const [loadError, setLoadError] = useState("");
+  const serverPdf = isServerStoredPdfArtifact(artifact);
   const previewSpec = artifact?.previewSpec && typeof artifact.previewSpec === "object" ? artifact.previewSpec : null;
   const filename = String(artifact?.filename || "Workspace file");
   const mediaType = String(artifact?.mediaType || "application/octet-stream");
@@ -154,7 +157,7 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
   const isJson = mediaType === "application/json" || extension === "json";
   const isText = artifact?.encoding !== "base64" && typeof artifact?.content === "string";
   const isInteractiveChart = Boolean(artifact?.interactiveChart && typeof artifact.interactiveChart === "object");
-  const pageCount = Math.max(1, Math.min(60, Number(previewSpec?.pageCount) || 1));
+  const pageCount = Math.max(1, Math.min(12, Number(previewSpec?.pageCount ?? artifact?.pageCount) || 1));
   const csvRows = useMemo(() => isCsv ? parseCsv(source) : [], [isCsv, source]);
   const jsonPretty = useMemo(() => {
     if (!isJson) return source;
@@ -163,10 +166,29 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
 
   useEffect(() => {
     if (!artifact) return undefined;
-    const url = URL.createObjectURL(makeArtifactBlob(artifact));
-    setBlobUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [artifact]);
+    let current = true;
+    let url = "";
+    const controller = new AbortController();
+    setBlobUrl("");
+    setLoadError("");
+    void (async () => {
+      try {
+        const blob = serverPdf
+          ? await fetchVerifiedServerPdf(artifact, { signal: controller.signal })
+          : makeArtifactBlob(artifact);
+        if (!current) return;
+        url = URL.createObjectURL(blob);
+        setBlobUrl(url);
+      } catch (error) {
+        if (current && error?.name !== "AbortError") setLoadError(error?.message || "The file preview could not be loaded.");
+      }
+    })();
+    return () => {
+      current = false;
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [artifact, serverPdf]);
   useEffect(() => {
     const svgPage = Array.isArray(previewSpec?.pages) ? previewSpec.pages[page - 1] : previewSpec?.svg;
     if (!svgPage) { setSvgUrl(""); return undefined; }
@@ -213,7 +235,7 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
         {(isSvg || isHtml) && mode === "preview" && <span className="workspace-viewer-sandbox-note">Sandboxed preview</span>}
       </div>
       <div className={`temp-ai-preview-content workspace-viewer-content${transparent ? " is-transparent" : ""}`}>
-        {!blobUrl ? <p>Preparing preview…</p> : isPdf ? mode === "styled" && canStyledPdf
+        {!blobUrl ? <p role={loadError ? "alert" : undefined}>{loadError || "Preparing preview…"}</p> : isPdf ? mode === "styled" && canStyledPdf
           ? ["vector-pdf", "nish-pdf-svg"].includes(previewSpec.kind) ? <div className="workspace-svg-pdf-preview"><img src={svgUrl} alt={`Vector artwork page ${page} from ${filename}`} style={{ width: `${100 * zoom}%` }} /></div>
             : <div className="workspace-styled-pdf-scroll"><StyledPdfPreview spec={previewSpec} pageIndex={page - 1} zoom={zoom} /></div>
           : <iframe title={`PDF preview of ${filename}`} src={`${blobUrl}#toolbar=1&navpanes=0`} />

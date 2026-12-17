@@ -143,6 +143,12 @@ async function proxyApiRequest(request, env) {
         const tooLarge = error instanceof RangeError;
         return json({ error: tooLarge ? "Private file uploads are limited to 4 MiB each." : "Invalid upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
+    } else if (sourceUrl.pathname === "/api/file-extract" && method === "POST") {
+      try { init.body = await readLimitedArrayBuffer(request, AI_FILE_UPLOAD_MAX_REQUEST_BYTES); }
+      catch (error) {
+        const tooLarge = error instanceof RangeError;
+        return json({ error: tooLarge ? "File-extraction uploads are limited to 4 MiB each." : "Invalid upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+      }
     } else if (["/api/ai-database/files", "/api/ai-database/files/"].includes(sourceUrl.pathname) && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES); }
       catch (error) {

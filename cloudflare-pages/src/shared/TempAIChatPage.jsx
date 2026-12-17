@@ -7,6 +7,7 @@ import { AI_CLIENT_TOOLS as ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS, AI_CLIENT_TOOL_
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "./nish-ai-browser-tools.js";
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "./nish-ai-virtual-tools.js";
 import { filterPinnedChatArtifacts, normalizeChatFileLink, resolveSavedChatFile } from "./nish-ai-chat-files.js";
+import { fetchVerifiedServerPdf, isServerStoredPdfArtifact, isServerPdfArtifactExpired } from "./nish-ai-chat-artifacts.js";
 import { parseFencedBlocks } from "./tempaichat-markdown.js";
 import { stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
 import { buildContinuationHistory, buildContinuationPrompt, buildConversationContext, buildConversationHistory, findLatestInterruptedTask, isContinuationRequest } from "./tempaichat-history.js";
@@ -477,11 +478,15 @@ const MessageBubble = memo(function MessageBubble({
         <span>{hasRetryRequest ? "This reply was interrupted. Retry to continue it." : "This reply did not finish."}</span>
         {showInlineRetry && <button type="button" onClick={onRetry} disabled={retryDisabled}>{retryLabel}</button>}
       </div>}
-      {fileCards.length > 0 && <div className="temp-ai-artifacts">{fileCards.map(artifact => <div className={`temp-ai-artifact${artifact.expired ? " is-expired" : ""}`} key={artifact.id}>
-        <span aria-hidden="true">{artifact.mediaType?.startsWith("image/") ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : artifact.mediaType === "application/zip" ? "▣" : "▤"}</span>
-        <div><b>{artifact.filename}</b><small>{artifact.expired ? "File content is unavailable in this chat" : `Saved in this browser · ${artifact.mediaType}`}</small></div>
-        {!artifact.expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
-      </div>)}</div>}
+      {fileCards.length > 0 && <div className="temp-ai-artifacts">{fileCards.map(artifact => {
+        const expired = artifact.expired === true || isServerPdfArtifactExpired(artifact);
+        const serverPdf = isServerStoredPdfArtifact(artifact);
+        return <div className={`temp-ai-artifact${expired ? " is-expired" : ""}`} key={artifact.id}>
+          <span aria-hidden="true">{artifact.mediaType?.startsWith("image/") ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : artifact.mediaType === "application/zip" ? "▣" : "▤"}</span>
+          <div><b>{artifact.filename}</b><small>{expired ? serverPdf ? "Secure PDF download expired" : "File content is unavailable in this chat" : serverPdf ? `Private server download · expires ${new Date(artifact.expiresAt).toLocaleString()}` : `Saved in this browser · ${artifact.mediaType}`}</small></div>
+          {!expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
+        </div>;
+      })}</div>}
       {databaseFileCards.length > 0 && <div className="temp-ai-database-file-cards" aria-label="Private AI database files">{databaseFileCards.map(file => <div className="temp-ai-database-file-card" key={`${file.database}:${file.id}`}>
         <span aria-hidden="true">{file.mediaType === "application/pdf" ? "▧" : file.mediaType.startsWith("image/") ? "◈" : "▤"}</span>
         <div><b title={file.filename}>{file.filename}</b><small>{file.database} · {formatAIDatabaseBytes(file.size)} · {file.isPinned === true ? "Pinned for AI context" : file.isPinned === false ? "Not pinned" : "Private original"}</small></div>
@@ -627,10 +632,6 @@ function downloadBlob(blob, filename) {
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-}
-
-function downloadArtifact(artifact) {
-  downloadBlob(artifactBlob(artifact), artifact.filename);
 }
 
 async function svgArtifactToPng(artifact) {
@@ -1200,6 +1201,18 @@ export default function TempAIChatPage() {
     return retryCountdown;
   }
 
+  const downloadArtifact = useCallback(async artifact => {
+    try {
+      const blob = isServerStoredPdfArtifact(artifact)
+        ? await fetchVerifiedServerPdf(artifact)
+        : artifact && typeof artifact.content === "string" ? artifactBlob(artifact) : null;
+      if (!blob) throw new Error("This artifact has no available downloadable file bytes.");
+      downloadBlob(blob, artifact.filename);
+    } catch (reason) {
+      setError(reason?.message || "Could not download this file.");
+    }
+  }, []);
+
   const downloadSvgPng = useCallback(async artifact => {
     try {
       const png = await svgArtifactToPng(artifact);
@@ -1362,7 +1375,7 @@ export default function TempAIChatPage() {
     };
     const queueArtifactPersistence = (messageId, incoming) => {
       if (!isRequestCurrent()) return Promise.resolve();
-      const additions = (Array.isArray(incoming) ? incoming : []).filter(artifact => artifact && typeof artifact.content === "string").slice(0, 12);
+      const additions = (Array.isArray(incoming) ? incoming : []).filter(artifact => artifact && (typeof artifact.content === "string" || isServerStoredPdfArtifact(artifact))).slice(0, 12);
       if (!additions.length) return Promise.resolve();
       const task = artifactPersistence.catch(() => {}).then(async () => {
         if (!isRequestCurrent() || activeChatRef.current?.id !== requestChatId) return;
@@ -1379,7 +1392,8 @@ export default function TempAIChatPage() {
         });
         messagesRef.current = nextMessages;
         setMessages(nextMessages);
-        const synced = mergeArtifactsIntoWorkspace(activeChatRef.current?.workspaceFiles || [], additions);
+        const browserArtifacts = additions.filter(artifact => typeof artifact.content === "string");
+        const synced = mergeArtifactsIntoWorkspace(activeChatRef.current?.workspaceFiles || [], browserArtifacts);
         const patch = { messages: nextMessages };
         if (synced.saved.length) patch.workspaceFiles = synced.files;
         await persistActiveChat(patch);
@@ -1448,6 +1462,7 @@ export default function TempAIChatPage() {
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
             currentUserRequest,
+            artifactRequestId: assistantMessage.id,
             ...(resumeTaskRequest ? { resumeTaskRequest } : {}),
             currentHistoryIndex: requestCurrentHistoryIndex,
             savedChatsIndex: requestSavedChatsIndex,
@@ -1558,7 +1573,8 @@ export default function TempAIChatPage() {
             });
           } else if (event.type === "tool_result" && ["search_database_files", "load_database_file", "pin_file", "search_ai_database_files", "read_ai_database_file"].includes(event.name)) {
             void queueDatabaseFileCardPersistence(assistantMessage.id, event.cards);
-          } else if (event.type === "artifact" && event.artifact && typeof event.artifact.content === "string") {
+          } else if (event.type === "artifact" && event.artifact
+            && (typeof event.artifact.content === "string" || isServerStoredPdfArtifact(event.artifact))) {
             void queueArtifactPersistence(assistantMessage.id, [event.artifact]);
             if (event.artifact.mediaType === "application/pdf") setPreviewArtifact(event.artifact);
           } else if (event.type === "handoff") {
@@ -2422,9 +2438,8 @@ export default function TempAIChatPage() {
     {fileLibraryOpen && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setFileLibraryOpen(false); }}>
       <section className="temp-ai-dialog temp-ai-file-library-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-file-library-title">
         <header><div><small>PRIVATE STORAGE</small><h2 id="temp-ai-file-library-title">Your file library</h2></div><button type="button" aria-label="Close file library" onClick={() => setFileLibraryOpen(false)}>×</button></header>
-        <p className="temp-ai-file-library-intro">Files and account memory are stored under your signed-in account. Uploads to numbered AI databases are available only through the <a href="/nishaichat/api/web">secure AI Database Manager</a>. The browser does not send file contents to AI unless you choose <b>Load into AI context</b>.</p>
+        <p className="temp-ai-file-library-intro">Files and account memory are stored under your signed-in account. The browser does not send saved file contents to AI unless you choose <b>Load into AI context</b>.</p>
         <div className="temp-ai-file-library-actions">
-          <a href="/nishaichat/api/web">Open secure database manager</a>
           <button type="button" className="temp-ai-dialog-secondary" disabled={fileLibraryLoading || fileLibraryBusy} onClick={() => { void refreshPrivateFiles(); void refreshPersistentMemory(); }}>Refresh</button>
           <a href="/ai-file-support.md" target="_blank" rel="noreferrer">Supported formats &amp; limits</a>
         </div>
@@ -2445,7 +2460,7 @@ export default function TempAIChatPage() {
                 <button type="button" className="is-danger" disabled={fileLibraryBusy || busy} onClick={() => void deletePrivateFile(file)}>Delete</button>
               </div>
             </article>;
-          }) : <p>{fileLibraryLoading ? "" : "No private files yet. Upload files through the secure AI Database Manager."}</p>}
+          }) : <p>{fileLibraryLoading ? "" : "No private files are saved for this signed-in account yet."}</p>}
         </div>
         <section className="temp-ai-loaded-private-files" aria-label="Files loaded into AI context">
           <div><b>Loaded into this chat</b><small>{loadedPrivateFiles.length} / {AI_FILE_CONTEXT_MAX_FILES} files · {loadedPrivateFiles.reduce((total, file) => total + file.content.length, 0).toLocaleString()} / {AI_FILE_CONTEXT_MAX_CHARS.toLocaleString()} characters</small></div>

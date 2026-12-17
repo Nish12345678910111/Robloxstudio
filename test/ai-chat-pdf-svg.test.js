@@ -16,6 +16,10 @@ async function runToolCall(name, args, {
   finalAnswer = "The requested task is complete.",
   providerToolCalls = null,
   searchImpl = async () => [],
+  registerPdfArtifactImpl = null,
+  deletePdfArtifactImpl = null,
+  artifactRequestKey = "",
+  requestSignal,
 } = {}) {
   let providerCalls = 0;
   const providerRequests = [];
@@ -26,6 +30,10 @@ async function runToolCall(name, args, {
     env: { BAZAARLINK_API_KEY: "pdf-svg-test-key" },
     userId: "pdf-svg-test",
     searchImpl,
+    ...(registerPdfArtifactImpl ? { registerPdfArtifactImpl } : {}),
+    ...(deletePdfArtifactImpl ? { deletePdfArtifactImpl } : {}),
+    ...(artifactRequestKey ? { artifactRequestKey } : {}),
+    ...(requestSignal ? { requestSignal } : {}),
     fetchImpl: async (_url, options) => {
       providerCalls += 1;
       const request = JSON.parse(options.body);
@@ -36,7 +44,7 @@ async function runToolCall(name, args, {
         const currentCall = calls[providerCalls - 1];
         return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
           role: "assistant",
-          tool_calls: [{ id: `call-${currentCall.name}`, type: "function", function: { name: currentCall.name, arguments: JSON.stringify(currentCall.args) } }],
+          tool_calls: [{ id: `call-${currentCall.name}${calls.filter(call => call.name === currentCall.name).length > 1 ? `-${providerCalls}` : ""}`, type: "function", function: { name: currentCall.name, arguments: JSON.stringify(currentCall.args) } }],
         } }] }), { headers: { "content-type": "application/json" } });
       }
       return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: {
@@ -59,6 +67,240 @@ async function runToolCall(name, args, {
 }
 
 const simpleSvg = (label = "Designed page") => `<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792" viewBox="0 0 612 792"><rect width="612" height="792" fill="#101418"/><text x="48" y="80" font-size="24" fill="#ffffff">${label}</text></svg>`;
+
+const treeArticlePages = [
+  {
+    title: "A tree, from root to crown",
+    text: "Trees are long-lived vascular plants built from roots, a woody stem, and a branching crown. Their leaves capture sunlight and use photosynthesis to turn water and carbon dioxide into sugars, releasing oxygen as a by-product. New wood is produced by the cambium beneath the bark; annual layers can record seasons of growth, drought, injury, and recovery. Roots anchor the tree while absorbing water and mineral nutrients, often in partnership with soil fungi. A tree is not simply a large plant: it is a changing structure that connects air, soil, water, and the living communities around it. Species differ in leaf shape, bark, seed, growth rate, and tolerance, so careful identification helps explain how a tree fits its habitat.",
+  },
+  {
+    title: "Forests are living networks",
+    text: "A forest is more than a collection of trunks. Trees share space with shrubs, fungi, insects, birds, mammals, and countless soil organisms. Fallen leaves become litter, decomposers return nutrients, and roots hold soil in place. Canopies intercept rain and create a layered habitat: sunlight reaches some plants while shade and moisture shelter others. Different species respond differently to fire, storms, pests, and dry years; diversity can make an ecosystem less vulnerable to a single disturbance. Forest edges, wetlands, and old trees each support distinct communities. Protecting a forest therefore means caring for its connections, not only counting standing timber. When people observe a woodland, signs such as seedlings, deadwood, fungi, and birds reveal how these relationships are changing.",
+  },
+  {
+    title: "Why trees matter in cities",
+    text: "Urban trees can make streets more comfortable by shading pavement and people, softening wind, and cooling nearby air through evapotranspiration. Their crowns intercept some rain, while healthy soils help water soak in rather than rush across sealed surfaces. Trees provide habitat and make everyday routes more pleasant, but benefits depend on species, location, maintenance, and long-term survival. Roots need room, young trunks need protection, and overhead wires or underground pipes can limit planting choices. A single planting cannot solve air pollution or extreme heat on its own; connected shade, good building design, clean transport, and reliable care also matter. Communities gain the most when tree plans prioritize hotter, less shaded neighborhoods and include residents in decisions about species, access, and upkeep.",
+  },
+  {
+    title: "Planting for a place",
+    text: "Successful planting begins before a shovel reaches the ground. Check local climate, soil drainage, available rooting space, mature crown width, nearby structures, and the needs of the people who will use the site. Choose a species suited to the region rather than one selected only for fast growth or a fashionable appearance. Plant at the correct depth, keep the root flare visible, and spread mulch over the root zone without piling it against the trunk. Water deeply during establishment, then adjust as roots expand and rainfall changes. Young trees may need support or protection from damage, but ties should not constrict growth. Regular observation catches wilting, broken branches, pests, and soil problems early. A well-matched tree can thrive for decades with less intervention.",
+  },
+  {
+    title: "Care across a changing climate",
+    text: "Tree stewardship is a long-term practice of observation, maintenance, and adaptation. Heat waves, drought, intense rain, invasive pests, and shifting seasons can all affect survival, yet risks vary by species and location. Water young trees during dry spells, preserve permeable soil, and inspect for hazards after severe weather. Pruning should support sound structure and remove unsafe or damaged branches; excessive cutting can weaken a tree and invite decay. Mature trees deserve assessment by qualified arborists when safety is uncertain. Communities can improve resilience by planting a diverse mix of locally appropriate species and protecting existing canopy, especially where shade is scarce. Measure survival as well as planting totals, share care responsibilities, and replace losses thoughtfully. Small, consistent actions help living infrastructure remain useful for future generations.",
+  },
+];
+
+function wrapSvgText(value, maximum = 76) {
+  const lines = [];
+  let line = "";
+  for (const word of value.split(/\s+/)) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && next.length > maximum) { lines.push(line); line = word; }
+    else line = next;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function treeArticleSvg({ title, text }, index) {
+  const lines = wrapSvgText(text);
+  const body = lines.map((line, lineIndex) => `<text x="54" y="${218 + lineIndex * 20}" font-size="11" fill="#26382f">${line}</text>`).join("");
+  const pageNumber = String(index + 1).padStart(2, "0");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792" viewBox="0 0 612 792">
+    <rect width="612" height="792" fill="#f5f6f1"/><rect width="612" height="8" fill="#315d43"/>
+    <text x="54" y="48" font-size="10" font-weight="bold" fill="#537861">TREE FIELD NOTES  /  ECOLOGY &amp; STEWARDSHIP</text>
+    <circle cx="548" cy="76" r="25" fill="#dce8d9"/><path d="M548 59 L536 77 L543 77 L534 91 L562 91 L553 77 L560 77 Z" fill="#315d43"/><rect x="545" y="87" width="6" height="11" fill="#805f42"/>
+    <text x="54" y="113" font-size="24" font-weight="bold" fill="#1e3828">${title}</text>
+    <line x1="54" y1="139" x2="558" y2="139" stroke="#c7d4c7" stroke-width="1"/>
+    <rect x="54" y="162" width="5" height="28" fill="#78a078"/><text x="70" y="181" font-size="11" font-weight="bold" fill="#537861">${["BIOLOGY", "FOREST ECOLOGY", "URBAN CANOPY", "PRACTICAL CARE", "RESILIENCE"][index]}</text>
+    ${body}
+    <rect x="54" y="631" width="504" height="62" fill="#e7eee4"/><text x="70" y="654" font-size="10" font-weight="bold" fill="#315d43">FIELD NOTE</text><text x="70" y="674" font-size="10" fill="#26382f">Notice the living conditions around a tree, not only its visible crown.</text>
+    <line x1="54" y1="737" x2="558" y2="737" stroke="#c7d4c7" stroke-width="1"/><text x="54" y="761" font-size="9" fill="#537861">TREES  /  A FIVE-PAGE FIELD GUIDE</text><text x="558" y="761" font-size="10" text-anchor="end" fill="#537861">${pageNumber}</text>
+  </svg>`;
+}
+
+test("a requested five-page tree article rejects a one-page mockup, retries, and attaches five substantive designed pages", async () => {
+  const request = "Create a polished five-page PDF about trees with substantive written content on every page.";
+  const pages = treeArticlePages.map(treeArticleSvg);
+  const weakMockup = simpleSvg("Trees Good GUI");
+  const result = await runToolCall("create_pdf_file", {}, {
+    messages: [{ role: "user", content: request }],
+    providerToolCalls: [
+      { name: "create_pdf_file", args: { filename: "trees-good-gui", title: "Trees Good GUI", svg: weakMockup } },
+      { name: "create_pdf_file", args: { filename: "trees-field-guide", title: "Trees: A Field Guide", pages } },
+    ],
+    finalAnswer: "The five-page tree guide is ready to download.",
+  });
+
+  assert.equal(result.providerCalls, 3, "the failed short draft is retried before final synthesis");
+  assert.ok(result.providerRequests.every(item => item.tool_choice.type === "function" && item.tool_choice.function.name === "create_pdf_file" || item.tool_choice === "auto"));
+  assert.deepEqual(result.providerRequests.slice(0, 2).map(item => item.tool_choice), [
+    { type: "function", function: { name: "create_pdf_file" } },
+    { type: "function", function: { name: "create_pdf_file" } },
+  ]);
+  assert.match(result.toolResults[0].error, /exactly 5 PDF pages.*design contains 1/i);
+  assert.equal(result.toolResults[0].ok, false);
+  assert.equal(result.toolResults[1].ok, true);
+  assert.deepEqual(result.events.filter(event => event.type === "tool" && event.name === "create_pdf_file").map(event => event.state), ["running", "failed", "running", "complete"]);
+
+  const artifact = result.events.find(event => event.type === "artifact" && event.artifact.mediaType === "application/pdf")?.artifact;
+  assert.equal(artifact.filename, "trees-field-guide.pdf");
+  assert.equal(artifact.previewSpec.pageCount, 5);
+  assert.equal(artifact.previewSpec.pages.length, 5);
+  const bytes = Buffer.from(artifact.content, "base64");
+  const parsed = await PDFDocument.load(bytes);
+  assert.equal(parsed.getPageCount(), 5, "the downloadable PDF itself contains exactly the five requested pages");
+  const pdf = bytes.toString("ascii");
+  assert.match(pdf, /\/Count 5\b/);
+  assert.doesNotMatch(pdf, /\/Subtype \/Image\b/, "the designed page art remains vector content");
+  const renderedText = [...pdf.matchAll(/<([0-9a-f]+)> Tj/g)].map(match => Buffer.from(match[1], "hex").toString("latin1")).join(" ");
+  for (const phrase of [
+    "A tree, from root to crown", "Forests are living networks", "Why trees matter in cities",
+    "Planting for a place", "Care across a changing climate", "photosynthesis", "decomposers",
+    "Urban trees", "root flare", "Tree stewardship",
+  ]) assert.ok(renderedText.includes(phrase), `the PDF text layer contains ${phrase}`);
+  assert.equal(result.events.filter(event => event.type === "artifact").length, 2, "the real PDF and its matching visual-preview sidecar are attached");
+  assert.match(result.events.filter(event => event.type === "artifact").find(event => event.artifact.filename.endsWith(".design.json")).artifact.content, /"pageCount":5/);
+  assert.ok(result.events.some(event => event.type === "content" && event.delta.includes("ready to download")));
+});
+
+test("the three-message trees handoff preserves the original five-page brief and delivers one verified PDF", async () => {
+  const messages = [
+    { role: "user", content: "Can you create a PDF about trees, 5 pages?" },
+    { role: "assistant", content: "I can cover tree biology, forest ecosystems, urban trees, planting, and long-term care. Would you like all of those topics?" },
+    { role: "user", content: "Yes, all those topics. Give me a good-looking PDF." },
+    { role: "assistant", content: "I have the content organized into those five topics and will prepare the document." },
+    { role: "user", content: "Give me the PDF file, not just text." },
+  ];
+  const pages = treeArticlePages.map(treeArticleSvg);
+  const result = await runToolCall("create_pdf_file", {}, {
+    messages,
+    providerToolCalls: [
+      { name: "create_pdf_file", args: { filename: "trees-draft", title: "Trees", svg: simpleSvg("Trees") } },
+      { name: "create_pdf_file", args: { filename: "trees-field-guide", title: "Trees: A Field Guide", pages } },
+    ],
+    finalAnswer: "The five-page tree guide is ready to download.",
+  });
+  assert.deepEqual(result.providerRequests.slice(0, 2).map(request => request.tool_choice), [
+    { type: "function", function: { name: "create_pdf_file" } },
+    { type: "function", function: { name: "create_pdf_file" } },
+  ]);
+  assert.match(result.toolResults[0].error, /exactly 5 PDF pages/);
+  assert.equal(result.toolResults[1].ok, true);
+  const artifact = result.events.find(event => event.type === "artifact" && event.artifact.mediaType === "application/pdf")?.artifact;
+  assert.ok(artifact, "the successful tool result emits an actual PDF artifact event");
+  assert.equal(artifact.filename, "trees-field-guide.pdf");
+  assert.equal(artifact.mediaType, "application/pdf");
+  const bytes = Buffer.from(artifact.content, "base64");
+  assert.ok(bytes.byteLength > 0);
+  const pdf = await PDFDocument.load(bytes);
+  assert.equal(pdf.getPageCount(), 5);
+  assert.equal(artifact.previewSpec.pageCount, pdf.getPageCount());
+  assert.equal(result.events.at(-1).type, "done");
+});
+
+test("authenticated website PDF handoff stores verified bytes and reuses one owner-scoped artifact on retry", async () => {
+  const owner = "pdf-svg-test";
+  const requestKey = "7819cb66-a956-4f4c-8c04-cc8f8f3e87ea";
+  const records = new Map();
+  let insertCount = 0;
+  const registerPdfArtifactImpl = async (userId, key, input) => {
+    assert.equal(userId, owner, "the store receives only the authenticated server-side account identity");
+    assert.equal(key, requestKey, "the idempotency key is supplied by the website request, not the model");
+    const compound = `${userId}:${key}`;
+    if (records.has(compound)) return { ...records.get(compound), created: false };
+    insertCount++;
+    const record = {
+      id: crypto.randomUUID(), filename: input.filename, mediaType: input.mediaType,
+      size: input.bytes.byteLength, sha256: input.sha256, pageCount: input.pageCount,
+      previewSpec: input.previewSpec, expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      bytes: new Uint8Array(input.bytes), created: true,
+    };
+    records.set(compound, record);
+    return { ...record };
+  };
+  const deletePdfArtifactImpl = async (userId, id) => {
+    for (const [key, record] of records) if (key.startsWith(`${userId}:`) && record.id === id) records.delete(key);
+    return true;
+  };
+  const options = {
+    messages: [{ role: "user", content: "Create a five-page PDF about trees." }],
+    providerToolCalls: [{ name: "create_pdf_file", args: {
+      filename: "trees-field-guide", title: "Trees: A Field Guide", pages: treeArticlePages.map(treeArticleSvg),
+    } }],
+    finalAnswer: "The verified guide is ready to download.",
+    registerPdfArtifactImpl,
+    deletePdfArtifactImpl,
+    artifactRequestKey: requestKey,
+  };
+  const first = await runToolCall("create_pdf_file", {}, options);
+  const firstArtifact = first.events.find(event => event.type === "artifact" && event.artifact.mediaType === "application/pdf")?.artifact;
+  assert.ok(firstArtifact);
+  assert.equal(firstArtifact.serverStored, true);
+  assert.equal(firstArtifact.content, undefined, "the website receives a protected file reference, not a second base64 copy of the PDF");
+  assert.match(firstArtifact.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(firstArtifact.downloadUrl, `/api/ai-artifacts/${firstArtifact.id}`);
+  assert.equal(firstArtifact.filename, "trees-field-guide.pdf");
+  assert.equal(firstArtifact.mediaType, "application/pdf");
+  assert.equal(firstArtifact.pageCount, 5);
+  assert.equal(firstArtifact.previewSpec.pageCount, 5);
+  const saved = records.get(`${owner}:${requestKey}`);
+  assert.equal(saved.size, firstArtifact.size);
+  assert.equal(saved.sha256, firstArtifact.sha256);
+  assert.equal(await crypto.subtle.digest("SHA-256", saved.bytes).then(digest => [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("")), firstArtifact.sha256);
+  assert.equal((await PDFDocument.load(saved.bytes)).getPageCount(), 5);
+  assert.equal(first.toolResults[0].artifactId, firstArtifact.id);
+  assert.equal(first.toolResults[0].downloadUrl, firstArtifact.downloadUrl);
+  assert.match(first.toolResults[0].note, /signed-in account.*owner-scoped/i);
+
+  const retry = await runToolCall("create_pdf_file", {}, options);
+  const retryArtifact = retry.events.find(event => event.type === "artifact" && event.artifact.mediaType === "application/pdf")?.artifact;
+  assert.equal(insertCount, 1, "an interrupted/retried turn does not create a duplicate persisted PDF");
+  assert.equal(retryArtifact.id, firstArtifact.id);
+  assert.equal(retryArtifact.sha256, firstArtifact.sha256);
+  assert.equal(records.size, 1);
+});
+
+test("a cancelled website PDF registration is rolled back and never emits a download card", async () => {
+  const requestController = new AbortController();
+  const deleted = [];
+  let registeredId = "";
+  const result = await runToolCall("create_pdf_file", {}, {
+    requestSignal: requestController.signal,
+    messages: [{ role: "user", content: "Create a one-page PDF about trees." }],
+    providerToolCalls: [{ name: "create_pdf_file", args: { filename: "tree-note", title: "Tree note", svg: simpleSvg("Tree note") } }],
+    artifactRequestKey: "e9d710fb-e88b-47aa-aab1-e2e9b2ea99e8",
+    registerPdfArtifactImpl: async (_owner, _key, input) => {
+      registeredId = crypto.randomUUID();
+      requestController.abort(new DOMException("Cancelled", "AbortError"));
+      return {
+        id: registeredId, filename: input.filename, mediaType: "application/pdf", size: input.bytes.byteLength,
+        sha256: input.sha256, pageCount: input.pageCount, previewSpec: input.previewSpec,
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(), created: true,
+      };
+    },
+    deletePdfArtifactImpl: async (_owner, id) => { deleted.push(id); return true; },
+  });
+  assert.deepEqual(deleted, [registeredId], "a new orphaned record is deleted when cancellation wins before SSE delivery");
+  assert.equal(result.events.some(event => event.type === "artifact" && event.artifact.mediaType === "application/pdf"), false);
+  assert.equal(result.events.some(event => event.type === "done"), false);
+});
+
+test("multi-page informational PDFs reject pages that contain only a title instead of written content", async () => {
+  const sparsePages = treeArticlePages.map(treeArticleSvg);
+  sparsePages[2] = simpleSvg("Trees Good GUI");
+  const result = await runToolCall("create_pdf_file", {
+    filename: "sparse-tree-report",
+    title: "Tree report",
+    pages: sparsePages,
+  }, { messages: [{ role: "user", content: "Create a five-page PDF about trees with written content on every page." }] });
+  assert.equal(result.artifact, undefined);
+  assert.equal(result.events.some(event => event.type === "artifact"), false);
+  assert.equal(result.toolResult.ok, false);
+  assert.match(result.toolResult.error, /Page 3 needs substantive written content.*at least 80 words and 420 readable characters/i);
+  assert.match(result.events.findLast(event => event.type === "content")?.delta || "", /No PDF artifact was created/);
+});
 
 test("SVG-to-PDF output is a valid vector PDF with full-page artwork, transformed paths, text, and page previews", async () => {
   const sourceSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><rect width="200" height="100" fill="#101418"/><g transform="translate(5 3) scale(2)"><path d="M 20 50 A 20 20 0 0 1 60 50" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/><text x="10" y="20" font-size="12" font-weight="bold" fill="#ffffff">Vector GUI</text></g></svg>';

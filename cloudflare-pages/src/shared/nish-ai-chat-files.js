@@ -1,4 +1,5 @@
 import { normalizeVirtualFiles, resolveVirtualPath, safeVirtualPath } from "./nish-ai-virtual-tools.js";
+import { isServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
 
 const FILE_MEDIA_TYPES = new Map([
   [".pdf", "application/pdf"], [".zip", "application/zip"], [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], [".svg", "image/svg+xml"], [".png", "image/png"],
@@ -34,12 +35,13 @@ export function filterPinnedChatArtifacts(artifacts, pinnedFiles = []) {
   return (Array.isArray(artifacts) ? artifacts : []).filter(artifact => {
     if (!artifact || typeof artifact !== "object") return false;
     const filename = safeArtifactPath(artifact);
-    return Boolean(filename && (artifact.isPinned === true || pinned.has(filename)));
+    return Boolean(filename && (isServerStoredPdfArtifact(artifact) || artifact.isPinned === true || pinned.has(filename)));
   });
 }
 
 function resolveArtifact(artifacts, requested) {
-  const usable = artifacts.filter(artifact => artifact && !artifact.expired && typeof artifact.content === "string");
+  const usable = artifacts.filter(artifact => artifact && !artifact.expired
+    && (typeof artifact.content === "string" || isServerStoredPdfArtifact(artifact)));
   return usable.find(artifact => safeArtifactPath(artifact) === requested)
     || usable.find(artifact => safeArtifactPath(artifact).split("/").at(-1) === requested.split("/").at(-1));
 }

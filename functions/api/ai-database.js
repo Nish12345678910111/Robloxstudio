@@ -25,10 +25,12 @@ function sessionMac(value, secret) {
   return createHmac("sha256", secret).update(value).digest();
 }
 
-function makeSessionCookieValue(env, now = Date.now()) {
+function makeSessionCookieValue(env, ownerId, now = Date.now()) {
   const secret = sessionSecret(env);
   if (!secret) throw new Error("Secure API web sessions are not configured.");
-  const payload = base64url(JSON.stringify({ aud: "nish-ai-database-web", iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + SESSION_TTL_SECONDS }));
+  const owner = String(ownerId || "");
+  if (!owner) throw new Error("A signed-in database owner is required.");
+  const payload = base64url(JSON.stringify({ aud: "nish-ai-database-web", sub: owner, iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + SESSION_TTL_SECONDS }));
   return `${payload}.${sessionMac(payload, secret).toString("base64url")}`;
 }
 
@@ -41,10 +43,11 @@ function cookieValue(request, name) {
   return "";
 }
 
-export function verifyAIDatabaseWebSession(request, env, now = Date.now()) {
+export function verifyAIDatabaseWebSession(request, env, now = Date.now(), ownerId = "") {
   try {
     const secret = sessionSecret(env);
-    if (!secret) return false;
+    const owner = String(ownerId || "");
+    if (!secret || !owner) return false;
     const token = cookieValue(request, SESSION_COOKIE);
     if (!token || token.length > 1_024 || token.indexOf(".") !== token.lastIndexOf(".")) return false;
     const [payload, suppliedMac] = token.split(".");
@@ -53,7 +56,7 @@ export function verifyAIDatabaseWebSession(request, env, now = Date.now()) {
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return false;
     const body = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     const nowSeconds = Math.floor(now / 1000);
-    return body?.aud === "nish-ai-database-web" && Number.isSafeInteger(body.exp) && body.exp > nowSeconds && body.exp - nowSeconds <= SESSION_TTL_SECONDS && Number.isSafeInteger(body.iat) && body.iat <= nowSeconds + 60;
+    return body?.aud === "nish-ai-database-web" && body.sub === owner && Number.isSafeInteger(body.exp) && body.exp > nowSeconds && body.exp - nowSeconds <= SESSION_TTL_SECONDS && Number.isSafeInteger(body.iat) && body.iat <= nowSeconds + 60;
   } catch { return false; }
 }
 
@@ -185,6 +188,7 @@ export function createAIDatabaseHandlers({
     let user = null;
     try { user = await getUserImpl(request, env); } catch {}
     if (!user?.id) return { response: json({ ok: false, error: "Sign in with your Nish Productions account to use private AI database files and memory.", code: "AI_DATABASE_ACCOUNT_REQUIRED" }, 401) };
+    if (user.role !== "admin") return { response: json({ ok: false, error: "The numbered AI database manager is restricted to the authorized Nish database owner.", code: "AI_DATABASE_OWNER_REQUIRED" }, 403) };
     return { user };
   }
 
@@ -244,7 +248,7 @@ export function createAIDatabaseHandlers({
     if (result?.ok !== true) return sessionError("The Nish AI API login verifier did not confirm this password.", 503);
 
     let cookie;
-    try { cookie = makeSessionCookieValue(env, now()); }
+    try { cookie = makeSessionCookieValue(env, accountAuth.user.id, now()); }
     catch { return sessionError("Secure API web login is not configured in this hosting environment.", 503); }
     return new Response(JSON.stringify({ ok: true, expiresInSeconds: SESSION_TTL_SECONDS }), { status: 200, headers: {
       "content-type": "application/json; charset=utf-8",
@@ -262,7 +266,7 @@ export function createAIDatabaseHandlers({
     }
     const accountAuth = await account(request, env);
     if (accountAuth.response) return accountAuth;
-    if (!verifyAIDatabaseWebSession(request, env, now())) return { response: sessionError("Sign in with the Nish AI API password to access this file manager.", 401) };
+    if (!verifyAIDatabaseWebSession(request, env, now(), accountAuth.user.id)) return { response: sessionError("Sign in with the Nish AI API password to access this file manager.", 401) };
     return { ok: true, user: accountAuth.user };
   }
 
