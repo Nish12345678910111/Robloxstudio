@@ -12,6 +12,7 @@ import NishDevToolsReplacementWorkspace from "./NishDevToolsReplacementWorkspace
 import ToolSelectPopup from "./ToolSelectPopup.jsx";
 import ToolOutputRouter from "./ToolOutputRouter.jsx";
 import { createNishDevToolRoutePayload } from "./nish-devtools-output-routing.js";
+import { matchesFileAccept } from "./nish-devtools-expanded-utils.js";
 import { REPLACEMENT_TOOL_SLUGS } from "./nish-devtools-replacement-processor.js";
 import "./nishdevtools.css";
 
@@ -691,13 +692,30 @@ export default function NishDevToolsPage() {
   };
 
   const acceptFiles = async (fileList, append = false) => {
-    const selected = [...(fileList || [])].filter(Boolean).slice(0, append || tool?.multiple ? 30 : 1);
-    if (!selected.length) return;
+    const candidates = [...(fileList || [])].filter(Boolean);
+    if (!candidates.length) return;
+    const accepted = candidates.filter(file => matchesFileAccept(file, tool?.accept));
+    const rejected = candidates.filter(file => !matchesFileAccept(file, tool?.accept));
+    if (!accepted.length) {
+      const names = rejected.slice(0, 3).map(file => `“${String(file.name || "unnamed file").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 100)}”`).join(", ");
+      const extra = rejected.length > 3 ? ` and ${rejected.length - 3} more` : "";
+      setError(`Rejected ${rejected.length} unsupported ${rejected.length === 1 ? "file" : "files"}: ${names}${extra}. Accepted formats: ${String(tool?.accept || "any file").slice(0, 180)}.`);
+      setNotice("");
+      return;
+    }
+    const selected = accepted.slice(0, append || tool?.multiple ? 30 : 1);
     setFiles(current => {
       if (!append) return selected;
       const unique = [...current, ...selected].filter((file, index, list) => list.findIndex(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified) === index);
       return unique.slice(0, 30);
-    }); setResult(null); setError(""); setNotice("");
+    });
+    setResult(null);
+    setNotice("");
+    if (rejected.length) {
+      const names = rejected.slice(0, 3).map(file => `“${String(file.name || "unnamed file").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 100)}”`).join(", ");
+      const extra = rejected.length > 3 ? ` and ${rejected.length - 3} more` : "";
+      setError(`Skipped ${rejected.length} unsupported ${rejected.length === 1 ? "file" : "files"}: ${names}${extra}. Accepted formats: ${String(tool?.accept || "any file").slice(0, 180)}.`);
+    } else setError("");
     const file = selected[0];
     const extension = file.name.split(".").at(-1)?.toLowerCase() || "";
     const isText = file.type.startsWith("text/") || file.type === "application/json" || textFileExtensions.has(extension);

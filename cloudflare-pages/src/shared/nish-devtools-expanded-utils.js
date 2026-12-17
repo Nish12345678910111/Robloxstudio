@@ -5,6 +5,37 @@ export function safeFilename(value, fallback = "nish-tool-output.txt") {
   const name = String(value || fallback).trim().split(/[\\/]/).filter(Boolean).at(-1) || fallback;
   return name.replace(/[\u0000-\u001f<>:"|?*]/g, "-").slice(0, 120) || fallback;
 }
+
+const ACCEPT_EXTENSION_MEDIA_TYPES = new Map([
+  ["avif", "image/avif"], ["bmp", "image/bmp"], ["gif", "image/gif"], ["heic", "image/heic"], ["heif", "image/heif"],
+  ["ico", "image/x-icon"], ["jfif", "image/jpeg"], ["jpe", "image/jpeg"], ["jpeg", "image/jpeg"], ["jpg", "image/jpeg"],
+  ["png", "image/png"], ["svg", "image/svg+xml"], ["tif", "image/tiff"], ["tiff", "image/tiff"], ["webp", "image/webp"],
+  ["aac", "audio/aac"], ["aiff", "audio/aiff"], ["flac", "audio/flac"], ["m4a", "audio/mp4"], ["mp3", "audio/mpeg"],
+  ["oga", "audio/ogg"], ["ogg", "audio/ogg"], ["opus", "audio/opus"], ["wav", "audio/wav"], ["weba", "audio/webm"],
+  ["avi", "video/x-msvideo"], ["m4v", "video/x-m4v"], ["mkv", "video/x-matroska"], ["mov", "video/quicktime"],
+  ["mp4", "video/mp4"], ["mpeg", "video/mpeg"], ["mpg", "video/mpeg"], ["webm", "video/webm"],
+]);
+
+export function matchesFileAccept(file, accept) {
+  const patterns = (Array.isArray(accept) ? accept.join(",") : String(accept || ""))
+    .split(",").map(pattern => pattern.trim().toLowerCase()).filter(Boolean);
+  if (!patterns.length || patterns.includes("*/*")) return true;
+
+  const filename = String(file?.name || "").trim().toLowerCase();
+  const extension = filename.includes(".") ? filename.slice(filename.lastIndexOf(".") + 1) : "";
+  const declaredType = String(file?.type || "").split(";", 1)[0].trim().toLowerCase();
+  const extensionType = ACCEPT_EXTENSION_MEDIA_TYPES.get(extension) || "";
+  const mediaType = !declaredType || declaredType === "application/octet-stream" ? extensionType : declaredType;
+
+  return patterns.some(pattern => {
+    if (pattern.startsWith(".")) return filename.endsWith(pattern);
+    if (pattern.endsWith("/*")) {
+      const prefix = pattern.slice(0, -1);
+      return mediaType.startsWith(prefix) || extensionType.startsWith(prefix);
+    }
+    return mediaType === pattern || extensionType === pattern;
+  });
+}
 export function textResult(text, filename = "nish-tool-output.txt", mediaType = "text/plain;charset=utf-8", extras = {}) {
   const value = String(text ?? ""); return { text: value, filename: safeFilename(filename), mediaType, blob: new Blob([value], { type: mediaType }), ...extras };
 }

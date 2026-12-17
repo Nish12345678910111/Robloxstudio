@@ -141,7 +141,8 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.doesNotMatch(aiPage, /ThinkingProcess|Thinking Process|reasoningText|reasoningActive/);
   assert.match(aiPage, /if \(event\.type === "reasoning"\) return/);
   assert.match(aiPage, /function ToolActivityGroup\(/);
-  assert.doesNotMatch(aiPage, /This view shows user-facing tool activity|private model reasoning is not displayed/);
+  assert.match(aiPage, /Private internal reasoning is not displayed/);
+  assert.match(aiStyles, /\.temp-ai-progress-slider/);
   assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
   assert.doesNotMatch(aiPage, /Trying another AI service|provider timeout and fallback/);
   assert.match(aiServer, /AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS = 12_000/);
@@ -163,7 +164,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiServer, /typeof delta\?\.reasoning_content === "string"/);
   assert.match(aiServer, /createToolMarkupStreamParser\(\(\) => \{\}\)/);
   assert.doesNotMatch(aiServer, /type: "reasoning"/);
-  assert.match(aiPage, /temp-ai-status-pill/);
+  assert.match(aiPage, /temp-ai-progress-slider/);
   assert.match(aiPage, /friendlyWorkingStatus\(message\)/);
   assert.doesNotMatch(aiPage, /temp-ai-tool-timeline|temp-ai-search-results/);
   assert.match(aiPage, /Search today's news/);

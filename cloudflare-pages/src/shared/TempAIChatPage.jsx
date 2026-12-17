@@ -363,15 +363,16 @@ function ToolActivityGroup({ tools = [] }) {
     else if (wasRunningRef.current) setExpanded(false);
     wasRunningRef.current = running;
   }, [running]);
-  const label = running ? "Running tools" : `Ran ${tools.length} tools`;
+  const label = running ? "AI activity · in progress" : "AI activity log";
   return <details className={`temp-ai-tool-group${running ? " is-running" : " is-settled"}`} open={expanded} aria-busy={running}
     onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary className="temp-ai-tool-group-summary">
       <span className={`temp-ai-activity-mark${running ? " is-running" : ""}`} aria-hidden="true">{running ? "◌" : "✓"}</span>
-      <span><b>{label}</b><small>{tools.length} tool {tools.length === 1 ? "step" : "steps"}{commandCount ? ` · ${commandCount} CLI ${commandCount === 1 ? "call" : "calls"}` : ""}</small></span>
+      <span><b>{label}</b><small>{tools.length} visible tool {tools.length === 1 ? "step" : "steps"}{commandCount ? ` · ${commandCount} CLI ${commandCount === 1 ? "call" : "calls"}` : ""}</small></span>
     </summary>
     <div className="temp-ai-tool-group-body">
-      {commandCount > 0 && <h4>Cmds ran</h4>}
+      <p className="temp-ai-activity-disclosure">This log shows user-visible actions and results. Private internal reasoning is not displayed.</p>
+      {commandCount > 0 && <h4>Commands</h4>}
       <ol className="temp-ai-tool-rows" aria-label="Tools used in this step">
         {tools.map((tool, index) => {
           const state = ["running", "complete", "failed"].includes(tool.state) ? tool.state : "complete";
@@ -401,6 +402,7 @@ const MessageBubble = memo(function MessageBubble({
 }) {
   const [copyState, setCopyState] = useState("Copy");
   const [editing, setEditing] = useState(false);
+  const [progressExpanded, setProgressExpanded] = useState(true);
   const [editDraft, setEditDraft] = useState(String(message.content || ""));
   const copyTimerRef = useRef(null);
   const versions = Array.isArray(message.versions) ? message.versions : [];
@@ -455,7 +457,10 @@ const MessageBubble = memo(function MessageBubble({
     <div className="temp-ai-message-avatar">{message.role === "user" ? avatarLabel : "✧"}</div>
     <div className="temp-ai-message-content">
       <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
-      {message.role === "assistant" && isWorking && <div className="temp-ai-status-pill" role="status" aria-live="polite"><span aria-hidden="true" />{friendlyWorkingStatus(message)}</div>}
+      {message.role === "assistant" && isWorking && <details className="temp-ai-progress-slider" open={progressExpanded} aria-busy="true" onToggle={event => setProgressExpanded(event.currentTarget.open)}>
+        <summary><span className="temp-ai-progress-indicator" aria-hidden="true" /><span><b aria-live="polite">{friendlyWorkingStatus(message)}</b><small>Live AI activity</small></span></summary>
+        <div><p>Progress updates and user-visible tool actions appear here. Private internal reasoning is not displayed.</p></div>
+      </details>}
       {message.role === "assistant" && message.requestInfo?.requestId && <small className="temp-ai-request-info" aria-label={`Request ID ${message.requestInfo.requestId}${formatRequestElapsed(message.requestInfo.elapsedMs) ? `, elapsed ${formatRequestElapsed(message.requestInfo.elapsedMs)}` : ""}`}>
         Request <code>{message.requestInfo.requestId}</code>{formatRequestElapsed(message.requestInfo.elapsedMs) ? ` · ${formatRequestElapsed(message.requestInfo.elapsedMs)}` : ""}
       </small>}
@@ -1733,12 +1738,18 @@ export default function TempAIChatPage() {
     } catch (reason) {
       if (activeRequestRef.current?.abort !== abort) return false;
       markTimelineAfter(requestStartTimelineIds);
-      updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline }));
+      updateMessage(assistantMessage.id, message => ({
+        ...message,
+        timeline: currentTimeline,
+        interrupted: true,
+        ...(workflowState ? { workflowState } : {}),
+      }));
       if (timeoutMessage || reason?.name !== "AbortError") {
         const failureMessage = timeoutMessage || (typeof reason?.message === "string" && reason.message.trim()
           ? reason.message
           : `${failureText} Please retry.`);
-        setError(failureMessage);
+        const savedHandoffResults = Array.isArray(workflowState?.clientToolResults) && workflowState.clientToolResults.length > 0;
+        setError(`${failureMessage}${savedHandoffResults ? " Completed browser-tool results are saved; continue to resume the task without repeating them." : ""}`);
         await persistWorkflowState();
         settleRunningTools(assistantMessage.id, timeoutMessage ? "Request stopped" : "Could not complete");
         const retryAssistant = messagesRef.current.find(message => message.id === assistantMessage.id) || assistantMessage;
@@ -2277,6 +2288,7 @@ export default function TempAIChatPage() {
     <a href="/nishaichat/login?next=%2Fnishaichat">Continue to sign in</a></section></main>;
 
   const retrySeconds = retryWaitSeconds();
+  const retryActionLabel = retryRequest?.workflowState?.clientToolResults?.length ? "Continue" : "Retry";
   const visibleNotice = error || storageError || memoryWarning || workspaceNotice;
   const visibleNoticeType = error ? "error" : storageError ? "warning" : memoryWarning ? "info" : "success";
   const activeChat = chats.find(chat => chat.id === activeChatId) || activeChatRef.current || { title: "New chat", pinnedFiles: [], workspaceFiles: [] };
@@ -2296,7 +2308,7 @@ export default function TempAIChatPage() {
     </header>
     <div className="temp-ai-layout">
       {sidebarOpen && <button type="button" className="temp-ai-sidebar-scrim" aria-label="Close chat history" onClick={() => setSidebarOpen(false)} />}
-      <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} role="dialog" aria-modal={sidebarOpen ? "true" : undefined} aria-label="Chat history">
+      <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} role={sidebarOpen ? "dialog" : undefined} aria-modal={sidebarOpen ? "true" : undefined} aria-label="Chat history">
         <div className="temp-ai-sidebar-heading"><div><b>Chat history</b><small>Saved in this browser</small></div><button type="button" className="temp-ai-sidebar-dismiss" aria-label="Close chat history" onClick={() => setSidebarOpen(false)}>×</button></div>
         <button type="button" className="temp-ai-new" disabled={!memoryLoaded || busy || storageCleaning} onClick={createNewChat}><span aria-hidden="true">＋</span> New chat</button>
         <button type="button" className="temp-ai-file-library-button" disabled={!memoryLoaded || busy || fileLibraryBusy} onClick={() => void openFileLibrary()}>
@@ -2348,7 +2360,7 @@ export default function TempAIChatPage() {
               isSpeaking={speakingMessageId === message.id} isLatestMessage={isLatestMessage}
               hasRetryRequest={hasRetryRequest} showInlineRetry={hasRetryRequest && !error}
               retryDisabled={hasRetryRequest && (busy || retrySeconds > 0)}
-              retryLabel={hasRetryRequest && retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}
+              retryLabel={hasRetryRequest && retrySeconds > 0 ? `${retryActionLabel} in ${retrySeconds}s` : retryActionLabel}
               regenerateDisabled={canRegenerate && busy} editingDisabled={busy || !memoryLoaded}
               onOpenFileLink={openSavedFile} onPreviewArtifact={setPreviewArtifact}
               onDownloadArtifact={downloadArtifact} onDownloadSvgPng={downloadSvgPng}
@@ -2358,7 +2370,7 @@ export default function TempAIChatPage() {
         </div>}
         {visibleNotice && <div className={`temp-ai-notice is-${visibleNoticeType}`} role={error ? "alert" : "status"}>
           <span>{visibleNotice}</span>
-          {error && retryRequest && <button type="button" onClick={retryLastRequest} disabled={busy || retrySeconds > 0}>{retrySeconds > 0 ? `Retry in ${retrySeconds}s` : "Retry"}</button>}
+          {error && retryRequest && <button type="button" onClick={retryLastRequest} disabled={busy || retrySeconds > 0}>{retrySeconds > 0 ? `${retryActionLabel} in ${retrySeconds}s` : retryActionLabel}</button>}
           <button type="button" onClick={() => { setError(""); setRetryRequest(null); setStorageError(""); setMemoryWarning(""); setWorkspaceNotice(""); }}>Dismiss</button>
         </div>}
         <form className="temp-ai-composer" onSubmit={sendMessage}>
@@ -2376,10 +2388,13 @@ export default function TempAIChatPage() {
                 sendMessage(event);
               }
             }} />
-          <div className="temp-ai-composer-footer"><span>Enter for a new line · Click Send (or Ctrl+Enter) to send</span><span>{draft.length.toLocaleString()} / 8,000</span>
-            <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label="Attach a JPEG, PNG, or WebP image">＋ Image</button>
-            {(busy || imageProcessing) && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
-            <button type="submit" className="temp-ai-send-button" disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Analyzing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
+          <div className="temp-ai-composer-footer">
+            <div className="temp-ai-composer-meta"><span>Enter for a new line · Click Send (or Ctrl+Enter) to send</span><span>{draft.length.toLocaleString()} / 8,000</span></div>
+            <div className="temp-ai-composer-actions">
+              <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label="Attach a JPEG, PNG, or WebP image">＋ Image</button>
+              {(busy || imageProcessing) && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
+              <button type="submit" className="temp-ai-send-button" disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Analyzing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
+            </div>
           </div>
         </form>
         <p className="temp-ai-disclaimer">Chats are saved in this browser · powered by AI · verify important information.</p>

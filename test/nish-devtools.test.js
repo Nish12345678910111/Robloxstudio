@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { PDFDocument } from "pdf-lib";
 import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "../cloudflare-pages/src/shared/nish-devtools-catalog.js";
 import { NISH_DEVTOOLS_EXPANDED, EXPANDED_NISH_DEVTOOL_BY_SLUG } from "../cloudflare-pages/src/shared/nish-devtools-expanded-catalog.js";
 import { EXTRA_NISH_DEVTOOLS } from "../cloudflare-pages/src/shared/nish-devtools-extra-catalog.js";
@@ -15,6 +16,7 @@ import { REQUESTED_USER_DEVTOOLS, REQUESTED_USER_DEVTOOL_GROUPS } from "../cloud
 import { runExpandedNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-expanded-processor.js";
 import { byteLength, bytesToBase64, formatBytes, runNishDevTool, sizeDelta } from "../cloudflare-pages/src/shared/nish-devtools-core.js";
 import { createNishDevToolRouteOptions, createNishDevToolRoutePayload } from "../cloudflare-pages/src/shared/nish-devtools-output-routing.js";
+import { matchesFileAccept } from "../cloudflare-pages/src/shared/nish-devtools-expanded-utils.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -290,6 +292,28 @@ test("Cloudflare DevTools routes, search, category filters, page metadata, and i
   for (const slug of ["video-speed", "video-reverser", "video-frame-grabber", "video-merger", "audio-speed-pitch", "audio-volume-booster", "audio-effects", "audio-merger", "audio-channel-splitter"]) {
     assert.ok(media.includes(`"${slug}"`), `${slug} needs a browser-local media processor`);
   }
+});
+
+test("DevTools file acceptance covers dropped files and image-to-PDF reports filenames for unsupported inputs", async () => {
+  assert.equal(matchesFileAccept({ name: "photo.JPG", type: "" }, "image/*"), true, "extension fallback handles image files whose browser MIME type is blank");
+  assert.equal(matchesFileAccept({ name: "photo.webp", type: "application/octet-stream" }, "image/*"), true);
+  assert.equal(matchesFileAccept({ name: "movie.mp4", type: "" }, "video/*"), true);
+  assert.equal(matchesFileAccept({ name: "notes.txt", type: "text/plain" }, "image/*"), false);
+  assert.equal(matchesFileAccept({ name: "report.pdf", type: "" }, ".pdf,application/pdf"), true);
+  assert.equal(matchesFileAccept({ name: "any.bin", type: "" }, "*/*"), true);
+  assert.match(read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx"), /matchesFileAccept\(file, tool\?\.accept\)/, "the shared rule is used for both file-picker and drag-and-drop inputs");
+
+  const pngBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
+  const noMimePng = new File([pngBytes], "portrait.png", { type: "" });
+  const result = await runNishDevTool("images-to-pdf", "", [noMimePng], {});
+  assert.equal(result.filename, "images.pdf");
+  assert.equal(result.mediaType, "application/pdf");
+  assert.equal((await PDFDocument.load(await result.blob.arrayBuffer())).getPageCount(), 1, "a valid image with a missing MIME type is recognized from its extension");
+
+  const unsupported = new File(["not an image"], "notes.txt", { type: "text/plain" });
+  await assert.rejects(runNishDevTool("images-to-pdf", "", [unsupported], {}), /notes\.txt.*Choose image files only/);
+  const corrupt = new File(["broken image bytes"], "vacation.gif", { type: "image/gif" });
+  await assert.rejects(runNishDevTool("images-to-pdf", "", [corrupt], {}), /vacation\.gif.*damaged or use a format/);
 });
 
 test("Base64 file encoding uses a .txt artifact, reports about 33% overhead, and restores original bytes", async () => {
