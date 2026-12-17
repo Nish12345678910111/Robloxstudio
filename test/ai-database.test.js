@@ -392,9 +392,9 @@ function storedFile(id, filename, owner, content) {
   };
 }
 
-function sessionCookie(secret, now = Date.now()) {
+function sessionCookie(secret, now = Date.now(), ownerId = OWNER_A) {
   const nowSeconds = Math.floor(now / 1_000);
-  const payload = Buffer.from(JSON.stringify({ aud: "nish-ai-database-web", iat: nowSeconds, exp: nowSeconds + 4 * 60 * 60 })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ aud: "nish-ai-database-web", sub: ownerId, iat: nowSeconds, exp: nowSeconds + 4 * 60 * 60 })).toString("base64url");
   const signature = createHmac("sha256", secret).update(payload).digest("base64url");
   return `nish_ai_api_web_session=${payload}.${signature}`;
 }
@@ -720,7 +720,7 @@ test("database-manager web login verifies the shared Bearer password server-side
   const received = [];
   const handlers = createAIDatabaseHandlers({
     now: () => now,
-    getUserImpl: async () => ({ id: OWNER_A }),
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
     fetchImpl: async (url, options) => {
       const headers = new Headers(options.headers);
       const authorization = headers.get("authorization");
@@ -753,9 +753,11 @@ test("database-manager web login verifies the shared Bearer password server-side
   assert.match(cookieHeader, /SameSite=Strict/);
   assert.match(cookieHeader, /Path=\/api\/ai-database/);
   assert.doesNotMatch(cookieHeader, new RegExp(password));
-  const sessionCookie = cookieHeader.split(";")[0];
-  const sessionRequest = new Request("https://nish.test/api/ai-database", { headers: { cookie: sessionCookie } });
-  assert.equal(verifyAIDatabaseWebSession(sessionRequest, env, now), true);
+  const managerCookie = cookieHeader.split(";")[0];
+  const sessionRequest = new Request("https://nish.test/api/ai-database", { headers: { cookie: managerCookie } });
+  assert.equal(verifyAIDatabaseWebSession(sessionRequest, env, now, OWNER_A), true);
+  assert.equal(verifyAIDatabaseWebSession(sessionRequest, env, now, OWNER_B), false, "a valid manager password cookie is still bound to the account that unlocked it");
+  assert.equal(verifyAIDatabaseWebSession(sessionRequest, env, now), false, "an ownerless manager session is never accepted");
   assert.doesNotMatch(JSON.stringify({ body: successBody, cookieHeader }), new RegExp(password));
 
   const invalid = await login(`${password}-wrong`);
@@ -773,7 +775,7 @@ test("database-manager web login verifies the shared Bearer password server-side
 
   let unconfiguredVerifierCalls = 0;
   const unconfiguredHandlers = createAIDatabaseHandlers({
-    getUserImpl: async () => ({ id: OWNER_A }),
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
     fetchImpl: async () => { unconfiguredVerifierCalls++; return new Response("{}", { status: 200 }); },
   });
   const unconfigured = await unconfiguredHandlers.session(apiRequest("/session", {
@@ -782,6 +784,41 @@ test("database-manager web login verifies the shared Bearer password server-side
   }), { SESSION_SECRET: secret });
   assert.equal(unconfigured.status, 503);
   assert.equal(unconfiguredVerifierCalls, 0, "missing server-side relay/session configuration fails closed");
+
+  let nonOwnerVerifierCalls = 0;
+  let nonOwnerDatabaseReads = 0;
+  let nonOwnerTargetReads = 0;
+  let nonOwnerFileReads = 0;
+  const nonOwnerHandlers = createAIDatabaseHandlers({
+    getUserImpl: async () => ({ id: OWNER_B, role: "user" }),
+    fetchImpl: async () => { nonOwnerVerifierCalls++; return new Response(JSON.stringify({ ok: true })); },
+    listAIDatabaseTargetsImpl: () => { nonOwnerDatabaseReads++; return []; },
+    getAIDatabaseTargetImpl: () => { nonOwnerTargetReads++; return target; },
+    listAIDatabaseFilesImpl: async () => { nonOwnerFileReads++; return { files: [] }; },
+  });
+  const nonOwnerLogin = await nonOwnerHandlers.session(apiRequest("/session", { method: "POST", body: { password } }), { SESSION_SECRET: secret, DATABASE_CONNECTION_KEY: connectionKey });
+  assert.equal(nonOwnerLogin.status, 403);
+  assert.equal((await nonOwnerLogin.json()).code, "AI_DATABASE_OWNER_REQUIRED");
+  const nonOwnerList = await nonOwnerHandlers.listDatabases(apiRequest("", { cookie: sessionCookie(secret, now, OWNER_B) }), { SESSION_SECRET: secret });
+  assert.equal(nonOwnerList.status, 403);
+  const nonOwnerFiles = await nonOwnerHandlers.listFiles(apiRequest("/files?database=AI_Database_1", {
+    cookie: sessionCookie(secret, now, OWNER_B),
+  }), { SESSION_SECRET: secret });
+  assert.equal(nonOwnerFiles.status, 403);
+  assert.equal((await nonOwnerFiles.json()).code, "AI_DATABASE_OWNER_REQUIRED");
+  assert.equal(nonOwnerVerifierCalls, 0, "a regular signed-in account cannot unlock the numbered database manager");
+  assert.equal(nonOwnerDatabaseReads, 0, "owner authorization runs before any numbered database configuration is read");
+  assert.equal(nonOwnerTargetReads, 0, "regular accounts are rejected before an upload target is selected");
+  assert.equal(nonOwnerFileReads, 0, "regular accounts cannot read numbered-vault file rows");
+
+  let switchedAccountDatabaseReads = 0;
+  const switchedAccountHandlers = createAIDatabaseHandlers({
+    getUserImpl: async () => ({ id: OWNER_B, role: "admin" }),
+    listAIDatabaseTargetsImpl: () => { switchedAccountDatabaseReads++; return []; },
+  });
+  const switchedAccount = await switchedAccountHandlers.listDatabases(apiRequest("", { cookie: sessionCookie(secret, now, OWNER_A) }), { SESSION_SECRET: secret });
+  assert.equal(switchedAccount.status, 401);
+  assert.equal(switchedAccountDatabaseReads, 0, "an owner-A password cookie cannot authorize a later owner-B account session");
 });
 
 test("database-manager API session and shared Bearer password never substitute for an account owner", async () => {
@@ -791,7 +828,7 @@ test("database-manager API session and shared Bearer password never substitute f
   const owners = [];
   const handlers = createAIDatabaseHandlers({
     now: () => now,
-    getUserImpl: async () => ({ id: OWNER_A }),
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
     listAIDatabaseTargetsImpl: () => [target],
     getAIDatabaseTargetImpl: (_env, value) => {
       assert.equal(value, "AI_Database_1");
@@ -856,7 +893,7 @@ test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered 
   const uploadId = "a44a2a26-12d3-4a4c-9e3b-4e47c12f749a";
   const handlers = createAIDatabaseHandlers({
     now: () => now,
-    getUserImpl: async () => ({ id: OWNER_A }),
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
     getAIDatabaseTargetImpl: (_env, value) => {
       assert.equal(value, "AI_Database_1");
       return target;
@@ -942,7 +979,7 @@ test("numbered database completion extracts text from files larger than the shar
   let savedFile;
   const handlers = createAIDatabaseHandlers({
     now: () => now,
-    getUserImpl: async () => ({ id: OWNER_A }),
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
     getAIDatabaseTargetImpl: () => target,
     getAIDatabaseFileUploadImpl: async (_target, owner, id) => {
       assert.equal(owner, OWNER_A);
@@ -1009,6 +1046,21 @@ test("direct Bearer chat remains temporary-only, while a signed-in selected acco
   assert.equal(databaseMemoryCalls, 0);
   assert.equal(coreSchemaCalls, 0);
 
+  let nonOwnerDatabaseLookups = 0;
+  const nonOwner = await aiChat({
+    request: chatRequest({ messages: [{ role: "user", content: "Read the numbered database." }], selectedAIDatabase: "AI_Database_1" }),
+    env,
+    getUserImpl: async () => ({ id: OWNER_B, role: "user" }),
+    ensureSchemaImpl: async () => { coreSchemaCalls++; },
+    databaseTargetImpl: () => { nonOwnerDatabaseLookups++; return { id: "AI_Database_1", url: env.AI_DATABASE_URL_1 }; },
+    listAIDatabaseMemoryNotesImpl: async () => { databaseMemoryCalls++; return []; },
+    createAIStreamResponseImpl: async () => assert.fail("a non-owner must not reach chat generation with numbered database access"),
+  });
+  assert.equal(nonOwner.status, 403);
+  assert.equal((await nonOwner.json()).code, "AI_DATABASE_OWNER_REQUIRED");
+  assert.equal(nonOwnerDatabaseLookups, 0);
+  assert.equal(databaseMemoryCalls, 0);
+
   let ownerSeen;
   const signedIn = await aiChat({
     request: chatRequest({
@@ -1017,7 +1069,7 @@ test("direct Bearer chat remains temporary-only, while a signed-in selected acco
       selectedAIDatabase: "AI_Database_1",
     }),
     env,
-    getUserImpl: async () => ({ id: OWNER_A }),
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
     ensureSchemaImpl: async () => { coreSchemaCalls++; },
     listAIMemoryNotesImpl: async userId => { ownerSeen = userId; return [{ note: "Account-wide note." }]; },
     databaseTargetImpl,

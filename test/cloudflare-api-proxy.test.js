@@ -4,6 +4,50 @@ import { onRequest } from "../functions/_middleware.js";
 
 const realFetch = globalThis.fetch;
 
+test("owner-scoped generated PDF downloads proxy to Vercel with the browser session and binary response intact", async () => {
+  let upstreamRequest;
+  const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52, 10, 37, 37, 69, 79, 70]);
+  globalThis.fetch = async request => {
+    upstreamRequest = request;
+    return new Response(pdfBytes, { status: 200, headers: {
+      "content-type": "application/pdf",
+      "content-disposition": 'attachment; filename="trees.pdf"',
+      "content-length": String(pdfBytes.byteLength),
+      "cache-control": "private, no-store, max-age=0",
+      "x-artifact-sha256": "a".repeat(64),
+      "x-pdf-page-count": "5",
+    } });
+  };
+  try {
+    const id = "44444444-4444-4444-8444-444444444444";
+    const response = await onRequest({
+      request: new Request(`https://nishproductions.pages.dev/api/ai-artifacts/${id}`, {
+        headers: {
+          origin: "https://nishproductions.pages.dev",
+          cookie: "ncp_session=owner-session-cookie",
+          "sec-fetch-site": "same-origin",
+          accept: "application/pdf",
+        },
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "artifact-proxy-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(upstreamRequest.url, `https://nishcloudphone.vercel.app/api/ai-artifacts/${id}`);
+    assert.equal(upstreamRequest.method, "GET");
+    assert.equal(upstreamRequest.headers.get("cookie"), "ncp_session=owner-session-cookie");
+    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "artifact-proxy-key");
+    assert.equal(upstreamRequest.headers.get("origin"), "https://nishcloudphone.vercel.app");
+    assert.equal(response.headers.get("content-type"), "application/pdf");
+    assert.equal(response.headers.get("x-artifact-sha256"), "a".repeat(64));
+    assert.equal(response.headers.get("x-pdf-page-count"), "5");
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), pdfBytes);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("production API requests proxy to Vercel with trusted auth and sanitized forwarding headers", async () => {
   let upstreamRequest;
   let pagesHandlerCalls = 0;
@@ -172,6 +216,47 @@ test("the production Pages proxy bounds and preserves private-file multipart upl
     });
     assert.equal(oversized.status, 413);
     assert.equal(outboundFetches, 1, "oversized bytes are rejected before buffering to Vercel");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("the production Pages proxy bounds the transient multipart file-extraction path", async () => {
+  let upstreamRequest;
+  let outboundFetches = 0;
+  globalThis.fetch = async request => {
+    outboundFetches++;
+    upstreamRequest = request;
+    return new Response(JSON.stringify({ ok: true, storedInDatabase: false }), { headers: { "content-type": "application/json" } });
+  };
+  try {
+    const form = new FormData();
+    form.set("file", new File(["temporary text"], "notes.txt", { type: "text/plain" }));
+    const response = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/file-extract", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev" },
+        body: form,
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "extract-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/file-extract");
+    assert.match(upstreamRequest.headers.get("content-type"), /^multipart\/form-data; boundary=/);
+    assert.equal((await upstreamRequest.formData()).get("file").name, "notes.txt");
+
+    const oversized = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/file-extract", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev", "content-type": "multipart/form-data; boundary=unused" },
+        body: new Uint8Array(4 * 1024 * 1024 + 64 * 1024 + 1),
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "extract-proxy-test-key" },
+      next: async () => new Response("unexpected Pages route"),
+    });
+    assert.equal(oversized.status, 413);
+    assert.equal(outboundFetches, 1, "oversized extraction input never reaches the unmounted Vercel catch-all route");
   } finally {
     globalThis.fetch = realFetch;
   }

@@ -1,5 +1,6 @@
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
 import { normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
+import { normalizeServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
 
 const MAX_HISTORY_MESSAGES = 64;
 const MAX_HISTORY_MESSAGE_CHARS = 8_000;
@@ -70,6 +71,8 @@ function safeStoredArtifacts(value, expired = false) {
     const filename = String(artifact.filename || "").trim().slice(0, 180);
     const mediaType = String(artifact.mediaType || "").trim().slice(0, 80);
     if (!filename || !STORED_ARTIFACT_TYPES.has(mediaType)) return [];
+    const serverPdf = normalizeServerStoredPdfArtifact(artifact);
+    if (serverPdf) return [serverPdf];
     return [{
       id: String(artifact.id || `expired-${index}`).slice(0, 160),
       filename,

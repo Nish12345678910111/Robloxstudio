@@ -17,6 +17,7 @@ import { onRequestGet as youtubeCaptionsGet } from "../../../functions/api/youtu
 import { onRequestGet as filesGet, onRequestPost as filesPost, onRequestDelete as fileDelete } from "../../../functions/api/files.js";
 import { onRequestGet as aiMemoryGet, onRequestPost as aiMemoryPost, onRequestDelete as aiMemoryDelete } from "../../../functions/api/ai-memory.js";
 import { onRequestPost as visionPost } from "../../../functions/api/vision.js";
+import { onRequestGet as aiArtifactGet, onRequestHead as aiArtifactHead } from "../../../functions/api/ai-artifacts.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 import { dispatchAIDatabaseRequest } from "../../../functions/api/ai-database.js";
@@ -35,6 +36,11 @@ async function dispatch(request, context, method) {
 
   const route = await context?.params || {};
   const parts = Array.isArray(route.path) ? route.path : [];
+  if (parts.length === 2 && parts[0] === "ai-artifacts") {
+    const params = { id: parts[1] };
+    if (method === "GET") return aiArtifactGet({ request, env, params });
+    if (method === "HEAD") return aiArtifactHead({ request, env, params });
+  }
   if (parts[0] === "ai-database") {
     if (!trustedPagesProxy) return json({ ok: false, error: "Not found." }, 404);
     return dispatchAIDatabaseRequest(request, env, parts.slice(1));
@@ -129,6 +135,7 @@ async function dispatch(request, context, method) {
 }
 
 export const GET = (request, context) => dispatch(request, context, "GET");
+export const HEAD = (request, context) => dispatch(request, context, "HEAD");
 export const POST = (request, context) => dispatch(request, context, "POST");
 export const PUT = (request, context) => dispatch(request, context, "PUT");
 export const DELETE = (request, context) => dispatch(request, context, "DELETE");

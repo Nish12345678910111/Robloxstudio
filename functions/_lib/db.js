@@ -200,6 +200,22 @@ const DDL = [
       storage_bytes BIGINT NOT NULL CHECK (storage_bytes >= 0),
       created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   `CREATE INDEX IF NOT EXISTS nish_ai_files_user_created_idx ON nish_ai_files_cloudphone(user_id, created_at DESC, id)`,
+  `CREATE TABLE IF NOT EXISTS nish_ai_chat_artifacts_cloudphone (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
+      request_key UUID NOT NULL,
+      filename TEXT NOT NULL CHECK (char_length(filename) BETWEEN 5 AND 120),
+      media_type TEXT NOT NULL DEFAULT 'application/pdf' CHECK (media_type = 'application/pdf'),
+      file_bytes BYTEA NOT NULL CHECK (octet_length(file_bytes) BETWEEN 1 AND 8388608),
+      sha256 TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+      page_count SMALLINT NOT NULL CHECK (page_count BETWEEN 1 AND 12),
+      preview_spec JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ NOT NULL,
+      UNIQUE (user_id, request_key)
+    )`,
+  `CREATE INDEX IF NOT EXISTS nish_ai_chat_artifacts_owner_expiry_idx ON nish_ai_chat_artifacts_cloudphone(user_id, expires_at DESC, id)`,
+  `CREATE INDEX IF NOT EXISTS nish_ai_chat_artifacts_expiry_idx ON nish_ai_chat_artifacts_cloudphone(expires_at)`,
   `CREATE TABLE IF NOT EXISTS nish_ai_memory_cloudphone (
       user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
       note TEXT NOT NULL CHECK (char_length(note) BETWEEN 1 AND 500),
@@ -484,8 +500,129 @@ export async function deletePushSubscription(endpoint, env) {
 export async function saveLastIp(id, ip, env) { return query(env, `UPDATE users_cloudphone SET last_ip=$2 WHERE id=$1`, [id, ip]); }
 export async function deleteUserAccount(id, env) { return query(env, `DELETE FROM users_cloudphone WHERE id=$1`, [id]); }
 
+export const AI_CHAT_ARTIFACT_MAX_BYTES = 8 * 1024 * 1024;
+export const AI_CHAT_ARTIFACT_MAX_COUNT = 10;
+export const AI_CHAT_ARTIFACT_MAX_USER_BYTES = 32 * 1024 * 1024;
+export const AI_CHAT_ARTIFACT_TTL_SECONDS = 24 * 60 * 60;
+const AI_CHAT_ARTIFACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export class AIFileQuotaError extends Error {
   constructor(code = "AI_FILE_QUOTA_EXCEEDED") { super("Private file storage is full. Delete an older file or use a smaller upload."); this.name = "AIFileQuotaError"; this.code = code; }
+}
+
+export class AIChatArtifactQuotaError extends Error {
+  constructor(code = "AI_CHAT_ARTIFACT_QUOTA_EXCEEDED") {
+    super(code === "AI_CHAT_ARTIFACT_COUNT_QUOTA_EXCEEDED"
+      ? "This account has reached its temporary PDF download limit. Remove an older PDF or try again after an existing download expires."
+      : "Temporary PDF storage is full for this account. Remove an older PDF or try again after an existing download expires.");
+    this.name = "AIChatArtifactQuotaError";
+    this.code = code;
+  }
+}
+
+function aiChatArtifactRecord(row, includeBytes = false) {
+  if (!row) return null;
+  const expiresAt = row.expires_at ?? row.expiresAt ?? null;
+  const createdAt = row.created_at ?? row.createdAt ?? null;
+  const record = {
+    id: String(row.id || ""),
+    filename: String(row.filename || ""),
+    mediaType: String(row.media_type || row.mediaType || "application/pdf"),
+    size: Number(row.file_size ?? row.size) || 0,
+    sha256: String(row.sha256 || ""),
+    pageCount: Number(row.page_count ?? row.pageCount) || 0,
+    previewSpec: row.preview_spec ?? row.previewSpec ?? null,
+    createdAt: createdAt ? new Date(createdAt).toISOString() : null,
+    expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+  };
+  if (includeBytes) {
+    const bytes = row.file_bytes ?? row.bytes;
+    record.bytes = bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes || []);
+  }
+  return record;
+}
+
+const AI_CHAT_ARTIFACT_RETURNING = `id,filename,media_type,octet_length(file_bytes)::integer AS file_size,sha256,page_count,preview_spec,created_at,expires_at`;
+
+export async function saveAIChatArtifact(userId, requestKey, artifact, env, limits = {}) {
+  const key = String(requestKey || "");
+  const filename = String(artifact?.filename || "");
+  const bytes = artifact?.bytes instanceof Uint8Array ? artifact.bytes : null;
+  const pageCount = Number(artifact?.pageCount);
+  const sha256 = String(artifact?.sha256 || "").toLowerCase();
+  const previewSpec = artifact?.previewSpec;
+  let previewJson;
+  try { previewJson = JSON.stringify(previewSpec); } catch {}
+  const maxBytes = Math.min(AI_CHAT_ARTIFACT_MAX_BYTES, Number(limits.maxBytes) || AI_CHAT_ARTIFACT_MAX_BYTES);
+  const maxCount = Math.min(AI_CHAT_ARTIFACT_MAX_COUNT, Number(limits.maxCount) || AI_CHAT_ARTIFACT_MAX_COUNT);
+  const maxUserBytes = Math.min(AI_CHAT_ARTIFACT_MAX_USER_BYTES, Number(limits.maxUserBytes) || AI_CHAT_ARTIFACT_MAX_USER_BYTES);
+  const ttlSeconds = Math.min(AI_CHAT_ARTIFACT_TTL_SECONDS, Number(limits.ttlSeconds) || AI_CHAT_ARTIFACT_TTL_SECONDS);
+  if (!AI_CHAT_ARTIFACT_UUID_RE.test(key)) throw new TypeError("PDF registration request key is invalid.");
+  if (!/^[A-Za-z0-9_. ()-]{1,116}\.pdf$/i.test(filename) || filename.includes("..")) throw new TypeError("PDF filename is invalid.");
+  if (artifact?.mediaType !== "application/pdf" || !bytes?.byteLength || bytes.byteLength > maxBytes) throw new RangeError(`Generated PDF bytes must contain 1-${maxBytes} bytes.`);
+  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new TypeError("Generated PDF checksum is invalid.");
+  if (!Number.isInteger(pageCount) || pageCount < 1 || pageCount > 12 || previewSpec?.pageCount !== pageCount || !previewJson || previewJson.length > 180_000) {
+    throw new TypeError("Generated PDF page metadata is invalid.");
+  }
+  if (!Number.isSafeInteger(maxCount) || maxCount < 1 || !Number.isSafeInteger(maxUserBytes) || maxUserBytes < 1 || !Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1) {
+    throw new TypeError("PDF registration limits are invalid.");
+  }
+
+  const operation = async () => {
+    const client = await pool(env).connect();
+    let transaction = false, releaseError;
+    try {
+      await client.query("BEGIN");
+      transaction = true;
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`nish-ai-artifacts:${userId}`]);
+      await client.query(`DELETE FROM nish_ai_chat_artifacts_cloudphone
+        WHERE id IN (SELECT id FROM nish_ai_chat_artifacts_cloudphone WHERE expires_at <= now() ORDER BY expires_at LIMIT 100)`);
+      const existing = await client.query(
+        `SELECT ${AI_CHAT_ARTIFACT_RETURNING} FROM nish_ai_chat_artifacts_cloudphone
+         WHERE user_id=$1 AND request_key=$2 AND expires_at>now() LIMIT 1 FOR UPDATE`, [userId, key]);
+      if (existing.rows[0]) {
+        await client.query("COMMIT");
+        transaction = false;
+        return { ...aiChatArtifactRecord(existing.rows[0]), created: false };
+      }
+      const usage = await client.query(
+        `SELECT count(*)::integer AS artifact_count, COALESCE(sum(octet_length(file_bytes)),0)::bigint AS storage_bytes
+         FROM nish_ai_chat_artifacts_cloudphone WHERE user_id=$1 AND expires_at>now()`, [userId]);
+      const count = Number(usage.rows[0]?.artifact_count) || 0;
+      const usedBytes = Number(usage.rows[0]?.storage_bytes) || 0;
+      if (count >= maxCount) throw new AIChatArtifactQuotaError("AI_CHAT_ARTIFACT_COUNT_QUOTA_EXCEEDED");
+      if (usedBytes + bytes.byteLength > maxUserBytes) throw new AIChatArtifactQuotaError();
+      const inserted = await client.query(
+        `INSERT INTO nish_ai_chat_artifacts_cloudphone
+          (user_id,request_key,filename,media_type,file_bytes,sha256,page_count,preview_spec,expires_at)
+         VALUES ($1,$2,$3,'application/pdf',$4,$5,$6,$7::jsonb,now()+($8::integer*interval '1 second'))
+         RETURNING ${AI_CHAT_ARTIFACT_RETURNING}`,
+        [userId, key, filename, Buffer.from(bytes), sha256, pageCount, previewJson, ttlSeconds]);
+      await client.query("COMMIT");
+      transaction = false;
+      return { ...aiChatArtifactRecord(inserted.rows[0]), created: true };
+    } catch (error) {
+      if (isConnectionError(error)) releaseError = error;
+      if (transaction) await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally { client.release(releaseError); }
+  };
+  return retryConnectionOnce(operation, () => resetPool(env));
+}
+
+export async function getAIChatArtifact(userId, artifactId, env) {
+  if (!AI_CHAT_ARTIFACT_UUID_RE.test(String(artifactId || ""))) return null;
+  const { rows } = await query(env,
+    `SELECT ${AI_CHAT_ARTIFACT_RETURNING},file_bytes FROM nish_ai_chat_artifacts_cloudphone
+     WHERE user_id=$1 AND id=$2 AND expires_at>now() LIMIT 1`, [userId, artifactId]);
+  return aiChatArtifactRecord(rows[0], true);
+}
+
+export async function deleteAIChatArtifact(userId, artifactId, env) {
+  if (!AI_CHAT_ARTIFACT_UUID_RE.test(String(artifactId || ""))) return false;
+  const { rows } = await query(env,
+    `DELETE FROM nish_ai_chat_artifacts_cloudphone WHERE user_id=$1 AND id=$2 RETURNING id`, [userId, artifactId]);
+  return Boolean(rows[0]);
 }
 
 export class AIMemoryQuotaError extends Error {

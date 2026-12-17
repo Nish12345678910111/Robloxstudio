@@ -7,6 +7,7 @@ import { Pool } from "pg";
 import { AI_FILE_MAX_EXTRACTED_BYTES, aiFileCapability, aiFileContextText, extractAIFileText, normalizeAIFileExtension } from "../functions/_lib/ai-file-extract.js";
 import { addAIMemoryNote, deleteAIFile, getAIFile, listAIFiles, saveAIFile } from "../functions/_lib/db.js";
 import { createAIFileHandlers, onRequestDelete as fileDeleteRoute, onRequestGet as fileGetRoute } from "../functions/api/files.js";
+import { createAIFileExtractionHandler } from "../functions/api/file-extract.js";
 import { onRequestDelete as fileIdDeleteRoute, onRequestGet as fileIdGetRoute } from "../functions/api/files/[id].js";
 import { createAIMemoryHandlers } from "../functions/api/ai-memory.js";
 
@@ -292,6 +293,32 @@ test("private file APIs enforce authenticated tenancy, attachment-only retrieval
   assert.equal(deleted.status, 200);
   const missing = await handlers.getOne(makeRequest(`/api/files/${result.file.id}`), {}, { id: result.file.id });
   assert.equal(missing.status, 404);
+});
+
+test("the separate file-extraction handler returns bounded text without persisting uploaded bytes", async () => {
+  let extractedBytes;
+  const handler = createAIFileExtractionHandler({
+    getUserImpl: async request => request.headers.get("x-test-user") ? { id: request.headers.get("x-test-user") } : null,
+    extractImpl: async bytes => {
+      extractedBytes = new Uint8Array(bytes);
+      return { status: "ready", mode: "direct-text", text: "Temporary extracted note.", truncated: false };
+    },
+  });
+  const form = new FormData();
+  form.set("file", new File(["private source bytes"], "notes.txt", { type: "text/plain" }));
+  const response = await handler(makeRequest("/api/file-extract", { method: "POST", body: form }), {});
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.storedInDatabase, false);
+  assert.equal(result.text, "Temporary extracted note.");
+  assert.equal(result.file.filename, "notes.txt");
+  assert.deepEqual([...extractedBytes], [...safeBytes("private source bytes")]);
+  assert.equal(Object.hasOwn(result, "bytes"), false, "only bounded extracted text and metadata are returned");
+
+  const unauthenticatedForm = new FormData();
+  unauthenticatedForm.set("file", new File(["private source bytes"], "notes.txt", { type: "text/plain" }));
+  const unauthenticated = await handler(makeRequest("/api/file-extract", { method: "POST", owner: "", body: unauthenticatedForm }), {});
+  assert.equal(unauthenticated.status, 401);
 });
 
 test("PostgreSQL repositories bind owner IDs into reads and serialize quota mutations", async () => {
