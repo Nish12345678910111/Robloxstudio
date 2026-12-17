@@ -1,5 +1,6 @@
 import { EXTRA_NISH_DEVTOOLS } from "./nish-devtools-extra-catalog.js";
 import { EXPANDED_NISH_DEVTOOL_SLUGS } from "./nish-devtools-expanded-catalog.js";
+import { matchesFileAccept } from "./nish-devtools-expanded-utils.js";
 
 const EXTRA_NISH_DEVTOOL_SLUGS = new Set([...EXTRA_NISH_DEVTOOLS.map(tool => tool.slug), ...EXPANDED_NISH_DEVTOOL_SLUGS]);
 const encoder = new TextEncoder();
@@ -778,20 +779,35 @@ async function pdfTool(slug, files, input, options) {
   const { PDFDocument, StandardFonts, rgb } = pdfModule;
   const pdfFiles = (Array.isArray(files) ? files : files ? [files] : []).filter(file => file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf"));
   if (slug === "images-to-pdf") {
-    const imageFiles = (Array.isArray(files) ? files : files ? [files] : []).filter(file => file.type.startsWith("image/"));
-    if (!imageFiles.length) throw new Error("Choose one or more local JPG/PNG images first.");
+    const inputFiles = (Array.isArray(files) ? files : files ? [files] : []).filter(Boolean);
+    const imageFiles = inputFiles.filter(file => matchesFileAccept(file, "image/*"));
+    const unsupportedFiles = inputFiles.filter(file => !matchesFileAccept(file, "image/*"));
+    const labelFiles = list => list.slice(0, 3).map(file => `“${String(file.name || "unnamed file").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 100)}”`).join(", ");
+    const moreFiles = list => list.length > 3 ? ` and ${list.length - 3} more` : "";
+    if (!inputFiles.length) throw new Error("Choose one or more local image files first.");
+    if (unsupportedFiles.length) throw new Error(`Unsupported file${unsupportedFiles.length === 1 ? "" : "s"}: ${labelFiles(unsupportedFiles)}${moreFiles(unsupportedFiles)}. Choose image files only.`);
+    if (!imageFiles.length) throw new Error(`No supported image files were found among ${labelFiles(inputFiles)}. Choose a valid local image file.`);
     const document = await PDFDocument.create();
     for (const file of imageFiles.slice(0, 50)) {
-      let imageBytes = await file.arrayBuffer();
-      let embedded;
-      try { embedded = file.type === "image/png" ? await document.embedPng(imageBytes) : file.type === "image/jpeg" || file.type === "image/jpg" ? await document.embedJpg(imageBytes) : null; } catch {}
-      if (!embedded) {
-        const converted = await imageFileBlob(file, "image/png");
-        embedded = await document.embedPng(await converted.blob.arrayBuffer());
+      try {
+        const imageBytes = await file.arrayBuffer();
+        const declaredType = String(file.type || "").trim().toLowerCase();
+        const extension = String(file.name || "").split(".").at(-1)?.toLowerCase() || "";
+        const type = !declaredType || declaredType === "application/octet-stream"
+          ? extension === "png" ? "image/png" : ["jpg", "jpeg"].includes(extension) ? "image/jpeg" : declaredType
+          : declaredType;
+        let embedded;
+        try { embedded = type === "image/png" ? await document.embedPng(imageBytes) : ["image/jpeg", "image/jpg"].includes(type) ? await document.embedJpg(imageBytes) : null; } catch {}
+        if (!embedded) {
+          const converted = await imageFileBlob(file, "image/png");
+          embedded = await document.embedPng(await converted.blob.arrayBuffer());
+        }
+        const scale = Math.min(595 / embedded.width, 842 / embedded.height);
+        const page = document.addPage([Math.ceil(embedded.width * scale), Math.ceil(embedded.height * scale)]);
+        page.drawImage(embedded, { x: 0, y: 0, width: embedded.width * scale, height: embedded.height * scale });
+      } catch {
+        throw new Error(`Could not process “${String(file.name || "unnamed image").slice(0, 100)}”. The file may be damaged or use a format this browser cannot decode. Try exporting it as PNG or JPEG and upload it again.`);
       }
-      const scale = Math.min(595 / embedded.width, 842 / embedded.height);
-      const page = document.addPage([Math.ceil(embedded.width * scale), Math.ceil(embedded.height * scale)]);
-      page.drawImage(embedded, { x: 0, y: 0, width: embedded.width * scale, height: embedded.height * scale });
     }
     const bytes = await document.save();
     return blobResult(new Blob([bytes], { type: "application/pdf" }), "images.pdf", "application/pdf", `Created a ${imageFiles.length}-page PDF.`, { previewType: "pdf" });

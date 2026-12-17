@@ -109,6 +109,32 @@ test("SVG-to-PDF output is a valid vector PDF with full-page artwork, transforme
   assert.deepEqual(multipage.artifact.previewSpec.pages, [simpleSvg("First page"), secondPage]);
 });
 
+test("SVG-to-PDF resolves percentage-based page and text-box dimensions instead of dropping their backgrounds", async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 100 100"><rect width="100%" height="100%" fill="#101418"/><rect x="10%" y="20%" width="80%" height="60%" rx="3%" fill="#ffffff"/><text x="50%" y="55%" font-size="12" text-anchor="middle" fill="#111827">Card</text></svg>';
+  const converted = await runToolCall("svg_to_pdf", { filename: "percentage-text-card", svg });
+  assert.equal(converted.toolResult.ok, true);
+  const bytes = Buffer.from(converted.artifact.content, "base64");
+  const pdf = bytes.toString("ascii");
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1);
+  assert.match(pdf, /0\.063 0\.078 0\.094 rg\s+0 0 100 100 re f/, "a full-canvas background with 100 percent width and height reaches the PDF content stream");
+  assert.match(pdf, /1 1 1 rg\s+13 20 m 87 20 l 88\.66 20/, "percentage-based text-card coordinates, corner radius, and white background are resolved against the SVG viewBox");
+  assert.match(pdf, /BT \/F1 1 Tf 73\.44 0 0 73\.44 229\.62 365\.4 Tm/, "percentage-based text anchors are converted to viewBox coordinates");
+});
+
+test("SVG-to-PDF outlines Devanagari text with bundled glyphs instead of hollow WinAnsi placeholders", async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><rect width="100%" height="100%" fill="#ffffff"/><rect x="8" y="12" width="184" height="76" fill="#eff6ff"/><text x="16" y="62" font-size="24" fill="#111827">नमस्ते दुनिया</text></svg>';
+  const converted = await runToolCall("svg_to_pdf", { filename: "hindi-card", svg });
+  assert.equal(converted.toolResult.ok, true);
+  const bytes = Buffer.from(converted.artifact.content, "base64");
+  const pdf = bytes.toString("ascii");
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1);
+  assert.match(pdf, /1 1 1 rg\s+0 0 200 100 re f/, "the Unicode card retains its white background");
+  assert.match(pdf, /0\.937 0\.965 1 rg\s+8 12 184 76 re f/, "the inner text-card surface is preserved behind outlined glyphs");
+  assert.ok((pdf.match(/ f Q/g) || []).length > 8, "each shaped Devanagari glyph is emitted as a vector outline");
+  assert.doesNotMatch(pdf, /U\+0928|\?\?\?/, "supported Devanagari characters do not degrade to hollow-glyph placeholders");
+  assert.doesNotMatch(pdf, /\/Subtype \/Image\b/, "Unicode text remains vector artwork rather than a raster screenshot");
+});
+
 test("SVG PDF conversion rejects unsupported visual features with actionable diagnostics", async () => {
   const cases = [
     ["stylesheet", '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><style>rect{fill:#fff}</style><rect width="20" height="20"/></svg>', /stylesheets are not supported/],

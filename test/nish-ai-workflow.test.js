@@ -82,6 +82,38 @@ test("workflow snapshots validate partial tool progress and preserve started cal
   assert.doesNotMatch(JSON.stringify(saved), /PRIVATE PROVIDER REASONING MUST NOT BE STORED/);
 });
 
+test("provider failures leave completed browser handoffs resumable after reload without replaying side effects", () => {
+  const state = sanitizeAIWorkflowState(pendingWorkflowState({
+    calls: [{ id: 1, callId: "client-call-1", name: "run_virtual_cli", args: { command: "pwd" } }],
+    clientToolResults: [{ id: "client-call-1", name: "run_virtual_cli", ok: true, content: "Workspace root", summary: "Complete" }],
+    startedClientToolCallIds: ["client-call-1"],
+    resumePendingHandoff: false,
+  }));
+  assert.ok(state);
+  const stored = serializeTemporaryConversation([
+    { id: "user-create", role: "user", content: "Create a file in my browser workspace." },
+    { id: "assistant-failed", role: "assistant", content: "", interrupted: true, workflowState: state },
+  ]);
+  const restored = restoreTemporaryConversation(stored);
+  const task = findLatestInterruptedTask(restored);
+  assert.equal(task.assistantMessage.id, "assistant-failed");
+  assert.deepEqual(task.assistantMessage.workflowState.clientToolResults.map(result => result.id), ["client-call-1"]);
+  assert.equal(task.assistantMessage.workflowState.resumePendingHandoff, false);
+  const history = buildContinuationHistory(restored, task, "Continue");
+  assert.match(history.at(-1).content, /Create a file in my browser workspace/);
+  assert.match(history.at(-1).content, /Continue the most recent task/);
+
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const requestStart = page.indexOf("async function requestAssistant(");
+  const failureStart = page.indexOf("if (activeRequestRef.current?.abort !== abort) return false;", requestStart);
+  const failureEnd = page.indexOf("} finally {", failureStart);
+  const failureFlow = page.slice(failureStart, failureEnd);
+  assert.match(failureFlow, /interrupted: true/);
+  assert.match(failureFlow, /workflowState \? \{ workflowState \} : \{\}/);
+  assert.match(failureFlow, /Completed browser-tool results are saved; continue to resume the task without repeating them/);
+  assert.match(page, /retryActionLabel = retryRequest\?\.workflowState\?\.clientToolResults\?\.length \? "Continue" : "Retry"/);
+});
+
 test("workflow snapshots reject mismatched, duplicate, incomplete, and oversized recovery state", () => {
   assert.equal(sanitizeAIWorkflowState(pendingWorkflowState({
     clientToolResults: [{ id: "unknown-call", name: "run_virtual_cli", ok: true, content: "fake", summary: "fake" }],

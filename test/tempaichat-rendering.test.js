@@ -29,8 +29,11 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.match(page, /const appendBlock = block => \{/);
   assert.match(page, /appendBlock\(\{ id: makeId\(\), attemptId, type, text: "" \}\)/);
   assert.match(page, /className=\{`temp-ai-tool-group\$\{running \? " is-running" : " is-settled"\}`\}/);
-  assert.match(page, /Ran \$\{tools\.length\} tools/);
-  assert.match(page, /Cmds ran/);
+  assert.match(page, /AI activity log/);
+  assert.match(page, /visible tool/);
+  assert.match(page, /Private internal reasoning is not displayed/);
+  assert.match(page, /Commands/);
+  assert.doesNotMatch(page, /Thinking Process|reasoningText/);
   assert.match(page, /<summary className="temp-ai-tool-group-summary">/);
   assert.match(page, /<CommandSlide tool=\{\{ \.\.\.tool, command, state \}\}/);
   assert.match(page, /stdout<\/h4>/);

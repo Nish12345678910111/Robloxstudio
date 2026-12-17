@@ -21,7 +21,7 @@ export function FileDropzone({ files = [], accept, multiple = false, inputRef, o
     <button type="button" className="nd-upload-button" onClick={() => inputRef?.current?.click()}><span aria-hidden="true">↑</span><b>{files.length ? "Add file" : "Upload File"}</b></button>
     <small>or drop {multiple ? "files" : "a file"} here · files stay on this device</small>
     {files.length > 0 && <div className="nd-file-list">{files.map((file, index) => <span className="nd-file-row" key={`${file.name}-${file.lastModified}-${index}`}>
-      <span className="nd-file-name">▤ {file.name}</span><small>{formatBytes(file.size)}</small>
+      <span className="nd-file-name" title={file.name}>▤ {file.name}</span><small>{formatBytes(file.size)}</small>
       {multiple && <span className="nd-file-order"><button type="button" aria-label={`Move ${file.name} up`} disabled={index === 0} onClick={() => move(index, -1)}>↑</button><button type="button" aria-label={`Move ${file.name} down`} disabled={index === files.length - 1} onClick={() => move(index, 1)}>↓</button></span>}
       <button type="button" aria-label={`Remove ${file.name}`} onClick={() => onRemove?.(index)}>×</button>
     </span>)}</div>}

@@ -396,7 +396,10 @@ test("Nish AI Chat composer omits website and database controls while direct API
 test("Nish AI Chat renders tool activity chronologically, preserves response phases, and has four starters", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
-  assert.match(page, /className="temp-ai-status-pill"/);
+  assert.match(page, /className="temp-ai-progress-slider"/);
+  assert.match(page, /Progress updates and user-visible tool actions appear here/);
+  assert.match(page, /Private internal reasoning is not displayed/);
+  assert.match(styles, /\.temp-ai-progress-slider/);
   assert.match(page, /event\.type === "request" \|\| event\.type === "heartbeat"/);
   assert.match(page, /className="temp-ai-request-info"/);
   assert.match(page, /formatRequestElapsed\(message\.requestInfo\.elapsedMs\)/);
@@ -664,8 +667,11 @@ test("composer keeps Enter for newlines and sends only from click or Ctrl/Cmd+En
   assert.match(page, /className="temp-ai-send-button" disabled=\{[^}]*\}>\{imageProcessing \? "Analyzing…" : "Send"\} \{!imageProcessing && <b>↑<\/b>\}/);
   assert.match(page, /accept="image\/jpeg,image\/png,image\/webp"/);
   assert.match(page, /requestVisionDescription\(selectedImage, controller\.signal\)/);
-  assert.match(styles, /\.temp-ai-composer-footer \.temp-ai-send-button\{[^}]*min-height:40px/);
-  assert.match(styles, /\.temp-ai-composer-footer \.temp-ai-send-button\{[^}]*margin-left:auto/);
+  assert.match(page, /className="temp-ai-composer-actions"/);
+  assert.match(styles, /\.temp-ai-composer-actions \.temp-ai-send-button\{[^}]*min-height:44px/);
+  assert.match(styles, /\.temp-ai-composer-actions \.temp-ai-send-button\{[^}]*margin-left:auto/);
+  assert.match(styles, /@media\(min-width:1024px\)[\s\S]*?grid-template-columns:minmax\(240px,282px\) minmax\(0,1fr\)/);
+  assert.match(styles, /@media\(max-width:360px\)[\s\S]*?\.temp-ai-composer-actions \.temp-ai-send-button\{[^}]*min-width:78px/);
   assert.doesNotMatch(page, /if \(event\.key === "Enter" && !event\.shiftKey\)/);
 });
 
@@ -855,7 +861,7 @@ test("Nish AI Chat has a safe-area, viewport-fixed history drawer with chat-only
   assert.match(page, /className="temp-ai-hamburger" aria-hidden="true"><i \/><i \/><i \/>/);
   assert.match(page, /className="temp-ai-sidebar-scrim" aria-label="Close chat history"/);
   assert.match(page, /className=\{`temp-ai-sidebar\$\{sidebarOpen \? " is-open" : ""\}`\}/);
-  assert.match(page, /role="dialog" aria-modal=\{sidebarOpen \? "true" : undefined\} aria-label="Chat history"/);
+  assert.match(page, /role=\{sidebarOpen \? "dialog" : undefined\} aria-modal=\{sidebarOpen \? "true" : undefined\} aria-label="Chat history"/);
   assert.match(page, /className="temp-ai-new"[^>]*onClick=\{createNewChat\}/);
   assert.match(page, /className="temp-ai-chat-list" aria-label="Saved chats"/);
   assert.match(page, /role="menuitem" onClick=\{\(\) => beginRenameChat\(chat\)\}>Rename/);
@@ -3152,6 +3158,84 @@ test("first-turn JavaScript workspace requests create the file after naming and 
   assert.match(answer, /node src\/hello\.js/);
   assert.doesNotMatch(answer, /couldn't generate a final answer after the tool calls/i);
   assert.equal(finalEvents.at(-1).type, "done");
+});
+
+test("a provider failure after a workspace handoff can resume from the saved result without recreating the file", async () => {
+  const userMessage = "Create a small JavaScript script in this chat's browser workspace and explain how to run it.";
+  const source = "console.log('Resume safely');\n";
+  let initialCalls = 0;
+  const initial = await createAIStreamResponse({
+    messages: [{ role: "user", content: userMessage }],
+    generateTitle: true,
+    env: { BAZAARLINK_API_KEY: "workspace-recovery-test-key" },
+    fetchImpl: async () => {
+      initialCalls++;
+      const toolCall = initialCalls === 1
+        ? { id: "recovery-title", name: "set_chat_title", args: { title: "Workspace Recovery Test" } }
+        : { id: "recovery-file", name: "create_workspace_file", args: { path: "src/recovery.js", content: source } };
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: toolCall.id, type: "function", function: { name: toolCall.name, arguments: JSON.stringify(toolCall.args) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const initialEvents = serverEvents(await initial.text());
+  const handoff = initialEvents.find(event => event.type === "handoff");
+  assert.ok(handoff);
+  assert.equal(initialEvents.find(event => event.type === "title")?.title, "Workspace Recovery Test");
+
+  let savedWorkspace = [];
+  let workspaceWriteCount = 0;
+  const browserResult = await runNishAIClientTool(handoff.calls[0].name, handoff.calls[0].args, {
+    workspaceFiles: savedWorkspace,
+    workspaceId: "workspace-recovery-test",
+    saveWorkspace: async files => { workspaceWriteCount++; savedWorkspace = structuredClone(files); },
+  });
+  assert.equal(workspaceWriteCount, 1);
+  assert.equal(savedWorkspace.find(file => file.filename === "src/recovery.js")?.content, source);
+  const clientToolResults = [{
+    id: handoff.calls[0].callId,
+    name: handoff.calls[0].name,
+    ok: true,
+    content: browserResult.content,
+    summary: browserResult.summary,
+    artifacts: (browserResult.artifacts || []).map(artifact => ({ filename: artifact.filename, mediaType: artifact.mediaType, size: artifact.size })),
+  }];
+
+  const failedContinuation = await createAIStreamResponse({
+    messages: [{ role: "user", content: userMessage }],
+    currentUserRequest: userMessage,
+    continuation: handoff.continuation,
+    clientToolResults,
+    env: { BAZAARLINK_API_KEY: "workspace-recovery-test-key" },
+    fetchImpl: async () => new Response("temporary upstream failure", { status: 503 }),
+  });
+  const failedEvents = serverEvents(await failedContinuation.text());
+  assert.equal(failedEvents.at(-1).code, "AI_PROVIDER_FAILURE");
+  assert.equal(failedEvents.some(event => event.type === "handoff"), false);
+
+  let resumedRequest;
+  const resumed = await createAIStreamResponse({
+    messages: [{ role: "user", content: userMessage }],
+    currentUserRequest: userMessage,
+    continuation: handoff.continuation,
+    clientToolResults,
+    env: { BAZAARLINK_API_KEY: "workspace-recovery-test-key" },
+    fetchImpl: async (_url, options) => {
+      resumedRequest = JSON.parse(options.body);
+      return upstreamSse([
+        { choices: [{ delta: { content: "I created `src/recovery.js`. Run it with `node src/recovery.js`." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const resumedEvents = serverEvents(await resumed.text());
+  const suppliedResult = resumedRequest.messages.find(message => message.role === "tool" && message.tool_call_id === handoff.calls[0].callId);
+  assert.ok(suppliedResult, "the persisted browser result is sent back to the provider on Continue");
+  assert.equal(JSON.parse(suppliedResult.content).files[0].filename, "src/recovery.js");
+  assert.equal(resumedEvents.some(event => event.type === "handoff"), false, "a completed workspace tool is not handed off for duplicate execution");
+  assert.equal(resumedEvents.at(-1).type, "done");
+  assert.equal(workspaceWriteCount, 1, "resuming after the provider error does not recreate or overwrite the workspace file");
+  assert.equal(savedWorkspace.find(file => file.filename === "src/recovery.js")?.content, source);
 });
 
 test("SVG artifact sanitizer removes scripts, handlers, and external links while retaining safe inline presentation", () => {
@@ -5583,9 +5667,9 @@ test("styled PDF workspace previews use theme colors and render ASCII/Unicode ch
   assert.match(styles, /\.workspace-pdf-chart-row>div\{background:var\(--pdf-surface,#e2e8f0\)\}/);
 });
 
-test("PDF text keeps WinAnsi characters and visibly escapes unsupported Unicode in bespoke SVG pages", async () => {
-  const source = "Café — नमस्ते, 世界 😀";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792" viewBox="0 0 612 792"><rect x="0" y="0" width="612" height="792" fill="#ffffff"/><text x="32" y="80" font-size="16" fill="#111827">${source}</text></svg>`;
+test("PDF SVG text retains WinAnsi glyphs and outlines Devanagari while preserving unsupported-script escapes", async () => {
+  const source = "Café — WinAnsi · नमस्ते 世界 😀";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792" viewBox="0 0 612 792"><rect x="0" y="0" width="612" height="792" fill="#ffffff"/><text x="32" y="80" font-size="16" fill="#111827">Café — WinAnsi</text><text x="32" y="120" font-size="16" fill="#111827">नमस्ते 世界 😀</text></svg>`;
   const execution = await runToolCall("create_pdf_file", {
     filename: "unicode-safe", title: "Unicode-safe output", svg,
   });
@@ -5594,13 +5678,12 @@ test("PDF text keeps WinAnsi characters and visibly escapes unsupported Unicode 
   const pdf = bytes.toString("latin1");
   const parsed = await PDFDocument.load(bytes);
   assert.equal(parsed.getPageCount(), 1, "the escaped Unicode PDF remains a valid one-page document");
-  assert.ok(artifact.previewSpec.svg.includes(source), "the browser-local preview sidecar retains the original Unicode text");
+  assert.ok(artifact.previewSpec.svg.includes("Café — WinAnsi") && artifact.previewSpec.svg.includes("नमस्ते 世界 😀"), "the browser-local preview sidecar retains the original Unicode text");
   const renderedText = [...pdf.matchAll(/<([0-9a-f]+)> Tj/g)].map(match => Buffer.from(match[1], "hex").toString("latin1")).join(" ");
-  assert.ok(renderedText.includes(`Café ${String.fromCharCode(0x97)}`), "Latin text and supported WinAnsi punctuation keep their glyphs");
-  assert.ok(renderedText.includes("[U+0928][U+092E][U+0938][U+094D][U+0924][U+0947]"), "Devanagari code points remain visible and exact in the PDF");
-  assert.ok(renderedText.includes("[U+4E16][U+754C]"), "CJK code points remain visible and exact in the PDF");
-  assert.ok(renderedText.includes("[U+01F600]"), "supplementary emoji code points use a six-digit Unicode escape");
-  assert.doesNotMatch(renderedText, /\[U\+[0-9A-F]{4,6}\]\?/);
+  assert.ok(renderedText.includes(`Café ${String.fromCharCode(0x97)} WinAnsi`), "Latin text and supported WinAnsi punctuation keep their searchable built-in glyphs");
+  assert.ok((pdf.match(/ f Q/g) || []).length > 30, "Devanagari and unsupported-script escape labels are drawn as bundled vector glyph outlines");
+  assert.doesNotMatch(pdf, /U\+0928|U\+4E16|U\+01F600/, "outlined glyphs do not fall back to hollow or missing-character boxes");
+  assert.doesNotMatch(pdf, /\/Subtype \/Image\b/, "the custom SVG remains vector artwork, not a raster screenshot");
 });
 
 test("legacy block-based PDF renderer produces structured vector documents and preview metadata", () => {
