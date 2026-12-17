@@ -4933,7 +4933,8 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
         });
         const selectedToolName = toolChoice?.type === "function" ? String(toolChoice.function?.name || "") : "";
         const requireSelectedTool = Boolean(
-          (requiredWeatherSearchPending && selectedToolName === "search_web")
+          (generateTitle && selectedToolName === "set_chat_title")
+          || (requiredWeatherSearchPending && selectedToolName === "search_web")
           || (requiredPdfToolPending && selectedToolName === requiredPdfToolName)
         );
         return requestProviderCompletion({
