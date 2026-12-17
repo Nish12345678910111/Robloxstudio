@@ -2949,6 +2949,49 @@ test("name_chat aliases and repeated title requests are guarded once per turn", 
 });
 
 
+test("a forced new-chat title that returns text falls through to a backup model", async () => {
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Make a short plan." }],
+    generateTitle: true,
+    env: { GROQ_API_KEY: "groq-required-title-test-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push(body);
+      if (attempts.length === 1) return upstreamSse([
+        { choices: [{ delta: { content: "UNWANTED TITLE-LESS ANSWER" }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+      if (attempts.length === 2) return new Response(JSON.stringify({ choices: [{
+        finish_reason: "tool_calls",
+        message: { role: "assistant", tool_calls: [{
+          id: "backup-required-title", type: "function",
+          function: { name: "set_chat_title", arguments: JSON.stringify({ title: "Useful Short Plan" }) },
+        }] },
+      }] }), { headers: { "content-type": "application/json" } });
+      return upstreamSse([
+        { choices: [{ delta: { content: "The requested plan is ready." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(attempts.length, 3);
+  assert.deepEqual(attempts[0].tool_choice, { type: "function", function: { name: "set_chat_title" } });
+  assert.deepEqual(attempts[1].tool_choice, { type: "function", function: { name: "set_chat_title" } });
+  assert.notEqual(attempts[0].model, attempts[1].model, "the next configured model is tried when the primary ignores the required title call");
+  assert.equal(attempts[2].tool_choice, "auto");
+  const resetIndex = events.findIndex(event => event.type === "reset" && event.scope === "provider");
+  assert.ok(resetIndex > 0, "the title-less provider output is rolled back before fallback");
+  assert.ok(events.slice(resetIndex + 1).some(event => event.type === "title" && event.title === "Useful Short Plan"));
+  assert.ok(events.slice(resetIndex + 1).some(event => event.type === "tool" && event.name === "set_chat_title" && event.state === "complete"));
+  const visibleAfterReset = events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.match(visibleAfterReset, /The requested plan is ready\./);
+  assert.doesNotMatch(visibleAfterReset, /UNWANTED TITLE-LESS ANSWER/);
+  assert.equal(events.at(-1).type, "done");
+});
+
+
 test("a rename request on an existing chat invokes rename_chat and emits a durable title event", async () => {
   const requests = [];
   const response = await createAIStreamResponse({
