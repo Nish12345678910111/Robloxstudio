@@ -91,7 +91,7 @@ export const EXTRA_BROWSER_TOOLS = [
     path: stringProperty("Optional safe relative file or directory to restrict the search.", 180),
     caseSensitive: { type: "boolean", description: "Whether the literal match is case-sensitive; defaults to false." },
   }, ["query"]),
-  browserFunction("generate_downloadable_file", "Create a browser download from supplied text, one workspace file, or the full workspace ZIP. The file is saved in this browser chat when local storage is available. Supported text extensions: .json, .csv, .lua, .luau, .js, .html, .md, and .txt.", {
+  browserFunction("generate_downloadable_file", "Create a browser download from supplied UTF-8 text, one saved workspace file, or the full workspace ZIP. Preserves safe custom text/code/config extensions; unknown safe extensions use text/plain. Binary, executable, image, PDF, and document package extensions require their dedicated generator and cannot be disguised as text. The file is saved in this browser chat when local storage is available.", {
     filename: stringProperty("Safe download filename.", 180),
     path: stringProperty("Optional path of a workspace file to export.", 180),
     content: stringProperty("Optional text contents for a new downloadable artifact.", 24_000),

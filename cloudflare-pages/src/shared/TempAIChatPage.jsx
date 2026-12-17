@@ -25,7 +25,11 @@ const TEMP_AI_CHAT_API_URL = "/api/ai-chat";
 const AI_FILE_CONTEXT_MAX_FILES = 8;
 const AI_FILE_CONTEXT_MAX_CHARS = 24_000;
 const AI_FILE_CONTEXT_MAX_FILE_CHARS = 12_000;
-const MAX_VISION_IMAGE_BYTES = 1024 * 1024;
+const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_VISION_SOURCE_BYTES = 25 * 1024 * 1024;
+const MAX_VISION_IMAGE_PIXELS = 16_000_000;
+const MAX_DECODED_IMAGE_PIXELS = 80_000_000;
+const MAX_PARALLEL_BROWSER_TOOLS = 3;
 const VISION_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -58,22 +62,138 @@ function fileAsBase64(file, signal) {
   });
 }
 
+function detectVisionImageType(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 8 && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value)) return "image/png";
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP") return "image/webp";
+  return "";
+}
+
+async function decodeVisionImage(file) {
+  if (typeof globalThis.createImageBitmap === "function") {
+    try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
+    catch { return await createImageBitmap(file); }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.decoding = "async";
+    image.src = url;
+    if (typeof image.decode === "function") await image.decode();
+    else await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error("Image decode failed.")); });
+    return { width: image.naturalWidth, height: image.naturalHeight, draw: (context, width, height) => context.drawImage(image, 0, 0, width, height), close: () => URL.revokeObjectURL(url) };
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise((resolve, reject) => {
+    if (typeof canvas.toBlob !== "function") return reject(new Error("This browser cannot safely convert the selected image."));
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("The selected image could not be converted.")), type, quality);
+  });
+}
+
+async function normalizeVisionImage(file, signal) {
+  if (!file || file.size < 1 || file.size > MAX_VISION_SOURCE_BYTES) throw new Error("Choose a non-empty image up to 25 MiB. Large images are resized before secure analysis.");
+  if (String(file.type || "").toLowerCase() === "image/svg+xml" || /\.svgz?$/i.test(String(file.name || ""))) {
+    throw new Error("SVG is not accepted as a vision attachment. Export it as PNG, JPEG, or WebP first.");
+  }
+  if (signal?.aborted) throw new DOMException("Image preparation was cancelled.", "AbortError");
+  const sourceHeader = new Uint8Array(await file.slice(0, 2_048).arrayBuffer());
+  const headerText = new TextDecoder().decode(sourceHeader).replace(/^\uFEFF/, "").trimStart();
+  if (/^(?:<\?xml\b[\s\S]{0,300}?\?>\s*)?(?:<!doctype\s+svg\b[\s\S]{0,300}?>\s*)?<svg\b/i.test(headerText)) {
+    throw new Error("SVG is not accepted as a vision attachment. Export it as PNG, JPEG, or WebP first.");
+  }
+  let bitmap;
+  try { bitmap = await decodeVisionImage(file); }
+  catch { throw new Error("Your browser could not decode this image format. Try JPG, PNG, or WebP, or convert the file locally first."); }
+  try {
+    const width = Number(bitmap.width) || 0;
+    const height = Number(bitmap.height) || 0;
+    const pixels = width * height;
+    if (!width || !height || !Number.isFinite(pixels) || pixels > MAX_DECODED_IMAGE_PIXELS) throw new Error("This image has too many pixels to process safely. Resize it locally and try again.");
+    const detectedType = detectVisionImageType(sourceHeader);
+    const needsResize = Math.max(width, height) > 4096 || pixels > MAX_VISION_IMAGE_PIXELS;
+    if (detectedType && VISION_MEDIA_TYPES.has(detectedType) && file.size <= MAX_VISION_IMAGE_BYTES && !needsResize) {
+      return { file: new File([file], file.name, { type: detectedType, lastModified: file.lastModified }), name: file.name, originalSize: file.size, converted: detectedType !== file.type };
+    }
+
+    let scale = Math.min(1, 4096 / Math.max(width, height), Math.sqrt(MAX_VISION_IMAGE_PIXELS / pixels));
+    const mayContainTransparency = !["image/jpeg", "image/jpg"].includes(String(file.type || "").toLowerCase());
+    const mimeTypes = mayContainTransparency ? ["image/webp", "image/png", "image/jpeg"] : ["image/jpeg", "image/webp"];
+    const baseName = String(file.name || "image").split(/[\\/]/).at(-1).replace(/\.[^.]*$/, "") || "image";
+    for (let resizeAttempt = 0; resizeAttempt < 8; resizeAttempt++) {
+      if (signal?.aborted) throw new DOMException("Image preparation was cancelled.", "AbortError");
+      const outputWidth = Math.max(1, Math.floor(width * scale));
+      const outputHeight = Math.max(1, Math.floor(height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = outputWidth;
+      canvas.height = outputHeight;
+      const context = canvas.getContext("2d", { alpha: mayContainTransparency });
+      if (!context) throw new Error("This browser could not prepare the selected image.");
+      for (const mediaType of mimeTypes) {
+        const qualities = mediaType === "image/png" ? [undefined] : [0.9, 0.8, 0.68];
+        for (const quality of qualities) {
+          if (signal?.aborted) throw new DOMException("Image preparation was cancelled.", "AbortError");
+          if (mediaType === "image/jpeg") {
+            context.fillStyle = "#ffffff";
+            context.fillRect(0, 0, outputWidth, outputHeight);
+          } else context.clearRect(0, 0, outputWidth, outputHeight);
+          if (typeof bitmap.draw === "function") bitmap.draw(context, outputWidth, outputHeight);
+          else context.drawImage(bitmap, 0, 0, outputWidth, outputHeight);
+          let blob;
+          try { blob = await canvasToBlob(canvas, mediaType, quality); } catch { continue; }
+          if (!VISION_MEDIA_TYPES.has(blob.type) || blob.size < 1 || blob.size > MAX_VISION_IMAGE_BYTES) continue;
+          const extension = blob.type === "image/png" ? ".png" : blob.type === "image/webp" ? ".webp" : ".jpg";
+          return { file: new File([blob], `${baseName}${extension}`, { type: blob.type, lastModified: Date.now() }), name: file.name, originalSize: file.size, converted: true };
+        }
+      }
+      scale *= 0.78;
+    }
+    throw new Error("The image could not be reduced below 5 MiB. Resize it locally and try again.");
+  } finally {
+    bitmap?.close?.();
+  }
+}
+
 async function requestVisionDescription(file, signal) {
-  const imageBase64 = await fileAsBase64(file, signal);
+  const prepared = await normalizeVisionImage(file, signal);
+  const imageBase64 = await fileAsBase64(prepared.file, signal);
   if (signal?.aborted) throw new DOMException("Image analysis was cancelled.", "AbortError");
+  const image = { imageBase64, mediaType: prepared.file.type };
   const response = await fetch("/api/vision", {
     method: "POST",
     cache: "no-store",
     signal,
     headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ imageBase64, mediaType: file.type }),
+    body: JSON.stringify(image),
   });
   const payload = await response.json().catch(() => null);
   if (!response.ok || payload?.ok !== true || typeof payload.description !== "string") {
-    throw new Error(typeof payload?.error === "string" && payload.error.trim() ? payload.error : "The image could not be analyzed. Try a JPEG, PNG, or WebP under 1 MiB.");
+    throw new Error(typeof payload?.error === "string" && payload.error.trim()
+      ? payload.error
+      : "The image could not be analyzed. Try a JPEG, PNG, or WebP image under 5 MiB.");
   }
-  return payload.description.slice(0, 12_000);
+  return { description: payload.description.slice(0, 12_000), image, prepared };
 }
+
+async function mapWithConcurrency(items, concurrency, mapper) {
+  const values = Array.isArray(items) ? items : [];
+  const results = new Array(values.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(values.length, Math.max(1, Math.floor(Number(concurrency) || 1)));
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= values.length) return;
+      results[index] = await mapper(values[index], index);
+    }
+  }));
+  return results;
+}
+
 const AI_CLIENT_TOOL_IDS = ALL_AI_CLIENT_TOOL_IDS.filter(id => id !== "image_generate");
 const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filter(tool => tool?.function?.name !== "image_generate");
 const CLIENT_TOOL_IDS = new Set([...AI_CLIENT_TOOL_IDS, ...EXTRA_BROWSER_TOOL_IDS]);
@@ -81,8 +201,8 @@ const CLIENT_TOOL_DEFINITIONS = [...BASE_AI_CLIENT_TOOL_DEFINITIONS, ...EXTRA_BR
 const SERVER_TOOL_LABELS = Object.freeze({
   search_web: "Search the web", calculate: "Calculate", convert_units: "Convert units",
   get_current_time: "Check the time", recall_chat_memory: "Recall chat memory", set_chat_title: "Name this chat", create_text_file: "Create a text file",
-  create_pdf_file: "Create a PDF", create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file", create_xlsx_file: "Create a spreadsheet",
-  create_svg_image: "Create an SVG image",
+  create_pdf_file: "Create a PDF", create_docx_file: "Create a Word document", create_odt_file: "Create an ODT document", create_pptx_file: "Create a presentation", create_epub_file: "Create an EPUB book",
+  create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file", create_xlsx_file: "Create a spreadsheet", create_svg_image: "Create an SVG image",
 });
 const humanizeToolName = name => String(name || "tool").replace(/_/g, " ");
 const toolLabels = Object.freeze({
@@ -125,7 +245,8 @@ const FRIENDLY_TOOL_STATUS = Object.freeze({
   search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
   http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
   run_virtual_cli: "Running command…", create_workspace_file: "Creating file…", create_text_file: "Creating file…",
-  create_pdf_file: "Creating PDF…", create_json_file: "Creating file…", create_csv_file: "Creating file…", create_xlsx_file: "Creating spreadsheet…", create_svg_image: "Creating image…",
+  create_pdf_file: "Creating PDF…", create_docx_file: "Creating Word document…", create_odt_file: "Creating ODT document…", create_pptx_file: "Creating presentation…", create_epub_file: "Creating EPUB book…",
+  create_json_file: "Creating file…", create_csv_file: "Creating file…", create_xlsx_file: "Creating spreadsheet…", create_svg_image: "Creating image…",
   patch_workspace_file: "Updating file…", patch_virtual_file: "Updating file…", read_workspace_file: "Opening file…",
   inspect_workspace_tree: "Checking project files…", inspect_workspace: "Checking project files…", search_workspace_grep: "Searching project files…",
   delete_workspace_file: "Removing file…", clear_workspace_files: "Clearing virtual workspace…", generate_downloadable_file: "Preparing download…", export_virtual_file: "Preparing download…",
@@ -1252,6 +1373,9 @@ export default function TempAIChatPage() {
     const generateTitle = options.generateTitle === true;
     const previousVisionDescription = [...messagesRef.current].reverse().find(message => message?.role === "assistant" && typeof message.visionDescription === "string")?.visionDescription;
     const visionDescription = String(options.visionDescription ?? assistantMessage.visionDescription ?? previousVisionDescription ?? "").slice(0, 12_000);
+    const visionImage = options.visionImage && typeof options.visionImage === "object"
+      ? { imageBase64: String(options.visionImage.imageBase64 || ""), mediaType: String(options.visionImage.mediaType || "") }
+      : null;
     const currentHistoryForMemory = Array.isArray(options.currentHistoryForMemory) ? options.currentHistoryForMemory : messagesRef.current;
     const currentUserRequest = String(options.currentUserRequest ?? [...currentHistoryForMemory].reverse().find(message => message?.role === "user")?.content ?? "").trim().slice(0, 8_000);
     const resumeTaskRequest = String(options.resumeTaskRequest || "").trim().slice(0, 8_000);
@@ -1472,6 +1596,7 @@ export default function TempAIChatPage() {
             ...(modelWorkspaceFiles.length ? { workspaceFiles: modelWorkspaceFiles } : {}),
             ...(loadedPrivateFiles.length ? { attachments: loadedPrivateFiles.map(({ filename, content }) => ({ filename, content })) } : {}),
             ...(visionDescription ? { visionDescription } : {}),
+            ...(visionImage ? { visionImage } : {}),
             ...(generateTitle && activeChatRef.current?.titleSource === "default" ? { generateTitle: true } : {}),
             ...(continuation.length ? { continuation } : {}),
             ...(clientToolResults.length ? { clientToolResults } : {}),
@@ -1694,7 +1819,7 @@ export default function TempAIChatPage() {
           let workspaceQueue = Promise.resolve();
           const hasWorkspaceMutation = calls.some(call => WORKSPACE_MUTATING_TOOL_IDS.has(String(call?.name || "")));
           const priorResults = new Map(clientToolResults.map(result => [result.id, result]));
-          const results = await Promise.all(calls.map(async call => {
+          const results = await mapWithConcurrency(calls, MAX_PARALLEL_BROWSER_TOOLS, async call => {
             const callId = String(call?.callId || "");
             if (priorResults.has(callId)) return priorResults.get(callId);
             const name = String(call?.name || "");
@@ -1725,7 +1850,7 @@ export default function TempAIChatPage() {
             const queued = workspaceQueue.then(run);
             workspaceQueue = queued.then(() => undefined, () => undefined);
             return queued;
-          }));
+          });
           continuation = handoffEvent.continuation;
           workflowCalls = calls.map(call => ({ id: Number(call.id), callId: String(call.callId || ""), name: String(call.name || ""), args: call.args }));
           clientToolResults = results;
@@ -1801,14 +1926,14 @@ export default function TempAIChatPage() {
     const file = event.target.files?.[0] || null;
     event.target.value = "";
     if (!file) return;
-    if (!VISION_MEDIA_TYPES.has(file.type)) {
+    if (String(file.type || "").toLowerCase() === "image/svg+xml" || /\.svgz?$/i.test(String(file.name || ""))) {
       setVisionImage(null);
-      setError("Image understanding supports JPEG, PNG, and WebP only.");
+      setError("SVG is not accepted as a vision attachment. Export it as PNG, JPEG, or WebP first.");
       return;
     }
-    if (file.size < 1 || file.size > MAX_VISION_IMAGE_BYTES) {
+    if (file.size < 1 || file.size > MAX_VISION_SOURCE_BYTES) {
       setVisionImage(null);
-      setError("Images must contain 1 byte to 1 MiB of data.");
+      setError("Choose a non-empty image up to 25 MiB. It will be converted or resized before secure analysis.");
       return;
     }
     setError("");
@@ -1824,13 +1949,10 @@ export default function TempAIChatPage() {
     if (typedContent.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
 
     let visionDescription = "";
+    let visionImage = null;
     if (selectedImage) {
-      if (!VISION_MEDIA_TYPES.has(selectedImage.type)) {
-        setError("Image understanding supports JPEG, PNG, and WebP only.");
-        return;
-      }
-      if (selectedImage.size < 1 || selectedImage.size > MAX_VISION_IMAGE_BYTES) {
-        setError("Images must contain 1 byte to 1 MiB of data.");
+      if (selectedImage.size < 1 || selectedImage.size > MAX_VISION_SOURCE_BYTES) {
+        setError("Choose a non-empty image up to 25 MiB. It will be converted or resized before secure analysis.");
         return;
       }
       const controller = new AbortController();
@@ -1838,7 +1960,9 @@ export default function TempAIChatPage() {
       setImageProcessing(true);
       setError("");
       try {
-        visionDescription = await requestVisionDescription(selectedImage, controller.signal);
+        const analysis = await requestVisionDescription(selectedImage, controller.signal);
+        visionDescription = analysis.description;
+        visionImage = analysis.image;
       } catch (reason) {
         if (reason?.name !== "AbortError") setError(reason?.message || "The image could not be analyzed. Please try again.");
         return;
@@ -1872,6 +1996,7 @@ export default function TempAIChatPage() {
       ...(continuationTask?.assistantMessage?.workflowState ? { workflowState: continuationTask.assistantMessage.workflowState } : {}),
       ...(continuationTask ? { mode: "continue" } : {}),
       ...(visionDescription ? { visionDescription } : {}),
+      ...(visionImage ? { visionImage } : {}),
     });
   }
 
@@ -2330,6 +2455,9 @@ export default function TempAIChatPage() {
         <button type="button" className="temp-ai-file-library-button" disabled={!memoryLoaded || busy || fileLibraryBusy} onClick={() => void openFileLibrary()}>
           <b>Private File Library</b><small>Database-backed · durable across devices</small>
         </button>
+        <a className="temp-ai-file-library-button temp-ai-pdf-studio-link" href="/nishaichat/pdf-studio">
+          <b>PDF Studio</b><small>Review, edit, and ask AI · files stay local</small>
+        </a>
         <div className="temp-ai-chat-list" aria-label="Saved chats">
           <h2>Recent</h2>
           {chats.length === 0 ? <p className="temp-ai-history-empty">No saved chats yet.</p> : chats.map(chat => {
@@ -2393,10 +2521,10 @@ export default function TempAIChatPage() {
           <input ref={visionImagePickerRef} className="temp-ai-hidden-file-input" type="file" accept="image/jpeg,image/png,image/webp" onChange={selectVisionImage} />
           {visionImage && <div className="temp-ai-image-attachment" aria-live="polite">
             <span className="temp-ai-image-attachment-icon" aria-hidden="true">▧</span>
-            <div><b>{visionImage.name}</b><small>{(visionImage.size / 1024).toFixed(1)} KB · JPEG / PNG / WebP · image data is not saved to chat history</small></div>
+            <div><b>{visionImage.name}</b><small>{(visionImage.size / 1024).toFixed(1)} KB · converted to a safe image format · image bytes are not saved to chat history</small></div>
             <button type="button" aria-label="Remove attached image" disabled={imageProcessing} onClick={() => setVisionImage(null)}>×</button>
           </div>}
-          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : storageCleaning ? "Cleaning saved storage…" : workspaceClearing ? "Clearing active workspace…" : imageProcessing ? "Analyzing selected image…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
+          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : storageCleaning ? "Cleaning saved storage…" : workspaceClearing ? "Clearing active workspace…" : imageProcessing ? "Preparing and analyzing image…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
@@ -2407,9 +2535,9 @@ export default function TempAIChatPage() {
           <div className="temp-ai-composer-footer">
             <div className="temp-ai-composer-meta"><span>Enter for a new line · Click Send (or Ctrl+Enter) to send</span><span>{draft.length.toLocaleString()} / 8,000</span></div>
             <div className="temp-ai-composer-actions">
-              <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label="Attach a JPEG, PNG, or WebP image">＋ Image</button>
+              <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label="Attach an image up to 25 MiB">＋ Image</button>
               {(busy || imageProcessing) && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
-              <button type="submit" className="temp-ai-send-button" disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Analyzing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
+              <button type="submit" className="temp-ai-send-button" disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Preparing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
             </div>
           </div>
         </form>

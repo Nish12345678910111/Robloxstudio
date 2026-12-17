@@ -1,8 +1,11 @@
 import { normalizeVirtualFiles, resolveVirtualPath, safeVirtualPath } from "./nish-ai-virtual-tools.js";
 import { isServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
+import { safeTextFileMediaType } from "../../../functions/_lib/ai-text-files.js";
 
 const FILE_MEDIA_TYPES = new Map([
-  [".pdf", "application/pdf"], [".zip", "application/zip"], [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], [".svg", "image/svg+xml"], [".png", "image/png"],
+  [".pdf", "application/pdf"], [".zip", "application/zip"], [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  [".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], [".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  [".odt", "application/vnd.oasis.opendocument.text"], [".epub", "application/epub+zip"], [".svg", "image/svg+xml"], [".png", "image/png"],
   [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"], [".webp", "image/webp"], [".gif", "image/gif"], [".avif", "image/avif"],
   [".html", "text/html"], [".htm", "text/html"], [".css", "text/css"], [".js", "text/javascript"], [".mjs", "text/javascript"],
   [".json", "application/json"], [".csv", "text/csv;charset=utf-8"], [".md", "text/markdown"], [".txt", "text/plain"],
@@ -49,10 +52,14 @@ function resolveArtifact(artifacts, requested) {
 function artifactFromWorkspaceFile(filename, content) {
   const extension = filename.match(/\.[^.]+$/)?.[0]?.toLowerCase() || "";
   const binary = content.startsWith("base64:");
+  let mediaType = FILE_MEDIA_TYPES.get(extension) || "";
+  if (!mediaType && !binary) {
+    try { mediaType = safeTextFileMediaType(filename); } catch {}
+  }
   return {
     id: `workspace-${encodeURIComponent(filename)}`,
     filename,
-    mediaType: FILE_MEDIA_TYPES.get(extension) || "application/octet-stream",
+    mediaType: mediaType || "application/octet-stream",
     content: binary ? content.slice("base64:".length) : content,
     ...(binary ? { encoding: "base64" } : {}),
   };

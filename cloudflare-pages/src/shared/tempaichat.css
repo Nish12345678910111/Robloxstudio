@@ -478,7 +478,7 @@
 
 .temp-ai-file-library-button{display:grid;gap:5px;padding:10px 11px;border:1px solid rgba(119,157,220,.24);border-radius:11px;background:linear-gradient(130deg,rgba(33,58,95,.65),rgba(22,33,61,.7));color:#e0e9ff;text-align:left;cursor:pointer}
 .temp-ai-file-library-button b{font-size:10px}.temp-ai-file-library-button small{color:#97a9cb;font-size:8px;line-height:1.45}.temp-ai-file-library-button:hover{border-color:rgba(150,177,240,.48);background:rgba(37,57,93,.8)}
-.temp-ai-file-library-button:disabled{opacity:.48;cursor:not-allowed}
+.temp-ai-file-library-button:disabled{opacity:.48;cursor:not-allowed}.temp-ai-pdf-studio-link{text-decoration:none}
 .temp-ai-file-library-dialog{width:min(760px,100%);max-height:min(92dvh,900px);overflow:auto;scrollbar-width:thin}
 .temp-ai-file-library-dialog>header{position:sticky;top:-20px;z-index:1;margin:-20px -20px 14px;padding:19px 20px 12px;background:linear-gradient(150deg,#111c35,#0c172c);border-bottom:1px solid rgba(143,157,218,.14)}
 .temp-ai-file-library-intro{margin:0 0 12px!important;padding:10px 11px;border:1px solid rgba(139,158,220,.15);border-radius:9px;background:rgba(9,18,36,.44);color:#aab8d3!important;font-size:9px!important;line-height:1.6!important}

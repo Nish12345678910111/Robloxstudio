@@ -54,7 +54,7 @@ function providerSignal(requestSignal) {
   };
 }
 
-function visionProviderRequest(provider, image, signal) {
+function visionProviderRequest(provider, image, signal, prompt = VISION_PROMPT) {
   if (provider.type === "gemini") {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent`;
     return {
@@ -66,7 +66,7 @@ function visionProviderRequest(provider, image, signal) {
       },
       body: JSON.stringify({
         contents: [{ role: "user", parts: [
-          { text: VISION_PROMPT },
+          { text: prompt },
           { inlineData: { mimeType: image.mediaType, data: image.imageBase64 } },
         ] }],
         generationConfig: { temperature: 0.2, maxOutputTokens: 3_072 },
@@ -89,7 +89,7 @@ function visionProviderRequest(provider, image, signal) {
       max_tokens: 3_072,
       temperature: 0.2,
       messages: [{ role: "user", content: [
-        { type: "text", text: VISION_PROMPT },
+        { type: "text", text: prompt },
         { type: "image_url", image_url: { url: `data:${image.mediaType};base64,${image.imageBase64}` } },
       ] }],
     }),
@@ -152,10 +152,10 @@ function providerDescription(payload, provider) {
   return "";
 }
 
-async function requestProviderDescription(provider, image, { fetchImpl, requestSignal }) {
+async function requestProviderDescription(provider, image, { fetchImpl, requestSignal, prompt = VISION_PROMPT }) {
   const scoped = providerSignal(requestSignal);
   try {
-    const request = visionProviderRequest(provider, image, scoped.signal);
+    const request = visionProviderRequest(provider, image, scoped.signal, prompt);
     const response = await fetchImpl(request.url, {
       method: "POST",
       redirect: "error",
@@ -193,6 +193,26 @@ export function consumeVisionRateLimit(userId, ip, now = Date.now()) {
     }
   }
   return { limited, retryAfterSeconds };
+}
+
+/** Re-analyze one already-validated, request-scoped image for a focused server-tool question. */
+export async function analyzeAttachedImage(input, {
+  question = "",
+  env = {},
+  fetchImpl = fetch,
+  requestSignal,
+} = {}) {
+  const image = validateVisionInput({ imageBase64: input?.imageBase64, mediaType: input?.mediaType });
+  const safeQuestion = typeof question === "string" ? question.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 1_000) : "";
+  const prompt = safeQuestion ? `${VISION_PROMPT} Focus your plain-text description on the user's visual question: ${safeQuestion}` : VISION_PROMPT;
+  const providers = configuredVisionProviders(env);
+  if (!providers.length) throw new Error("No image-capable vision provider is configured. Please contact support.");
+  for (const provider of providers) {
+    if (requestSignal?.aborted) throw requestSignal.reason || new Error("Image analysis was cancelled.");
+    const description = await requestProviderDescription(provider, image, { fetchImpl, requestSignal, prompt });
+    if (description) return description.slice(0, MAX_VISION_DESCRIPTION_CHARS);
+  }
+  throw new Error("The attached image could not be analyzed by the configured vision providers. Please try again later.");
 }
 
 async function requestProviderVideoDescription(provider, frames, options) {
