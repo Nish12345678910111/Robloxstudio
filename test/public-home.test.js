@@ -152,7 +152,8 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiServer, /setInterval\(\(\) => \{\s*if \(!abort\.signal\.aborted\) emit\(controller, \{ type: "heartbeat", requestId, elapsedMs: elapsedMs\(\) \}\);\s*\}, 10_000\)/);
   assert.doesNotMatch(aiStyles, /temp-ai-progress-mark|temp-ai-progress-note/);
   assert.match(aiServer, /MAX_TOOL_CALLS_PER_RESPONSE = 20/);
-  assert.match(aiPage, /Promise\.all\(calls\.map/);
+  assert.match(aiPage, /const results = await mapWithConcurrency\(calls, MAX_PARALLEL_BROWSER_TOOLS/);
+  assert.match(aiPage, /MAX_PARALLEL_BROWSER_TOOLS = 3/);
   assert.match(aiServer, /browser-only isolated virtual workspace with a constrained CLI \(run_virtual_cli\), not a host OS shell/);
   assert.match(aiServer, /For actual command or script requests, use only the supported workspace/);
   assert.match(aiServer, /apt\/apk\/brew package commands may be simulations, not installations/);

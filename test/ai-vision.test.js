@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
-import { createVisionHandlers, configuredVisionProviders } from "../functions/api/vision.js";
+import { analyzeAttachedImage, createVisionHandlers, configuredVisionProviders } from "../functions/api/vision.js";
 import { MAX_VISION_DESCRIPTION_CHARS, MAX_VISION_IMAGE_BYTES, MAX_VISION_REQUEST_BYTES, VisionInputError, validateVisionInput } from "../functions/_lib/vision-image.js";
 import { validateVisionDescriptionContext, createAIStreamResponse as createAIStreamResponseHandler } from "../functions/api/ai-chat.js";
 import { onRequest as visionRelay, onRequestOptions as visionOptions, resolveVercelVisionUrl } from "../functions/tempaichat/vision.js";
@@ -140,6 +140,24 @@ test("vision provider fallback sends a data URL to OpenRouter then uses the conf
   assert.equal(requests[0].body.messages[0].content[1].image_url.url, `data:image/png;base64,${imageRequestBody().imageBase64}`);
   assert.equal(requests[1].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
   assert.equal(requests[1].body.contents[0].parts[1].inlineData.data, imageRequestBody().imageBase64);
+});
+
+test("focused attached-image analysis includes the question for OpenAI-compatible vision providers", async () => {
+  let requestBody;
+  const image = imageRequestBody();
+  const description = await analyzeAttachedImage(image, {
+    question: "Read the small label and ignore unrelated details.",
+    env: { OPENROUTER_API_KEY: "focused-vision-openrouter-key" },
+    fetchImpl: async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return jsonResponse({ choices: [{ message: { content: "The label reads READY." } }] });
+    },
+  });
+  assert.equal(description, "The label reads READY.");
+  assert.equal(requestBody.messages[0].content[1].image_url.url, `data:image/png;base64,${image.imageBase64}`);
+  assert.match(requestBody.messages[0].content[0].text, /Focus your plain-text description on the user's visual question/);
+  assert.match(requestBody.messages[0].content[0].text, /Read the small label and ignore unrelated details/);
+  assert.doesNotMatch(requestBody.messages[0].content[0].text, /undefined/);
 });
 
 test("vision descriptions are clipped before returning to normal chat", async () => {

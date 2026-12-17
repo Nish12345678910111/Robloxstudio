@@ -3,6 +3,7 @@ import { runSafeAwk } from "./nish-ai-virtual-awk.js";
 import { runInBrowserWebContainer, webContainerSupported } from "./nish-ai-webcontainer.js";
 import { normalizeQueuedAction } from "./nish-ai-browser-tools.js";
 import { redactCredentialContext } from "../../../functions/_lib/ai-context-redaction.js";
+import { safeTextFileMediaType } from "../../../functions/_lib/ai-text-files.js";
 
 const MAX_TOOL_OUTPUT = 7_500;
 const MAX_FILENAME_CHARS = 180;
@@ -12,11 +13,17 @@ const VIRTUAL_DOWNLOAD_TYPES = new Map([
   [".html", "text/html"], [".htm", "text/html"], [".md", "text/markdown"], [".txt", "text/plain"], [".css", "text/css"],
   [".xml", "application/xml"], [".yaml", "text/yaml"], [".yml", "text/yaml"], [".toml", "application/toml"],
   [".py", "text/x-python"], [".sh", "text/x-shellscript"], [".sql", "application/sql"], [".pdf", "application/pdf"],
-  [".zip", "application/zip"], [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], [".svg", "image/svg+xml"], [".png", "image/png"], [".jpg", "image/jpeg"],
+  [".zip", "application/zip"], [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  [".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], [".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  [".odt", "application/vnd.oasis.opendocument.text"], [".epub", "application/epub+zip"], [".svg", "image/svg+xml"], [".png", "image/png"], [".jpg", "image/jpeg"],
   [".jpeg", "image/jpeg"], [".webp", "image/webp"], [".gif", "image/gif"], [".avif", "image/avif"],
 ]);
+const NON_TEXT_DOWNLOAD_EXTENSIONS = new Set([
+  ".pdf", ".zip", ".xlsx", ".docx", ".pptx", ".odt", ".ott", ".ods", ".ots", ".odp", ".otp", ".odg", ".otg", ".epub",
+  ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif",
+]);
 const TEXT_DOWNLOAD_TYPES = new Map([
-  ...[...VIRTUAL_DOWNLOAD_TYPES].filter(([extension]) => extension !== ".xlsx"),
+  ...[...VIRTUAL_DOWNLOAD_TYPES].filter(([extension]) => !NON_TEXT_DOWNLOAD_EXTENSIONS.has(extension)),
   [".py", "text/x-python"], [".css", "text/css"], [".xml", "application/xml"],
   [".yaml", "text/yaml"], [".yml", "text/yaml"], [".toml", "application/toml"],
   [".sql", "application/sql"], [".sh", "text/x-shellscript"], [".ts", "text/x-typescript"],
@@ -428,10 +435,14 @@ async function makeZip(files, filename, { signal, runTool }) {
 }
 
 function virtualFileArtifact(filename, content) {
-  const extension = filename.slice(filename.lastIndexOf(".")).toLowerCase();
-  const mediaType = VIRTUAL_DOWNLOAD_TYPES.get(extension);
+  const extension = fileExtension(filename);
+  const binary = content.startsWith("base64:");
+  let mediaType = VIRTUAL_DOWNLOAD_TYPES.get(extension);
+  if (!mediaType && !binary) {
+    try { mediaType = safeTextFileMediaType(filename); } catch { return null; }
+  }
   if (!mediaType) return null;
-  if (content.startsWith("base64:")) {
+  if (binary) {
     const encoded = content.slice("base64:".length);
     const padding = (encoded.match(/=+$/)?.[0].length || 0);
     const size = Math.max(0, Math.floor(encoded.length * 3 / 4) - padding);
@@ -897,9 +908,19 @@ async function generateWorkspaceDownload(args, context) {
   if (content === "") throw new Error("Provide content, a workspace path, or includeWorkspace=true.");
   const extension = fileExtension(filename);
   const expectedType = TEXT_DOWNLOAD_TYPES.get(extension);
-  if (!expectedType) throw new Error("Choose a downloadable text extension such as .txt, .md, .json, .csv, .js, .lua, .py, .html, or .css.");
-  const mediaType = String(args.mediaType || expectedType);
-  if (mediaType.toLowerCase().split(";")[0] !== expectedType.toLowerCase().split(";")[0]) throw new Error("Choose a media type that matches the download filename extension.");
+  let mediaType;
+  if (expectedType) {
+    mediaType = String(args.mediaType || expectedType);
+    if (mediaType.toLowerCase().split(";")[0] !== expectedType.toLowerCase().split(";")[0]) throw new Error("Choose a media type that matches the download filename extension.");
+  } else {
+    try { mediaType = safeTextFileMediaType(filename, args.mediaType || ""); }
+    catch (error) {
+      if (NON_TEXT_DOWNLOAD_EXTENSIONS.has(extension) || VIRTUAL_DOWNLOAD_TYPES.has(extension)) {
+        throw new Error("Choose a downloadable text extension or a safe custom text extension; binary and format-specific files need their dedicated generator.");
+      }
+      throw error;
+    }
+  }
   const artifact = textToArtifact(content, filename, mediaType);
   return { content: `Prepared ${filename} for download and saved a local copy in this browser chat.`, summary: `${filename} ready`, query: filename, artifacts: [artifact] };
 }

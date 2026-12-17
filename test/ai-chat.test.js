@@ -21,6 +21,7 @@ import { onRequest as tempAIChatApiSlash, onRequestOptions as tempAIChatApiOptio
 import { onRequest as nishAIChatApi, onRequestOptions as nishAIChatApiOptions } from "../functions/nishaichat/api.js";
 import { onRequest as nishAIChatApiSlash, onRequestOptions as nishAIChatApiSlashOptions } from "../functions/nishaichat/api/index.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
+import { SAFE_TEXT_FILE_MEDIA_TYPES } from "../functions/_lib/ai-text-files.js";
 import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 import { CHAT_MESSAGE_PAGE_SIZE, CURRENT_HISTORY_INDEX_MAX_BYTES, SAVED_CHATS_INDEX_MAX_BYTES, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, utf8ByteLength } from "../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
 import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } from "../cloudflare-pages/src/shared/nish-ai-chat-versions.js";
@@ -28,7 +29,7 @@ import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } f
 const testTempAIChatToken = purpose => `test-tempaichat-${purpose}-0123456789abcdef0123456789abcdef`;
 const testTempAIAuthenticationAttempt = async ({ valid }) => ({ ok: true, allowed: valid === true, locked: false, failures: 0 });
 const DIRECT_API_TEMPORARY_TOOL_NAMES = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name)
-  .filter(name => !["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf"].includes(name));
+  .filter(name => !["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image"].includes(name));
 
 function invokeTempAIChat(options) {
   return tempAIChatApiHandler({ ...options, authAttemptImpl: options.authAttemptImpl || testTempAIAuthenticationAttempt });
@@ -71,6 +72,16 @@ function serverEvents(output) {
     const data = block.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
     try { return [JSON.parse(data)]; } catch { return []; }
   });
+}
+
+function firstLocalZipEntry(bytes) {
+  const zip = Buffer.from(bytes);
+  assert.equal(zip.readUInt32LE(0), 0x04034b50, "ZIP starts with a local file header");
+  const nameLength = zip.readUInt16LE(26);
+  return {
+    filename: zip.subarray(30, 30 + nameLength).toString("utf8"),
+    compressionMethod: zip.readUInt16LE(8),
+  };
 }
 
 async function runToolCall(name, args, { generateTitle = false, messages = [{ role: "user", content: name === "svg_to_pdf" ? "Convert this SVG file to a PDF." : name === "create_pdf_file" ? "Create a PDF document." : `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [], attachments = [] } = {}) {
@@ -304,10 +315,13 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_database_files", "load_database_file", "pin_file", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "understand_video"]);
+  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_database_files", "load_database_file", "pin_file", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "analyze_attached_image", "understand_video"]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
-  assert.deepEqual(textTypes, ["text/plain", "text/markdown", "application/json", "text/html", "text/css", "text/javascript", "text/x-typescript", "text/jsx", "text/tsx", "application/xml", "text/yaml", "application/toml", "text/x-python", "text/x-java", "application/sql", "text/x-shellscript", "text/x-go", "text/x-rust", "text/x-c", "text/x-c++src"]);
+  assert.deepEqual(textTypes, SAFE_TEXT_FILE_MEDIA_TYPES);
+  for (const name of ["create_docx_file", "create_odt_file"]) {
+    assert.equal(AI_PROVIDER_TOOLS.find(tool => tool.function.name === name).function.parameters.properties.content.maxLength, 100_000);
+  }
   assert.match(AI_SYSTEM_PROMPT, /You are Nish AI, the official AI assistant created for Nish Productions/);
   assert.match(AI_SYSTEM_PROMPT, /Never claim to be Claude, ChatGPT, Gemini, or made by Anthropic\/OpenAI\/Google/);
   assert.match(AI_SYSTEM_PROMPT, /When the user explicitly asks to rename an existing chat or confirms a proposed rename, use set_chat_title/);
@@ -338,7 +352,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.equal(pdfProperties.blocks, undefined, "requested PDFs cannot use the old preset block renderer");
   assert.equal(pdfProperties.layout, undefined, "requested PDFs cannot select a canned page template");
   assert.match(AI_SYSTEM_PROMPT, /fenced Markdown code blocks with a language label/);
-  assert.match(AI_SYSTEM_PROMPT, /For a large file, create the first chunk/);
+  assert.match(AI_SYSTEM_PROMPT, /For a large text file, create the first chunk/);
   assert.throws(() => normalizeAIClientToolArguments("not_a_tool", {}), /Invalid browser-tool request/);
   assert.deepEqual(normalizeAIClientToolArguments("weather", { city: "Delhi", extra: "discard me" }), { city: "Delhi" });
 });
@@ -668,7 +682,7 @@ test("composer keeps Enter for newlines and sends only from click or Ctrl/Cmd+En
   assert.match(page, /Enter for a new line · Click Send \(or Ctrl\+Enter\) to send/);
   assert.match(page, /if \(event\.key === "Enter" && \(event\.ctrlKey \|\| event\.metaKey\) && !event\.shiftKey\) \{\s*event\.preventDefault\(\);\s*sendMessage\(event\);/);
   assert.match(page, /<form className="temp-ai-composer" onSubmit=\{sendMessage\}>/);
-  assert.match(page, /className="temp-ai-send-button" disabled=\{[^}]*\}>\{imageProcessing \? "Analyzing…" : "Send"\} \{!imageProcessing && <b>↑<\/b>\}/);
+  assert.match(page, /className="temp-ai-send-button" disabled=\{[^}]*\}>\{imageProcessing \? "Preparing…" : "Send"\} \{!imageProcessing && <b>↑<\/b>\}/);
   assert.match(page, /accept="image\/jpeg,image\/png,image\/webp"/);
   assert.match(page, /requestVisionDescription\(selectedImage, controller\.signal\)/);
   assert.match(page, /className="temp-ai-composer-actions"/);
@@ -1358,6 +1372,7 @@ test("virtual-workspace inspection and exact patches produce bounded file downlo
     { filename: "src/app.js", content: "console.log('ok')" },
     { filename: "web/index.html", content: "<h1>Hi</h1>" },
     { filename: "docs/README.md", content: "# Notes" },
+    { filename: "config/settings.custom-format", content: "mode=quiet" },
     { filename: "notes.txt", content: "plain text" },
     { filename: "data/report.xlsx", content: "base64:UEs=" },
   ];
@@ -1392,9 +1407,23 @@ test("virtual-workspace inspection and exact patches produce bounded file downlo
       assert.equal(exported.artifacts[0].content, "UEs=");
     }
   }
+  const customText = await runNishAIClientTool("export_virtual_file", { path: "config/settings.custom-format" }, { workspaceFiles: savedFiles });
+  assert.equal(customText.artifacts[0].mediaType, "text/plain");
+  assert.equal(customText.artifacts[0].content, "mode=quiet");
+  const customDownload = await runNishAIClientTool("generate_downloadable_file", {
+    filename: "settings.custom-format", content: "mode=quiet",
+  });
+  assert.equal(customDownload.artifacts[0].filename, "settings.custom-format");
+  assert.equal(customDownload.artifacts[0].mediaType, "text/plain");
   await assert.rejects(runNishAIClientTool("generate_downloadable_file", {
     filename: "not-a-workbook.xlsx", content: "plain text is not a valid XLSX package",
   }), /downloadable text extension/);
+  await assert.rejects(runNishAIClientTool("generate_downloadable_file", {
+    filename: "fake-document.docx", content: "plain text is not a DOCX package",
+  }), /downloadable text extension/);
+  await assert.rejects(runNishAIClientTool("generate_downloadable_file", {
+    filename: "run.exe", content: "not a real executable",
+  }), /binary, executable, or format-specific file/);
   let zipEntries;
   const zip = await runNishAIClientTool("export_virtual_file", { path: "project.zip" }, {
     workspaceFiles: savedFiles,
@@ -1854,6 +1883,23 @@ test("direct API hands off bounded run_curl calls and validates their public-onl
   assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_TEMPORARY_TOOL_NAMES);
 });
 
+test("direct API continuations preserve generated DOCX, ODT, PPTX, and EPUB artifact metadata", () => {
+  const artifacts = [
+    ["brief.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["notes.odt", "application/vnd.oasis.opendocument.text"],
+    ["slides.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+    ["book.epub", "application/epub+zip"],
+  ].map(([filename, mediaType]) => ({ filename, mediaType, size: 128 }));
+  artifacts.push({ filename: "unknown.bin", mediaType: "application/octet-stream", size: 8 });
+  const continuation = validateClientToolContinuation([{
+    role: "assistant", content: null, tool_calls: [{ id: "generated-document-artifacts", type: "function", function: {
+      name: "run_virtual_cli", arguments: JSON.stringify({ command: "pwd" }),
+    } }],
+  }], [{ id: "generated-document-artifacts", name: "run_virtual_cli", ok: true, content: "Generated documents.", artifacts }], new Set(DIRECT_API_CLIENT_TOOL_IDS));
+  const result = JSON.parse(continuation.at(-1).content);
+  assert.deepEqual(result.files, artifacts.slice(0, 4).map(({ filename, mediaType, size }) => ({ filename, mediaType, size })));
+});
+
 test("direct API can report configured provider readiness and observed rate-limit headers without exposing keys", async () => {
   const now = Date.now();
   const providerHealthStore = new Map([["GROQ_API_KEY", {
@@ -2100,8 +2146,24 @@ test("long text files are assembled from validated chunks and emit only one comp
   assert.deepEqual(events.filter(event => event.type === "tool" && event.state === "complete").map(event => event.summary), ["File chunk saved", "Saved in this chat"]);
 });
 
-test("the text-file tool assembles its full 120,000-character limit across ten chunks", async () => {
-  const chunks = Array.from({ length: 10 }, (_, index) => String(index).repeat(12_000));
+test("server text-file generation preserves safe custom extensions and refuses disguised binary packages", async () => {
+  const generated = await runToolCall("create_text_file", {
+    filename: "settings.custom-format", content: "mode=quiet\nfeature=true",
+  });
+  assert.equal(generated.toolResult?.error, undefined);
+  assert.equal(generated.artifact.filename, "settings.custom-format");
+  assert.equal(generated.artifact.mediaType, "text/plain");
+  assert.equal(generated.artifact.content, "mode=quiet\nfeature=true");
+
+  for (const filename of ["installer.exe", "fake.docx", "sheet.xlsm", "book.epub", "image.svg"]) {
+    const rejected = await runToolCall("create_text_file", { filename, content: "This is only text." });
+    assert.match(rejected.toolResult?.error || "", /binary, executable, or format-specific file/, filename);
+    assert.equal(rejected.artifact, undefined, `${filename} cannot be exported as a fake text package`);
+  }
+});
+
+test("the text-file tool assembles its full 180,000-character limit across twelve chunks", async () => {
+  const chunks = Array.from({ length: 12 }, (_, index) => String(index % 10).repeat(15_000));
   const requests = [];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Create the complete long Luau script as a .luau file." }],
@@ -2121,12 +2183,12 @@ test("the text-file tool assembles its full 120,000-character limit across ten c
   });
   const events = serverEvents(await response.text());
   const artifacts = events.filter(event => event.type === "artifact").map(event => event.artifact);
-  assert.equal(requests.length, 11);
+  assert.equal(requests.length, 13);
   assert.equal(artifacts.length, 1);
   assert.equal(artifacts[0].filename, "Complete.luau");
-  assert.equal(artifacts[0].content.length, 120_000);
+  assert.equal(artifacts[0].content.length, 180_000);
   assert.equal(artifacts[0].content, chunks.join(""));
-  assert.equal(events.filter(event => event.type === "tool" && event.state === "complete").length, 10);
+  assert.equal(events.filter(event => event.type === "tool" && event.state === "complete").length, 12);
   assert.equal(events.some(event => event.type === "incomplete"), false);
 });
 
@@ -2493,6 +2555,11 @@ test("generated text and binary artifacts survive a browser-chat reload and sand
   const workspacePdf = resolveSavedChatFile("guide.pdf", { workspaceFiles: reloaded.workspaceFiles });
   assert.equal(workspacePdf.previewSpec.kind, "nish-pdf-design");
   assert.equal(workspacePdf.previewSpec.blocks[0].text, "A previewable page.");
+  const customWorkspaceFile = resolveSavedChatFile("settings.custom-format", { workspaceFiles: [{ filename: "settings.custom-format", content: "mode=quiet" }] });
+  assert.equal(customWorkspaceFile.mediaType, "text/plain");
+  const workspaceDocx = resolveSavedChatFile("brief.docx", { workspaceFiles: [{ filename: "brief.docx", content: "base64:UEs=" }] });
+  assert.equal(workspaceDocx.mediaType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  assert.equal(workspaceDocx.encoding, "base64");
   assert.equal(resolveSavedChatFile("sandbox:/js_project/index.js", { messages: reloaded.messages, workspaceFiles: reloaded.workspaceFiles, messageId: "assistant-1" }).content, artifacts[0].content);
   assert.equal(resolveSavedChatFile("./index.js", { messages: reloaded.messages, workspaceFiles: reloaded.workspaceFiles, messageId: "assistant-1" }).filename, "js_project/index.js");
   assert.equal(resolveSavedChatFile("/preview.png", { messages: reloaded.messages, workspaceFiles: reloaded.workspaceFiles }).content, "iVBORw0KGgo=");
@@ -2756,6 +2823,59 @@ test("all server tools execute successfully and return usable results or artifac
       assert.equal(artifact.mediaType, "text/markdown");
       assert.equal(artifact.content, "\n# Retained formatting\n");
     } },
+    { name: "create_docx_file", args: { filename: "brief", title: "Brief & ready", content: "# Overview\n\n- Safe item\n\nA <tag> is text.", creator: "Ada & Team" }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "brief.docx");
+      assert.equal(artifact.mediaType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+      assert.equal(artifact.encoding, "base64");
+      const entries = unzipSync(new Uint8Array(Buffer.from(artifact.content, "base64")));
+      const document = strFromU8(entries["word/document.xml"]);
+      assert.match(document, /Brief &amp; ready/);
+      assert.match(document, /w:pStyle w:val="Heading1"/);
+      assert.match(document, /• Safe item/);
+      assert.match(document, /A &lt;tag&gt; is text\./);
+      assert.match(strFromU8(entries["docProps/core.xml"]), /Ada &amp; Team/);
+    } },
+    { name: "create_odt_file", args: { filename: "notes", title: "Notes", content: "# Opening\n\nA <safe> paragraph.\n- First item", creator: "Writer & Co" }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "notes.odt");
+      assert.equal(artifact.mediaType, "application/vnd.oasis.opendocument.text");
+      assert.equal(artifact.encoding, "base64");
+      const bytes = Buffer.from(artifact.content, "base64");
+      assert.deepEqual(firstLocalZipEntry(bytes), { filename: "mimetype", compressionMethod: 0 }, "ODT requires an uncompressed mimetype entry first");
+      const entries = unzipSync(new Uint8Array(bytes));
+      assert.equal(strFromU8(entries.mimetype), "application/vnd.oasis.opendocument.text");
+      assert.match(strFromU8(entries["content.xml"]), /text:outline-level="1"/);
+      assert.match(strFromU8(entries["content.xml"]), /A &lt;safe&gt; paragraph\./);
+      assert.match(strFromU8(entries["meta.xml"]), /Writer &amp; Co/);
+    } },
+    { name: "create_pptx_file", args: { filename: "kickoff", title: "Kickoff", accentColor: "#AABBCC", slides: [{ title: "Goals & scope", content: "Context first", bullets: ["One outcome", "Two outcomes"] }, { title: "Next steps", content: "Plan" }] }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "kickoff.pptx");
+      assert.equal(artifact.mediaType, "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+      assert.equal(artifact.encoding, "base64");
+      const entries = unzipSync(new Uint8Array(Buffer.from(artifact.content, "base64")));
+      const presentation = strFromU8(entries["ppt/presentation.xml"]);
+      const slide = strFromU8(entries["ppt/slides/slide1.xml"]);
+      const theme = strFromU8(entries["ppt/theme/theme1.xml"]);
+      assert.equal((presentation.match(/<p:sldId /g) || []).length, 2);
+      assert.match(slide, /Goals &amp; scope/);
+      assert.match(slide, /<a:buChar char="•"\/>/);
+      assert.ok(slide.indexOf("Context first") < slide.indexOf("One outcome"));
+      assert.match(theme, /<a:accent1><a:srgbClr val="AABBCC"\/><\/a:accent1>/);
+      assert.match(theme, /<a:fillStyleLst><a:solidFill>/);
+    } },
+    { name: "create_epub_file", args: { filename: "field-notes", title: "Field Notes", author: "Nish & Co", language: "en-US", chapters: [{ title: "Start <here>", content: "# Welcome\nA & B begin." }, { title: "Next", content: "- One useful idea" }] }, verify: ({ artifact }) => {
+      assert.equal(artifact.filename, "field-notes.epub");
+      assert.equal(artifact.mediaType, "application/epub+zip");
+      assert.equal(artifact.encoding, "base64");
+      const bytes = Buffer.from(artifact.content, "base64");
+      assert.deepEqual(firstLocalZipEntry(bytes), { filename: "mimetype", compressionMethod: 0 }, "EPUB requires an uncompressed mimetype entry first");
+      const entries = unzipSync(new Uint8Array(bytes));
+      assert.equal(Object.keys(entries)[0], "mimetype");
+      assert.equal(strFromU8(entries.mimetype), "application/epub+zip");
+      assert.match(strFromU8(entries["EPUB/content.opf"]), /Nish &amp; Co/);
+      assert.match(strFromU8(entries["EPUB/nav.xhtml"]), /Start &lt;here&gt;/);
+      assert.match(strFromU8(entries["EPUB/chapter1.xhtml"]), /A &amp; B begin\./);
+      assert.doesNotMatch(strFromU8(entries["EPUB/chapter1.xhtml"]), /<script/i);
+    } },
     { name: "create_pdf_file", args: { filename: "brief", title: "Brief", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="612" height="792" viewBox="0 0 612 792"><rect width="612" height="792" fill="#ffffff"/><text x="48" y="80" font-size="24" fill="#111827">One line</text><text x="48" y="120" font-size="24" fill="#111827">Second line</text></svg>' }, verify: ({ artifact }) => {
       assert.equal(artifact.filename, "brief.pdf");
       assert.equal(artifact.mediaType, "application/pdf");
@@ -2799,7 +2919,7 @@ test("all server tools execute successfully and return usable results or artifac
       assert.doesNotMatch(artifact.content, /script|bad\(\)/);
     } },
   ];
-  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "understand_video"]);
+  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "analyze_attached_image", "understand_video"]);
   assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
     const execution = await runToolCall(exercise.name, exercise.args, { generateTitle: exercise.generateTitle === true });
@@ -3368,8 +3488,9 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   });
   await response.text();
   assert.equal(requestBody.tool_choice, "auto");
-  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - 5, "database and PDF artifact tools are omitted unless this request authorizes them");
-  assert.ok(!requestBody.tools.some(tool => ["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf"].includes(tool.function.name)));
+  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - 6, "database, PDF artifact, and image-only tools are omitted unless this request authorizes them");
+  assert.ok(!requestBody.tools.some(tool => ["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image"].includes(tool.function.name)));
+  assert.ok(["create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "npm_pypi_package_lookup"].every(name => requestBody.tools.some(tool => tool.function.name === name)));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "set_chat_title"), "existing chats may request a title change");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "zip"));
@@ -3377,6 +3498,50 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   for (const field of ["parallel_tool_calls", "reasoning_effort", "reasoning_format", "include_reasoning", "generationConfig"]) {
     assert.equal(Object.hasOwn(requestBody, field), false, `${field} is not sent in the shared OpenAI-compatible request`);
   }
+});
+
+test("normal chat exposes focused vision analysis only with a validated image and passes its bytes to the vision provider", async () => {
+  const imageBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]).toString("base64");
+  const chatRequests = [];
+  const visionRequests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Can you read the small label in the attached image?" }],
+    visionDescription: "The first-pass description notes a small object on a table.",
+    visionImage: { imageBase64, mediaType: "image/png" },
+    env: { GEMINI_API_KEY: "vision-tool-test-key" },
+    userId: "vision-tool-call-test-user",
+    clientAddress: "203.0.113.248",
+    fetchImpl: async (url, options) => {
+      const request = JSON.parse(options.body);
+      if (String(url).includes(":generateContent")) {
+        visionRequests.push({ url: String(url), body: request });
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Focused result: the label reads READY." }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      chatRequests.push({ url: String(url), body: request });
+      if (chatRequests.length === 1) {
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", tool_calls: [{ id: "focused-vision-call", type: "function", function: {
+            name: "analyze_attached_image", arguments: JSON.stringify({ question: "Read the small label." }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "The label reads READY." } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(response.status, 200);
+  const output = await response.text();
+  assert.equal(chatRequests.length, 2);
+  assert.equal(visionRequests.length, 1);
+  assert.ok(chatRequests[0].body.tools.some(tool => tool.function.name === "analyze_attached_image"));
+  assert.equal(JSON.stringify(chatRequests[0].body.messages).includes(imageBase64), false, "raw image bytes stay out of the model's text messages");
+  assert.equal(visionRequests[0].body.contents[0].parts[1].inlineData.data, imageBase64);
+  assert.match(visionRequests[0].body.contents[0].parts[0].text, /Read the small label/);
+  const visionResult = JSON.parse(chatRequests[1].body.messages.find(message => message.role === "tool").content);
+  assert.deepEqual(visionResult, { ok: true, description: "Focused result: the label reads READY.", mediaType: "image/png" });
+  const events = serverEvents(output);
+  assert.ok(events.some(event => event.type === "tool" && event.name === "analyze_attached_image" && event.state === "complete"));
+  assert.ok(events.some(event => event.type === "content" && event.delta.includes("The label reads READY.")));
+  assert.equal(events.at(-1).type, "done");
 });
 
 test("HTTP 422 retries the current OpenRouter candidate with a clean minimal payload", async () => {
@@ -5365,6 +5530,60 @@ test("JSON function calls execute web search and emit allowlisted tool activity"
   assert.doesNotMatch(output, /Public reasoning for searching\./);
   assert.match(output, /\"name\":\"search_web\",\"state\":\"running\"/);
   assert.doesNotMatch(output, /Searching the public web for recent, dated sources|High-level progress:/);
+});
+
+test("server runs up to three independent public searches and page reads concurrently", async () => {
+  const requests = [
+    ["search_web", { query: "official release notes" }],
+    ["browse_public_page", { url: "https://example.test/releases" }],
+    ["search_web", { query: "independent standards update" }],
+    ["browse_public_page", { url: "https://example.test/standards" }],
+  ];
+  let active = 0;
+  let maxActive = 0;
+  const completed = [];
+  const delay = async label => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    active--;
+    completed.push(label);
+  };
+  let providerCalls = 0;
+  let finalProviderRequest;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Compare these independent public release and standards sources." }],
+    env: { BAZAARLINK_API_KEY: "parallel-public-read-key" },
+    searchImpl: async query => {
+      await delay(`search:${query}`);
+      return [{ title: query, url: "https://example.test/search-result", snippet: "A bounded public result.", provider: "Test" }];
+    },
+    browserImpl: async ({ url }) => {
+      await delay(`page:${url}`);
+      return { title: new URL(url).pathname, url, text: "A bounded rendered page." };
+    },
+    fetchImpl: async (_url, options) => {
+      providerCalls++;
+      if (providerCalls === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: requests.map(([name, args], index) => ({ id: `parallel-public-${index + 1}`, type: "function", function: { name, arguments: JSON.stringify(args) } })),
+      } }] }), { headers: { "content-type": "application/json" } });
+      finalProviderRequest = JSON.parse(options.body);
+      return upstreamSse([{ choices: [{ delta: { content: "The independent sources are ready to compare." }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(providerCalls, 2);
+  assert.equal(maxActive, 3, "three public read tasks can be in flight but never exceed the bound");
+  assert.equal(completed.length, requests.length);
+  assert.deepEqual(new Set(completed), new Set([
+    "search:official release notes", "page:https://example.test/releases",
+    "search:independent standards update", "page:https://example.test/standards",
+  ]));
+  assert.deepEqual(finalProviderRequest.messages.filter(message => message.role === "tool").map(message => message.tool_call_id), requests.map((_, index) => `parallel-public-${index + 1}`));
+  assert.equal(events.filter(event => event.type === "tool" && event.state === "complete").length, requests.length);
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /ready to compare/);
 });
 
 test("search failures return a clean unavailable note and never leak source errors", async () => {
