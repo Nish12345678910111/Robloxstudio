@@ -493,10 +493,27 @@ test("a fresh explicit PDF request still generates a real downloadable PDF artif
   assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1, "the emitted downloadable file is a parseable, genuinely generated one-page PDF");
 });
 
+test("a colloquial request to give a PDF produces a real downloadable artifact", async () => {
+  const result = await runToolCall("create_pdf_file", {
+    filename: "requested-pdf",
+    title: "Requested PDF",
+    svg: simpleSvg("Requested PDF"),
+  }, { messages: [{ role: "user", content: "Broo can u give pdf file" }] });
+
+  assert.deepEqual(result.providerRequests[0].tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+  assert.equal(result.toolResult.ok, true);
+  assert.equal(result.artifact.mediaType, "application/pdf");
+  assert.equal(result.artifact.filename, "requested-pdf.pdf");
+  const bytes = Buffer.from(result.artifact.content, "base64");
+  assert.equal(bytes.subarray(0, 5).toString("ascii"), "%PDF-");
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1);
+});
+
 test("PDF tool selection distinguishes custom SVG page design from SVG-to-PDF conversion", async () => {
   const cases = [
     ["Create a bespoke PDF using custom SVG artwork of a tree.", "create_pdf_file"],
     ["PDF please.", "create_pdf_file"],
+    ["Can u give pdf file?", "create_pdf_file"],
     ["I'd like a PDF of this plan.", "create_pdf_file"],
     ["A PDF would be helpful.", "create_pdf_file"],
     ["What I need is a PDF of this plan.", "create_pdf_file"],

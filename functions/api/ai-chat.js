@@ -4543,10 +4543,14 @@ function asksPdfHowTo(request) {
     /^\s*(?:can|could|would)\s+you\s+(?:tell|show|explain|teach)\s+me\s+how\b/i.test(request);
 }
 
+function explicitPdfDeliveryAsk(request) {
+  return /\b(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?(?:give|send|share|provide|attach|deliver)\s+(?:(?:me|us)(?:\s+with)?\s+)?(?:(?:a|an|the|this|that|my|your|our|some|any)\s+)?(?:downloadable\s+|generated\s+|requested\s+)?pdf\b/i.test(request);
+}
+
 function asksPdfCapability(request) {
   if (!/\bpdfs?\b/i.test(request) || !/^(?:can|could|do|does|did|would|will|are|is)\s+(?:you|u|we|i|nish ai|the assistant)\b/i.test(request)) return false;
   const hasTaskDetails = /\b(?:about|on|of|for|from|into|as|with|using|including|containing|please|me|this|that|my|our|attached|uploaded)\b|\.svg\b|https?:\/\//i.test(request);
-  return !hasTaskDetails;
+  return !hasTaskDetails && !explicitPdfDeliveryAsk(request);
 }
 
 function isPdfCapabilityStatement(request) {
@@ -4589,7 +4593,8 @@ function requestsPdfArtifact(value) {
     const explicitAction = action && action.index <= pdfIndex && pdfIndex - action.index <= 140;
     const explicitNeed = /\b(?:i\s+)?(?:need|want|would like|would love|i['’]d like|i['’]d love)\b[^.!?\n]{0,100}\bpdf\b/i.test(clause);
     const explicitAsk = /\b(?:can|could|would)\s+(?:i|we)\s+(?:get|have|receive)\b[^.!?\n]{0,70}\bpdf\b/i.test(clause)
-      || /\b(?:give|send|share|provide)\s+me\b[^.!?\n]{0,70}\bpdf\b/i.test(clause);
+      || /\b(?:give|send|share|provide)\s+me\b[^.!?\n]{0,70}\bpdf\b/i.test(clause)
+      || explicitPdfDeliveryAsk(clause);
     const politeRequest = /\bpdf\b\s*[,!]?\s*please\b/i.test(clause)
       || /^\s*(?:please\s+)?pdf(?:\s+(?:of|about|on|for|with)\b[^.!?\n]*)?\s*[.!?]*$/i.test(clause);
     const statedPreference = /\bpdf\b[^.!?\n]{0,50}\b(?:would be|will be|is)\s+(?:nice|great|helpful|perfect|useful)\b/i.test(clause);
