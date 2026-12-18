@@ -30,6 +30,7 @@ const testTempAIChatToken = purpose => `test-tempaichat-${purpose}-0123456789abc
 const testTempAIAuthenticationAttempt = async ({ valid }) => ({ ok: true, allowed: valid === true, locked: false, failures: 0 });
 const DIRECT_API_TEMPORARY_TOOL_NAMES = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name)
   .filter(name => !["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image"].includes(name));
+const REALTIME_DATA_TOOL_NAMES = ["get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location"];
 
 function invokeTempAIChat(options) {
   return tempAIChatApiHandler({ ...options, authAttemptImpl: options.authAttemptImpl || testTempAIAuthenticationAttempt });
@@ -62,6 +63,10 @@ function upstreamSse(events) {
   return new Response(content, { headers: { "content-type": "text/event-stream" } });
 }
 
+function jsonApiResponse(value, status = 200) {
+  return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+}
+
 function vercelEventStream(events) {
   const content = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("");
   return new Response(content, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
@@ -84,9 +89,10 @@ function firstLocalZipEntry(bytes) {
   };
 }
 
-async function runToolCall(name, args, { generateTitle = false, messages = [{ role: "user", content: name === "svg_to_pdf" ? "Convert this SVG file to a PDF." : name === "create_pdf_file" ? "Create a PDF document." : `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [], attachments = [] } = {}) {
+async function runToolCall(name, args, { generateTitle = false, directApiClient = false, toolFetchImpl, messages = [{ role: "user", content: name === "svg_to_pdf" ? "Convert this SVG file to a PDF." : name === "create_pdf_file" ? "Create a PDF document." : `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [], attachments = [] } = {}) {
   let providerCalls = 0;
   let firstRequestMessages = [];
+  let firstRequestToolNames = [];
   let continuedMessages = [];
   const response = await createAIStreamResponse({
     messages,
@@ -95,14 +101,18 @@ async function runToolCall(name, args, { generateTitle = false, messages = [{ ro
     memoryLimit,
     currentHistoryIndex,
     savedChatsIndex,
+    directApiClient,
     env: { BAZAARLINK_API_KEY: "test-key" },
     userId: "tool-test",
     generateTitle,
-    fetchImpl: async (_url, options) => {
+    fetchImpl: async (input, options) => {
+      if (toolFetchImpl && options?.body === undefined) return toolFetchImpl(input, options);
       providerCalls += 1;
-      const requestMessages = JSON.parse(options.body).messages;
+      const request = JSON.parse(options.body);
+      const requestMessages = request.messages;
       if (providerCalls === 1) {
         firstRequestMessages = requestMessages;
+        firstRequestToolNames = (request.tools || []).map(tool => tool.function.name);
         return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
           role: "assistant", tool_calls: [{ id: `call-${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
         } }] }), { headers: { "content-type": "application/json" } });
@@ -120,6 +130,7 @@ async function runToolCall(name, args, { generateTitle = false, messages = [{ ro
   return {
     providerCalls,
     firstRequestMessages,
+    firstRequestToolNames,
     output,
     events,
     toolResult: toolMessage ? JSON.parse(toolMessage.content) : null,
@@ -198,6 +209,17 @@ test("current Delhi temperature search recovers with live Open-Meteo data after 
   assert.match(results[0].snippet, /31\.5 °C/);
   assert.match(results[0].snippet, /2026-12-12T14:00 Asia\/Kolkata/);
   assert.doesNotMatch(JSON.stringify(results), /private-search-key/);
+});
+
+test("Open-Meteo weather enrichment does not turn null readings into a zero-temperature claim", async () => {
+  const results = await searchPublicWeb("Delhi current temperature now", async input => {
+    const url = new URL(input);
+    if (url.hostname === "en.wikipedia.org" || url.hostname === "api.duckduckgo.com") return jsonApiResponse({});
+    if (url.hostname === "geocoding-api.open-meteo.com") return jsonApiResponse({ results: [{ name: "Delhi", latitude: 28.6139, longitude: 77.209 }] });
+    if (url.hostname === "api.open-meteo.com") return jsonApiResponse({ timezone: "Asia/Kolkata", current: { temperature_2m: null, apparent_temperature: null, time: "2026-12-12T14:00" } });
+    assert.fail(`unexpected weather enrichment host ${url.hostname}`);
+  });
+  assert.deepEqual(results, [], "a null upstream temperature is not presented as a verified 0 °C reading");
 });
 
 test("the HTTP API validates and forwards the latest user request and explicit resume target", async () => {
@@ -315,7 +337,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_database_files", "load_database_file", "pin_file", "calculate", "convert_units", "get_current_time", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "analyze_attached_image", "understand_video"]);
+  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_database_files", "load_database_file", "pin_file", "calculate", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "analyze_attached_image", "understand_video"]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, SAFE_TEXT_FILE_MEDIA_TYPES);
@@ -371,6 +393,10 @@ test("direct API tools are scoped to server tools plus client-owned virtual CLI 
   const directClientTools = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name => !AI_TOOLS.some(serverTool => serverTool.function.name === name) && !DIRECT_API_SERVER_TOOL_IDS.includes(name));
   assert.deepEqual(directClientTools, ["run_virtual_cli", "run_curl"]);
   assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "search_web"));
+  for (const name of REALTIME_DATA_TOOL_NAMES) {
+    assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === name), `${name} is available to website chat`);
+    assert.ok(DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === name), `${name} is available to the direct API`);
+  }
   assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"));
   const browser = DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "browse_public_page");
   assert.match(browser.function.description, /request-scoped headless Chromium/);
@@ -1340,6 +1366,19 @@ test("public JSON API tests enforce HTTPS allowlists, safe POST paths, and bound
   assert.ok(request.options.signal instanceof AbortSignal);
   assert.match(result.content, /HTTP 201/);
   assert.match(result.content, /Sample post/);
+
+  const realtimeHosts = ["geocoding-api.open-meteo.com", "air-quality-api.open-meteo.com", "api.frankfurter.dev", "api.coinpaprika.com", "earthquake.usgs.gov", "api.wheretheiss.at"];
+  for (const host of realtimeHosts) {
+    let requestedUrl;
+    const allowed = await runBrowserTool("api_test", { url: `https://${host}/v1/test`, method: "GET" }, {
+      fetchImpl: async input => {
+        requestedUrl = new URL(input);
+        return new Response(JSON.stringify({ allowed: true }), { headers: { "content-type": "application/json" } });
+      },
+    });
+    assert.equal(requestedUrl.hostname, host, `${host} must be in the public API allowlist`);
+    assert.match(allowed.content, /\"allowed\": true/);
+  }
 
   let unsafeFetches = 0;
   const noFetch = async () => { unsafeFetches++; return new Response("{}"); };
@@ -2799,6 +2838,171 @@ test("server time tools validate IANA timezones and report a readable error", as
   assert.match(empty.toolResult.offset, /^GMT(?:\+0)?$/);
 });
 
+test("real-time tools return source-cited public data and share Open-Meteo geocoding", async () => {
+  const place = {
+    id: 12345, name: "Test City", admin1: "Test Region", admin1_code: "TR", country: "India", country_code: "IN",
+    latitude: 28.6139, longitude: 77.209, elevation: 216, population: 1_000_000, timezone: "Asia/Kolkata",
+  };
+  const today = new Date().toISOString().slice(0, 10);
+  const requests = [];
+  const toolFetchImpl = async (input, options) => {
+    const url = new URL(input);
+    requests.push({ url, options });
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    assert.ok(options.signal instanceof AbortSignal);
+    if (url.hostname === "geocoding-api.open-meteo.com") return jsonApiResponse({ results: [place] });
+    if (url.hostname === "api.open-meteo.com" && url.searchParams.has("current")) return jsonApiResponse({
+      timezone: "Asia/Kolkata",
+      current_units: { temperature_2m: "°C", apparent_temperature: "°C", relative_humidity_2m: "%", precipitation: "mm", weather_code: "wmo code", wind_speed_10m: "km/h" },
+      current: { temperature_2m: 31.5, apparent_temperature: 33.2, relative_humidity_2m: 48, precipitation: 0, weather_code: 2, wind_speed_10m: 7.4, time: `${today}T14:00` },
+    });
+    if (url.hostname === "api.open-meteo.com" && url.searchParams.has("daily")) return jsonApiResponse({
+      timezone: "Asia/Kolkata", daily_units: { sunrise: "iso8601", sunset: "iso8601" },
+      daily: { time: [today], sunrise: [`${today}T06:51`], sunset: [`${today}T17:28`] },
+    });
+    if (url.hostname === "air-quality-api.open-meteo.com") return jsonApiResponse({
+      timezone: "Asia/Kolkata", current_units: { us_aqi: "US AQI", pm2_5: "μg/m³" },
+      current: { us_aqi: 72, pm2_5: 19.4, time: `${today}T14:00` },
+    });
+    if (url.hostname === "api.frankfurter.dev") return jsonApiResponse({ base: "USD", date: today, rates: { INR: 90.25 } });
+    if (url.hostname === "api.coinpaprika.com" && url.pathname === "/v1/search") return jsonApiResponse({ currencies: [{ id: "btc-bitcoin", name: "Bitcoin", symbol: "BTC", rank: 1 }] });
+    if (url.hostname === "api.coinpaprika.com" && url.pathname === "/v1/tickers/btc-bitcoin") return jsonApiResponse({
+      id: "btc-bitcoin", name: "Bitcoin", symbol: "BTC", last_updated: `${today}T12:00:00Z`, quotes: { USD: { price: 90_500.25 } },
+    });
+    if (url.hostname === "earthquake.usgs.gov") return jsonApiResponse({ features: [{
+      id: "us7000test", properties: { mag: 4.2, time: Date.now(), place: "12 km NE of Test City", url: "https://earthquake.usgs.gov/earthquakes/eventpage/us7000test" },
+      geometry: { type: "Point", coordinates: [77.3, 28.7, 10.5] },
+    }] });
+    if (url.hostname === "api.wheretheiss.at") return jsonApiResponse({
+      id: 25544, latitude: 12.5, longitude: 77.2, altitude: 421.4, velocity: 27_600, timestamp: Date.now() / 1000, visibility: "daylight",
+    });
+    throw new Error(`Unexpected real-time data endpoint: ${url.href}`);
+  };
+  const cases = [
+    { name: "get_current_weather", args: { location: "Test City" }, directApiClient: true, verify: result => {
+      assert.equal(result.current.readings.temperature_2m, 31.5);
+      assert.equal(result.current.units.temperature_2m, "°C");
+      assert.equal(result.location.latitude, 28.6139);
+    } },
+    { name: "get_location_info", args: { location: "Test City" }, verify: result => {
+      assert.equal(result.location.name, "Test City");
+      assert.equal(result.location.countryCode, "IN");
+      assert.equal(result.location.population, 1_000_000);
+    } },
+    { name: "get_exchange_rate", args: { from: "USD", to: "INR", amount: 5 }, verify: result => {
+      assert.equal(result.rate, 90.25);
+      assert.equal(result.convertedAmount, 451.25);
+      assert.equal(result.date, today);
+    } },
+    { name: "get_air_quality", args: { location: "Test City" }, verify: result => {
+      assert.equal(result.readings.pm2_5, 19.4);
+      assert.equal(result.units.us_aqi, "US AQI");
+      assert.equal(result.observedAt, `${today}T14:00`);
+    } },
+    { name: "get_sun_times", args: { location: "Test City" }, verify: result => {
+      assert.equal(result.date, today);
+      assert.equal(result.sunrise, `${today}T06:51`);
+      assert.equal(result.sunset, `${today}T17:28`);
+    } },
+    { name: "get_crypto_price", args: { asset: "BTC", quoteCurrency: "USD" }, verify: result => {
+      assert.equal(result.asset.id, "btc-bitcoin");
+      assert.equal(result.price, 90_500.25);
+      assert.equal(result.quoteCurrency, "USD");
+    } },
+    { name: "get_recent_earthquakes", args: { hours: 24, minimumMagnitude: 2, limit: 5 }, verify: result => {
+      assert.equal(result.count, 1);
+      assert.equal(result.earthquakes[0].magnitude, 4.2);
+      assert.equal(result.earthquakes[0].depthKm, 10.5);
+    } },
+    { name: "get_iss_location", args: {}, verify: result => {
+      assert.equal(result.latitude, 12.5);
+      assert.equal(result.longitude, 77.2);
+      assert.equal(result.altitude, 421.4);
+    } },
+  ];
+  for (const item of cases) {
+    const execution = await runToolCall(item.name, item.args, { directApiClient: item.directApiClient === true, toolFetchImpl });
+    assert.equal(execution.providerCalls, 2, `${item.name} should return to synthesis`);
+    assert.equal(execution.toolResult?.ok, true, `${item.name}: ${execution.toolResult?.error || ""}`);
+    assert.ok(execution.toolResult.source?.url, `${item.name} returns a source URL for citation`);
+    assert.ok(REALTIME_DATA_TOOL_NAMES.every(name => execution.firstRequestToolNames.includes(name)), `${item.name} is exposed to the ${item.directApiClient ? "direct API" : "website"} provider request`);
+    item.verify(execution.toolResult);
+  }
+  const geocodingRequests = requests.filter(({ url }) => url.hostname === "geocoding-api.open-meteo.com");
+  assert.equal(geocodingRequests.length, 4, "weather, location, air-quality, and sun-time tools each use the shared geocoder");
+  assert.ok(geocodingRequests.every(({ url }) => url.searchParams.get("name") === "Test City"));
+  const airRequest = requests.find(({ url }) => url.hostname === "air-quality-api.open-meteo.com");
+  const sunRequest = requests.find(({ url }) => url.hostname === "api.open-meteo.com" && url.searchParams.has("daily"));
+  assert.equal(airRequest.url.searchParams.get("latitude"), String(place.latitude));
+  assert.equal(airRequest.url.searchParams.get("longitude"), String(place.longitude));
+  assert.equal(sunRequest.url.pathname, "/v1/forecast", "sun times reuse the existing Open-Meteo forecast endpoint");
+});
+
+test("real-time tools report upstream failures honestly without inventing values", async () => {
+  const place = { name: "Test City", latitude: 28.6, longitude: 77.2, country: "India" };
+  const coinSearch = { currencies: [{ id: "btc-bitcoin", name: "Bitcoin", symbol: "BTC" }] };
+  const cases = [
+    { name: "get_current_weather", args: { location: "Test City" }, sourceHost: "api.open-meteo.com", missing: "current" },
+    { name: "get_location_info", args: { location: "Test City" }, sourceHost: "geocoding-api.open-meteo.com", failGeocoding: true, missing: "location" },
+    { name: "get_exchange_rate", args: { from: "USD", to: "INR" }, sourceHost: "api.frankfurter.dev", missing: "rate" },
+    { name: "get_air_quality", args: { location: "Test City" }, sourceHost: "air-quality-api.open-meteo.com", missing: "readings" },
+    { name: "get_sun_times", args: { location: "Test City" }, sourceHost: "api.open-meteo.com", missing: "sunrise" },
+    { name: "get_crypto_price", args: { asset: "BTC" }, sourceHost: "api.coinpaprika.com", missing: "price" },
+    { name: "get_recent_earthquakes", args: {}, sourceHost: "earthquake.usgs.gov", missing: "earthquakes" },
+    { name: "get_iss_location", args: {}, sourceHost: "api.wheretheiss.at", missing: "latitude" },
+  ];
+  for (const item of cases) {
+    const toolFetchImpl = async input => {
+      const url = new URL(input);
+      if (url.hostname === "geocoding-api.open-meteo.com" && !item.failGeocoding) return jsonApiResponse({ results: [place] });
+      if (url.hostname === "api.coinpaprika.com" && url.pathname === "/v1/search") return jsonApiResponse(coinSearch);
+      return new Response(null, { status: 503 });
+    };
+    const execution = await runToolCall(item.name, item.args, { toolFetchImpl });
+    assert.equal(execution.toolResult?.ok, false, `${item.name} should return a structured upstream failure`);
+    assert.match(execution.toolResult?.error || "", /could not verify|no verifiable|no exact match|unavailable/i);
+    assert.equal(new URL(execution.toolResult.source.url).hostname, item.sourceHost);
+    assert.equal(execution.toolResult[item.missing], undefined, `${item.name} must not fill a failed lookup with made-up values`);
+    assert.ok(execution.events.some(event => event.type === "tool" && event.name === item.name && event.state === "failed"));
+    assert.doesNotMatch(execution.toolResult.error, /secret|internal upstream|untrusted response/i);
+  }
+});
+
+test("real-time lookups reject malformed payloads and report empty earthquake feeds without inventing data", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const invalidGeocode = await runToolCall("get_current_weather", { location: "Unknown Place" }, {
+    toolFetchImpl: async () => jsonApiResponse({ results: [{ name: "Unknown Place", latitude: null, longitude: null }] }),
+  });
+  assert.equal(invalidGeocode.toolResult.ok, false);
+  assert.match(invalidGeocode.toolResult.error, /no verifiable match/);
+  assert.equal(invalidGeocode.toolResult.current, undefined);
+  assert.equal(invalidGeocode.toolResult.location, undefined);
+  assert.equal(new URL(invalidGeocode.toolResult.source.url).hostname, "geocoding-api.open-meteo.com");
+
+  const missingRate = await runToolCall("get_exchange_rate", { from: "USD", to: "INR" }, {
+    toolFetchImpl: async () => jsonApiResponse({ base: "USD", date: today, rates: {} }),
+  });
+  assert.equal(missingRate.toolResult.ok, false);
+  assert.match(missingRate.toolResult.error, /no verifiable USD to INR rate/);
+  assert.equal(missingRate.toolResult.rate, undefined);
+
+  const emptyEarthquakes = await runToolCall("get_recent_earthquakes", {}, {
+    toolFetchImpl: async () => jsonApiResponse({ features: [] }),
+  });
+  assert.equal(emptyEarthquakes.toolResult.ok, true);
+  assert.equal(emptyEarthquakes.toolResult.count, 0);
+  assert.deepEqual(emptyEarthquakes.toolResult.earthquakes, []);
+  assert.match(emptyEarthquakes.toolResult.note, /no matching earthquakes/);
+
+  const invalidIss = await runToolCall("get_iss_location", {}, {
+    toolFetchImpl: async () => jsonApiResponse({ latitude: 91, longitude: 0, timestamp: Date.now() / 1_000 }),
+  });
+  assert.equal(invalidIss.toolResult.ok, false);
+  assert.equal(invalidIss.toolResult.latitude, undefined);
+  assert.match(invalidIss.toolResult.error, /no verifiable position/);
+});
+
 test("all server tools execute successfully and return usable results or artifacts", async () => {
   const exercises = [
     { name: "search_web", args: { query: "ordinary example query" }, verify: ({ toolResult }) => assert.deepEqual(toolResult.results, []) },
@@ -2919,7 +3123,7 @@ test("all server tools execute successfully and return usable results or artifac
       assert.doesNotMatch(artifact.content, /script|bad\(\)/);
     } },
   ];
-  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "analyze_attached_image", "understand_video"]);
+  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "analyze_attached_image", "understand_video", ...REALTIME_DATA_TOOL_NAMES]);
   assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
     const execution = await runToolCall(exercise.name, exercise.args, { generateTitle: exercise.generateTitle === true });
