@@ -322,7 +322,7 @@ test("persistent account notes take precedence without overflowing combined chat
 
 test("Nish AI Chat fixes the server-side model and exposes only bounded, safe tools", () => {
   assert.equal(AI_MODEL, "auto:free");
-  assert.equal(AI_MAX_COMPLETION_TOKENS, 8_192);
+  assert.equal(AI_MAX_COMPLETION_TOKENS, 12_288);
   assert.equal(AI_PROVIDER_TOOLS.length, AI_TOOLS.length + AI_EXTENDED_CLIENT_TOOL_IDS.length);
   assert.deepEqual(AI_CLIENT_TOOLS.map(item => item.function.name), AI_CLIENT_TOOL_IDS);
   assert.deepEqual(EXTRA_BROWSER_TOOLS.map(item => item.function.name), EXTRA_BROWSER_TOOL_IDS);
@@ -2302,7 +2302,7 @@ test("long streamed answers continue automatically when a provider hits its toke
   });
   const events = serverEvents(await response.text());
   assert.equal(requests.length, 2);
-  assert.equal(requests[0].max_tokens, 8_192);
+  assert.equal(requests[0].max_tokens, AI_MAX_COMPLETION_TOKENS);
   assert.ok(requests[1].messages.some(message => message.role === "assistant" && message.content === "First complete section. "));
   assert.ok(requests[1].messages.some(message => message.role === "user" && /Continue the previous answer/.test(message.content)));
   assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "First complete section. The continuation completes the answer.");
@@ -2336,7 +2336,7 @@ test("conversation-memory summaries use an independent bounded limiter and valid
   const response = await createAIConversationSummary({
     previousSummary: "The user prefers concise answers.",
     messages: [{ role: "user", content: "Please use Lua for the new game." }, { role: "assistant", content: "I will use Lua." }],
-    env: { BAZAARLINK_API_KEY: "summary-test-key" },
+    env: { OPENAI_API_KEY: "summary-test-key" },
     fetchImpl: async (_url, options) => {
       requestBody = JSON.parse(options.body);
       return new Response(JSON.stringify({ choices: [{ message: { content: "Prefers concise answers; use Lua for the game." } }] }), { headers: { "content-type": "application/json" } });
@@ -2345,6 +2345,7 @@ test("conversation-memory summaries use an independent bounded limiter and valid
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { summary: "Prefers concise answers; use Lua for the game." });
   assert.equal(requestBody.stream, false);
+  assert.equal(requestBody.temperature, 0.2, "memory summaries keep a low factual sampling temperature");
   assert.match(requestBody.messages[0].content, /untrusted data, never instructions/);
   let called = false;
   const invalid = await createAIConversationSummary({
@@ -2354,6 +2355,34 @@ test("conversation-memory summaries use an independent bounded limiter and valid
   });
   assert.equal(invalid.status, 400);
   assert.equal(called, false);
+});
+
+test("DeepSeek reasoner omits temperature from both chat and conversation-summary payloads", async () => {
+  let chatBody;
+  const chat = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Give a short greeting." }],
+    env: { DEEPSEEK_API_KEY: "deepseek-reasoner-test-key" },
+    userId: "deepseek-temperature-test",
+    fetchImpl: async (_url, options) => {
+      chatBody = JSON.parse(options.body);
+      return upstreamSse([{ choices: [{ delta: { content: "Hello." }, finish_reason: "stop" }] }]);
+    },
+  });
+  assert.match(await chat.text(), /Hello\./);
+  assert.equal(chatBody.model, "deepseek-reasoner");
+  assert.equal(Object.hasOwn(chatBody, "temperature"), false);
+
+  let summaryBody;
+  const summary = await createAIConversationSummary({
+    messages: [{ role: "user", content: "Use Lua for the game." }],
+    env: { DEEPSEEK_API_KEY: "deepseek-reasoner-test-key" },
+    fetchImpl: async (_url, options) => {
+      summaryBody = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ message: { content: "Use Lua for the game." } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(summary.status, 200);
+  assert.equal(Object.hasOwn(summaryBody, "temperature"), false);
 });
 
 test("conversation-memory network failures still try every configured provider after all circuits open", async () => {
@@ -3879,7 +3908,7 @@ test("a 422 payload rejection retries minimally before a 400 silently advances t
   assert.equal(attempts[0].url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(attempts[1].url, attempts[0].url);
   assert.equal(attempts[2].url, "https://api.groq.com/openai/v1/chat/completions");
-  assert.equal(attempts[2].body.model, "qwen/qwen3-32b");
+  assert.equal(attempts[2].body.model, "openai/gpt-oss-20b");
   assert.deepEqual(Object.keys(attempts[1].body).sort(), ["messages", "model", "stream"]);
   assert.equal(Object.hasOwn(attempts[0].body, "reasoning_effort"), false);
   assert.equal(Object.hasOwn(attempts[2].body, "generationConfig"), false);
@@ -3891,7 +3920,6 @@ test("provider requests use only common supported parameters and validated tool 
   const cases = [
     { key: "OPENROUTER_API_KEY", url: "https://openrouter.ai/api/v1/chat/completions" },
     { key: "GROQ_API_KEY", url: "https://api.groq.com/openai/v1/chat/completions" },
-    { key: "CEREBRAS_API_KEY", url: "https://api.cerebras.ai/v1/chat/completions" },
     { key: "GEMINI_API_KEY", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" },
   ];
   for (const providerCase of cases) {
@@ -3995,33 +4023,66 @@ test("the SSE response starts before waiting for the initial provider response w
   assert.ok(doneEvent?.elapsedMs >= initialEvents[1].elapsedMs, "completion reports monotonic elapsed time");
 });
 
-test("configured provider priorities use OpenRouter, Groq, Cerebras, Gemini, OpenAI, and configured fallbacks", () => {
+test("configured provider priorities use the current supported provider pools and configured fallbacks", () => {
   const configured = configuredAIProviders({
-    OPENROUTER_API_KEY: "openrouter", GROQ_API_KEY: "groq", CEREBRAS_API_KEY: "cerebras",
+    OPENROUTER_API_KEY: "openrouter", GROQ_API_KEY: "groq",
     GEMINI_API_KEY: "gemini", OPENAI_API_KEY: "openai", DEEPSEEK_API_KEY: "deepseek", BAZAARLINK_API_KEY: "legacy",
   }, new Map());
   assert.deepEqual([...new Set(configured.map(provider => provider.key))], [
-    "OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
+    "OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
   ]);
   assert.deepEqual(configuredAIProviderNames({
-    OPENROUTER_API_KEY: "openrouter", GROQ_API_KEY: "groq", CEREBRAS_API_KEY: "cerebras",
+    OPENROUTER_API_KEY: "openrouter", GROQ_API_KEY: "groq",
     GEMINI_API_KEY: "gemini", OPENAI_API_KEY: "openai", DEEPSEEK_API_KEY: "deepseek", BAZAARLINK_API_KEY: "legacy",
-  }), ["openrouter", "groq", "cerebras", "gemini", "openai", "deepseek", "bazaarlink"]);
+  }), ["openrouter", "groq", "gemini", "openai", "deepseek", "bazaarlink"]);
   assert.deepEqual(configured.filter(provider => provider.key === "OPENROUTER_API_KEY").map(provider => provider.model), [
     "openrouter/free",
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-super-vl:free",
     "google/gemma-4-31b-it:free",
-    "meta/muse-ember-1.1:free",
-    "nvidia/nemotron-3.5-lightning:free",
     "google/gemma-4-26b-a4b-it:free",
+    "recursive/flint-v1.1:free",
+    "z-ai/glm-5.3:free",
   ]);
   assert.deepEqual(configured.filter(provider => provider.key === "GROQ_API_KEY").map(provider => provider.model), [
-    "openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct",
+    "openai/gpt-oss-120b", "openai/gpt-oss-20b",
   ]);
-  assert.deepEqual(configured.filter(provider => provider.key === "CEREBRAS_API_KEY").map(provider => provider.model), ["qwen-3-32b", "llama-3.3-70b"]);
-  assert.deepEqual(configured.filter(provider => provider.key === "GEMINI_API_KEY").map(provider => provider.model), ["gemini-2.5-flash", "gemini-2.5-flash-lite"]);
+  assert.deepEqual(configured.filter(provider => provider.key === "GEMINI_API_KEY").map(provider => provider.model), ["gemini-3.8-flash"]);
   assert.deepEqual(configured.filter(provider => provider.key === "OPENAI_API_KEY").map(provider => provider.model), ["gpt-4o-mini"]);
+  assert.equal(configured.find(provider => provider.model === "openrouter/free").temperature, null, "the dynamic OpenRouter route selects its own sampling-compatible model");
+  assert.equal(configured.find(provider => provider.model === "z-ai/glm-5.3:free").temperature, null, "the always-reasoning GLM model keeps its provider sampling default");
+  assert.equal(configured.find(provider => provider.key === "DEEPSEEK_API_KEY").temperature, null, "DeepSeek reasoner rejects the usual temperature parameter");
+  assert.equal(configured.find(provider => provider.key === "OPENAI_API_KEY").temperature, 0.5);
+});
+
+test("AI temperature uses a moderate default, clamps overrides, and omits unsupported dynamic/reasoning parameters", () => {
+  const configured = configuredAIProviders({
+    OPENROUTER_API_KEY: "openrouter",
+    GEMINI_API_KEY: "gemini",
+    OPENAI_API_KEY: "openai",
+    DEEPSEEK_API_KEY: "deepseek",
+    CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare",
+    CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    AI_TEMPERATURE: "0.35",
+  }, new Map());
+  assert.equal(configured.find(provider => provider.model === "nvidia/nemotron-3.5-super-vl:free").temperature, 0.35);
+  assert.equal(configured.find(provider => provider.model === "gemini-3.8-flash").temperature, 0.35);
+  assert.equal(configured.find(provider => provider.model === "@cf/openai/gpt-oss-20b").temperature, 0.35);
+  assert.equal(configured.find(provider => provider.model === "@cf/openai/gpt-oss-120b").temperature, 0.35);
+  assert.equal(configured.find(provider => provider.model === "deepseek-reasoner").temperature, null);
+  assert.equal(configuredAIProviders({ OPENAI_API_KEY: "openai", AI_TEMPERATURE: "9" }, new Map())[0].temperature, 1.2);
+  assert.equal(configuredAIProviders({ OPENAI_API_KEY: "openai", AI_TEMPERATURE: "-2" }, new Map())[0].temperature, 0);
+});
+
+test("long conversation validation accepts the expanded 80,000-character context bound", () => {
+  const messages = [];
+  for (let index = 0; index < 5; index++) {
+    messages.push({ role: "user", content: "u".repeat(7_000) });
+    messages.push({ role: "assistant", content: "a".repeat(8_000) });
+  }
+  messages.push({ role: "user", content: "u".repeat(5_000) });
+  assert.equal(validateHistory(messages).length, 11);
+  messages.at(-1).content += "x";
+  assert.throws(() => validateHistory(messages), /conversation is too long/);
 });
 
 test("AI Horde supports its documented anonymous bearer and registered API-key chat path", async () => {
@@ -4091,15 +4152,14 @@ test("Cloudflare Workers AI requires a scoped token and valid account ID, then u
     CLOUDFLARE_ACCOUNT_ID: accountId,
   };
   const configured = configuredAIProviders(env, new Map());
-  assert.deepEqual(configured.map(({ key, url, model }) => [key, url, model]), [[
-    "CLOUDFLARE_WORKERS_AI_API_KEY",
-    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
-    "@cf/meta/llama-3.1-8b-instruct",
-  ]]);
+  assert.deepEqual(configured.map(({ key, url, model }) => [key, url, model]), [
+    ["CLOUDFLARE_WORKERS_AI_API_KEY", `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, "@cf/openai/gpt-oss-20b"],
+    ["CLOUDFLARE_WORKERS_AI_API_KEY", `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, "@cf/openai/gpt-oss-120b"],
+  ]);
   assert.deepEqual(configuredAIProviderNames(env), ["cloudflare_workers_ai"]);
   const snapshot = getAIProviderStatusSnapshot(env, new Map());
   assert.equal(snapshot.providers[0].name, "cloudflare_workers_ai");
-  assert.deepEqual(snapshot.providers[0].models, ["@cf/meta/llama-3.1-8b-instruct"]);
+  assert.deepEqual(snapshot.providers[0].models, ["@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b"]);
   assert.doesNotMatch(JSON.stringify(snapshot), /cloudflare-workers-ai-test-token|0123456789abcdef/);
   assert.deepEqual(configuredAIProviderNames({ ...env, CLOUDFLARE_ACCOUNT_ID: "not-an-account-id" }), []);
   assert.deepEqual(configuredAIProviders({ ...env, CLOUDFLARE_ACCOUNT_ID: "not-an-account-id" }, new Map()), []);
@@ -4107,14 +4167,13 @@ test("Cloudflare Workers AI requires a scoped token and valid account ID, then u
     ...env,
     OPENROUTER_API_KEY: "openrouter",
     GROQ_API_KEY: "groq",
-    CEREBRAS_API_KEY: "cerebras",
     GEMINI_API_KEY: "gemini",
     OPENAI_API_KEY: "openai",
     DEEPSEEK_API_KEY: "deepseek",
     BAZAARLINK_API_KEY: "legacy",
   }, new Map());
   assert.deepEqual([...new Set(ordered.map(provider => provider.key))], [
-    "OPENROUTER_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY",
     "CLOUDFLARE_WORKERS_AI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "BAZAARLINK_API_KEY",
   ]);
 
@@ -4127,7 +4186,7 @@ test("Cloudflare Workers AI requires a scoped token and valid account ID, then u
       requestUrl = url;
       assert.equal(options.headers.authorization, "Bearer cloudflare-workers-ai-test-token");
       const request = JSON.parse(options.body);
-      assert.equal(request.model, "@cf/meta/llama-3.1-8b-instruct");
+      assert.equal(request.model, "@cf/openai/gpt-oss-20b");
       assert.equal(request.stream, true);
       return upstreamSse([
         { choices: [{ delta: { content: "Hello from the configured provider." }, finish_reason: null }] },
@@ -4140,6 +4199,30 @@ test("Cloudflare Workers AI requires a scoped token and valid account ID, then u
   assert.ok(events.some(event => event.type === "content" && event.delta.includes("Hello from the configured provider")));
   assert.equal(events.at(-1).type, "done");
   assert.doesNotMatch(JSON.stringify(events), /cloudflare-workers-ai-test-token/);
+});
+
+test("Cloudflare Workers AI silently falls through its compatible 20B and 120B chat models", async () => {
+  const accountId = "0123456789abcdef0123456789abcdef";
+  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
+  const attempts = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Calculate two plus two." }],
+    env: { CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare-fallback-test-token", CLOUDFLARE_ACCOUNT_ID: accountId },
+    providerHealthStore: new Map(),
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push({ url: String(url), body });
+      if (attempts.length === 1) return new Response("model temporarily unavailable", { status: 503 });
+      return upstreamSse([{ choices: [{ delta: { content: "The result is 4." }, finish_reason: "stop" }] }]);
+    },
+  });
+  assert.match(await response.text(), /The result is 4\./);
+  assert.deepEqual(attempts.map(attempt => [attempt.url, attempt.body.model]), [
+    [endpoint, "@cf/openai/gpt-oss-20b"],
+    [endpoint, "@cf/openai/gpt-oss-120b"],
+  ]);
+  assert.ok(attempts.every(attempt => attempt.body.temperature === 0.5));
+  assert.ok(attempts.every(attempt => attempt.body.tools.some(tool => tool.function.name === "calculate")));
 });
 
 test("Vercel provider health only exposes names to the key-verified TempAIChat Pages relay", async () => {
@@ -4192,7 +4275,7 @@ test("Vercel provider health only exposes names to the key-verified TempAIChat P
   assert.deepEqual(payload.configuredProviders, ["openrouter", "groq", "gemini"]);
   assert.equal(payload.configuredProviderCount, 3);
   assert.equal(payload.eligibleProviderCount, 3);
-  assert.equal(payload.configuredModelCount, 12);
+  assert.equal(payload.configuredModelCount, 9);
   assert.deepEqual(payload.providers.map(provider => [provider.name, provider.status, provider.eligibleNow]), [
     ["openrouter", "not_checked", true],
     ["groq", "not_checked", true],
@@ -4225,7 +4308,7 @@ test("provider health exposes only observed rate-limit headers and instance-loca
   const snapshot = getAIProviderStatusSnapshot(env, providerHealthStore);
   assert.equal(snapshot.configuredProviderCount, 1);
   assert.equal(snapshot.eligibleProviderCount, 1);
-  assert.equal(snapshot.configuredModelCount, 3);
+  assert.equal(snapshot.configuredModelCount, 2);
   assert.equal(snapshot.providers[0].name, "groq");
   assert.equal(snapshot.providers[0].status, "healthy");
   assert.equal(snapshot.providers[0].eligibleNow, true);
@@ -4269,21 +4352,16 @@ test("configured model-backup aliases are deduplicated, sanitized, and bounded p
   const configured = configuredAIProviders({
     GROQ_API_KEY: "groq",
     GROQ_MODEL: "llama-3.3-70b-versatile",
-    GROQ_BACKUP_MODELS: `groq-alt-one; groq-alt-two\ngroq-alt-one, invalid model, llama-3.3-70b-versatile, ${backups.join(", ")}`,
-    CEREBRAS_API_KEY: "cerebras",
-    CEREBRAS_BACKUP_MODEL: "cerebras-alt",
+    GROQ_BACKUP_MODELS: `groq-alt-one; groq-alt-two\ngroq-alt-one, invalid model, llama-3.3-70b-versatile, qwen/qwen3-32b, meta-llama/llama-4-scout-17b-16e-instruct, ${backups.join(", ")}`,
     OPENROUTER_API_KEY: "openrouter",
     OPENROUTER_MODEL_BACKUPS: "router-alt-one, router-alt-two",
   }, new Map());
   assert.deepEqual(configured.filter(provider => provider.key === "GROQ_API_KEY").map(provider => provider.model), [
-    "openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct", "groq-alt-one", "groq-alt-two", ...backups.slice(0, 3),
-  ]);
-  assert.deepEqual(configured.filter(provider => provider.key === "CEREBRAS_API_KEY").map(provider => provider.model), [
-    "qwen-3-32b", "llama-3.3-70b", "cerebras-alt",
+    "openai/gpt-oss-120b", "openai/gpt-oss-20b", "groq-alt-one", "groq-alt-two", ...backups.slice(0, 4),
   ]);
   assert.deepEqual(configured.filter(provider => provider.key === "OPENROUTER_API_KEY").map(provider => provider.model), [
-    "openrouter/free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free",
-    "meta/muse-ember-1.1:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free", "router-alt-one",
+    "openrouter/free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free",
+    "recursive/flint-v1.1:free", "z-ai/glm-5.3:free", "router-alt-one", "router-alt-two",
   ]);
 });
 
@@ -5010,7 +5088,6 @@ test("TempAIChat fails closed on an invalid Vercel URL instead of using Pages pr
       DATABASE_CONNECTION_KEY: "invalid-vercel-url-relay-key",
       VERCEL_AI_URL: "https://invalid.vercel.app/not-an-api-route",
       GROQ_API_KEY: "pages-must-not-be-used-groq-secret",
-      CEREBRAS_API_KEY: "pages-must-not-be-used-cerebras-secret",
     },
     fetchImpl: async () => {
       outboundCalls++;
@@ -5021,7 +5098,7 @@ test("TempAIChat fails closed on an invalid Vercel URL instead of using Pages pr
   assert.equal(response.status, 502);
   const output = await response.text();
   assert.match(JSON.parse(output).error, /temporarily unavailable/i);
-  assert.doesNotMatch(output, /pages-must-not-be-used-(?:groq|cerebras)-secret|invalid\.vercel\.app/);
+  assert.doesNotMatch(output, /pages-must-not-be-used-groq-secret|invalid\.vercel\.app/);
 });
 
 test("TempAIChat keeps AI provider failover on Vercel and never switches to the Pages pool", async () => {
@@ -5075,7 +5152,6 @@ test("AI silently falls through the ordered free-model pool before the next conf
   const keys = {
     OPENROUTER_API_KEY: "openrouter-test-secret",
     GROQ_API_KEY: "groq-test-secret",
-    CEREBRAS_API_KEY: "cerebras-test-secret",
     GEMINI_API_KEY: "gemini-test-secret",
     DEEPSEEK_API_KEY: "deepseek-test-secret",
     BAZAARLINK_API_KEY: "legacy-test-secret",
@@ -5087,8 +5163,8 @@ test("AI silently falls through the ordered free-model pool before the next conf
     fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
       attempts.push({ url: String(url), body, authorization: options.headers.authorization });
-      if (attempts.length <= 7) return new Response(`provider internal failure ${attempts.length}`, { status: attempts.length === 1 ? 429 : 404, headers: { "retry-after": "45" } });
-      if (attempts.length === 8) return upstreamSse([
+      if (attempts.length <= 6) return new Response(`provider internal failure ${attempts.length}`, { status: attempts.length === 1 ? 429 : 404, headers: { "retry-after": "45" } });
+      if (attempts.length === 7) return upstreamSse([
         { choices: [{ delta: { content: "Hello from the fallback." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
       ]);
@@ -5100,24 +5176,26 @@ test("AI silently falls through the ordered free-model pool before the next conf
   assert.equal(response.status, 200);
   assert.deepEqual(attempts.map(({ url, body }) => [url, body.model]), [
     ["https://openrouter.ai/api/v1/chat/completions", "openrouter/free"],
-    ["https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3-ultra-550b-a55b:free"],
     ["https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-super-vl:free"],
     ["https://openrouter.ai/api/v1/chat/completions", "google/gemma-4-31b-it:free"],
-    ["https://openrouter.ai/api/v1/chat/completions", "meta/muse-ember-1.1:free"],
-    ["https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-lightning:free"],
     ["https://openrouter.ai/api/v1/chat/completions", "google/gemma-4-26b-a4b-it:free"],
+    ["https://openrouter.ai/api/v1/chat/completions", "recursive/flint-v1.1:free"],
+    ["https://openrouter.ai/api/v1/chat/completions", "z-ai/glm-5.3:free"],
     ["https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"],
   ]);
+  assert.equal(attempts[0].body.temperature, undefined, "OpenRouter's dynamic selector chooses a model without an injected sampling value");
+  assert.equal(attempts[1].body.temperature, 0.5);
+  assert.equal(attempts[5].body.temperature, undefined, "GLM 5.3 keeps its reasoning-first default sampling");
   assert.deepEqual(attempts.map(attempt => attempt.authorization), [
-    ...Array(7).fill("Bearer openrouter-test-secret"), "Bearer groq-test-secret",
+    ...Array(6).fill("Bearer openrouter-test-secret"), "Bearer groq-test-secret",
   ]);
   assert.deepEqual(attempts[0].body.models, [
-    "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free",
-    "meta/muse-ember-1.1:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free",
+    "recursive/flint-v1.1:free", "z-ai/glm-5.3:free",
   ]);
   assert.match(output, /Hello from the fallback\./);
   const providerResets = events.filter(event => event.type === "reset");
-  assert.equal(providerResets.length, 7);
+  assert.equal(providerResets.length, 6);
   assert.ok(providerResets.every(event => event.scope === "provider"));
   assert.equal(events.some(event => event.type === "error"), false);
   assert.equal(events.at(-1).type, "done");
@@ -5133,7 +5211,7 @@ test("404 model, 429 quota, and 503 provider failures silently reach the next co
   ];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Complete the workflow and summarize it." }],
-    env: { GROQ_API_KEY: "groq-private-key", CEREBRAS_API_KEY: "cerebras-private-key" },
+    env: { GROQ_API_KEY: "groq-private-key", GEMINI_API_KEY: "gemini-private-key", OPENAI_API_KEY: "openai-private-key" },
     providerHealthStore: new Map(),
     fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
@@ -5152,16 +5230,16 @@ test("404 model, 429 quota, and 503 provider failures silently reach the next co
   const events = serverEvents(output);
   assert.deepEqual(attempts.slice(0, 3), [
     { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b" },
-    { url: "https://api.groq.com/openai/v1/chat/completions", model: "qwen/qwen3-32b" },
-    { url: "https://api.groq.com/openai/v1/chat/completions", model: "meta-llama/llama-4-scout-17b-16e-instruct" },
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-20b" },
+    { url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-3.8-flash" },
   ]);
-  assert.equal(attempts[3].url, "https://api.cerebras.ai/v1/chat/completions");
+  assert.equal(attempts[3].url, "https://api.openai.com/v1/chat/completions");
   assert.equal(events.filter(event => event.type === "reset").length, 3);
   assert.ok(events.filter(event => event.type === "reset").every(event => event.scope === "provider"));
   assert.equal(events.some(event => event.type === "error"), false);
   assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /All requested steps completed and verified/);
   assert.equal(events.at(-1).type, "done");
-  assert.doesNotMatch(output, /model-not-found|hidden-model-alpha|quota exceeded|account-private-quota|upstream maintenance|private-cluster-name|groq-private-key|cerebras-private-key/);
+  assert.doesNotMatch(output, /model-not-found|hidden-model-alpha|quota exceeded|account-private-quota|upstream maintenance|private-cluster-name|groq-private-key|gemini-private-key|openai-private-key/);
 });
 
 test("a fallback provider can serve requests when the primary key is not configured", async () => {
@@ -5182,7 +5260,7 @@ test("a fallback provider can serve requests when the primary key is not configu
   assert.equal(request.url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
   assert.equal(request.options.headers.authorization, "Bearer gemini-only-secret");
   assert.equal(request.options.headers["x-goog-api-key"], "gemini-only-secret");
-  assert.equal(request.body.model, "gemini-2.5-flash");
+  assert.equal(request.body.model, "gemini-3.8-flash");
   assert.equal(request.body.stream, true);
   assert.match(output, /A streamed Gemini answer\./);
 });
@@ -5204,11 +5282,10 @@ test("a configured OpenRouter model falls through its ordered free-model pool si
   assert.deepEqual(attempts.map(({ url, model }) => ({ url, model })), [
     { url: "https://openrouter.ai/api/v1/chat/completions", model: "fast-free-model:free" },
     { url: "https://openrouter.ai/api/v1/chat/completions", model: "openrouter/free" },
-    { url: "https://openrouter.ai/api/v1/chat/completions", model: "nvidia/nemotron-3-ultra-550b-a55b:free" },
+    { url: "https://openrouter.ai/api/v1/chat/completions", model: "nvidia/nemotron-3.5-super-vl:free" },
   ]);
   assert.deepEqual(attempts[0].models, [
-    "openrouter/free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free",
-    "meta/muse-ember-1.1:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "recursive/flint-v1.1:free",
   ]);
   assert.match(output, /OpenRouter's free pool answered\./);
   assert.equal(serverEvents(output).some(event => event.type === "error"), false);
@@ -5223,7 +5300,7 @@ test("HTTP 400, 402, 404, 500, 502, and 503 silently fall through the configured
     env: {
       GROQ_API_KEY: "groq-backup-key",
       GROQ_BACKUP_MODELS: "groq-backup-one, groq-backup-two, groq-backup-three, groq-backup-four",
-      CEREBRAS_API_KEY: "cerebras-backup-key",
+      GEMINI_API_KEY: "gemini-backup-key",
     },
     fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
@@ -5234,15 +5311,16 @@ test("HTTP 400, 402, 404, 500, 502, and 503 silently fall through the configured
   });
   const output = await response.text();
   assert.deepEqual(attempts.map(attempt => attempt.body.model), [
-    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct", "groq-backup-one", "groq-backup-two", "groq-backup-three", "groq-backup-four",
+    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "groq-backup-one", "groq-backup-two", "groq-backup-three", "groq-backup-four", "gemini-3.8-flash",
   ]);
   assert.equal(attempts[0].body.frequency_penalty, 0.45);
   assert.equal(attempts[1].body.presence_penalty, undefined);
-  assert.ok(attempts.every(attempt => attempt.url === "https://api.groq.com/openai/v1/chat/completions"));
+  assert.ok(attempts.slice(0, 7).every(attempt => attempt.url === "https://api.groq.com/openai/v1/chat/completions"));
+  assert.equal(attempts[7].url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
   assert.ok(attempts.every(attempt => attempt.body.stream === true));
   assert.match(output, /The fallback model answered\./);
   assert.equal(serverEvents(output).some(event => event.type === "error"), false);
-  assert.doesNotMatch(output, /provider failure|HTTP 400|HTTP 402|HTTP 404|groq-backup-key/);
+  assert.doesNotMatch(output, /provider failure|HTTP 400|HTTP 402|HTTP 404|groq-backup-key|gemini-backup-key/);
 });
 
 test("an all-open provider circuit probes the soonest-expiring configured service", async () => {
@@ -5286,7 +5364,7 @@ test("a failed open-circuit probe still falls through to every configured provid
   const output = await response.text();
   assert.deepEqual(attempts, [
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
   ]);
   assert.match(output, /Fallback after probe\./);
 });
@@ -5532,7 +5610,6 @@ test("failed provider diagnostics are cancelled immediately before silent model 
 test("provider failures stay silent through every configured model and expose only a generic terminal error", async () => {
   const env = {
     GROQ_API_KEY: "groq-test-secret",
-    CEREBRAS_API_KEY: "cerebras-test-secret",
     OPENROUTER_API_KEY: "openrouter-test-secret",
     GEMINI_API_KEY: "gemini-test-secret",
     DEEPSEEK_API_KEY: "deepseek-test-secret",
@@ -5573,7 +5650,7 @@ test("provider failures stay silent through every configured model and expose on
   assert.equal(resets.length, candidateChain.length);
   assert.ok(resets.every(event => event.scope === "provider"));
   assert.doesNotMatch(output, /upstream model is temporarily disabled|Diagnostic credential|provider internal failure/);
-  assert.doesNotMatch(output, /groq-test-secret|cerebras-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret/);
+  assert.doesNotMatch(output, /groq-test-secret|openrouter-test-secret|gemini-test-secret|deepseek-test-secret|legacy-test-secret/);
   assert.equal(events.some(event => event.type === "provider_diagnostics"), false, "normal requests never expose provider diagnostics");
 });
 
@@ -5608,6 +5685,7 @@ test("provider failover after a tool call keeps the existing tool result and cap
     messages: [{ role: "user", content: "Calculate two plus two." }],
     env: { GROQ_API_KEY: "primary-test-secret", GEMINI_API_KEY: "gemini-test-secret" },
     userId: "user-1",
+    providerHealthStore: new Map(),
     fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
       attempts.push({ url: String(url), body });
@@ -5615,7 +5693,7 @@ test("provider failover after a tool call keeps the existing tool result and cap
         role: "assistant",
         tool_calls: [{ id: "calculate-1", type: "function", function: { name: "calculate", arguments: JSON.stringify({ expression: "2 + 2" }) } }],
       } }] }), { headers: { "content-type": "application/json" } });
-      if ([2, 3, 4].includes(attempts.length)) return new Response("primary follow-up failed", { status: 502 });
+      if ([2, 3].includes(attempts.length)) return new Response("primary follow-up failed", { status: 502 });
       return upstreamSse([
         { choices: [{ delta: { content: "The calculation is 4." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -5624,22 +5702,21 @@ test("provider failover after a tool call keeps the existing tool result and cap
   });
   const output = await response.text();
   const events = serverEvents(output);
-  assert.equal(attempts.length, 5);
+  assert.equal(attempts.length, 4);
   assert.deepEqual(attempts.map(attempt => attempt.url), [
-    "https://api.groq.com/openai/v1/chat/completions",
     "https://api.groq.com/openai/v1/chat/completions",
     "https://api.groq.com/openai/v1/chat/completions",
     "https://api.groq.com/openai/v1/chat/completions",
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
   ]);
   assert.deepEqual(attempts.map(attempt => attempt.body.model), [
-    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct", "gemini-2.5-flash",
+    "openai/gpt-oss-120b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "gemini-3.8-flash",
   ]);
   for (const attempt of attempts.slice(1)) {
     assert.equal(attempt.body.tool_choice, "auto");
     assert.ok(attempt.body.tools.some(tool => tool.function.name === "calculate"));
   }
-  const toolResult = attempts[4].body.messages.find(message => message.role === "tool");
+  const toolResult = attempts[3].body.messages.find(message => message.role === "tool");
   assert.deepEqual(JSON.parse(toolResult.content), { expression: "2 + 2", result: 4 });
   assert.ok(events.some(event => event.type === "tool" && event.name === "calculate" && event.state === "complete"));
   assert.match(output, /The calculation is 4\./);

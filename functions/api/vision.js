@@ -6,6 +6,7 @@ import { formatByteLimit } from "../_lib/file-limits.js";
 
 const VISION_RESPONSE_MAX_BYTES = 256 * 1024;
 const VISION_PROVIDER_TIMEOUT_MS = 22_000;
+const VISION_TOTAL_TIMEOUT_MS = 75_000;
 const VISION_REQUESTS_PER_MINUTE = 6;
 const VISION_WINDOW_MS = 60_000;
 const VISION_PROMPT = [
@@ -16,12 +17,72 @@ const VISION_PROMPT = [
 ].join(" ");
 
 const VISION_PROVIDER_SPECS = Object.freeze([
-  { name: "openrouter", key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_VISION_MODEL", defaultModel: "nvidia/nemotron-3.5-super-vl:free", type: "openai-compatible", url: "https://openrouter.ai/api/v1/chat/completions" },
-  { name: "gemini", key: "GEMINI_API_KEY", modelKey: "GEMINI_VISION_MODEL", defaultModel: "gemini-2.5-flash", type: "gemini" },
-  { name: "groq", key: "GROQ_API_KEY", modelKey: "GROQ_VISION_MODEL", defaultModel: "meta-llama/llama-4-scout-17b-16e-instruct", type: "openai-compatible", url: "https://api.groq.com/openai/v1/chat/completions" },
-  { name: "kilo", key: "KILO_AI_GATEWAY_API_KEY", anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED", modelKey: "KILO_AI_GATEWAY_VISION_MODEL", defaultModel: "nvidia/nemotron-3.5-super-vl:free", type: "openai-compatible", url: "https://ai-gateway.kilo.ai/api/v1/chat/completions" },
+  {
+    name: "openrouter",
+    key: "OPENROUTER_API_KEY",
+    modelKey: "OPENROUTER_VISION_MODEL",
+    backupModelsKey: "OPENROUTER_VISION_BACKUP_MODELS",
+    defaultModel: "nvidia/nemotron-3.5-super-vl:free",
+    modelPool: [
+      "google/gemma-4-31b-it:free",
+      "google/gemma-4-26b-a4b-it:free",
+      "meta/muse-ember-1.1:free",
+      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    ],
+    type: "openai-compatible",
+    url: "https://openrouter.ai/api/v1/chat/completions",
+  },
+  {
+    name: "gemini",
+    key: "GEMINI_API_KEY",
+    modelKey: "GEMINI_VISION_MODEL",
+    backupModelsKey: "GEMINI_VISION_BACKUP_MODELS",
+    defaultModel: "gemini-3.8-flash",
+    type: "gemini",
+  },
+  {
+    name: "openai",
+    key: "OPENAI_API_KEY",
+    modelKey: "OPENAI_VISION_MODEL",
+    backupModelsKey: "OPENAI_VISION_BACKUP_MODELS",
+    defaultModel: "gpt-4o-mini",
+    type: "openai-compatible",
+    url: "https://api.openai.com/v1/chat/completions",
+  },
+  {
+    name: "kilo",
+    key: "KILO_AI_GATEWAY_API_KEY",
+    anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED",
+    modelKey: "KILO_AI_GATEWAY_VISION_MODEL",
+    backupModelsKey: "KILO_AI_GATEWAY_VISION_BACKUP_MODELS",
+    defaultModel: "nvidia/nemotron-3.5-super-vl:free",
+    type: "openai-compatible",
+    url: "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+  },
 ]);
+const VISION_DEFAULT_TEMPERATURE = 0.2;
 const visionRateBuckets = new Map();
+
+function supportsVisionTemperature(providerName, model) {
+  const modelId = String(model || "").toLowerCase();
+  if (providerName === "openrouter" && (
+    modelId === "meta/muse-ember-1.1:free"
+    || /(?:reasoning|reasoner)(?::free)?$/.test(modelId)
+  )) return false;
+  return true;
+}
+
+function configuredVisionModels(env, spec) {
+  const validModel = model => typeof model === "string" && model.length > 0 && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model);
+  const requestedModel = String(env?.[spec.modelKey] || "").trim();
+  if (requestedModel && !validModel(requestedModel)) return [];
+  const primary = requestedModel || spec.defaultModel;
+  const backups = [env?.[spec.backupModelsKey]]
+    .flatMap(value => Array.isArray(value) ? value : typeof value === "string" ? value.split(/[;,\n]/) : [])
+    .map(value => String(value || "").trim())
+    .filter(validModel);
+  return [...new Set([primary, ...(Array.isArray(spec.modelPool) ? spec.modelPool : []), ...backups])].filter(validModel).slice(0, 8);
+}
 
 export function configuredVisionProviders(env = {}) {
   return VISION_PROVIDER_SPECS.flatMap(spec => {
@@ -29,10 +90,13 @@ export function configuredVisionProviders(env = {}) {
     const anonymousEnabled = Boolean(spec.anonymousEnabledKey)
       && String(env?.[spec.anonymousEnabledKey] || "").trim().toLowerCase() === "true";
     if (!apiKey && !anonymousEnabled) return [];
-    const requestedModel = String(env?.[spec.modelKey] || "").trim();
-    const model = requestedModel || spec.defaultModel;
-    if (!model || model.length > 160 || /[\s\u0000-\u001f]/.test(model)) return [];
-    return [{ ...spec, apiKey, model }];
+    return configuredVisionModels(env, spec).map((model, modelIndex) => ({
+      ...spec,
+      apiKey,
+      model,
+      modelIndex,
+      temperature: supportsVisionTemperature(spec.name, model) ? VISION_DEFAULT_TEMPERATURE : null,
+    }));
   });
 }
 
@@ -43,12 +107,14 @@ function cancelQuietly(response) {
   } catch {}
 }
 
-function providerSignal(requestSignal) {
+function providerSignal(requestSignal, deadlineAt = Date.now() + VISION_TOTAL_TIMEOUT_MS) {
   const controller = new AbortController();
   const abortFromRequest = () => controller.abort(requestSignal?.reason || new Error("Request cancelled."));
   if (requestSignal?.aborted) abortFromRequest();
   else requestSignal?.addEventListener("abort", abortFromRequest, { once: true });
-  const timeout = setTimeout(() => controller.abort(new Error("Vision provider request timed out.")), VISION_PROVIDER_TIMEOUT_MS);
+  const remainingMs = Math.max(1, deadlineAt - Date.now());
+  const timeoutMs = Math.min(VISION_PROVIDER_TIMEOUT_MS, remainingMs);
+  const timeout = setTimeout(() => controller.abort(new Error("Vision provider request timed out.")), timeoutMs);
   return {
     signal: controller.signal,
     cleanup() {
@@ -73,7 +139,7 @@ function visionProviderRequest(provider, image, signal, prompt = VISION_PROMPT) 
           { text: prompt },
           { inlineData: { mimeType: image.mediaType, data: image.imageBase64 } },
         ] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 3_072 },
+        generationConfig: { ...(Number.isFinite(provider.temperature) ? { temperature: provider.temperature } : {}), maxOutputTokens: 3_072 },
       }),
       signal,
     };
@@ -91,7 +157,7 @@ function visionProviderRequest(provider, image, signal, prompt = VISION_PROMPT) 
       model: provider.model,
       stream: false,
       max_tokens: 3_072,
-      temperature: 0.2,
+      ...(Number.isFinite(provider.temperature) ? { temperature: provider.temperature } : {}),
       messages: [{ role: "user", content: [
         { type: "text", text: prompt },
         { type: "image_url", image_url: { url: `data:${image.mediaType};base64,${image.imageBase64}` } },
@@ -124,7 +190,7 @@ function videoVisionProviderRequest(provider, frames, { question, videoName }, s
     return {
       url: endpoint,
       headers: { "content-type": "application/json", accept: "application/json", "x-goog-api-key": provider.apiKey },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0.2, maxOutputTokens: 3_072 } }),
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { ...(Number.isFinite(provider.temperature) ? { temperature: provider.temperature } : {}), maxOutputTokens: 3_072 } }),
       signal,
     };
   }
@@ -141,7 +207,13 @@ function videoVisionProviderRequest(provider, frames, { question, videoName }, s
       accept: "application/json",
       ...(provider.name === "openrouter" ? { "http-referer": "https://nishproductions.pages.dev", "x-title": "Nish AI" } : {}),
     },
-    body: JSON.stringify({ model: provider.model, stream: false, max_tokens: 3_072, temperature: 0.2, messages: [{ role: "user", content }] }),
+    body: JSON.stringify({
+      model: provider.model,
+      stream: false,
+      max_tokens: 3_072,
+      ...(Number.isFinite(provider.temperature) ? { temperature: provider.temperature } : {}),
+      messages: [{ role: "user", content }],
+    }),
     signal,
   };
 }
@@ -156,8 +228,8 @@ function providerDescription(payload, provider) {
   return "";
 }
 
-async function requestProviderDescription(provider, image, { fetchImpl, requestSignal, prompt = VISION_PROMPT }) {
-  const scoped = providerSignal(requestSignal);
+async function requestProviderDescription(provider, image, { fetchImpl, requestSignal, prompt = VISION_PROMPT, deadlineAt }) {
+  const scoped = providerSignal(requestSignal, deadlineAt);
   try {
     const request = visionProviderRequest(provider, image, scoped.signal, prompt);
     const response = await fetchImpl(request.url, {
@@ -211,16 +283,18 @@ export async function analyzeAttachedImage(input, {
   const prompt = safeQuestion ? `${VISION_PROMPT} Focus your plain-text description on the user's visual question: ${safeQuestion}` : VISION_PROMPT;
   const providers = configuredVisionProviders(env);
   if (!providers.length) throw new Error("No image-capable vision provider is configured. Please contact support.");
+  const deadlineAt = Date.now() + VISION_TOTAL_TIMEOUT_MS;
   for (const provider of providers) {
     if (requestSignal?.aborted) throw requestSignal.reason || new Error("Image analysis was cancelled.");
-    const description = await requestProviderDescription(provider, image, { fetchImpl, requestSignal, prompt });
+    if (Date.now() >= deadlineAt) break;
+    const description = await requestProviderDescription(provider, image, { fetchImpl, requestSignal, prompt, deadlineAt });
     if (description) return description.slice(0, MAX_VISION_DESCRIPTION_CHARS);
   }
   throw new Error("The attached image could not be analyzed by the configured vision providers. Please try again later.");
 }
 
 async function requestProviderVideoDescription(provider, frames, options) {
-  const scoped = providerSignal(options.requestSignal);
+  const scoped = providerSignal(options.requestSignal, options.deadlineAt);
   try {
     const request = videoVisionProviderRequest(provider, frames, options, scoped.signal);
     const response = await options.fetchImpl(request.url, {
@@ -258,11 +332,12 @@ export async function analyzeVideoFrames(frames, {
   if (!safeFrames.length) throw new VisionInputError("No sampled video frames were supplied.", 400, "VISION_VIDEO_FRAMES_MISSING");
   const safeQuestion = typeof question === "string" ? question.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 1_000) : "";
   const safeVideoName = typeof videoName === "string" ? videoName.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 180) || "attached video" : "attached video";
-  const options = { question: safeQuestion, videoName: safeVideoName, fetchImpl, requestSignal };
   const providers = configuredVisionProviders(env);
   if (!providers.length) throw new Error("No video-capable vision provider is configured. Please contact support.");
+  const options = { question: safeQuestion, videoName: safeVideoName, fetchImpl, requestSignal, deadlineAt: Date.now() + VISION_TOTAL_TIMEOUT_MS };
   for (const provider of providers) {
     if (requestSignal?.aborted) throw requestSignal.reason || new Error("Video analysis was cancelled.");
+    if (Date.now() >= options.deadlineAt) break;
     const description = await requestProviderVideoDescription(provider, safeFrames, options);
     if (description) return description.slice(0, MAX_VISION_DESCRIPTION_CHARS);
   }
@@ -314,9 +389,11 @@ export function createVisionHandlers({
     const providers = configuredVisionProviders(env);
     if (!providers.length) return visionError("No image-capable provider is configured. Please contact support.", 503, "VISION_NOT_CONFIGURED");
 
+    const deadlineAt = Date.now() + VISION_TOTAL_TIMEOUT_MS;
     for (const provider of providers) {
       if (request.signal.aborted) return new Response(null, { status: 499 });
-      const description = await requestProviderDescription(provider, image, { fetchImpl, requestSignal: request.signal });
+      if (Date.now() >= deadlineAt) break;
+      const description = await requestProviderDescription(provider, image, { fetchImpl, requestSignal: request.signal, deadlineAt });
       if (description) return json({ ok: true, description: description.slice(0, MAX_VISION_DESCRIPTION_CHARS) });
     }
     return visionError("The image could not be analyzed by the configured vision providers. Please try again later or use a supported image.", 502, "VISION_PROVIDER_FAILURE");

@@ -29,28 +29,26 @@ import { CURRENT_HISTORY_INDEX_MAX_BYTES, DEFAULT_MEMORY_LIMIT, SAVED_CHATS_INDE
 export const AI_MODEL = "auto:free";
 export const MAX_HISTORY_MESSAGES = 64;
 const OPENROUTER_FALLBACK_MODELS = Object.freeze([
-  "nvidia/nemotron-3-ultra-550b-a55b:free",
   "nvidia/nemotron-3.5-super-vl:free",
   "google/gemma-4-31b-it:free",
-  "meta/muse-ember-1.1:free",
-  "nvidia/nemotron-3.5-lightning:free",
   "google/gemma-4-26b-a4b-it:free",
+  "recursive/flint-v1.1:free",
+  "z-ai/glm-5.3:free",
 ]);
 const AI_PROVIDERS = [
   { key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_MODEL", backupModelsKey: "OPENROUTER_BACKUP_MODELS", url: "https://openrouter.ai/api/v1/chat/completions", model: "openrouter/free", modelPool: ["openrouter/free", ...OPENROUTER_FALLBACK_MODELS], priority: 0 },
-  { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b", modelPool: ["openai/gpt-oss-120b", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct"], priority: 1 },
-  { key: "CEREBRAS_API_KEY", modelKey: "CEREBRAS_MODEL", backupModelsKey: "CEREBRAS_BACKUP_MODELS", url: "https://api.cerebras.ai/v1/chat/completions", model: "qwen-3-32b", modelPool: ["qwen-3-32b", "llama-3.3-70b"], priority: 2 },
-  { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", backupModelsKey: "GEMINI_BACKUP_MODELS", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-2.5-flash", modelPool: ["gemini-2.5-flash", "gemini-2.5-flash-lite"], priority: 3 },
-  { key: "CLOUDFLARE_WORKERS_AI_API_KEY", accountIdKey: "CLOUDFLARE_ACCOUNT_ID", modelKey: "CLOUDFLARE_WORKERS_AI_MODEL", backupModelsKey: "CLOUDFLARE_WORKERS_AI_BACKUP_MODELS", url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1/chat/completions", model: "@cf/meta/llama-3.1-8b-instruct", priority: 4 },
-  { key: "OPENAI_API_KEY", modelKey: "OPENAI_MODEL", backupModelsKey: "OPENAI_BACKUP_MODELS", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", priority: 5 },
-  { key: "DEEPSEEK_API_KEY", modelKey: "DEEPSEEK_MODEL", backupModelsKey: "DEEPSEEK_BACKUP_MODELS", url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner", priority: 6 },
+  { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b", modelPool: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], priority: 1 },
+  { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", backupModelsKey: "GEMINI_BACKUP_MODELS", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-3.8-flash", modelPool: ["gemini-3.8-flash"], priority: 2 },
+  { key: "CLOUDFLARE_WORKERS_AI_API_KEY", accountIdKey: "CLOUDFLARE_ACCOUNT_ID", modelKey: "CLOUDFLARE_WORKERS_AI_MODEL", backupModelsKey: "CLOUDFLARE_WORKERS_AI_BACKUP_MODELS", url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1/chat/completions", model: "@cf/openai/gpt-oss-20b", modelPool: ["@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b"], freeModelPool: ["@cf/openai/gpt-oss-20b"], priority: 3 },
+  { key: "OPENAI_API_KEY", modelKey: "OPENAI_MODEL", backupModelsKey: "OPENAI_BACKUP_MODELS", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", priority: 4 },
+  { key: "DEEPSEEK_API_KEY", modelKey: "DEEPSEEK_MODEL", backupModelsKey: "DEEPSEEK_BACKUP_MODELS", url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner", priority: 5 },
   // Keep the configured legacy provider as a last-resort compatibility path.
-  { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", backupModelsKey: "BAZAARLINK_BACKUP_MODELS", url: "https://api.bazaarlink.ai/v1/chat/completions", model: AI_MODEL, priority: 7 },
+  { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", backupModelsKey: "BAZAARLINK_BACKUP_MODELS", url: "https://api.bazaarlink.ai/v1/chat/completions", model: AI_MODEL, priority: 6 },
   // Kilo's free router permits unauthenticated requests; it is enabled only by
   // the isolated public API or an explicit runtime configuration.
-  { key: "KILO_AI_GATEWAY_API_KEY", anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED", modelKey: "KILO_AI_GATEWAY_MODEL", backupModelsKey: "KILO_AI_GATEWAY_BACKUP_MODELS", url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", modelPool: ["kilo-auto/free"], priority: 8 },
+  { key: "KILO_AI_GATEWAY_API_KEY", anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED", modelKey: "KILO_AI_GATEWAY_MODEL", backupModelsKey: "KILO_AI_GATEWAY_BACKUP_MODELS", url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", modelPool: ["kilo-auto/free"], priority: 7 },
   // The public Horde chat front documents the anonymous key and OpenAI-style API.
-  { key: "AI_HORDE_API_KEY", anonymousEnabledKey: "AI_HORDE_ANONYMOUS_ENABLED", anonymousApiKey: "0000000000", modelKey: "AI_HORDE_MODEL", backupModelsKey: "AI_HORDE_BACKUP_MODELS", url: "https://oai.aihorde.net/v1/chat/completions", model: "koboldcpp/Meta-Llama-3.1-8B-Instruct", maxCompletionTokens: 512, priority: 9 },
+  { key: "AI_HORDE_API_KEY", anonymousEnabledKey: "AI_HORDE_ANONYMOUS_ENABLED", anonymousApiKey: "0000000000", modelKey: "AI_HORDE_MODEL", backupModelsKey: "AI_HORDE_BACKUP_MODELS", url: "https://oai.aihorde.net/v1/chat/completions", model: "koboldcpp/Meta-Llama-3.1-8B-Instruct", maxCompletionTokens: 512, priority: 8 },
 ];
 const AI_PROVIDER_HEALTH = new Map();
 const FREE_AI_PROVIDER_HEALTH = new Map();
@@ -58,7 +56,7 @@ const AI_PROVIDER_FAILURE_COOLDOWN_MS = 20_000;
 const AI_PROVIDER_RATE_LIMIT_COOLDOWN_MS = 45_000;
 const AI_PROVIDER_AUTH_COOLDOWN_MS = 5 * 60_000;
 const MAX_MESSAGE_CHARS = 8_000;
-const MAX_CONTEXT_CHARS = 52_000;
+const MAX_CONTEXT_CHARS = 80_000;
 const AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS = 12_000;
 const AI_PROVIDER_IDLE_TIMEOUT_MS = 90_000;
 const MAX_PROVIDER_SSE_EVENT_CHARS = 512_000;
@@ -96,7 +94,10 @@ const MAX_OUTPUT_CONTINUATIONS = 2;
 const MAX_RECALL_TOOL_RESULT_CHARS = 32_000;
 const CONTINUE_INCOMPLETE_RESPONSE_PROMPT = "Continue the previous answer from the exact point where it stopped. Do not repeat completed text; preserve any open code block and finish the complete answer.";
 const CONTINUE_TEXT_FILE_PROMPT = "The text file still has buffered content and is not downloadable yet. Do not tell the user it is ready. Continue the exact file with create_text_file, use the same filename and MIME type, set append=true, and use final=true only on the last chunk.";
-export const AI_MAX_COMPLETION_TOKENS = 8_192;
+export const AI_MAX_COMPLETION_TOKENS = 12_288;
+const AI_MAX_COMPLETION_TOKENS_HARD_LIMIT = 16_384;
+const AI_DEFAULT_TEMPERATURE = 0.5;
+const AI_MAX_TEMPERATURE = 1.2;
 const AI_CONFIG_ERROR = "Nish AI Chat is currently unavailable. Please contact support.";
 const AI_CONFIG_ERROR_CODE = "AI_NOT_CONFIGURED";
 const AI_PROVIDER_FAILURE = "The AI service is temporarily unavailable. Please try again.";
@@ -1465,10 +1466,46 @@ function orderHealthyProviders(providers, healthStore, now = Date.now()) {
     .sort((a, b) => a.priority - b.priority || (a.modelIndex || 0) - (b.modelIndex || 0) || providerScore(a, b, healthStore));
 }
 
-const DEPRECATED_AI_MODEL_IDS = new Set(["llama-3.3-70b-versatile"]);
+const DEPRECATED_AI_MODEL_IDS = Object.freeze({
+  GROQ_API_KEY: new Set([
+    "llama-3.1-8b-instant",
+    "llama-3.3-70b-versatile",
+    "qwen/qwen3-32b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "qwen/qwen3.6-27b",
+  ]),
+});
+
+function configuredAITemperature(value) {
+  if (value === undefined || value === null || !String(value).trim()) return AI_DEFAULT_TEMPERATURE;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return AI_DEFAULT_TEMPERATURE;
+  return Math.max(0, Math.min(AI_MAX_TEMPERATURE, parsed));
+}
+
+function configuredAICompletionTokenLimit(value) {
+  if (value === undefined || value === null || !String(value).trim()) return AI_MAX_COMPLETION_TOKENS;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 256) return AI_MAX_COMPLETION_TOKENS;
+  return Math.min(AI_MAX_COMPLETION_TOKENS_HARD_LIMIT, Math.floor(parsed));
+}
+
+function supportsProviderTemperature(provider, model) {
+  const modelId = String(model || "").toLowerCase();
+  if (provider.key === "DEEPSEEK_API_KEY" && /deepseek-(?:reasoner|r1)/i.test(modelId)) return false;
+  if (provider.key === "OPENROUTER_API_KEY" && (
+    modelId === "openrouter/free"
+    || modelId === "z-ai/glm-5.3:free"
+    || /(?:reasoning|reasoner)(?::free)?$/.test(modelId)
+  )) return false;
+  if (provider.key === "KILO_AI_GATEWAY_API_KEY" && modelId === "kilo-auto/free") return false;
+  if (provider.key === "BAZAARLINK_API_KEY" && modelId === "auto:free") return false;
+  return true;
+}
 
 function configuredProviderModels(env, provider) {
-  const isValidModel = model => typeof model === "string" && model.length > 0 && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model) && !DEPRECATED_AI_MODEL_IDS.has(model);
+  const deprecatedModels = DEPRECATED_AI_MODEL_IDS[provider.key];
+  const isValidModel = model => typeof model === "string" && model.length > 0 && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model) && !deprecatedModels?.has(model);
   const requestedPrimary = String(env?.[provider.modelKey] || "").trim();
   const primary = isValidModel(requestedPrimary) ? requestedPrimary : provider.model;
   const providerPrefix = provider.key.replace(/_API_KEY$/, "");
@@ -1482,7 +1519,10 @@ function configuredProviderModels(env, provider) {
     if (typeof value !== "string") return [];
     return value.split(/[;,\n]/);
   }).map(value => String(value || "").trim()).filter(isValidModel);
-  const orderedPool = Array.isArray(provider.modelPool) ? provider.modelPool.filter(model => model !== primary && isValidModel(model)) : [];
+  const freeProviderOrder = Array.isArray(env?.__FREE_AI_PROVIDER_ORDER) ? env.__FREE_AI_PROVIDER_ORDER : [];
+  const useFreeModelPool = freeProviderOrder.includes(provider.key) && Array.isArray(provider.freeModelPool);
+  const modelPool = useFreeModelPool ? provider.freeModelPool : provider.modelPool;
+  const orderedPool = Array.isArray(modelPool) ? modelPool.filter(model => model !== primary && isValidModel(model)) : [];
   return [...new Set([primary, ...orderedPool, ...backups])].slice(0, 8);
 }
 
@@ -1504,21 +1544,31 @@ function configuredProviderCredential(provider, env) {
 
 export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now = Date.now()) {
   const freeProviderOrder = Array.isArray(env?.__FREE_AI_PROVIDER_ORDER) ? env.__FREE_AI_PROVIDER_ORDER : [];
+  const outputTokenLimit = configuredAICompletionTokenLimit(env?.AI_MAX_COMPLETION_TOKENS);
+  const temperature = configuredAITemperature(env?.AI_TEMPERATURE);
   const configured = AI_PROVIDERS.flatMap(provider => {
     const { apiKey, enabled } = configuredProviderCredential(provider, env);
     const url = configuredProviderEndpoint(env, provider);
     if (!enabled || !url) return [];
     const configuredOrder = freeProviderOrder.indexOf(provider.key);
     const priority = configuredOrder >= 0 ? configuredOrder : provider.priority;
-    return configuredProviderModels(env, provider).map((model, modelIndex) => ({
-      ...provider,
-      priority,
-      url,
-      model,
-      modelIndex,
-      candidateId: `${provider.key}:${model}`,
-      apiKey,
-    }));
+    return configuredProviderModels(env, provider).map((model, modelIndex) => {
+      const modelTokenCap = Number(provider.maxCompletionTokens);
+      const maxCompletionTokens = Number.isSafeInteger(modelTokenCap) && modelTokenCap > 0
+        ? Math.min(outputTokenLimit, modelTokenCap)
+        : outputTokenLimit;
+      return {
+        ...provider,
+        priority,
+        url,
+        model,
+        modelIndex,
+        candidateId: `${provider.key}:${model}`,
+        apiKey,
+        maxCompletionTokens,
+        temperature: supportsProviderTemperature(provider, model) ? temperature : null,
+      };
+    });
   });
   const healthy = orderHealthyProviders(configured, healthStore, now);
   const healthyCandidates = new Set(healthy.map(provider => provider.candidateId));
@@ -5429,14 +5479,16 @@ async function providerRequest(provider, messages, signal, fetchImpl, toolChoice
     stream: true,
   };
   if (!minimal) {
-    body.max_tokens = Math.min(AI_MAX_COMPLETION_TOKENS, Number(provider.maxCompletionTokens) || AI_MAX_COMPLETION_TOKENS);
+    body.max_tokens = Math.min(AI_MAX_COMPLETION_TOKENS_HARD_LIMIT, Number(provider.maxCompletionTokens) || AI_MAX_COMPLETION_TOKENS);
+    if (Number.isFinite(provider.temperature)) body.temperature = provider.temperature;
     if (!omitRepetitionPenalties && provider.key !== "AI_HORDE_API_KEY") {
       body.frequency_penalty = 0.45;
       body.presence_penalty = 0.25;
     }
     if (provider.key === "OPENROUTER_API_KEY" && Array.isArray(provider.modelPool)) {
       const modelIndex = provider.modelPool.indexOf(provider.model);
-      const fallbacks = modelIndex >= 0 ? provider.modelPool.slice(modelIndex + 1) : provider.modelPool;
+      let fallbacks = modelIndex >= 0 ? provider.modelPool.slice(modelIndex + 1) : provider.modelPool;
+      if (Number.isFinite(provider.temperature)) fallbacks = fallbacks.filter(model => supportsProviderTemperature(provider, model));
       if (fallbacks.length) body.models = fallbacks;
     }
     const availableTools = toolChoice === "none" ? [] : providerTools;
@@ -5486,7 +5538,13 @@ async function summarizeMemoryWithProvider({ providers, previousSummary, message
           ...(provider.key === "GEMINI_API_KEY" && provider.apiKey ? { "x-goog-api-key": provider.apiKey } : {}),
           "content-type": "application/json", accept: "application/json",
         },
-        body: JSON.stringify({ model: provider.model, messages: prompt, stream: false, max_tokens: Math.min(2_048, Number(provider.maxCompletionTokens) || 2_048), temperature: 0.2 }),
+        body: JSON.stringify({
+          model: provider.model,
+          messages: prompt,
+          stream: false,
+          max_tokens: Math.min(2_048, Number(provider.maxCompletionTokens) || 2_048),
+          ...(Number.isFinite(provider.temperature) ? { temperature: 0.2 } : {}),
+        }),
       });
       if (!response.ok) {
         failedStatus = response.status;
@@ -6162,10 +6220,8 @@ function freeModelId(value, fallback) {
 const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["openrouter", "kilo"]);
 const FREE_AI_PROVIDER_CONFIG = Object.freeze({
   openrouter: { key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_MODEL", modelOverrideKey: "FREE_AI_OPENROUTER_MODEL", defaultModel: "openrouter/free", backupPrefix: "OPENROUTER", freeModelOnly: true },
-  groq: { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", modelOverrideKey: "FREE_AI_GROQ_MODEL", defaultModel: "openai/gpt-oss-120b", backupPrefix: "GROQ" },
-  cerebras: { key: "CEREBRAS_API_KEY", modelKey: "CEREBRAS_MODEL", modelOverrideKey: "FREE_AI_CEREBRAS_MODEL", defaultModel: "qwen-3-32b", backupPrefix: "CEREBRAS" },
-  gemini: { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", modelOverrideKey: "FREE_AI_GEMINI_MODEL", defaultModel: "gemini-2.5-flash", backupPrefix: "GEMINI" },
-  cloudflare: { key: "CLOUDFLARE_WORKERS_AI_API_KEY", accountIdKey: "CLOUDFLARE_ACCOUNT_ID", modelKey: "CLOUDFLARE_WORKERS_AI_MODEL", modelOverrideKey: "FREE_AI_CLOUDFLARE_MODEL", defaultModel: "@cf/meta/llama-3.1-8b-instruct", backupPrefix: "CLOUDFLARE_WORKERS_AI" },
+  gemini: { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", modelOverrideKey: "FREE_AI_GEMINI_MODEL", defaultModel: "gemini-3.8-flash", backupPrefix: "GEMINI" },
+  cloudflare: { key: "CLOUDFLARE_WORKERS_AI_API_KEY", accountIdKey: "CLOUDFLARE_ACCOUNT_ID", modelKey: "CLOUDFLARE_WORKERS_AI_MODEL", modelOverrideKey: "FREE_AI_CLOUDFLARE_MODEL", defaultModel: "@cf/openai/gpt-oss-20b", backupPrefix: "CLOUDFLARE_WORKERS_AI" },
 });
 const FREE_AI_PROVIDER_IDS = new Set([...Object.keys(FREE_AI_PROVIDER_CONFIG), "kilo", "aihorde"]);
 
@@ -6197,6 +6253,8 @@ export function createFreeAIEnvironment(env = {}) {
   const requestedOrder = selectedFreeAIProviderOrder(env.FREE_AI_PROVIDER_ORDER);
   const freeEnv = {
     OPENROUTER_VISION_MODEL: "nvidia/nemotron-3.5-super-vl:free",
+    AI_TEMPERATURE: String(configuredAITemperature(env.FREE_AI_TEMPERATURE ?? env.AI_TEMPERATURE)),
+    AI_MAX_COMPLETION_TOKENS: String(configuredAICompletionTokenLimit(env.FREE_AI_MAX_COMPLETION_TOKENS ?? env.AI_MAX_COMPLETION_TOKENS)),
     __FREE_AI_PROVIDER_ORDER: [],
   };
 
@@ -6220,7 +6278,7 @@ export function createFreeAIEnvironment(env = {}) {
 
     const config = FREE_AI_PROVIDER_CONFIG[provider];
     const apiKey = String(env?.[config.key] || "").trim();
-    if (!apiKey) continue;
+    if (!apiKey && !config.anonymousEnabledKey) continue;
     if (config.accountIdKey) {
       const accountId = String(env?.[config.accountIdKey] || "").trim();
       if (!/^[a-f0-9]{32}$/i.test(accountId)) continue;
@@ -6228,7 +6286,8 @@ export function createFreeAIEnvironment(env = {}) {
     }
 
     const requestedModel = env?.[config.modelOverrideKey];
-    freeEnv[config.key] = apiKey;
+    if (apiKey) freeEnv[config.key] = apiKey;
+    else freeEnv[config.anonymousEnabledKey] = "true";
     freeEnv[config.modelKey] = config.freeModelOnly
       ? safeOpenRouterFreeModel(requestedModel, config.defaultModel)
       : safeFreeModel(requestedModel, config.defaultModel);

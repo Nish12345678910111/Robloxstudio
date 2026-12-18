@@ -71,19 +71,42 @@ test("Vercel vision route rejects untrusted Pages service markers", async () => 
   assert.equal((await response.json()).code, "UNAUTHORIZED");
 });
 
-test("configured vision providers use dedicated multimodal models rather than text-only chat models", () => {
+test("vision configuration selects only multimodal model pools and validates explicit model backups", () => {
   assert.deepEqual(configuredVisionProviders({}), []);
   const providers = configuredVisionProviders({
     OPENROUTER_API_KEY: "openrouter-test-key",
     GEMINI_API_KEY: "gemini-test-key",
+    OPENAI_API_KEY: "openai-test-key",
     GROQ_API_KEY: "groq-test-key",
   });
   assert.deepEqual(providers.map(provider => [provider.name, provider.model]), [
     ["openrouter", "nvidia/nemotron-3.5-super-vl:free"],
-    ["gemini", "gemini-2.5-flash"],
-    ["groq", "meta-llama/llama-4-scout-17b-16e-instruct"],
+    ["openrouter", "google/gemma-4-31b-it:free"],
+    ["openrouter", "google/gemma-4-26b-a4b-it:free"],
+    ["openrouter", "meta/muse-ember-1.1:free"],
+    ["openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"],
+    ["gemini", "gemini-3.8-flash"],
+    ["openai", "gpt-4o-mini"],
   ]);
+  assert.ok(providers.filter(provider => provider.name === "openrouter").slice(0, 3).every(provider => provider.temperature === 0.2));
+  assert.equal(providers.find(provider => provider.model === "meta/muse-ember-1.1:free").temperature, null, "do not send unverified sampling parameters to this multimodal fallback");
+  assert.equal(providers.find(provider => provider.model.includes("nemotron-3-nano-omni")).temperature, null, "reasoning models use their provider sampling default");
   assert.deepEqual(configuredVisionProviders({ GEMINI_API_KEY: "key", GEMINI_VISION_MODEL: "model with spaces" }), []);
+
+  const backups = configuredVisionProviders({
+    OPENROUTER_API_KEY: "key",
+    OPENROUTER_VISION_MODEL: "custom/vision-model",
+    OPENROUTER_VISION_BACKUP_MODELS: "backup/vision-one; backup/vision-two, backup/vision-one, invalid model",
+  }).filter(provider => provider.name === "openrouter").map(provider => provider.model);
+  assert.deepEqual(backups, [
+    "custom/vision-model",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "meta/muse-ember-1.1:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "backup/vision-one",
+    "backup/vision-two",
+  ]);
 });
 
 test("authenticated vision handler sends image bytes to Gemini and returns a bounded description", async () => {
@@ -107,19 +130,43 @@ test("authenticated vision handler sends image bytes to Gemini and returns a bou
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, description: "A bicycle rests beside a quiet lake." });
-  assert.equal(providerUrl, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
+  assert.equal(providerUrl, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
   assert.equal(providerRequest.headers["x-goog-api-key"], "gemini-server-secret");
   assert.equal(providerRequest.redirect, "error");
   assert.ok(providerRequest.signal instanceof AbortSignal);
 });
 
-test("vision provider fallback sends a data URL to OpenRouter then uses the configured Gemini model", async () => {
+test("OpenAI vision fallback sends the image to its configured compatible chat-completions model", async () => {
+  let requestUrl = "";
+  let requestBody;
+  const handler = createVisionHandlers({
+    ...authenticatedOptions,
+    fetchImpl: async (url, options) => {
+      requestUrl = String(url);
+      assert.equal(options.headers.authorization, "Bearer openai-vision-test-key");
+      requestBody = JSON.parse(options.body);
+      return jsonResponse({ choices: [{ message: { content: "A red kite is flying above a green field." } }] });
+    },
+  });
+  const response = await handler.post({
+    request: postImage(),
+    env: { OPENAI_API_KEY: "openai-vision-test-key" },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, description: "A red kite is flying above a green field." });
+  assert.equal(requestUrl, "https://api.openai.com/v1/chat/completions");
+  assert.equal(requestBody.model, "gpt-4o-mini");
+  assert.equal(requestBody.temperature, 0.2);
+  assert.equal(requestBody.messages[0].content[1].image_url.url, `data:image/png;base64,${imageRequestBody().imageBase64}`);
+});
+
+test("vision failover tries the curated OpenRouter image pool before the configured Gemini model", async () => {
   const requests = [];
   const handler = createVisionHandlers({
     ...authenticatedOptions,
     fetchImpl: async (url, options) => {
       requests.push({ url: String(url), options, body: JSON.parse(options.body) });
-      if (requests.length === 1) return jsonResponse({ error: "private quota and key detail" }, 429);
+      if (requests.length <= 5) return jsonResponse({ error: "private quota and key detail" }, 429);
       return jsonResponse({ candidates: [{ content: { parts: [{ text: "A small brown dog is sitting on a rug by a sunlit window." }] } }] });
     },
   });
@@ -133,13 +180,22 @@ test("vision provider fallback sends a data URL to OpenRouter then uses the conf
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, description: "A small brown dog is sitting on a rug by a sunlit window." });
-  assert.equal(requests.length, 2);
-  assert.match(requests[0].url, /^https:\/\/openrouter\.ai\/api\/v1\/chat\/completions$/);
+  assert.equal(requests.length, 6);
+  assert.ok(requests.slice(0, 5).every(request => request.url === "https://openrouter.ai/api/v1/chat/completions"));
+  assert.deepEqual(requests.slice(0, 5).map(request => request.body.model), [
+    "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "meta/muse-ember-1.1:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  ]);
   assert.equal(requests[0].options.headers.authorization, "Bearer openrouter-server-key");
-  assert.equal(requests[0].body.model, "nvidia/nemotron-3.5-super-vl:free");
-  assert.equal(requests[0].body.messages[0].content[1].image_url.url, `data:image/png;base64,${imageRequestBody().imageBase64}`);
-  assert.equal(requests[1].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
-  assert.equal(requests[1].body.contents[0].parts[1].inlineData.data, imageRequestBody().imageBase64);
+  assert.ok(requests.slice(0, 5).every(request => request.body.messages[0].content[1].image_url.url === `data:image/png;base64,${imageRequestBody().imageBase64}`));
+  assert.equal(requests[0].body.temperature, 0.2);
+  assert.equal(requests[3].body.temperature, undefined);
+  assert.equal(requests[4].body.temperature, undefined);
+  assert.equal(requests[5].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
+  assert.equal(requests[5].body.contents[0].parts[1].inlineData.data, imageRequestBody().imageBase64);
 });
 
 test("focused attached-image analysis includes the question for OpenAI-compatible vision providers", async () => {
