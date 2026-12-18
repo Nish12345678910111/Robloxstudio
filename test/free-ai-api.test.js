@@ -53,16 +53,13 @@ test("free AI environment is an allowlisted free-only configuration", () => {
 test("free API only exposes explicitly ordered free-tier providers and supports anonymous or keyed AI Horde", () => {
   const accountId = "0123456789abcdef0123456789abcdef";
   const env = createFreeAIEnvironment({
-    FREE_AI_PROVIDER_ORDER: "groq, aihorde; cerebras gemini cloudflare openrouter kilo openai unknown",
-    FREE_AI_GROQ_MODEL: "openai/gpt-oss-120b",
-    FREE_AI_CEREBRAS_MODEL: "qwen-3-32b",
-    FREE_AI_GEMINI_MODEL: "gemini-2.5-flash-lite",
-    FREE_AI_CLOUDFLARE_MODEL: "@cf/meta/llama-3.1-8b-instruct",
+    FREE_AI_PROVIDER_ORDER: "groq, aihorde; gemini cloudflare openrouter kilo openai unknown",
+    FREE_AI_GEMINI_MODEL: "gemini-3.8-flash",
+    FREE_AI_CLOUDFLARE_MODEL: "@cf/openai/gpt-oss-20b",
     FREE_AI_OPENROUTER_MODEL: "vendor/not-a-free-model",
     FREE_AI_HORDE_MODEL: "koboldcpp/Meta-Llama-3.1-8B-Instruct",
     AI_HORDE_API_KEY: "horde-private-key",
     GROQ_API_KEY: "groq-private-key",
-    CEREBRAS_API_KEY: "cerebras-private-key",
     GEMINI_API_KEY: "gemini-private-key",
     CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare-private-key",
     CLOUDFLARE_ACCOUNT_ID: accountId,
@@ -71,16 +68,18 @@ test("free API only exposes explicitly ordered free-tier providers and supports 
     DATABASE_CONNECTION_KEY: "database-secret",
   });
   const expectedOrder = [
-    "GROQ_API_KEY", "AI_HORDE_API_KEY", "CEREBRAS_API_KEY", "GEMINI_API_KEY",
-    "CLOUDFLARE_WORKERS_AI_API_KEY", "OPENROUTER_API_KEY", "KILO_AI_GATEWAY_API_KEY",
+    "AI_HORDE_API_KEY", "GEMINI_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "OPENROUTER_API_KEY", "KILO_AI_GATEWAY_API_KEY",
   ];
   assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, expectedOrder);
-  assert.deepEqual([...new Set(configuredAIProviders(env, new Map()).map(provider => provider.key))], expectedOrder);
+  const configuredProviders = configuredAIProviders(env, new Map());
+  assert.deepEqual([...new Set(configuredProviders.map(provider => provider.key))], expectedOrder);
+  assert.deepEqual(configuredProviders.filter(provider => provider.key === "CLOUDFLARE_WORKERS_AI_API_KEY").map(provider => provider.model), ["@cf/openai/gpt-oss-20b"], "the public free route excludes Cloudflare's potentially paid 120B backup");
   assert.equal(env.AI_HORDE_API_KEY, "horde-private-key");
   assert.equal(env.AI_HORDE_MODEL, "koboldcpp/Meta-Llama-3.1-8B-Instruct");
-  assert.equal(env.GROQ_API_KEY, "groq-private-key");
-  assert.equal(env.CEREBRAS_API_KEY, "cerebras-private-key");
+  assert.equal("GROQ_API_KEY" in env, false, "Groq is not enabled as a public free-tier provider until its current free eligibility is verified");
   assert.equal(env.GEMINI_API_KEY, "gemini-private-key");
+  assert.equal(env.GEMINI_MODEL, "gemini-3.8-flash");
+  assert.equal(env.CLOUDFLARE_WORKERS_AI_MODEL, "@cf/openai/gpt-oss-20b");
   assert.equal(env.CLOUDFLARE_WORKERS_AI_API_KEY, "cloudflare-private-key");
   assert.equal(env.CLOUDFLARE_ACCOUNT_ID, accountId);
   assert.equal(env.OPENROUTER_API_KEY, "openrouter-private-key");

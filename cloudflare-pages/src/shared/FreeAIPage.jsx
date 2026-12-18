@@ -12,7 +12,7 @@ const FREE_AI_PAGE_META = Object.freeze({
 });
 const MAX_MESSAGES = 64;
 const MAX_MESSAGE_CHARS = 8_000;
-const MAX_CONTEXT_CHARS = 52_000;
+const MAX_CONTEXT_CHARS = 80_000;
 
 const EXAMPLE_REQUEST = JSON.stringify({
   messages: [{ role: "user", content: "Explain how a rainbow forms in three short bullet points." }],
@@ -264,7 +264,7 @@ export default function FreeAIPage() {
     <section className="free-ai-api-section" id="api">
       <div className="free-ai-section-heading"><div><span className="free-ai-kicker">FOR DEVELOPERS</span><h2>A simple streaming API</h2></div><span className="free-ai-method">POST · SSE</span></div>
       <div className="free-ai-api-grid">
-        <article className="free-ai-api-card free-ai-endpoint-card"><span className="free-ai-kicker">ENDPOINT</span><div className="free-ai-endpoint"><code>{endpoint}</code><button type="button" onClick={() => copy("endpoint", endpoint)}>{copied === "endpoint" ? "Copied" : "Copy"}</button></div><p>Send JSON with a conversation history; no Authorization header or API key is required. The response is a Server-Sent Events stream; read each <code>data:</code> line as JSON.</p><div className="free-ai-api-limit"><b>Request bounds</b><span>4 MiB total · 64 messages · 8,000 characters per message</span><span>52,000 characters of conversation context</span></div></article>
+        <article className="free-ai-api-card free-ai-endpoint-card"><span className="free-ai-kicker">ENDPOINT</span><div className="free-ai-endpoint"><code>{endpoint}</code><button type="button" onClick={() => copy("endpoint", endpoint)}>{copied === "endpoint" ? "Copied" : "Copy"}</button></div><p>Send JSON with a conversation history; no Authorization header or API key is required. The response is a Server-Sent Events stream; read each <code>data:</code> line as JSON.</p><div className="free-ai-api-limit"><b>Request bounds</b><span>4 MiB total · 64 messages · 8,000 characters per message</span><span>80,000 characters of conversation context</span></div></article>
         <article className="free-ai-api-card free-ai-code-card"><div className="free-ai-code-head"><span>REQUEST BODY</span><button type="button" onClick={() => copy("request", EXAMPLE_REQUEST)}>{copied === "request" ? "Copied" : "Copy JSON"}</button></div><pre><code>{EXAMPLE_REQUEST}</code></pre></article>
       </div>
       <article className="free-ai-api-card free-ai-curl-card"><div className="free-ai-code-head"><span>STREAM WITH CURL</span><button type="button" onClick={() => copy("curl", curlExample)}>{copied === "curl" ? "Copied" : "Copy command"}</button></div><pre><code>{curlExample}</code></pre></article>

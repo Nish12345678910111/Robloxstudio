@@ -4,7 +4,7 @@ import { normalizeServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
 
 const MAX_HISTORY_MESSAGES = 64;
 const MAX_HISTORY_MESSAGE_CHARS = 8_000;
-const MAX_HISTORY_CONTEXT_CHARS = 52_000;
+const MAX_HISTORY_CONTEXT_CHARS = 80_000;
 const MAX_SESSION_MESSAGES = 200;
 const MAX_SESSION_MESSAGE_CHARS = 18_000;
 const MAX_SESSION_STORAGE_CHARS = 3_600_000;

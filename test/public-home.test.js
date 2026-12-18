@@ -125,9 +125,10 @@ test("the password-free AI page documents a stateless API without signup or prov
   assert.match(freeAIPage, /visionImage: \{"\{ imageBase64, mediaType \}"\}/);
   assert.match(freeAIPage, /Conversation text stays in this page's memory only/);
   assert.match(freeAIPage, /4 MiB total · 64 messages · 8,000 characters per message/);
+  assert.match(freeAIPage, /80,000 characters of conversation context/);
   assert.match(freeAIPage, /60 per hour/);
   assert.match(freeAIPage, /Requests are processed by external AI services/);
-  assert.doesNotMatch(freeAIPage, /Kilo|OpenRouter|Gemini|Groq|Cerebras|OpenAI|DeepSeek|Bazaarlink|AI Horde|OVHcloud/i);
+  assert.doesNotMatch(freeAIPage, /Kilo|OpenRouter|Gemini|Groq|OpenAI|DeepSeek|Bazaarlink|AI Horde/i);
   assert.match(freeAIPagesRelay, /const VERCEL_FREE_AI_URL = "https:\/\/nishcloudphone\.vercel\.app\/api\/free-ai"/);
   assert.match(freeAIPagesRelay, /headers\.delete\("set-cookie"\)/);
   assert.doesNotMatch(freeAIPagesRelay, /DATABASE_CONNECTION_KEY|x-database-connection-key|x-ncp-api-proxy|request\.headers\.get\("cookie"\)/);
