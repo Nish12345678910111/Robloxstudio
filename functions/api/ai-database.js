@@ -101,10 +101,12 @@ async function parseJson(request, maxBytes = MAX_JSON_BYTES) {
 
 function privateError(error, fallback = "The AI database request could not be completed.") {
   const status = Number(error?.status);
+  const rawCode = String(error?.code || "");
+  const safeApplicationCode = /^AI_DATABASE_[A-Z0-9_]+$/.test(rawCode) ? rawCode : "";
   if ([400, 404, 409, 413, 415, 422].includes(status)) {
-    return json({ ok: false, error: String(error.message || fallback), code: String(error.code || "AI_DATABASE_REQUEST_INVALID") }, status);
+    return json({ ok: false, error: String(error.message || fallback), code: safeApplicationCode || "AI_DATABASE_REQUEST_INVALID" }, status);
   }
-  return json({ ok: false, error: fallback, code: String(error?.code || "AI_DATABASE_UNAVAILABLE") }, 503);
+  return json({ ok: false, error: fallback, code: safeApplicationCode || "AI_DATABASE_UNAVAILABLE" }, 503);
 }
 
 async function readUploadBytes(request, maximum) {
