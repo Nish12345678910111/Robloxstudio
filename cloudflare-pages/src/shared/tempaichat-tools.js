@@ -7,9 +7,10 @@ const FAST_PUBLIC_TOOL_TIMEOUT_MS = 6_000;
 export const NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS = 7_000;
 const DNS_RECORD_TYPES = new Set(["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA"]);
 const PUBLIC_API_HOST_ALLOWLIST = new Set([
-  "api.dictionaryapi.dev", "api.github.com", "api.open-meteo.com", "dummyjson.com",
-  "httpbin.org", "jsonplaceholder.typicode.com", "pokeapi.co", "postman-echo.com",
-  "restcountries.com", "worldtimeapi.org",
+  "air-quality-api.open-meteo.com", "api.coinpaprika.com", "api.dictionaryapi.dev", "api.frankfurter.dev",
+  "api.github.com", "api.open-meteo.com", "api.wheretheiss.at", "dummyjson.com",
+  "earthquake.usgs.gov", "geocoding-api.open-meteo.com", "httpbin.org", "jsonplaceholder.typicode.com",
+  "pokeapi.co", "postman-echo.com", "restcountries.com", "worldtimeapi.org",
 ]);
 const PUBLIC_API_POST_PATHS = new Map([
   ["dummyjson.com", new Set(["/posts/add"])],
