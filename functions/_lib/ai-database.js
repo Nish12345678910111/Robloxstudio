@@ -63,6 +63,50 @@ function poolForUrl(rawUrl) {
   return pool;
 }
 
+const DATABASE_CONNECTION_RETRY_ATTEMPTS = 2;
+
+function isRetryableDatabaseConnectionError(error) {
+  const code = String(error?.code || "").toUpperCase();
+  if (/^08[A-Z0-9]{3}$/.test(code) || ["57P01", "57P02", "57P03"].includes(code)) return true;
+  if (/^(?:ECONN|ETIMEDOUT|ETIME|EPIPE|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)/.test(code)) return true;
+  const message = String(error?.message || "").toLowerCase();
+  return [
+    "connection terminated", "connection timeout", "server closed the connection",
+    "socket hang up", "econnreset", "econnrefused", "timed out", "broken pipe",
+  ].some(fragment => message.includes(fragment));
+}
+
+function retryableErrorCode(error) {
+  return String(error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 40) || "unknown";
+}
+
+async function waitForDatabaseRetry(attempt) {
+  await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+}
+
+/** Retry only safe reads, discarding a connection that returned a protocol/network error. */
+async function withAIDatabaseClient(databaseUrl, operation) {
+  let lastError;
+  for (let attempt = 0; attempt < DATABASE_CONNECTION_RETRY_ATTEMPTS; attempt++) {
+    let client;
+    let releaseError;
+    try {
+      client = await poolForUrl(databaseUrl).connect();
+      return await operation(client);
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableDatabaseConnectionError(error)) throw error;
+      releaseError = error;
+      if (attempt + 1 >= DATABASE_CONNECTION_RETRY_ATTEMPTS) throw error;
+      console.warn("[nish ai database] retrying safe database read after connection failure", retryableErrorCode(error));
+    } finally {
+      if (client) client.release(releaseError);
+    }
+    await waitForDatabaseRetry(attempt);
+  }
+  throw lastError;
+}
+
 function configuredDatabaseUrls(env = {}) {
   return Object.entries(env || {})
     .map(([key, value]) => {
@@ -594,16 +638,25 @@ async function runLegacyFileMigrations(target) {
 export async function ensureAIDatabaseSchema(targetValue, env) {
   const target = resolveTarget(targetValue, env);
   const key = target.url;
-  let promise = schemaCache.get(key);
-  if (!promise) {
-    promise = initializeAIDatabaseSchema(target).catch(error => {
-      schemaCache.delete(key);
-      throw error;
-    });
-    schemaCache.set(key, promise);
+  for (let attempt = 0; attempt < DATABASE_CONNECTION_RETRY_ATTEMPTS; attempt++) {
+    let promise = schemaCache.get(key);
+    if (!promise) {
+      promise = initializeAIDatabaseSchema(target).catch(error => {
+        if (schemaCache.get(key) === promise) schemaCache.delete(key);
+        throw error;
+      });
+      schemaCache.set(key, promise);
+    }
+    try {
+      await promise;
+      return await runLegacyFileMigrations(target);
+    } catch (error) {
+      if (attempt + 1 >= DATABASE_CONNECTION_RETRY_ATTEMPTS || !isRetryableDatabaseConnectionError(error)) throw error;
+      console.warn("[nish ai database] retrying schema preparation after connection failure", retryableErrorCode(error));
+      await waitForDatabaseRetry(attempt);
+    }
   }
-  await promise;
-  return await runLegacyFileMigrations(target);
+  throw new Error("AI database schema preparation failed.");
 }
 
 function publicFileRow(row) {
@@ -628,8 +681,8 @@ export async function listAIDatabaseFiles(targetValue, userId, env) {
   const target = resolveTarget(targetValue, env);
   const owner = requireAccountOwner(userId);
   const storageMigration = await ensureAIDatabaseSchema(target, env);
-  const client = await poolForUrl(target.url).connect();
-  try {
+  return withAIDatabaseClient(target.url, async client => {
+    // Expired staging rows are safe to remove more than once if a read must be retried.
     await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
     const [filesResult, usageResult, sizeResult] = await Promise.all([
       client.query(`SELECT file.id,file.filename,file.extension,file.media_type,octet_length(file.file_bytes)::integer AS file_size,file.sha256,
@@ -654,7 +707,7 @@ export async function listAIDatabaseFiles(targetValue, userId, env) {
       storageLimitSource: env?.[`AI_DATABASE_MAX_STORAGE_BYTES_${target.index}`] || env?.AI_DATABASE_MAX_STORAGE_BYTES ? "configured" : "application-file-vault-default",
       storageMigration,
     };
-  } finally { client.release(); }
+  });
 }
 
 function aiDatabaseUploadError(message, code, status = 409) {
@@ -1068,11 +1121,10 @@ export async function listAIDatabaseMemoryNotes(targetValue, userId, env) {
   const target = resolveTarget(targetValue, env);
   const owner = requireAccountOwner(userId);
   await ensureAIDatabaseSchema(target, env);
-  const client = await poolForUrl(target.url).connect();
-  try {
+  return withAIDatabaseClient(target.url, async client => {
     const { rows } = await client.query("SELECT note,created_at FROM public.ai_memory WHERE user_id=$1 ORDER BY created_at ASC,note ASC LIMIT $2", [owner, AI_DATABASE_MAX_MEMORY_NOTES]);
     return rows;
-  } finally { client.release(); }
+  });
 }
 
 export async function addAIDatabaseMemoryNote(targetValue, userId, noteValue, env, { maxNotes = AI_DATABASE_MAX_MEMORY_NOTES, maxChars = AI_DATABASE_MAX_MEMORY_CHARS } = {}) {

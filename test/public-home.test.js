@@ -114,6 +114,9 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
 
 test("the password-free AI page documents a stateless API without signup or provider branding", () => {
   assert.match(cloudflareRedirects, /^\/free_ai\/? \/free_ai\/web 301$/m);
+  assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/web\/? \/free_ai\/web 301$/m);
+  assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/? \/free_ai\/web 301$/m);
+  assert.ok(cloudflareRoutes.includes('if (path === "/nishaichat/free_ai" || path === "/nishaichat/free_ai/web")'));
   assert.ok(cloudflareRoutes.includes('if (path === "/free_ai/web") return <Suspense fallback={<Loading text="Loading Free AI…" />}><FreeAIPage /></Suspense>;'));
   assert.ok(cloudflareRoutes.includes('const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));'));
   assert.match(freeAIPage, /title: "Free AI Chat & API \| Nish Productions"/);

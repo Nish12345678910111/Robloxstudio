@@ -103,12 +103,20 @@ class FakePostgres {
     this.migrationConflicts = new Set();
     this.migrations = new Set();
     this.queryLog = [];
+    this.queryFailures = [];
+    this.releasedErrors = [];
+  }
+
+  failNextQuery(predicate, code = "08P01") {
+    this.queryFailures.push({ predicate, error: Object.assign(new Error("simulated transient database protocol failure"), { code }) });
   }
 
   query(sqlValue, params = []) {
     const sql = String(sqlValue).replace(/\s+/g, " ").trim();
     const lower = sql.toLowerCase();
     this.queryLog.push({ sql, params: [...params] });
+    const failureIndex = this.queryFailures.findIndex(item => item.predicate(sql, params));
+    if (failureIndex >= 0) throw this.queryFailures.splice(failureIndex, 1)[0].error;
     const fileMetadata = row => metadata(row);
 
     if (/^(begin|commit|rollback|savepoint .+|release savepoint .+|rollback to savepoint .+)$/i.test(sql)
@@ -366,7 +374,10 @@ function installFakePostgres() {
     const key = this.options.connectionString;
     if (!states.has(key)) states.set(key, new FakePostgres());
     const database = states.get(key);
-    return { query: async (sql, params) => database.query(sql, params), release() {} };
+    return {
+      query: async (sql, params) => database.query(sql, params),
+      release(error) { if (error) database.releasedErrors.push(String(error.code || "unknown")); },
+    };
   };
   return {
     stateFor(url) { return states.get(normalizedPoolUrl(url)) || (() => { const state = new FakePostgres(); states.set(normalizedPoolUrl(url), state); return state; })(); },
@@ -500,6 +511,35 @@ test("numbered database files and durable memory are owner-scoped through CRUD, 
       }
     }
     assert.ok(statements.some(({ sql, params }) => /pg_advisory_xact_lock/.test(sql) && String(params[0]).includes(`:${OWNER_A}`)));
+  } finally { fake.restore(); }
+});
+
+test("numbered database schema, file-list, and memory reads recover once from PostgreSQL protocol failures", async () => {
+  const fake = installFakePostgres();
+  try {
+    const env = { AI_DATABASE_URL_1: postgresUrl("protocol-read-retry") };
+    const target = getAIDatabaseTarget(env, 1);
+    const state = fake.stateFor(env.AI_DATABASE_URL_1);
+    state.failNextQuery(sql => sql.includes("FROM pg_catalog.pg_class"));
+
+    await saveAIDatabaseFile(target, OWNER_A, storedFile(FILE_A, "retry.txt", OWNER_A, "A read can retry safely."), env);
+    await addAIDatabaseMemoryNote(target, OWNER_A, "The retry keeps the database vault readable.", env);
+    assert.ok(state.releasedErrors.includes("08P01"), "a protocol-failed client is discarded before schema initialization retries");
+
+    const fileQuery = sql => sql.startsWith("SELECT file.id,file.filename");
+    const fileQueriesBefore = state.queryLog.filter(entry => fileQuery(entry.sql)).length;
+    state.failNextQuery(fileQuery);
+    const listing = await listAIDatabaseFiles(target, OWNER_A, env);
+    assert.equal(listing.files[0]?.filename, "retry.txt");
+    assert.equal(state.queryLog.filter(entry => fileQuery(entry.sql)).length, fileQueriesBefore + 2, "the bounded read retries once on a fresh client");
+
+    const memoryQuery = sql => sql.startsWith("SELECT note,created_at");
+    const memoryQueriesBefore = state.queryLog.filter(entry => memoryQuery(entry.sql)).length;
+    state.failNextQuery(memoryQuery);
+    const notes = await listAIDatabaseMemoryNotes(target, OWNER_A, env);
+    assert.deepEqual(notes.map(row => row.note), ["The retry keeps the database vault readable."]);
+    assert.equal(state.queryLog.filter(entry => memoryQuery(entry.sql)).length, memoryQueriesBefore + 2, "memory listing also retries once");
+    assert.deepEqual(state.releasedErrors, ["08P01", "08P01", "08P01"]);
   } finally { fake.restore(); }
 });
 
@@ -878,6 +918,25 @@ test("database-manager API session and shared Bearer password never substitute f
   assert.equal(bearerOnly.status, 401);
   assert.equal(denied.code, "AI_DATABASE_ACCOUNT_REQUIRED");
   assert.equal(databaseReads, 0);
+});
+
+test("database-manager API hides raw PostgreSQL protocol codes from public errors", async () => {
+  const secret = "test-only-session-secret";
+  const now = Date.now();
+  const target = { id: "AI_Database_1", index: 1, url: postgresUrl("protocol-error-api"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024 };
+  const handlers = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
+    getAIDatabaseTargetImpl: () => target,
+    listAIDatabaseFilesImpl: async () => { throw Object.assign(new Error("private PostgreSQL protocol detail"), { code: "08P01" }); },
+  });
+  const response = await handlers.listFiles(apiRequest("/files?database=AI_Database_1", {
+    cookie: sessionCookie(secret, now),
+  }), { SESSION_SECRET: secret });
+  const result = await response.json();
+  assert.equal(response.status, 503);
+  assert.equal(result.code, "AI_DATABASE_UNAVAILABLE");
+  assert.doesNotMatch(JSON.stringify(result), /08P01|private PostgreSQL protocol detail/);
 });
 
 test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered chunk requests", async () => {

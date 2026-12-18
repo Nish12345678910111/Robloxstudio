@@ -98,6 +98,9 @@ function App() {
     const canonicalPath = path.replace(/^\/tempaichat(?=\/|$)/, "/nishaichat");
     return <RouteRedirect to={`${canonicalPath}${window.location.search}`} text="Moving Nish AI Chat to its new address…" />;
   }
+  if (path === "/nishaichat/free_ai" || path === "/nishaichat/free_ai/web") {
+    return <RouteRedirect to={`/free_ai/web${window.location.search}`} text="Opening Free AI…" />;
+  }
   if (path === "/free_ai") return <RouteRedirect to="/free_ai/web" text="Opening Free AI…" />;
   if (path === "/free_ai/web") return <Suspense fallback={<Loading text="Loading Free AI…" />}><FreeAIPage /></Suspense>;
   if (path === "/nishaichat/api/web") return <AIDatabaseManagerPage />;
