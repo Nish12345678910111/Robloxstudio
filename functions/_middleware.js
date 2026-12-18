@@ -20,6 +20,40 @@ const AI_DATABASE_UPLOAD_CHUNK_MAX_REQUEST_BYTES = AI_DATABASE_UPLOAD_CHUNK_BYTE
 const AI_MEMORY_UPDATE_MAX_REQUEST_BYTES = MAX_AI_MEMORY_UPDATE_REQUEST_BYTES;
 const AI_VISION_REQUEST_MAX_BYTES = MAX_VISION_REQUEST_BYTES;
 const AI_CHAT_REQUEST_MAX_BYTES = MAX_AI_CHAT_REQUEST_BYTES;
+const ISOLATED_SANDBOX_PATH = "/__nish/sandbox";
+const ISOLATED_SANDBOX_MAX_REQUEST_BYTES = 8 * 1024 * 1024;
+const ISOLATED_SANDBOX_PREVIEW_CSP = [
+  "default-src 'none'",
+  "script-src 'none'",
+  "style-src 'unsafe-inline'",
+  "img-src data: blob:",
+  "media-src data: blob:",
+  "font-src data:",
+  "connect-src 'none'",
+  "worker-src 'none'",
+  "frame-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  "frame-ancestors 'self'",
+  "sandbox allow-forms",
+].join("; ");
+const ISOLATED_SANDBOX_RUN_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://tessdata.projectnaptha.com",
+  "style-src 'unsafe-inline'",
+  "img-src data: blob:",
+  "media-src data: blob:",
+  "font-src data:",
+  "connect-src https://cdn.jsdelivr.net https://tessdata.projectnaptha.com",
+  "worker-src blob: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com",
+  "frame-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  "frame-ancestors 'self'",
+  "sandbox allow-scripts allow-forms",
+].join("; ");
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
   "content-length",
@@ -34,6 +68,7 @@ const HOP_BY_HOP_HEADERS = new Set([
   "upgrade",
 ]);
 const SECURITY_HEADERS = {
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://juvenilechoice.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: blob:; connect-src 'self' https:; font-src 'self' data:; media-src 'self' data: blob: https:; frame-src 'self' blob: https:; worker-src 'self' blob: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "SAMEORIGIN",
@@ -41,9 +76,19 @@ const SECURITY_HEADERS = {
   "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
 };
 
-function withSecurityHeaders(response, pathname) {
+function withSecurityHeaders(response, pathname, sandboxMode = "") {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+  if (pathname === ISOLATED_SANDBOX_PATH) {
+    // The dedicated iframe endpoint has its own restrictive response CSP. Its
+    // sandboxed origin may run user-preview code without weakening the site CSP.
+    headers.set("Content-Security-Policy", sandboxMode === "run" ? ISOLATED_SANDBOX_RUN_CSP : ISOLATED_SANDBOX_PREVIEW_CSP);
+    // frame-ancestors is authoritative here; X-Frame-Options SAMEORIGIN can
+    // misclassify the opaque-origin sandboxed document and block the preview.
+    headers.delete("X-Frame-Options");
+    headers.set("Cross-Origin-Embedder-Policy", "credentialless");
+    headers.set("Cache-Control", "no-store");
+  }
   if (pathname === "/" || pathname === "/home" || pathname === "/home/") headers.delete("X-Robots-Tag");
   else headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
 
@@ -119,6 +164,30 @@ async function readLimitedArrayBuffer(request, maximumBytes) {
   let offset = 0;
   for (const chunk of chunks) { output.set(chunk, offset); offset += chunk.byteLength; }
   return output;
+}
+
+async function isolatedSandboxResponse(request) {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") {
+    const body = method === "HEAD" ? null : "<!doctype html><html><head><meta charset=\"utf-8\"><title>Isolated preview</title></head><body></body></html>";
+    return new Response(body, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+  }
+  if (method !== "POST") return json({ error: "Method not allowed." }, 405, { allow: "GET, HEAD, POST" });
+
+  const contentType = String(request.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+  if (contentType !== "application/x-www-form-urlencoded") return json({ error: "Invalid isolated preview request." }, 415);
+  let encoded;
+  try { encoded = await readLimitedBody(request, ISOLATED_SANDBOX_MAX_REQUEST_BYTES); }
+  catch (error) {
+    const tooLarge = error instanceof RangeError;
+    return json({ error: tooLarge ? "Isolated preview content is too large." : "Invalid isolated preview request." }, tooLarge ? 413 : 400);
+  }
+  const document = new URLSearchParams(encoded).get("document");
+  if (document == null) return json({ error: "Isolated preview content is required." }, 400);
+  return new Response(document, {
+    status: 200,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
 }
 
 async function proxyApiRequest(request, env) {
@@ -207,7 +276,10 @@ async function proxyApiRequest(request, env) {
 
 export async function onRequest({ request, next, env = {} }) {
   let response;
-  if (isProductionApiRequest(request, env)) {
+  const requestUrl = new URL(request.url);
+  if (requestUrl.pathname === ISOLATED_SANDBOX_PATH) {
+    response = await isolatedSandboxResponse(request);
+  } else if (isProductionApiRequest(request, env)) {
     try {
       response = await proxyApiRequest(request, env);
     } catch (error) {
@@ -220,5 +292,5 @@ export async function onRequest({ request, next, env = {} }) {
   } else {
     response = await next();
   }
-  return withSecurityHeaders(response, new URL(request.url).pathname);
+  return withSecurityHeaders(response, requestUrl.pathname, requestUrl.searchParams.get("mode") || "");
 }

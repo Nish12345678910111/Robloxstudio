@@ -61,11 +61,13 @@ export function clientIp(request) {
 }
 
 export function sameOrigin(request) {
+  const method = String(request.method || "").toUpperCase();
   const origin = request.headers.get("origin");
-  if (!origin) return true; // non-browser clients such as the phone runner
+  if (!origin) return method === "GET" || method === "HEAD" || method === "OPTIONS";
   try {
     const parsed = new URL(origin);
     const target = new URL(request.url);
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) return false;
     return parsed.origin.toLowerCase() === target.origin.toLowerCase();
   } catch { return false; }
 }

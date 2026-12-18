@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { byteLength, formatBytes, runNishDevTool } from "./nish-devtools-core.js";
+import IsolatedSandboxFrame from "./IsolatedSandboxFrame.jsx";
 import ToolOutputRouter from "./ToolOutputRouter.jsx";
 
 export function useObjectUrl(file) {
@@ -279,7 +280,7 @@ function SourcePreview({ tool, files }) {
   const file = files[0]; const url = useObjectUrl(file);
   if (!file) return <div className="nd-live-empty"><span>▧</span><b>Document preview</b><small>Upload a local file to review its name, size and page/image preview.</small></div>;
   if (tool.slug === "images-to-pdf" || file.type.startsWith("image/")) return <div className="nd-document-source-preview"><img src={url} alt={`Local preview of ${file.name}`} /><span>{file.name} · {formatBytes(file.size)}</span></div>;
-  if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) return <div className="nd-document-source-preview"><object data={url} type="application/pdf" aria-label={`Preview of ${file.name}`}><p>PDF selected: {file.name}</p></object><span>{file.name} · {formatBytes(file.size)}</span></div>;
+  if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) return <div className="nd-document-source-preview"><iframe src={url} title={`Preview of ${file.name}`} /><span>{file.name} · {formatBytes(file.size)}</span></div>;
   return <div className="nd-document-source-preview nd-document-file-card"><span>▣</span><b>{file.name}</b><small>{file.type || "Local file"} · {formatBytes(file.size)}</small></div>;
 }
 
@@ -324,7 +325,7 @@ function highlightText(value, json = false) {
 
 export function CodeOutput({ tool, result, previewUrl, onCopy, onDownload, onSwap, onRouteOutput, disabled = false }) {
   return <section className="nd-panel nd-output-panel nd-code-output-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>Live result</h2></div>{result && <span className="nd-size">{formatBytes(result.blob?.size ?? byteLength(result.text || ""))}</span>}</div>
-    {result?.text ? <div className="nd-code-output-wrap"><div className="nd-code-output-toolbar"><span>{result.filename || "output.txt"}</span><span>{result.mediaType || "text/plain"}</span></div>{result.previewHtml ? <iframe className="nd-preview-frame" title="Sanitized local preview" sandbox="" srcDoc={result.previewHtml} /> : highlightText(result.text, /json|jwt|user-agent|regex|certificate/i.test(tool.slug) || /json/i.test(result.mediaType || ""))}</div>
+    {result?.text ? <div className="nd-code-output-wrap"><div className="nd-code-output-toolbar"><span>{result.filename || "output.txt"}</span><span>{result.mediaType || "text/plain"}</span></div>{result.previewHtml ? <IsolatedSandboxFrame className="nd-preview-frame" title="Sanitized local preview" mode="preview" html={result.previewHtml} reloadKey={result.filename} /> : highlightText(result.text, /json|jwt|user-agent|regex|certificate/i.test(tool.slug) || /json/i.test(result.mediaType || ""))}</div>
       : result?.blob && previewUrl ? <div className="nd-preview-wrap"><img className="nd-preview-image" src={previewUrl} alt={`Preview of ${result.filename}`} /></div>
         : <div className="nd-preview-empty nd-code-empty"><span>↻</span><b>Results update as you type</b><small>Conversion errors are shown inline. Upload a file or enter text to begin.</small></div>}
     {result?.text && <div className="nd-code-result-details"><span>{result.filename}</span><span>{formatBytes(byteLength(result.text))} output</span>{tool.slug === "json-formatter" && <span>{(result.text.match(/[{}\[\]]/g) || []).length} structural tokens</span>}{tool.slug === "word-counter" && <span>{result.text.split("\n").slice(0, 2).join(" · ")}</span>}</div>}

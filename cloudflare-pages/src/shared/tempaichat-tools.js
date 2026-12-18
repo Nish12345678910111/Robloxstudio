@@ -1,4 +1,5 @@
 import { runExtraBrowserTool } from "./nish-ai-extra-tools.js";
+import { isolatedSandboxUrl, submitIsolatedDocument } from "./isolated-sandbox.js";
 
 const MAX_TEXT_OUTPUT = 7_500;
 const MAX_FETCH_BYTES = 2_000_000;
@@ -441,7 +442,7 @@ function runIsolatedTool(operation, input, {
   return new Promise((resolve, reject) => {
     const frame = document.createElement("iframe");
     frame.title = "Isolated browser tool";
-    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("sandbox", "allow-scripts allow-forms");
     frame.setAttribute("aria-hidden", "true");
     frame.tabIndex = -1;
     Object.assign(frame.style, { position: "fixed", width: "1px", height: "1px", left: "-10000px", top: "0", border: "0", opacity: "0", pointerEvents: "none" });
@@ -450,6 +451,7 @@ function runIsolatedTool(operation, input, {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
       window.removeEventListener("message", receive);
+      frame.removeEventListener("load", submitSource);
       frame.removeEventListener("load", sendInput);
       frame.remove();
     };
@@ -472,12 +474,18 @@ function runIsolatedTool(operation, input, {
       try { frame.contentWindow?.postMessage({ type: "run", token, input }, "*"); }
       catch { finish(reject, new Error("The browser could not send input to the isolated tool.")); }
     };
+    const submitSource = () => {
+      frame.addEventListener("load", sendInput, { once: true });
+      try { submitIsolatedDocument(frame, source, "run"); }
+      catch { finish(reject, new Error("The browser could not load the isolated tool.")); }
+    };
     const timer = setTimeout(() => finish(reject, new Error("The browser tool timed out. Try again with a smaller input.")), timeoutMs);
+    frame.name = `ncp-tool-${token}`;
     window.addEventListener("message", receive);
-    frame.addEventListener("load", sendInput, { once: true });
+    frame.addEventListener("load", submitSource, { once: true });
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) { abort(); return; }
-    frame.srcdoc = source;
+    frame.src = isolatedSandboxUrl("run", token);
     document.body.appendChild(frame);
   });
 }
