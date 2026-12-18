@@ -58,6 +58,26 @@ test("PDF artifacts open in the universal file viewer and retain styled preview 
   assert.match(viewer, /\[page, previewSpec\]/);
 });
 
+test("the historical database-manager browser URL renders the restored manager", () => {
+  const main = read("../cloudflare-pages/src/main.jsx");
+  assert.match(main, /import AIDatabaseManagerPage from "\.\/shared\/AIDatabaseManagerPage\.jsx"/);
+  assert.match(main, /path === "\/nishaichat\/api\/web"\) return <AIDatabaseManagerPage \/>/);
+});
+
+test("the private file library UI is gone while memory saving, attachments, and workspace context remain", () => {
+  const page = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const styles = read("../cloudflare-pages/src/shared/tempaichat.css");
+  assert.doesNotMatch(page, /Private File Library|temp-ai-file-library|temp-ai-private-file|loadedPrivateFiles|loadPrivateFileIntoContext|\/api\/files/);
+  assert.doesNotMatch(styles, /temp-ai-file-library|temp-ai-private-file|temp-ai-loaded-private-files|temp-ai-file-usage|temp-ai-file-safety-note/);
+  assert.match(page, /async function saveAccountMemoryNotes\(notes\)/);
+  assert.match(page, /saveMemoryNotes: \(\.\.\.args\) => \{ throwIfRequestStale\(\); return saveAccountMemoryNotes\(\.\.\.args\); \}/);
+  assert.match(page, /fetch\("\/api\/ai-memory"/);
+  assert.match(page, /pinnedFiles/);
+  assert.match(page, /workspaceFiles/);
+  assert.match(page, /className="temp-ai-attach-image"/);
+  assert.match(styles, /\.temp-ai-hidden-file-input\{/);
+});
+
 test("the chat exposes a confirmed active-workspace clear action without deleting chats or pins", () => {
   const page = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
   const virtualTools = read("../cloudflare-pages/src/shared/nish-ai-virtual-tools.js");

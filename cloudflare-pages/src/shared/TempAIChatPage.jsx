@@ -22,9 +22,6 @@ import "./tempaichat.css";
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 // Browser sessions use the same-origin API; authenticated server routing keeps service tokens out of the browser.
 const TEMP_AI_CHAT_API_URL = "/api/ai-chat";
-const AI_FILE_CONTEXT_MAX_FILES = 8;
-const AI_FILE_CONTEXT_MAX_CHARS = 24_000;
-const AI_FILE_CONTEXT_MAX_FILE_CHARS = 12_000;
 const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_VISION_SOURCE_BYTES = 25 * 1024 * 1024;
 const MAX_VISION_IMAGE_PIXELS = 16_000_000;
@@ -814,15 +811,6 @@ export default function TempAIChatPage() {
   const [workspaceClearing, setWorkspaceClearing] = useState(false);
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [memoryWarning, setMemoryWarning] = useState("");
-  const [privateFiles, setPrivateFiles] = useState([]);
-  const [privateFileUsage, setPrivateFileUsage] = useState(null);
-  const [loadedPrivateFiles, setLoadedPrivateFiles] = useState([]);
-  const [fileLibraryOpen, setFileLibraryOpen] = useState(false);
-  const [fileLibraryBusy, setFileLibraryBusy] = useState(false);
-  const [fileLibraryLoading, setFileLibraryLoading] = useState(false);
-  const [fileLibraryNotice, setFileLibraryNotice] = useState("");
-  const [persistentMemoryNotes, setPersistentMemoryNotes] = useState([]);
-  const [memoryActionBusy, setMemoryActionBusy] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState(null);
   const [error, setError] = useState("");
   const storeRef = useRef(null);
@@ -909,97 +897,6 @@ export default function TempAIChatPage() {
     }
   }
 
-  async function refreshPrivateFiles() {
-    setFileLibraryLoading(true);
-    try {
-      const response = await fetch("/api/files", { cache: "no-store" });
-      const data = await response.json().catch(() => ({}));
-      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return false; }
-      if (!response.ok || !Array.isArray(data.files)) throw new Error(data.error || "Private files could not be loaded.");
-      setPrivateFiles(data.files);
-      setPrivateFileUsage(data.usage || null);
-      return true;
-    } catch (reason) {
-      setFileLibraryNotice(reason?.message || "Private files could not be loaded.");
-      return false;
-    } finally { setFileLibraryLoading(false); }
-  }
-
-  async function refreshPersistentMemory() {
-    try {
-      const response = await fetch("/api/ai-memory", { cache: "no-store" });
-      const data = await response.json().catch(() => ({}));
-      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return false; }
-      if (!response.ok || !Array.isArray(data.notes)) throw new Error(data.error || "Persistent account memory could not be loaded.");
-      const notes = data.notes.map(item => typeof item === "string" ? item : item?.note).filter(note => typeof note === "string").slice(-20);
-      persistentMemoryNotesRef.current = notes;
-      setPersistentMemoryNotes(notes);
-      return true;
-    } catch (reason) {
-      setFileLibraryNotice(reason?.message || "Persistent account memory could not be loaded.");
-      return false;
-    }
-  }
-
-  async function openFileLibrary() {
-    setFileLibraryOpen(true);
-    setFileLibraryNotice("");
-    await Promise.all([refreshPrivateFiles(), refreshPersistentMemory()]);
-  }
-
-  async function loadPrivateFileIntoContext(file) {
-    if (loadedPrivateFiles.some(item => item.id === file.id)) {
-      setLoadedPrivateFiles(current => current.filter(item => item.id !== file.id));
-      setFileLibraryNotice(`${file.filename} removed from this chat's AI context. The private copy remains saved.`);
-      return;
-    }
-    if (loadedPrivateFiles.length >= AI_FILE_CONTEXT_MAX_FILES) {
-      setFileLibraryNotice(`A chat can load at most ${AI_FILE_CONTEXT_MAX_FILES} private files into AI context at once.`);
-      return;
-    }
-    const usedChars = loadedPrivateFiles.reduce((total, item) => total + item.content.length, 0);
-    const remainingChars = AI_FILE_CONTEXT_MAX_CHARS - usedChars;
-    if (remainingChars <= 0) {
-      setFileLibraryNotice("This chat already uses the 24,000-character private-file context limit. Remove a loaded file first.");
-      return;
-    }
-    setFileLibraryBusy(true);
-    setFileLibraryNotice("");
-    try {
-      const response = await fetch(`/api/files/${encodeURIComponent(file.id)}?context=1`, { cache: "no-store" });
-      const data = await response.json().catch(() => ({}));
-      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return; }
-      if (!response.ok || typeof data.text !== "string") throw new Error(data.error || "This file has no supported text extraction.");
-      const maximum = Math.min(AI_FILE_CONTEXT_MAX_FILE_CHARS, remainingChars);
-      const suffix = "\n[Context clipped to the chat's file limit.]";
-      const content = data.text.length > maximum
-        ? maximum > suffix.length ? `${data.text.slice(0, maximum - suffix.length)}${suffix}` : data.text.slice(0, maximum)
-        : data.text;
-      if (!content.trim()) throw new Error("No text was available to load into AI context.");
-      const baseName = String(file.filename || "file").split(/[\\/]/).at(-1).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 90) || "file";
-      const filename = `private-${String(file.id)}-${baseName}.txt`;
-      setLoadedPrivateFiles(current => [...current, { id: file.id, filename, content, truncated: data.truncated === true || content.length < data.text.length }]);
-      setFileLibraryNotice(`${file.filename} loaded into this chat's bounded AI context. It remains stored privately in your database.`);
-    } catch (reason) { setFileLibraryNotice(reason?.message || "Could not load this file into AI context."); }
-    finally { setFileLibraryBusy(false); }
-  }
-
-  async function deletePrivateFile(file) {
-    if (!window.confirm(`Delete ${file.filename} from your private file library? This cannot be undone.`)) return;
-    setFileLibraryBusy(true);
-    setFileLibraryNotice("");
-    try {
-      const response = await fetch(`/api/files/${encodeURIComponent(file.id)}`, { method: "DELETE", cache: "no-store" });
-      const data = await response.json().catch(() => ({}));
-      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return; }
-      if (!response.ok) throw new Error(data.error || "Could not delete this file.");
-      setLoadedPrivateFiles(current => current.filter(item => item.id !== file.id));
-      await refreshPrivateFiles();
-      setFileLibraryNotice(`${file.filename} deleted from private storage.`);
-    } catch (reason) { setFileLibraryNotice(reason?.message || "Could not delete this file."); }
-    finally { setFileLibraryBusy(false); }
-  }
-
   async function saveAccountMemoryNotes(notes) {
     const saved = new Set(persistentMemoryNotesRef.current);
     let apiError = null;
@@ -1015,7 +912,6 @@ export default function TempAIChatPage() {
         if (!response.ok || !Array.isArray(data.notes)) throw new Error(data.error || "Account memory could not be saved.");
         for (const savedNote of data.notes) if (typeof savedNote === "string") saved.add(savedNote);
         persistentMemoryNotesRef.current = [...saved].slice(-20);
-        setPersistentMemoryNotes(persistentMemoryNotesRef.current);
       } catch (reason) { apiError = reason; break; }
     }
     try { await persistActiveChat({ memoryNotes: notes }); }
@@ -1024,23 +920,7 @@ export default function TempAIChatPage() {
     }
     const next = [...saved].slice(-20);
     persistentMemoryNotesRef.current = next;
-    setPersistentMemoryNotes(next);
     if (apiError) throw apiError;
-  }
-
-  async function clearAccountMemory() {
-    if (!window.confirm("Clear persistent account preferences and memory notes? Per-chat browser notes, conversations, and private files will remain.")) return;
-    setMemoryActionBusy(true);
-    try {
-      const response = await fetch("/api/ai-memory", { method: "DELETE", cache: "no-store" });
-      const data = await response.json().catch(() => ({}));
-      if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); return; }
-      if (!response.ok || data.ok !== true) throw new Error(data.error || "Persistent account memory could not be cleared.");
-      persistentMemoryNotesRef.current = [];
-      setPersistentMemoryNotes([]);
-      setFileLibraryNotice("Persistent account memory cleared. Per-chat browser notes and private files are unchanged.");
-    } catch (reason) { setFileLibraryNotice(reason?.message || "Persistent account memory could not be cleared."); }
-    finally { setMemoryActionBusy(false); }
   }
 
   useEffect(() => {
@@ -1069,14 +949,7 @@ export default function TempAIChatPage() {
 
   useEffect(() => {
     persistentMemoryNotesRef.current = [];
-    setPersistentMemoryNotes([]);
-    setLoadedPrivateFiles([]);
-    setPrivateFiles([]);
-    setPrivateFileUsage(null);
-    setFileLibraryOpen(false);
   }, [account?.id]);
-
-  useEffect(() => { setLoadedPrivateFiles([]); }, [activeChatId]);
 
   useEffect(() => {
     if (!account) return undefined;
@@ -1578,8 +1451,7 @@ export default function TempAIChatPage() {
         if (resumePendingHandoff && workflowCalls.length) {
           handoffEvent = { continuation, calls: workflowCalls };
         } else {
-          const privateContextChars = loadedPrivateFiles.reduce((total, file) => total + file.content.length, 0);
-          const modelWorkspaceFiles = modelWorkspaceContext(activeChatRef.current?.workspaceFiles || [], AI_FILE_CONTEXT_MAX_CHARS - privateContextChars);
+          const modelWorkspaceFiles = modelWorkspaceContext(activeChatRef.current?.workspaceFiles || []);
           const response = await fetch(TEMP_AI_CHAT_API_URL, {
           method: "POST", cache: "no-store", signal: abort.signal,
           headers: { "content-type": "application/json", accept: "text/event-stream" },
@@ -1594,7 +1466,6 @@ export default function TempAIChatPage() {
             ...(activeChatRef.current?.memoryNotes?.length ? { memoryNotes: activeChatRef.current.memoryNotes } : {}),
             ...(activeChatRef.current?.pinnedFiles?.length ? { pinnedFiles: activeChatRef.current.pinnedFiles } : {}),
             ...(modelWorkspaceFiles.length ? { workspaceFiles: modelWorkspaceFiles } : {}),
-            ...(loadedPrivateFiles.length ? { attachments: loadedPrivateFiles.map(({ filename, content }) => ({ filename, content })) } : {}),
             ...(visionDescription ? { visionDescription } : {}),
             ...(visionImage ? { visionImage } : {}),
             ...(generateTitle && activeChatRef.current?.titleSource === "default" ? { generateTitle: true } : {}),
@@ -2452,10 +2323,7 @@ export default function TempAIChatPage() {
       <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} role={sidebarOpen ? "dialog" : undefined} aria-modal={sidebarOpen ? "true" : undefined} aria-label="Chat history">
         <div className="temp-ai-sidebar-heading"><div><b>Chat history</b><small>Saved in this browser</small></div><button type="button" className="temp-ai-sidebar-dismiss" aria-label="Close chat history" onClick={() => setSidebarOpen(false)}>×</button></div>
         <button type="button" className="temp-ai-new" disabled={!memoryLoaded || busy || storageCleaning} onClick={createNewChat}><span aria-hidden="true">＋</span> New chat</button>
-        <button type="button" className="temp-ai-file-library-button" disabled={!memoryLoaded || busy || fileLibraryBusy} onClick={() => void openFileLibrary()}>
-          <b>Private File Library</b><small>Database-backed · durable across devices</small>
-        </button>
-        <a className="temp-ai-file-library-button temp-ai-pdf-studio-link" href="/nishaichat/pdf-studio">
+        <a className="temp-ai-pdf-studio-link" href="/nishaichat/pdf-studio">
           <b>PDF Studio</b><small>Review, edit, and ask AI · files stay local</small>
         </a>
         <div className="temp-ai-chat-list" aria-label="Saved chats">
@@ -2563,46 +2431,6 @@ export default function TempAIChatPage() {
         </>}
       </section>
     </div>}
-    {fileLibraryOpen && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setFileLibraryOpen(false); }}>
-      <section className="temp-ai-dialog temp-ai-file-library-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-file-library-title">
-        <header><div><small>PRIVATE STORAGE</small><h2 id="temp-ai-file-library-title">Your file library</h2></div><button type="button" aria-label="Close file library" onClick={() => setFileLibraryOpen(false)}>×</button></header>
-        <p className="temp-ai-file-library-intro">Files and account memory are stored under your signed-in account. The browser does not send saved file contents to AI unless you choose <b>Load into AI context</b>.</p>
-        <div className="temp-ai-file-library-actions">
-          <button type="button" className="temp-ai-dialog-secondary" disabled={fileLibraryLoading || fileLibraryBusy} onClick={() => { void refreshPrivateFiles(); void refreshPersistentMemory(); }}>Refresh</button>
-          <a href="/ai-file-support.md" target="_blank" rel="noreferrer">Supported formats &amp; limits</a>
-        </div>
-        {privateFileUsage && <div className="temp-ai-file-usage" aria-label="Private storage usage">
-          <div><b>{(privateFileUsage.storageBytes / (1024 * 1024)).toFixed(2)} / {(privateFileUsage.maxStorageBytes / (1024 * 1024)).toFixed(0)} MiB</b><span>{privateFileUsage.fileCount} / {privateFileUsage.maxFiles} files · extracted text also counts toward quota</span></div>
-          <progress max={privateFileUsage.maxStorageBytes} value={Math.min(privateFileUsage.storageBytes, privateFileUsage.maxStorageBytes)} />
-        </div>}
-        {fileLibraryNotice && <p className="temp-ai-file-library-notice" role="status">{fileLibraryNotice}</p>}
-        <div className="temp-ai-file-library-list" aria-label="Private files">
-          {fileLibraryLoading ? <p>Loading private files…</p> : privateFiles.length ? privateFiles.map(file => {
-            const loaded = loadedPrivateFiles.some(item => item.id === file.id);
-            const ready = file.extractionStatus === "ready";
-            return <article className="temp-ai-private-file" key={file.id}>
-              <div className="temp-ai-private-file-copy"><b>{file.filename}</b><small>{(file.size / 1024).toFixed(file.size < 1024 * 1024 ? 1 : 0)} KB · {file.extractionMode} · {ready ? `${file.extractedCharacters.toLocaleString()} extracted characters` : "stored; no safe text available"}</small></div>
-              <div className="temp-ai-private-file-actions">
-                {ready && <button type="button" disabled={fileLibraryBusy || busy} onClick={() => void loadPrivateFileIntoContext(file)}>{loaded ? "Remove from context" : "Load into AI context"}</button>}
-                <a href={`/api/files/${encodeURIComponent(file.id)}`} target="_blank" rel="noreferrer">Download</a>
-                <button type="button" className="is-danger" disabled={fileLibraryBusy || busy} onClick={() => void deletePrivateFile(file)}>Delete</button>
-              </div>
-            </article>;
-          }) : <p>{fileLibraryLoading ? "" : "No private files are saved for this signed-in account yet."}</p>}
-        </div>
-        <section className="temp-ai-loaded-private-files" aria-label="Files loaded into AI context">
-          <div><b>Loaded into this chat</b><small>{loadedPrivateFiles.length} / {AI_FILE_CONTEXT_MAX_FILES} files · {loadedPrivateFiles.reduce((total, file) => total + file.content.length, 0).toLocaleString()} / {AI_FILE_CONTEXT_MAX_CHARS.toLocaleString()} characters</small></div>
-          {loadedPrivateFiles.length > 0 && <ul>{loadedPrivateFiles.map(file => <li key={file.id}><span>{file.filename.split("/").at(-1)}{file.truncated ? " · clipped" : ""}</span><button type="button" disabled={busy} onClick={() => setLoadedPrivateFiles(current => current.filter(item => item.id !== file.id))}>Remove</button></li>)}</ul>}
-          <p>Text sent to the AI is capped at 8 files, 12,000 characters per file, and 24,000 characters total. Images saved in this private library are not processed; use the chat's one-off image button for JPEG, PNG, or WebP analysis.</p>
-        </section>
-        <section className="temp-ai-account-memory" aria-label="Persistent account memory">
-          <div><b>Persistent account memory</b><small>{persistentMemoryNotes.length} / 20 non-secret notes · shared across your signed-in chats</small></div>
-          {persistentMemoryNotes.length > 0 ? <ul>{persistentMemoryNotes.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}</ul> : <p>No preferences saved yet. Ask Nish AI to remember a non-secret preference, such as how you prefer to be addressed.</p>}
-          <button type="button" className="temp-ai-dialog-secondary" disabled={memoryActionBusy || !persistentMemoryNotes.length} onClick={() => void clearAccountMemory()}>{memoryActionBusy ? "Clearing…" : "Clear account memory"}</button>
-        </section>
-        <p className="temp-ai-file-safety-note">Uploads are never executed. HTML, code, SQL, macros, and embedded content are treated as inert data. This library has a 4 MiB per-file and 25 MiB / 50-file per-account quota; uploads fail safely at quota.</p>
-        <footer><button type="button" className="temp-ai-dialog-secondary" onClick={() => setFileLibraryOpen(false)}>Close</button></footer>
-      </section>
-    </div>}
+
   </main>;
 }

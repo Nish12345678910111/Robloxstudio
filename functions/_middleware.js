@@ -3,7 +3,7 @@ import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 
 const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
 const PRESENCE_MAX_REQUEST_BYTES = 2_048;
-const AI_FILE_UPLOAD_MAX_REQUEST_BYTES = 4 * 1024 * 1024 + 64 * 1024;
+const AI_FILE_EXTRACT_MAX_REQUEST_BYTES = 4 * 1024 * 1024 + 64 * 1024;
 const AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES = 4 * 1024 * 1024 + 64 * 1024;
 const AI_DATABASE_UPLOAD_CHUNK_MAX_REQUEST_BYTES = 3 * 1024 * 1024;
 const AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES = 8 * 1024;
@@ -113,13 +113,16 @@ async function readLimitedArrayBuffer(request, maximumBytes) {
 
 async function proxyApiRequest(request, env) {
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
+  const sourceUrl = new URL(request.url);
+  if (/^\/api\/files(?:\/|$)/.test(sourceUrl.pathname)) {
+    return json({ error: "Not found." }, 404, { "cache-control": "no-store" });
+  }
 
   const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
   if (!connectionKey) {
     return json({ error: "Service temporarily unavailable. Please try again shortly." }, 503);
   }
 
-  const sourceUrl = new URL(request.url);
   const upstreamUrl = new URL(`${sourceUrl.pathname}${sourceUrl.search}`, VERCEL_API_ORIGIN);
   const headers = cleanProxyHeaders(request);
   headers.set("x-ncp-api-proxy", "cloudflare-pages");
@@ -137,14 +140,8 @@ async function proxyApiRequest(request, env) {
         const tooLarge = error instanceof RangeError;
         return json({ error: tooLarge ? "Request body too large." : "Invalid request." }, tooLarge ? 413 : 400);
       }
-    } else if (sourceUrl.pathname === "/api/files" && method === "POST") {
-      try { init.body = await readLimitedArrayBuffer(request, AI_FILE_UPLOAD_MAX_REQUEST_BYTES); }
-      catch (error) {
-        const tooLarge = error instanceof RangeError;
-        return json({ error: tooLarge ? "Private file uploads are limited to 4 MiB each." : "Invalid upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
-      }
     } else if (sourceUrl.pathname === "/api/file-extract" && method === "POST") {
-      try { init.body = await readLimitedArrayBuffer(request, AI_FILE_UPLOAD_MAX_REQUEST_BYTES); }
+      try { init.body = await readLimitedArrayBuffer(request, AI_FILE_EXTRACT_MAX_REQUEST_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
         return json({ error: tooLarge ? "File-extraction uploads are limited to 4 MiB each." : "Invalid upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
