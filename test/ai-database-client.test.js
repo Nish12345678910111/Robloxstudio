@@ -4,6 +4,7 @@ import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES,
   AI_DATABASE_MAX_FILE_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
+  formatAIDatabaseError,
   uploadAIDatabaseFile,
 } from "../cloudflare-pages/src/shared/nish-ai-database-client.js";
 
@@ -35,6 +36,17 @@ function installBrowserMocks({ fetchImpl, storage = memorySessionStorage() }) {
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
+
+test("database client surfaces safe server error codes without echoing arbitrary code values", () => {
+  assert.equal(formatAIDatabaseError({
+    response: { status: 503 },
+    data: { error: "Could not load this AI database.", code: "ETIMEDOUT" },
+  }, "Fallback"), "Could not load this AI database. (HTTP 503; code ETIMEDOUT)");
+  assert.equal(formatAIDatabaseError({
+    response: { status: 503 },
+    data: { code: "postgres://private-user:private-password@db.example" },
+  }, "Could not load this AI database."), "Could not load this AI database. (HTTP 503).");
+});
 
 test("numbered database client keeps small uploads direct and blocks files above 16 MiB before sending", async () => {
   assert.equal(AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, 4 * 1024 * 1024);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_UPLOAD_CHUNK_BYTES, aiDatabaseRequest, formatAIDatabaseBytes, getSelectedAIDatabase, setSelectedAIDatabase, uploadAIDatabaseFile } from "./nish-ai-database-client.js";
+import { AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_UPLOAD_CHUNK_BYTES, aiDatabaseRequest, formatAIDatabaseBytes, formatAIDatabaseError, getSelectedAIDatabase, setSelectedAIDatabase, uploadAIDatabaseFile } from "./nish-ai-database-client.js";
 import "./ai-database.css";
 
 const API = "/api/ai-database";
@@ -33,6 +33,7 @@ export default function AIDatabaseManagerPage() {
   const [databases, setDatabases] = useState([]);
   const [database, setDatabase] = useState("");
   const [listing, setListing] = useState(null);
+  const [filesError, setFilesError] = useState("");
   const [password, setPassword] = useState("");
   const [search, setSearch] = useState("");
   const [message, setMessage] = useState("");
@@ -100,18 +101,21 @@ export default function AIDatabaseManagerPage() {
   }, [setNotice]);
 
   const refreshFiles = useCallback(async (target = database, { quiet = false } = {}) => {
-    if (!target) { setListing(null); return false; }
+    if (!target) { setListing(null); setFilesError(""); return false; }
     try {
       const result = await aiDatabaseRequest(`${API}/files?database=${encodeURIComponent(target)}`);
       if (!result.response.ok || result.data?.ok !== true) {
         if (result.response.status === 401) setPhase("login");
-        throw new Error(result.data?.error || `Could not load files from ${target}.`);
+        throw new Error(formatAIDatabaseError(result, `Could not load files from ${target}.`));
       }
       setListing(result.data);
+      setFilesError("");
       if (!quiet) setNotice(`${result.data.fileCount} file${result.data.fileCount === 1 ? "" : "s"} · ${formatAIDatabaseBytes(result.data.fileStorageRemainingBytes)} available.`, "success");
       return true;
     } catch (error) {
-      if (!quiet) setNotice(error?.message || "Could not load the selected database.", "error");
+      const detail = error?.message || "Could not load the selected database.";
+      setFilesError(detail);
+      if (!quiet) setNotice(detail, "error");
       return false;
     }
   }, [database, setNotice]);
@@ -132,7 +136,7 @@ export default function AIDatabaseManagerPage() {
       if (!result.response.ok || result.data?.ok !== true) {
         if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") location.replace("/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb");
         else if (result.response.status === 401) setPhase("login");
-        throw new Error(result.data?.error || `Could not load memory from ${target}.`);
+        throw new Error(formatAIDatabaseError(result, `Could not load memory from ${target}.`));
       }
       setMemoryNotes(Array.isArray(result.data.notes) ? result.data.notes.filter(note => typeof note === "string") : []);
       setMemoryError("");
@@ -163,6 +167,7 @@ export default function AIDatabaseManagerPage() {
       memoryLoadRef.current++;
       setMemoryBusy(false);
       setListing(null);
+      setFilesError("");
       setMemoryNotes([]);
       setMemoryError("");
       setMemoryLoading(false);
@@ -333,7 +338,7 @@ export default function AIDatabaseManagerPage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ database, note }),
       });
-      if (!result.response.ok || result.data?.ok !== true) throw new Error(result.data?.error || "The memory note could not be saved.");
+      if (!result.response.ok || result.data?.ok !== true) throw new Error(formatAIDatabaseError(result, "The memory note could not be saved."));
       if (requestId !== memoryLoadRef.current) return;
       setMemoryNotes(Array.isArray(result.data.notes) ? result.data.notes : []);
       setMemoryDraft("");
@@ -351,7 +356,7 @@ export default function AIDatabaseManagerPage() {
     setMemoryBusy(true);
     try {
       const result = await aiDatabaseRequest(`${API}/memory?database=${encodeURIComponent(database)}&note=${encodeURIComponent(note)}`, { method: "DELETE" });
-      if (!result.response.ok || result.data?.ok !== true) throw new Error(result.data?.error || "The memory note could not be deleted.");
+      if (!result.response.ok || result.data?.ok !== true) throw new Error(formatAIDatabaseError(result, "The memory note could not be deleted."));
       if (requestId !== memoryLoadRef.current) return;
       setMemoryNotes(current => current.filter(value => value !== note));
       setNotice(`Memory note deleted from ${database}.`, "success");
@@ -368,7 +373,7 @@ export default function AIDatabaseManagerPage() {
     setMemoryBusy(true);
     try {
       const result = await aiDatabaseRequest(`${API}/memory?database=${encodeURIComponent(database)}`, { method: "DELETE" });
-      if (!result.response.ok || result.data?.ok !== true) throw new Error(result.data?.error || "AI database memory could not be cleared.");
+      if (!result.response.ok || result.data?.ok !== true) throw new Error(formatAIDatabaseError(result, "AI database memory could not be cleared."));
       if (requestId !== memoryLoadRef.current) return;
       setMemoryNotes([]);
       setNotice(`Your AI memory notes were cleared from ${database}; files and account-wide memory were not changed.`, "success");
@@ -407,7 +412,7 @@ export default function AIDatabaseManagerPage() {
 
     {phase === "ready" && <>
       {!databases.length ? <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon">⌘</span><h2>No numbered databases configured</h2><p>Add one or more <code>AI_DATABASE_URL_1</code>, <code>AI_DATABASE_URL_2</code>, … variables to the Vercel project environment, then redeploy. Connection URLs remain server-side and are never returned to this page.</p><a href="/nishaichat/">Return to Nish AI Chat</a></section> : <>
-        <section className="aidb-db-strip" aria-label="Configured AI databases">{databases.map((item, index) => <button key={item.id} type="button" disabled={busy} onClick={() => { if (database === item.id) return; memoryLoadRef.current++; setMemoryBusy(false); setMemoryLoading(false); setMemoryNotes([]); setMemoryError(""); setDatabase(item.id); setSelectedAIDatabase(item.id); setListing(null); setSearch(""); closePreview(); }} className={`aidb-db-card${database === item.id ? " is-active" : ""}`} aria-pressed={database === item.id}><span className="aidb-db-index">{String(item.index ?? index + 1).padStart(2, "0")}</span><span><b>{item.label || item.id}</b><small>{item.available === false ? "Connection unavailable" : `${item.maxFiles || 50} file slots · configured`}</small></span><i aria-hidden="true">{database === item.id ? "●" : "○"}</i></button>)}</section>
+        <section className="aidb-db-strip" aria-label="Configured AI databases">{databases.map((item, index) => <button key={item.id} type="button" disabled={busy} onClick={() => { if (database === item.id) return; memoryLoadRef.current++; setMemoryBusy(false); setMemoryLoading(false); setMemoryNotes([]); setMemoryError(""); setFilesError(""); setDatabase(item.id); setSelectedAIDatabase(item.id); setListing(null); setSearch(""); closePreview(); }} className={`aidb-db-card${database === item.id ? " is-active" : ""}`} aria-pressed={database === item.id}><span className="aidb-db-index">{String(item.index ?? index + 1).padStart(2, "0")}</span><span><b>{item.label || item.id}</b><small>{item.available === false || (item.id === database && filesError) ? "Connection unavailable" : item.id === database && listing ? `${item.maxFiles || 50} file slots · connected` : `${item.maxFiles || 50} file slots · configured`}</small></span><i aria-hidden="true">{database === item.id ? "●" : "○"}</i></button>)}</section>
 
         <section className="aidb-workspace">
           <div className="aidb-main-column">
@@ -449,7 +454,8 @@ export default function AIDatabaseManagerPage() {
 
             <section className="aidb-panel aidb-files-panel">
               <div className="aidb-section-heading"><div><div className="aidb-eyebrow">FILE INDEX</div><h2>Files <span>{Number(listing?.fileCount) || 0}</span></h2></div><input className="aidb-search" value={search} onChange={event => setSearch(event.target.value)} type="search" aria-label="Filter files" placeholder="Filter files…" /></div>
-              {!listing ? <div className="aidb-files-empty">Loading this database…</div> : !files.length ? <div className="aidb-files-empty"><span aria-hidden="true">⌕</span><b>{search ? "No files match this filter" : "This database has no files yet"}</b><small>{search ? "Try a shorter filename search." : "Upload a file or fetch a public webpage snapshot to get started."}</small></div> : <div className="aidb-file-list">{files.map(file => <article className="aidb-file-row" key={file.id}>
+              {filesError && <div className="aidb-files-error" role="alert"><div><b>Could not load files from {database}</b><small>{filesError}</small></div><button type="button" onClick={() => void refreshFiles(database)} disabled={busy}>Retry</button></div>}
+              {!listing ? filesError ? null : <div className="aidb-files-empty">Loading this database…</div> : !files.length ? <div className="aidb-files-empty"><span aria-hidden="true">⌕</span><b>{search ? "No files match this filter" : "This database has no files yet"}</b><small>{search ? "Try a shorter filename search." : "Upload a file or fetch a public webpage snapshot to get started."}</small></div> : <div className="aidb-file-list">{files.map(file => <article className="aidb-file-row" key={file.id}>
                 <button type="button" className="aidb-file-open" onClick={() => void openPreview(file)} aria-label={`Preview ${file.filename}`}><FileIcon file={file} /><span className="aidb-file-name"><b title={file.filename}>{file.filename}</b><small>{formatAIDatabaseBytes(file.size)} · {file.extractionStatus === "ready" ? `${Number(file.extractedCharacters).toLocaleString()} text chars` : "stored as bytes"}{file.isPinned ? " · pinned for AI context" : ""}</small></span></button>
                 <div className="aidb-file-meta"><time dateTime={file.createdAt || undefined}>{humanDate(file.createdAt)}</time><span title={`SHA-256 ${file.sha256}`}>{String(file.sha256 || "").slice(0, 10)}</span></div>
                 <div className="aidb-file-actions"><button type="button" onClick={() => void openPreview(file)}>Preview</button><a href={`${API}/files/${encodeURIComponent(file.id)}/content?database=${encodeURIComponent(database)}`} download={file.filename}>Download</a><button type="button" className="aidb-delete" onClick={() => void removeFile(file)} disabled={busy} aria-label={`Delete ${file.filename}`}>×</button></div>

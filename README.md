@@ -248,6 +248,20 @@ Before making a request, the client must independently enforce the policy: resol
 
 The caller owns any per-user/per-chat RAM-only files and context, inactivity expiry, and shutdown cleanup. Keep that data out of databases and storage, re-send only the authorized bounded context required for each API request, and do not assume this API provides persistent memory or an always-on CLI runtime.
 
+### Password-free Free AI page and API
+
+The public capability page is `/free_ai/` (redirects to `/free_ai/web`); the same-origin API is `POST https://nishproductions.pages.dev/free_ai/web/api`. It requires no account, password, Bearer token, phone number, session cookie, or database selection. A JSON body contains `messages` (1–64 `{ role: "user" | "assistant", content }` entries) and may include `currentUserRequest` matching the latest user message. The request is capped at 4 MiB, each message at 8,000 characters, and combined conversation text at 52,000 characters. The response streams SSE `data:` events: `content` text, `artifact` downloads, `tool`/`tools_used` activity, then `done` or `error`. Optional per-request context includes `workspaceFiles` or client-provided `pinnedFiles` arrays of `{ filename, content }`, extracted-text `attachments`, `visionDescription`, an image object with `imageBase64` and `mediaType`, or timestamped `videoFrames` when supported; these values are validated, bounded, and never retained as server-side chat memory. The endpoint accepts only chat requests and supported request context; database, saved-memory, title-persistence, and client-handoff/resume state fields are rejected. A minimal request is:
+
+```json
+{"messages":[{"role":"user","content":"Explain rainbows in three short bullet points."}],"currentUserRequest":"Explain rainbows in three short bullet points."}
+```
+
+The endpoint offers server-executed public research, calculations and conversions, supported current-data lookups, supplied-context image/video understanding when available, and supported generated files. It does **not** offer client-side CLI/curl handoffs, account or numbered-database tools, account memory, saved chats, chat-title persistence, or a server-side filesystem. Send desired history, context, attachments, and file text again on every call. Generated files are delivered only in SSE artifact events; the route does not store them.
+
+The Cloudflare Pages function relays only the JSON request and server-derived client IP to the dedicated Vercel `/api/free-ai` route. It deliberately does not read or forward cookies, authorization, database keys, or the normal API proxy markers. The Vercel route calls the isolated free handler directly; it does not call session lookup, database setup, account-memory, numbered-database, or artifact-persistence functions. The handler constructs an allowlisted free-only provider environment, rather than exposing Vercel's other paid-model or database credentials to this request. **No new Vercel or Cloudflare secret is required** for the default anonymous free path.
+
+The free API applies a best-effort, per-process in-memory throttle of 8 requests/minute and 60/hour per client IP; this is not a distributed quota and can vary across serverless instances. Only the IP and request timestamps are kept temporarily for the limiter; chat bodies and prompts are not saved by this app. Requests are still sent to external AI processing services, which may have their own logging, retention, rate limits, and availability rules. Do not send passwords, API keys, financial data, or other sensitive content. Free capacity and response times can change, and phone-free access here means no signup is needed—not a guarantee that upstream services are always available.
+
 ## Deploy to Cloudflare Pages (Cloudflare UI, Vercel API, Aiven Postgres)
 
 1. In Cloudflare, open **Workers & Pages → Create application → Pages → Connect to Git** and select this repository. Use the repository root as the project root and `main` as the production branch.

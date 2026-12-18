@@ -19,13 +19,16 @@ const VISION_PROVIDER_SPECS = Object.freeze([
   { name: "openrouter", key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_VISION_MODEL", defaultModel: "nvidia/nemotron-3.5-super-vl:free", type: "openai-compatible", url: "https://openrouter.ai/api/v1/chat/completions" },
   { name: "gemini", key: "GEMINI_API_KEY", modelKey: "GEMINI_VISION_MODEL", defaultModel: "gemini-2.5-flash", type: "gemini" },
   { name: "groq", key: "GROQ_API_KEY", modelKey: "GROQ_VISION_MODEL", defaultModel: "meta-llama/llama-4-scout-17b-16e-instruct", type: "openai-compatible", url: "https://api.groq.com/openai/v1/chat/completions" },
+  { name: "kilo", key: "KILO_AI_GATEWAY_API_KEY", anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED", modelKey: "KILO_AI_GATEWAY_VISION_MODEL", defaultModel: "nvidia/nemotron-3.5-super-vl:free", type: "openai-compatible", url: "https://ai-gateway.kilo.ai/api/v1/chat/completions" },
 ]);
 const visionRateBuckets = new Map();
 
 export function configuredVisionProviders(env = {}) {
   return VISION_PROVIDER_SPECS.flatMap(spec => {
     const apiKey = String(env?.[spec.key] || "").trim();
-    if (!apiKey) return [];
+    const anonymousEnabled = Boolean(spec.anonymousEnabledKey)
+      && String(env?.[spec.anonymousEnabledKey] || "").trim().toLowerCase() === "true";
+    if (!apiKey && !anonymousEnabled) return [];
     const requestedModel = String(env?.[spec.modelKey] || "").trim();
     const model = requestedModel || spec.defaultModel;
     if (!model || model.length > 160 || /[\s\u0000-\u001f]/.test(model)) return [];
@@ -79,7 +82,7 @@ function visionProviderRequest(provider, image, signal, prompt = VISION_PROMPT) 
   return {
     url: provider.url,
     headers: {
-      authorization: `Bearer ${provider.apiKey}`,
+      ...(provider.apiKey ? { authorization: `Bearer ${provider.apiKey}` } : {}),
       "content-type": "application/json",
       accept: "application/json",
       ...(provider.name === "openrouter" ? { "http-referer": "https://nishproductions.pages.dev", "x-title": "Nish AI" } : {}),
@@ -133,7 +136,7 @@ function videoVisionProviderRequest(provider, frames, { question, videoName }, s
   return {
     url: provider.url,
     headers: {
-      authorization: `Bearer ${provider.apiKey}`,
+      ...(provider.apiKey ? { authorization: `Bearer ${provider.apiKey}` } : {}),
       "content-type": "application/json",
       accept: "application/json",
       ...(provider.name === "openrouter" ? { "http-referer": "https://nishproductions.pages.dev", "x-title": "Nish AI" } : {}),

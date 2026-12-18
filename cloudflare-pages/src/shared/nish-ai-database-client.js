@@ -81,9 +81,19 @@ function safeUploadFilename(value) {
   return cleaned;
 }
 
-function uploadFailure(result, fallback) {
+export function formatAIDatabaseError(result, fallback) {
   const detail = String(result?.data?.error || "").trim();
-  return new Error(detail || `${fallback} (HTTP ${result?.response?.status || "unknown"}).`);
+  const code = String(result?.data?.code || "").trim();
+  const safeCode = code && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(code) ? code : "";
+  const status = Number(result?.response?.status);
+  const safeStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+  const message = detail || `${fallback}${safeStatus ? ` (HTTP ${safeStatus})` : ""}.`;
+  const diagnostics = [detail && safeStatus ? `HTTP ${safeStatus}` : "", safeCode ? `code ${safeCode}` : ""].filter(Boolean);
+  return diagnostics.length ? `${message} (${diagnostics.join("; ")})` : message;
+}
+
+function uploadFailure(result, fallback) {
+  return new Error(formatAIDatabaseError(result, fallback));
 }
 
 async function fileSha256(file) {

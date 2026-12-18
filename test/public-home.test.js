@@ -25,6 +25,10 @@ const legalPage = read("../cloudflare-pages/src/shared/LegalRoute.jsx");
 const vercelTerms = read("../app/terms/page.js");
 const vercelPrivacy = read("../app/privacy/page.js");
 const pageSources = [home, cloudflareRoutes, login, dashboard, phoneRoute, legalPage, vercelTerms, vercelPrivacy].join("\n");
+const freeAIPage = read("../cloudflare-pages/src/shared/FreeAIPage.jsx");
+const freeAIStyles = read("../cloudflare-pages/src/shared/free-ai.css");
+const freeAIPagesRelay = read("../functions/free_ai/web/api.js");
+const freeAIVercelRoute = read("../app/api/free-ai/route.js");
 
 test("Vercel public home sends apps to their canonical deployments while Cloudflare stays same-origin", () => {
   assert.match(home, /id="np-hero-title"/);
@@ -106,6 +110,31 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
   assert.ok(sitemap.includes("https://nishproductions.pages.dev/home"));
   assert.ok(sitemap.includes("https://nishproductions.pages.dev/</loc>"));
   assert.match(cloudflareRedirects, /^\/ \/home 301/m);
+});
+
+test("the password-free AI page documents a stateless API without signup or provider branding", () => {
+  assert.match(cloudflareRedirects, /^\/free_ai\/? \/free_ai\/web 301$/m);
+  assert.ok(cloudflareRoutes.includes('if (path === "/free_ai/web") return <Suspense fallback={<Loading text="Loading Free AI…" />}><FreeAIPage /></Suspense>;'));
+  assert.ok(cloudflareRoutes.includes('const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));'));
+  assert.match(freeAIPage, /title: "Free AI Chat & API \| Nish Productions"/);
+  assert.match(freeAIPage, /NO ACCOUNT REQUIRED/);
+  assert.match(freeAIPage, /No password or phone number required/);
+  assert.match(freeAIPage, /credentials: "omit"/);
+  assert.match(freeAIPage, /No client-side tool handoffs are offered/);
+  assert.match(freeAIPage, /Optional request context/);
+  assert.match(freeAIPage, /visionImage: \{"\{ imageBase64, mediaType \}"\}/);
+  assert.match(freeAIPage, /Conversation text stays in this page's memory only/);
+  assert.match(freeAIPage, /4 MiB total · 64 messages · 8,000 characters per message/);
+  assert.match(freeAIPage, /60 per hour/);
+  assert.match(freeAIPage, /Requests are processed by external AI services/);
+  assert.doesNotMatch(freeAIPage, /Kilo|OpenRouter|Gemini|Groq|Cerebras|OpenAI|DeepSeek|Bazaarlink|AI Horde|OVHcloud/i);
+  assert.match(freeAIPagesRelay, /const VERCEL_FREE_AI_URL = "https:\/\/nishcloudphone\.vercel\.app\/api\/free-ai"/);
+  assert.match(freeAIPagesRelay, /headers\.delete\("set-cookie"\)/);
+  assert.doesNotMatch(freeAIPagesRelay, /DATABASE_CONNECTION_KEY|x-database-connection-key|x-ncp-api-proxy|request\.headers\.get\("cookie"\)/);
+  assert.match(freeAIVercelRoute, /onRequestFreePost\(\{ request, env, browserImpl: browsePublicPage \}\)/);
+  assert.match(freeAIStyles, /\.free-ai-hero/);
+  assert.match(freeAIStyles, /@media\(max-width:620px\)/);
+  assert.match(read("../README.md"), /### Password-free Free AI page and API/);
 });
 
 test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-in", () => {
