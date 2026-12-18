@@ -1,9 +1,14 @@
-export const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_VISION_REQUEST_BYTES = 7 * 1024 * 1024;
-export const MAX_VISION_DESCRIPTION_CHARS = 12_000;
-export const MAX_VIDEO_FRAME_COUNT = 8;
-export const MAX_VIDEO_FRAME_BYTES = 512 * 1024;
-export const MAX_VIDEO_TOTAL_BYTES = MAX_VIDEO_FRAME_COUNT * MAX_VIDEO_FRAME_BYTES;
+import {
+  MAX_VISION_DESCRIPTION_CHARS,
+  MAX_VISION_IMAGE_BYTES,
+  MAX_VISION_REQUEST_BYTES,
+  MAX_VIDEO_FRAME_BYTES,
+  MAX_VIDEO_FRAME_COUNT,
+  MAX_VIDEO_TOTAL_BYTES,
+  formatByteLimit,
+} from "./file-limits.js";
+
+export { MAX_VISION_DESCRIPTION_CHARS, MAX_VISION_IMAGE_BYTES, MAX_VISION_REQUEST_BYTES, MAX_VIDEO_FRAME_BYTES, MAX_VIDEO_FRAME_COUNT, MAX_VIDEO_TOTAL_BYTES } from "./file-limits.js";
 
 const ALLOWED_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 export class VisionInputError extends Error {
@@ -29,14 +34,19 @@ function hasMediaTypeSignature(bytes, mediaType) {
 }
 
 function decodeVerifiedImage(imageBase64, mediaType, maxBytes, label) {
-  if (typeof imageBase64 !== "string" || !imageBase64 || imageBase64.length > Math.ceil(maxBytes / 3) * 4 || imageBase64.length % 4 !== 0) {
+  if (typeof imageBase64 !== "string" || !imageBase64) {
+    throw new VisionInputError(`${label} must be standard, padded Base64 for a JPEG, PNG, or WebP image.`, 400, "VISION_IMAGE_INVALID");
+  }
+  if (imageBase64.length > Math.ceil(maxBytes / 3) * 4) {
+    throw new VisionInputError(`${label} must contain 1 byte to ${formatByteLimit(maxBytes)} of valid Base64-decoded image data.`, 413, "VISION_IMAGE_TOO_LARGE");
+  }
+  if (imageBase64.length % 4 !== 0) {
     throw new VisionInputError(`${label} must be standard, padded Base64 for a JPEG, PNG, or WebP image.`, 400, "VISION_IMAGE_INVALID");
   }
   const padding = imageBase64.endsWith("==") ? 2 : imageBase64.endsWith("=") ? 1 : 0;
   const decodedByteLength = (imageBase64.length / 4) * 3 - padding;
   if (!decodedByteLength || decodedByteLength > maxBytes) {
-    const maximum = maxBytes === MAX_VISION_IMAGE_BYTES ? "5 MiB" : `${Math.round(maxBytes / 1024)} KiB`;
-    throw new VisionInputError(`${label} must contain 1 byte to ${maximum} of valid Base64-decoded image data.`, 413, "VISION_IMAGE_TOO_LARGE");
+    throw new VisionInputError(`${label} must contain 1 byte to ${formatByteLimit(maxBytes)} of valid Base64-decoded image data.`, 413, "VISION_IMAGE_TOO_LARGE");
   }
   const encodedLength = imageBase64.length - padding;
   if ((padding === 1 && encodedLength % 4 !== 3) || (padding === 2 && encodedLength % 4 !== 2)) {
@@ -95,7 +105,7 @@ export function validateVideoFrames(value) {
     const image = decodeVerifiedImage(frame.imageBase64, frame.mediaType, MAX_VIDEO_FRAME_BYTES, `Video frame ${index + 1}`);
     totalBytes += image.imageBytes.byteLength;
     if (totalBytes > MAX_VIDEO_TOTAL_BYTES) {
-      throw new VisionInputError("Sampled video frames exceed the 4 MiB total image-data limit.", 413, "VISION_VIDEO_TOO_LARGE");
+      throw new VisionInputError(`Sampled video frames exceed the ${formatByteLimit(MAX_VIDEO_TOTAL_BYTES)} total image-data limit.`, 413, "VISION_VIDEO_TOO_LARGE");
     }
     frames.push({ timestamp, mediaType: image.mediaType, imageBase64: image.imageBase64 });
     previousTimestamp = timestamp;

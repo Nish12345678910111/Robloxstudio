@@ -1,9 +1,9 @@
 import { getUser } from "../_lib/auth.js";
 import { aiFileCapability, aiFileContextText, aiFileSafeFilename, AI_FILE_MAX_BYTES, extractAIFileText, normalizeAIFileExtension } from "../_lib/ai-file-extract.js";
+import { AI_FILE_MAX_REQUEST_BYTES, formatByteLimit } from "../_lib/file-limits.js";
 import { json, sameOrigin } from "../_lib/http.js";
 
-const MAX_MULTIPART_OVERHEAD = 64 * 1024;
-const MAX_REQUEST_BYTES = AI_FILE_MAX_BYTES + MAX_MULTIPART_OVERHEAD;
+const MAX_REQUEST_BYTES = AI_FILE_MAX_REQUEST_BYTES;
 
 async function readBoundedBytes(request, maximum) {
   const declared = Number(request.headers.get("content-length") || 0);
@@ -45,7 +45,7 @@ export function createAIFileExtractionHandler({
 
     let bodyBytes;
     try { bodyBytes = await readBoundedBytes(request, MAX_REQUEST_BYTES); }
-    catch (error) { return json({ ok: false, error: error instanceof RangeError ? `Attachments are limited to ${AI_FILE_MAX_BYTES / (1024 * 1024)} MiB each.` : "The upload could not be read." }, error instanceof RangeError ? 413 : 400); }
+    catch (error) { return json({ ok: false, error: error instanceof RangeError ? `Attachments are limited to ${formatByteLimit(AI_FILE_MAX_BYTES)} each. This endpoint extracts text for the current request and does not store originals.` : "The upload could not be read." }, error instanceof RangeError ? 413 : 400); }
 
     let file;
     try {
@@ -57,9 +57,9 @@ export function createAIFileExtractionHandler({
       const selected = entries.find(([key]) => key === "file")?.[1];
       if (entries.length !== 1 || typeof selected === "string" || typeof selected?.arrayBuffer !== "function") throw new Error("Upload exactly one file in the 'file' field.");
       if (selected.size < 1) throw new Error("Empty files cannot be attached.");
-      if (selected.size > AI_FILE_MAX_BYTES) throw new RangeError(`Attachments are limited to ${AI_FILE_MAX_BYTES / (1024 * 1024)} MiB each.`);
+      if (selected.size > AI_FILE_MAX_BYTES) throw new RangeError(`Attachments are limited to ${formatByteLimit(AI_FILE_MAX_BYTES)} each. This endpoint extracts text for the current request and does not store originals.`);
       file = { filename: aiFileSafeFilename(selected.name), bytes: new Uint8Array(await selected.arrayBuffer()) };
-      if (file.bytes.byteLength !== selected.size || file.bytes.byteLength > AI_FILE_MAX_BYTES) throw new RangeError(`Attachments are limited to ${AI_FILE_MAX_BYTES / (1024 * 1024)} MiB each.`);
+      if (file.bytes.byteLength !== selected.size || file.bytes.byteLength > AI_FILE_MAX_BYTES) throw new RangeError(`Attachments are limited to ${formatByteLimit(AI_FILE_MAX_BYTES)} each. This endpoint extracts text for the current request and does not store originals.`);
     } catch (error) {
       const tooLarge = error instanceof RangeError;
       return json({ ok: false, error: error?.message || "The uploaded file is invalid." }, tooLarge ? 413 : 400);

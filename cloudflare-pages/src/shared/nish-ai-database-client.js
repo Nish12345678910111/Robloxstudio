@@ -1,7 +1,7 @@
+import { AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_UPLOAD_CHUNK_BYTES, formatByteLimit } from "../../../functions/_lib/file-limits.js";
+
+export { AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_UPLOAD_CHUNK_BYTES } from "../../../functions/_lib/file-limits.js";
 export const AI_DATABASE_SELECTION_KEY = "nish-ai-selected-database-v1";
-export const AI_DATABASE_MAX_FILE_BYTES = 16 * 1024 * 1024;
-export const AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
-export const AI_DATABASE_UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024;
 const AI_DATABASE_UPLOAD_SESSION_KEY_PREFIX = "nish-ai-database-upload-v1:";
 const AI_DATABASE_API = "/api/ai-database";
 const AI_DATABASE_FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -97,7 +97,7 @@ export async function uploadAIDatabaseFile(file, database, { onProgress = () => 
   const target = String(database || "").trim();
   if (!target || !/^AI_Database_[1-9]\d*$/.test(target)) throw new Error("Select a configured AI database before uploading.");
   if (!file || !Number.isSafeInteger(Number(file.size)) || Number(file.size) < 1) throw new Error("Choose a non-empty file.");
-  if (Number(file.size) > AI_DATABASE_MAX_FILE_BYTES) throw new Error("AI database files are limited to 16 MiB each.");
+  if (Number(file.size) > AI_DATABASE_MAX_FILE_BYTES) throw new Error(`AI database files are limited to ${formatByteLimit(AI_DATABASE_MAX_FILE_BYTES)} each. Choose a smaller file.`);
 
   if (Number(file.size) <= AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES) {
     const form = new FormData();

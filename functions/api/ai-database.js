@@ -2,13 +2,14 @@ import { createHmac, createHash, randomUUID, timingSafeEqual } from "node:crypto
 import { aiFileCapability, aiFileSafeFilename, aiFileStorageBytes, aiFileMediaType, extractAIFileText, normalizeAIFileExtension } from "../_lib/ai-file-extract.js";
 import { getUser } from "../_lib/auth.js";
 import { hasValidDatabaseConnectionKey } from "../_lib/connection-key.js";
+import { formatByteLimit, AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES } from "../_lib/file-limits.js";
 import { recordAIApiAuthenticationAttempt, appendAIDatabaseFileUploadChunk, deleteAIDatabaseFile, deleteAIDatabaseFileUpload, getAIDatabaseFile, getAIDatabaseFileUpload, getAIDatabaseFileUploadStatus, getAIDatabaseTarget, listAIDatabaseFiles, listAIDatabaseMemoryNotes, listAIDatabaseTargets, saveAIDatabaseFile, startAIDatabaseFileUpload, addAIDatabaseMemoryNote, deleteAIDatabaseMemoryNote, clearAIDatabaseMemoryNotes, AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_MAX_MEMORY_NOTE_CHARS, AI_DATABASE_UPLOAD_CHUNK_BYTES, AI_DATABASE_UPLOAD_TTL_SECONDS } from "../_lib/ai-database.js";
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 
 const SESSION_COOKIE = "nish_ai_api_web_session";
 const SESSION_TTL_SECONDS = 4 * 60 * 60;
 const MAX_JSON_BYTES = 8 * 1024;
-const MAX_UPLOAD_REQUEST_BYTES = AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES + 64 * 1024;
+const MAX_UPLOAD_REQUEST_BYTES = AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES;
 const CLOUDFLARE_PAGES_ORIGIN = "https://nishproductions.pages.dev";
 const PRIVATE_QUERY_KEY = /(?:api.?key|token|secret|password|passwd|authorization|credential|cookie|session)/i;
 const encoder = new TextEncoder();
@@ -108,7 +109,7 @@ function privateError(error, fallback = "The AI database request could not be co
 
 async function readUploadBytes(request, maximum) {
   const declared = Number(request.headers.get("content-length") || 0);
-  if (declared > maximum) throw Object.assign(new Error("Upload is larger than the allowed request size."), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" });
+  if (declared > maximum) throw Object.assign(new Error(`Upload requests are limited to ${formatByteLimit(maximum)}.`), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" });
   if (!request.body) return new Uint8Array();
   const reader = request.body.getReader();
   const chunks = [];
@@ -118,7 +119,7 @@ async function readUploadBytes(request, maximum) {
       const { value, done } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > maximum) { await reader.cancel(); throw Object.assign(new Error("Upload is larger than the allowed request size."), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" }); }
+      if (total > maximum) { await reader.cancel(); throw Object.assign(new Error(`Upload requests are limited to ${formatByteLimit(maximum)}.`), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" }); }
       chunks.push(value);
     }
   } finally { try { reader.releaseLock(); } catch {} }
@@ -307,7 +308,12 @@ export function createAIDatabaseHandlers({
     if (auth.response) return auth.response;
     let boundedBytes;
     try { boundedBytes = await readUploadBytes(request, MAX_UPLOAD_REQUEST_BYTES); }
-    catch (error) { return privateError(error, "The upload could not be read safely."); }
+    catch (error) {
+      const responseError = Number(error?.status) === 413
+        ? Object.assign(new Error(`Single-request uploads are limited to ${formatByteLimit(AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES)} per file; use the database manager for files up to ${formatByteLimit(AI_DATABASE_MAX_FILE_BYTES)}.`), { status: 413, code: error?.code || "AI_DATABASE_FILE_TOO_LARGE" })
+        : error;
+      return privateError(responseError, "The upload could not be read safely.");
+    }
     let target;
     let file;
     try {
@@ -323,7 +329,7 @@ export function createAIDatabaseHandlers({
       target = getAIDatabaseTargetImpl(env, databaseValue[0][1]);
       const uploaded = selected[0][1];
       if (uploaded.size < 1) throw Object.assign(new Error("Empty files cannot be saved."), { status: 400, code: "AI_DATABASE_FILE_EMPTY" });
-      if (uploaded.size > AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES || boundedBytes.byteLength > MAX_UPLOAD_REQUEST_BYTES) throw Object.assign(new Error(`Single-request uploads are limited to ${AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB; use the database manager for files up to ${AI_DATABASE_MAX_FILE_BYTES / (1024 * 1024)} MiB.`), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" });
+      if (uploaded.size > AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES || boundedBytes.byteLength > MAX_UPLOAD_REQUEST_BYTES) throw Object.assign(new Error(`Single-request uploads are limited to ${formatByteLimit(AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES)} per file; use the database manager for files up to ${formatByteLimit(AI_DATABASE_MAX_FILE_BYTES)}.`), { status: 413, code: "AI_DATABASE_FILE_TOO_LARGE" });
       const filename = aiFileSafeFilename(uploaded.name);
       const bytes = new Uint8Array(await uploaded.arrayBuffer());
       if (!bytes.byteLength || bytes.byteLength !== uploaded.size) throw Object.assign(new Error("The selected file could not be read correctly."), { status: 400, code: "AI_DATABASE_FILE_INVALID" });
@@ -390,7 +396,7 @@ export function createAIDatabaseHandlers({
       const knownExtension = normalizeAIFileExtension(extension);
       const expectedBytes = Number(body.size);
       if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1) throw Object.assign(new Error("Choose a non-empty file."), { code: "AI_DATABASE_FILE_EMPTY", status: 400 });
-      if (expectedBytes > AI_DATABASE_MAX_FILE_BYTES) throw Object.assign(new Error(`Files are limited to ${AI_DATABASE_MAX_FILE_BYTES / (1024 * 1024)} MiB each.`), { code: "AI_DATABASE_FILE_TOO_LARGE", status: 413 });
+      if (expectedBytes > AI_DATABASE_MAX_FILE_BYTES) throw Object.assign(new Error(`Files are limited to ${formatByteLimit(AI_DATABASE_MAX_FILE_BYTES)} each.`), { code: "AI_DATABASE_FILE_TOO_LARGE", status: 413 });
       const id = randomUUID();
       const upload = { id, filename, extension, mediaType: knownExtension ? aiFileMediaType(knownExtension) : "application/octet-stream", expectedBytes };
       const session = await startAIDatabaseFileUploadImpl(target, auth.user.id, upload, env);

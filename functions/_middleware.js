@@ -1,15 +1,25 @@
 import { json, readLimitedBody, sameOrigin } from "./_lib/http.js";
 import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
+import {
+  AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
+  AI_DATABASE_UPLOAD_CHUNK_BYTES,
+  AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES,
+  AI_FILE_MAX_BYTES,
+  AI_FILE_MAX_REQUEST_BYTES,
+  MAX_AI_CHAT_REQUEST_BYTES,
+  MAX_AI_MEMORY_UPDATE_REQUEST_BYTES,
+  MAX_VISION_IMAGE_BYTES,
+  MAX_VISION_REQUEST_BYTES,
+  formatByteLimit,
+} from "./_lib/file-limits.js";
 
 const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
 const PRESENCE_MAX_REQUEST_BYTES = 2_048;
-const AI_FILE_EXTRACT_MAX_REQUEST_BYTES = 4 * 1024 * 1024 + 64 * 1024;
-const AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES = 4 * 1024 * 1024 + 64 * 1024;
-const AI_DATABASE_UPLOAD_CHUNK_MAX_REQUEST_BYTES = 3 * 1024 * 1024;
-const AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES = 8 * 1024;
-const AI_MEMORY_UPDATE_MAX_REQUEST_BYTES = 16_384;
-const AI_VISION_REQUEST_MAX_BYTES = 7 * 1024 * 1024;
-const AI_CHAT_REQUEST_MAX_BYTES = 8 * 1024 * 1024;
+const AI_FILE_EXTRACT_MAX_REQUEST_BYTES = AI_FILE_MAX_REQUEST_BYTES;
+const AI_DATABASE_UPLOAD_CHUNK_MAX_REQUEST_BYTES = AI_DATABASE_UPLOAD_CHUNK_BYTES;
+const AI_MEMORY_UPDATE_MAX_REQUEST_BYTES = MAX_AI_MEMORY_UPDATE_REQUEST_BYTES;
+const AI_VISION_REQUEST_MAX_BYTES = MAX_VISION_REQUEST_BYTES;
+const AI_CHAT_REQUEST_MAX_BYTES = MAX_AI_CHAT_REQUEST_BYTES;
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
   "content-length",
@@ -144,49 +154,49 @@ async function proxyApiRequest(request, env) {
       try { init.body = await readLimitedArrayBuffer(request, AI_FILE_EXTRACT_MAX_REQUEST_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ error: tooLarge ? "File-extraction uploads are limited to 4 MiB each." : "Invalid upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ error: tooLarge ? `File-extraction uploads are limited to ${formatByteLimit(AI_FILE_MAX_BYTES)} each; this request-scoped endpoint does not store originals.` : "Invalid upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (["/api/ai-database/files", "/api/ai-database/files/"].includes(sourceUrl.pathname) && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ ok: false, error: tooLarge ? "Single-request AI database uploads are limited to 4 MiB per file." : "Invalid AI database upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ ok: false, error: tooLarge ? `Single-request AI database uploads are limited to ${formatByteLimit(AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES)} of request data (${formatByteLimit(AI_FILE_MAX_BYTES)} per file). Use chunked uploads for larger files.` : "Invalid AI database upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (/^\/api\/ai-database\/files\/uploads\/?$/.test(sourceUrl.pathname) && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ ok: false, error: tooLarge ? "Upload-session requests are limited to 8 KiB." : "Invalid AI database upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ ok: false, error: tooLarge ? `Upload-session requests are limited to ${formatByteLimit(AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES)}.` : "Invalid AI database upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (/^\/api\/ai-database\/files\/uploads\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sourceUrl.pathname) && method === "PUT") {
       try { init.body = await readLimitedArrayBuffer(request, AI_DATABASE_UPLOAD_CHUNK_MAX_REQUEST_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ ok: false, error: tooLarge ? "AI database upload chunks are limited to 3 MiB." : "Invalid AI database upload chunk." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ ok: false, error: tooLarge ? `AI database upload chunks are limited to ${formatByteLimit(AI_DATABASE_UPLOAD_CHUNK_BYTES)} each.` : "Invalid AI database upload chunk." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (/^\/api\/ai-database\/files\/uploads\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:\/complete)?$/i.test(sourceUrl.pathname) && (method === "POST" || method === "DELETE")) {
       try { init.body = await readLimitedArrayBuffer(request, AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ ok: false, error: tooLarge ? "Upload-session requests are limited to 8 KiB." : "Invalid AI database upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ ok: false, error: tooLarge ? `Upload-session requests are limited to ${formatByteLimit(AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES)}.` : "Invalid AI database upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (["/api/ai-memory", "/api/ai-database/memory"].includes(sourceUrl.pathname) && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_MEMORY_UPDATE_MAX_REQUEST_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ error: tooLarge ? "Memory updates are limited to 16 KiB." : "Invalid memory update request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ error: tooLarge ? `Memory updates are limited to ${formatByteLimit(AI_MEMORY_UPDATE_MAX_REQUEST_BYTES)}.` : "Invalid memory update request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (sourceUrl.pathname === "/api/vision" && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_VISION_REQUEST_MAX_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ ok: false, error: tooLarge ? "Vision requests support images up to 5 MiB of decoded data." : "Invalid image request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ ok: false, error: tooLarge ? `Vision JSON requests are limited to ${formatByteLimit(MAX_VISION_REQUEST_BYTES)}; image data is limited to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)} after Base64 decoding.` : "Invalid image request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (sourceUrl.pathname === "/api/ai-chat" && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_CHAT_REQUEST_MAX_BYTES); }
       catch (error) {
         const tooLarge = error instanceof RangeError;
-        return json({ error: tooLarge ? "AI chat requests with sampled video frames are limited to 8 MiB." : "Invalid AI chat request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+        return json({ error: tooLarge ? `AI chat request bodies are limited to ${formatByteLimit(AI_CHAT_REQUEST_MAX_BYTES)}. Reduce attachment or context sizes and try again.` : "Invalid AI chat request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else {
       init.body = await request.arrayBuffer();

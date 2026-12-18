@@ -155,7 +155,7 @@ The authenticated direct-client endpoint is `POST https://nishproductions.pages.
 {"imageBase64":"<standard padded Base64>","mediaType":"image/jpeg"}
 ```
 
-Supported types are `image/jpeg`, `image/png`, and `image/webp`; the decoded file is capped at 5 MiB and the JSON request at 7 MiB. The response is `{ "ok": true, "description": "…" }`, with descriptions capped at 12,000 characters. Unsupported formats, image/type mismatches, missing provider configuration, rate limits, and provider failures return explicit safe error codes. A direct bot/client should then include that description in its normal `/nishaichat/api/` request so Nish AI—not the vision provider's raw caption—answers the user's question:
+Supported types are `image/jpeg`, `image/png`, and `image/webp`; the decoded image is capped at 3 MiB and the complete JSON request (including Base64 expansion) at 4,500,000 bytes (about 4.29 MiB) to fit the Vercel function ingress limit. The response is `{ "ok": true, "description": "…" }`, with descriptions capped at 12,000 characters. Unsupported formats, image/type mismatches, missing provider configuration, rate limits, and provider failures return explicit safe error codes. A direct bot/client should then include that description in its normal `/nishaichat/api/` request so Nish AI—not the vision provider's raw caption—answers the user's question:
 
 ```json
 {

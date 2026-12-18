@@ -1,10 +1,14 @@
 import { gunzipSync, inflateSync } from "fflate";
+import {
+  AI_DATABASE_MAX_FILE_BYTES,
+  AI_FILE_MAX_ARCHIVE_BYTES,
+  AI_FILE_MAX_ARCHIVE_ENTRIES,
+  AI_FILE_MAX_BYTES,
+  AI_FILE_MAX_ENTRIES,
+  AI_FILE_MAX_EXTRACTED_BYTES,
+} from "./file-limits.js";
 
-export const AI_FILE_MAX_BYTES = 4 * 1024 * 1024;
-export const AI_FILE_MAX_EXTRACTED_BYTES = 128 * 1024;
-export const AI_FILE_MAX_ARCHIVE_BYTES = 10 * 1024 * 1024;
-export const AI_FILE_MAX_ARCHIVE_ENTRIES = 50;
-export const AI_FILE_MAX_ENTRIES = 50;
+export { AI_FILE_MAX_ARCHIVE_BYTES, AI_FILE_MAX_ARCHIVE_ENTRIES, AI_FILE_MAX_BYTES, AI_FILE_MAX_ENTRIES, AI_FILE_MAX_EXTRACTED_BYTES } from "./file-limits.js";
 export const AI_FILE_CONTEXT_CHARS = 12_000;
 export const AI_FILE_CONTEXT_TOTAL_CHARS = 24_000;
 
@@ -399,7 +403,7 @@ export async function extractAIFileText(bytesValue, filenameValue, extensionValu
   const capability = aiFileCapability(extension);
   if (!capability.supported) return { status: "unsupported", mode: capability.mode, text: "", truncated: false };
   const requestedLimit = Number(maximumInputBytes);
-  const inputLimit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 16 * 1024 * 1024) : AI_FILE_MAX_BYTES;
+  const inputLimit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, AI_DATABASE_MAX_FILE_BYTES) : AI_FILE_MAX_BYTES;
   if (bytes.byteLength > inputLimit) throw new Error(`Files are limited to ${inputLimit / (1024 * 1024)} MiB each.`);
   let text = "";
   let truncated = false;

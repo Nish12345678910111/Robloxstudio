@@ -1,9 +1,10 @@
 import { clientIp, json, readLimitedBody } from "../_lib/http.js";
+import { MAX_AI_CHAT_REQUEST_BYTES, formatByteLimit } from "../_lib/file-limits.js";
 import { matchesBearerToken, recordTempAIAuthenticationAttempt, suppliedBearerToken, verifySignedClientIp } from "../_lib/tempaichat-auth.js";
 
 const DEFAULT_VERCEL_AI_URL = "https://nishcloudphone.vercel.app/api/ai-chat";
 const VERCEL_AI_PATH = "/api/ai-chat";
-const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
+const MAX_REQUEST_BYTES = MAX_AI_CHAT_REQUEST_BYTES;
 const VERCEL_RESPONSE_HEADERS_TIMEOUT_MS = 20_000;
 const VERCEL_HEALTH_TIMEOUT_MS = 8_000;
 const VERCEL_CHAT_RESPONSE_TIMEOUT_MS = 285_000;
@@ -531,7 +532,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
     const tooLarge = error instanceof RangeError;
     return apiJson(request, {
       ok: false,
-      error: tooLarge ? "Request body too large." : "Invalid Nish AI Chat request.",
+      error: tooLarge ? `AI chat request bodies are limited to ${formatByteLimit(MAX_REQUEST_BYTES)}. Reduce attachment or context sizes and try again.` : "Invalid Nish AI Chat request.",
     }, tooLarge ? 413 : 400);
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) {

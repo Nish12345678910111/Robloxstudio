@@ -16,14 +16,13 @@ import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
 import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages } from "./nish-ai-chat-memory.js";
 import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versions.js";
 import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
+import { MAX_VISION_IMAGE_BYTES, MAX_VISION_SOURCE_BYTES, formatByteLimit } from "../../../functions/_lib/file-limits.js";
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 // Browser sessions use the same-origin API; authenticated server routing keeps service tokens out of the browser.
 const TEMP_AI_CHAT_API_URL = "/api/ai-chat";
-const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_VISION_SOURCE_BYTES = 25 * 1024 * 1024;
 const MAX_VISION_IMAGE_PIXELS = 16_000_000;
 const MAX_DECODED_IMAGE_PIXELS = 80_000_000;
 const MAX_PARALLEL_BROWSER_TOOLS = 3;
@@ -93,7 +92,7 @@ function canvasToBlob(canvas, type, quality) {
 }
 
 async function normalizeVisionImage(file, signal) {
-  if (!file || file.size < 1 || file.size > MAX_VISION_SOURCE_BYTES) throw new Error("Choose a non-empty image up to 25 MiB. Large images are resized before secure analysis.");
+  if (!file || file.size < 1 || file.size > MAX_VISION_SOURCE_BYTES) throw new Error(`Choose a non-empty image up to ${formatByteLimit(MAX_VISION_SOURCE_BYTES)}. Images are resized or recompressed to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)} before secure analysis.`);
   if (String(file.type || "").toLowerCase() === "image/svg+xml" || /\.svgz?$/i.test(String(file.name || ""))) {
     throw new Error("SVG is not accepted as a vision attachment. Export it as PNG, JPEG, or WebP first.");
   }
@@ -110,7 +109,7 @@ async function normalizeVisionImage(file, signal) {
     const width = Number(bitmap.width) || 0;
     const height = Number(bitmap.height) || 0;
     const pixels = width * height;
-    if (!width || !height || !Number.isFinite(pixels) || pixels > MAX_DECODED_IMAGE_PIXELS) throw new Error("This image has too many pixels to process safely. Resize it locally and try again.");
+    if (!width || !height || !Number.isFinite(pixels) || pixels > MAX_DECODED_IMAGE_PIXELS) throw new Error(`This image exceeds the ${MAX_DECODED_IMAGE_PIXELS.toLocaleString()}-pixel safe decoding limit. Resize it locally and try again.`);
     const detectedType = detectVisionImageType(sourceHeader);
     const needsResize = Math.max(width, height) > 4096 || pixels > MAX_VISION_IMAGE_PIXELS;
     if (detectedType && VISION_MEDIA_TYPES.has(detectedType) && file.size <= MAX_VISION_IMAGE_BYTES && !needsResize) {
@@ -149,7 +148,7 @@ async function normalizeVisionImage(file, signal) {
       }
       scale *= 0.78;
     }
-    throw new Error("The image could not be reduced below 5 MiB. Resize it locally and try again.");
+    throw new Error(`The image could not be reduced below ${formatByteLimit(MAX_VISION_IMAGE_BYTES)}. Crop it or export a smaller-quality JPEG/WebP, then try again.`);
   } finally {
     bitmap?.close?.();
   }
@@ -171,7 +170,7 @@ async function requestVisionDescription(file, signal) {
   if (!response.ok || payload?.ok !== true || typeof payload.description !== "string") {
     throw new Error(typeof payload?.error === "string" && payload.error.trim()
       ? payload.error
-      : "The image could not be analyzed. Try a JPEG, PNG, or WebP image under 5 MiB.");
+      : `The image could not be analyzed. Try a JPEG, PNG, or WebP image no larger than ${formatByteLimit(MAX_VISION_IMAGE_BYTES)} after compression.`);
   }
   return { description: payload.description.slice(0, 12_000), image, prepared };
 }
@@ -1804,7 +1803,7 @@ export default function TempAIChatPage() {
     }
     if (file.size < 1 || file.size > MAX_VISION_SOURCE_BYTES) {
       setVisionImage(null);
-      setError("Choose a non-empty image up to 25 MiB. It will be converted or resized before secure analysis.");
+      setError(`Choose a non-empty image up to ${formatByteLimit(MAX_VISION_SOURCE_BYTES)}. It will be converted or resized to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)} before secure analysis.`);
       return;
     }
     setError("");
@@ -1823,7 +1822,7 @@ export default function TempAIChatPage() {
     let visionImage = null;
     if (selectedImage) {
       if (selectedImage.size < 1 || selectedImage.size > MAX_VISION_SOURCE_BYTES) {
-        setError("Choose a non-empty image up to 25 MiB. It will be converted or resized before secure analysis.");
+        setError(`Choose a non-empty image up to ${formatByteLimit(MAX_VISION_SOURCE_BYTES)}. It will be converted or resized to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)} before secure analysis.`);
         return;
       }
       const controller = new AbortController();
@@ -2403,7 +2402,7 @@ export default function TempAIChatPage() {
           <div className="temp-ai-composer-footer">
             <div className="temp-ai-composer-meta"><span>Enter for a new line · Click Send (or Ctrl+Enter) to send</span><span>{draft.length.toLocaleString()} / 8,000</span></div>
             <div className="temp-ai-composer-actions">
-              <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label="Attach an image up to 25 MiB">＋ Image</button>
+              <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label={`Attach an image up to ${formatByteLimit(MAX_VISION_SOURCE_BYTES)}; images are resized to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)}`}>＋ Image</button>
               {(busy || imageProcessing) && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
               <button type="submit" className="temp-ai-send-button" disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Preparing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
             </div>

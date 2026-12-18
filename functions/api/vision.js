@@ -1,7 +1,8 @@
 import { getUser } from "../_lib/auth.js";
 import { ensureSchema } from "../_lib/db.js";
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
-import { MAX_VISION_DESCRIPTION_CHARS, MAX_VISION_REQUEST_BYTES, VisionInputError, clipVisionDescription, validateVideoFrames, validateVisionInput } from "../_lib/vision-image.js";
+import { MAX_VISION_DESCRIPTION_CHARS, MAX_VISION_IMAGE_BYTES, MAX_VISION_REQUEST_BYTES, VisionInputError, clipVisionDescription, validateVideoFrames, validateVisionInput } from "../_lib/vision-image.js";
+import { formatByteLimit } from "../_lib/file-limits.js";
 
 const VISION_RESPONSE_MAX_BYTES = 256 * 1024;
 const VISION_PROVIDER_TIMEOUT_MS = 22_000;
@@ -291,7 +292,7 @@ export function createVisionHandlers({
     try { raw = await readLimitedBody(request, MAX_VISION_REQUEST_BYTES); }
     catch (error) {
       const tooLarge = error instanceof RangeError;
-      return visionError(tooLarge ? "Images are limited to 5 MiB of decoded JPEG, PNG, or WebP data." : "Invalid image request.", tooLarge ? 413 : 400, tooLarge ? "VISION_IMAGE_TOO_LARGE" : "VISION_REQUEST_INVALID");
+      return visionError(tooLarge ? `Vision JSON requests are limited to ${formatByteLimit(MAX_VISION_REQUEST_BYTES)}; image data is limited to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)} after Base64 decoding.` : "Invalid image request.", tooLarge ? 413 : 400, tooLarge ? "VISION_IMAGE_TOO_LARGE" : "VISION_REQUEST_INVALID");
     }
     let body;
     try { body = JSON.parse(raw); }
