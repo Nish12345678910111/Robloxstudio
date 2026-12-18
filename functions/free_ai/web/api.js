@@ -1,0 +1,76 @@
+import { json, readLimitedBody } from "../../_lib/http.js";
+
+const VERCEL_FREE_AI_URL = "https://nishcloudphone.vercel.app/api/free-ai";
+const MAX_FREE_AI_BODY_BYTES = 4 * 1024 * 1024;
+const CORS_HEADERS = Object.freeze({
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
+  "access-control-allow-headers": "Content-Type",
+  "access-control-expose-headers": "Retry-After, X-Request-Id",
+  "access-control-max-age": "600",
+  vary: "Origin",
+});
+
+function cors(response) {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(CORS_HEADERS)) headers.set(name, value);
+  headers.set("cache-control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  headers.set("x-content-type-options", "nosniff");
+  // This endpoint is deliberately public and never creates a browser session.
+  headers.delete("set-cookie");
+  return new Response([204, 205, 304].includes(response.status) ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function publicError(message, status, headers = {}) {
+  return cors(json({ ok: false, error: message }, status, headers));
+}
+
+function trustedClientAddress(request) {
+  const address = String(request.headers.get("cf-connecting-ip") || "").trim();
+  return address && address.length <= 64 && !/[\s,\u0000-\u001f\u007f]/.test(address) ? address : "";
+}
+
+async function relay(request) {
+  const method = request.method.toUpperCase();
+  if (method === "OPTIONS") return cors(new Response(null, { status: 204 }));
+  if (!new Set(["GET", "HEAD", "POST"]).has(method)) return publicError("Method not allowed.", 405, { allow: "GET, HEAD, POST, OPTIONS" });
+
+  const headers = new Headers({
+    accept: method === "POST" ? "text/event-stream, application/json" : "application/json",
+  });
+  if (method === "POST") {
+    const contentType = String(request.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+    if (contentType !== "application/json") return publicError("Send a JSON request.", 415);
+    headers.set("content-type", "application/json; charset=utf-8");
+  }
+  const address = trustedClientAddress(request);
+  if (address) headers.set("x-forwarded-for", address);
+
+  const init = { method, headers, redirect: "error", signal: request.signal };
+  if (method === "POST") {
+    try { init.body = await readLimitedBody(request, MAX_FREE_AI_BODY_BYTES); }
+    catch (error) {
+      const tooLarge = error instanceof RangeError;
+      return publicError(tooLarge ? "Free API requests are limited to 4 MiB." : "Invalid request body.", tooLarge ? 413 : 400);
+    }
+  }
+
+  try {
+    const upstream = await fetch(VERCEL_FREE_AI_URL, init);
+    return cors(upstream);
+  } catch {
+    return publicError("The free AI service is temporarily unavailable. Please retry.", 503);
+  }
+}
+
+export function onRequestOptions() {
+  return cors(new Response(null, { status: 204 }));
+}
+
+export async function onRequest({ request }) {
+  return relay(request);
+}

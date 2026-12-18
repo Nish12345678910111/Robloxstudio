@@ -11,6 +11,7 @@ import UsersChatPage from "./shared/UsersChatPage.jsx";
 import TempAIChatPage from "./shared/TempAIChatPage.jsx";
 import AIDatabaseManagerPage from "./shared/AIDatabaseManagerPage.jsx";
 import AIPDFStudioPage from "./shared/AIPDFStudioPage.jsx";
+const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 const NishDevToolsDocumentsPage = lazy(() => import("./shared/NishDevToolsDocumentsPage.jsx"));
 import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-routes.js";
@@ -97,6 +98,8 @@ function App() {
     const canonicalPath = path.replace(/^\/tempaichat(?=\/|$)/, "/nishaichat");
     return <RouteRedirect to={`${canonicalPath}${window.location.search}`} text="Moving Nish AI Chat to its new address…" />;
   }
+  if (path === "/free_ai") return <RouteRedirect to="/free_ai/web" text="Opening Free AI…" />;
+  if (path === "/free_ai/web") return <Suspense fallback={<Loading text="Loading Free AI…" />}><FreeAIPage /></Suspense>;
   if (path === "/nishaichat/api/web") return <AIDatabaseManagerPage />;
   if (path === "/nishaichat/pdf-studio") return <AIPDFStudioPage />;
   if (path === "/nishaichat") return <TempAIChatPage />;

@@ -5,3 +5,5 @@
 /tempaichat/ /nishaichat/ 301
 /tempaichat/login /nishaichat/login 301
 /tempaichat/signup /nishaichat/signup 301
+/free_ai/ /free_ai/web 301
+/free_ai /free_ai/web 301
