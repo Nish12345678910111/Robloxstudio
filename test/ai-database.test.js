@@ -598,6 +598,34 @@ test("numbered AI database uploads accept ordered 3 MiB chunks up to 16 MiB and 
   } finally { fake.restore(); }
 });
 
+test("parallel database-manager file and memory loads share migration preparation and recover from a PostgreSQL lock timeout", async () => {
+  const fake = installFakePostgres();
+  try {
+    const env = { AI_DATABASE_URL_1: postgresUrl("manager-parallel-lock-retry") };
+    const target = getAIDatabaseTarget(env, 1);
+    const state = fake.stateFor(env.AI_DATABASE_URL_1);
+    let schemaLocks = 0;
+    state.failNextQuery((sql, params) => {
+      if (!sql.toLowerCase().startsWith("select pg_advisory_xact_lock")
+        || !String(params[0] || "").startsWith("nish-ai-database-schema:")) return false;
+      schemaLocks++;
+      return schemaLocks === 2;
+    }, "55P03");
+
+    const [listing, notes] = await Promise.all([
+      listAIDatabaseFiles(target, OWNER_A, env),
+      listAIDatabaseMemoryNotes(target, OWNER_A, env),
+    ]);
+    assert.deepEqual(listing.files, []);
+    assert.deepEqual(notes, []);
+    const preparationLocks = state.queryLog.filter(({ sql, params }) => sql.toLowerCase().startsWith("select pg_advisory_xact_lock")
+      && String(params[0] || "").startsWith("nish-ai-database-schema:"));
+    assert.equal(preparationLocks.length, 3, "one schema check, one transient migration lock timeout, then one shared successful retry");
+    assert.equal(state.queryLog.filter(({ sql }) => sql === "BEGIN").length, 3,
+      "parallel startup does not launch two competing legacy-migration transactions after the shared schema check");
+  } finally { fake.restore(); }
+});
+
 test("legacy unowned numbered-database files are left untouched and are never assigned an owner", async () => {
   const fake = installFakePostgres();
   try {

@@ -18,6 +18,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 const root = globalThis;
 const poolCache = root.__nishAIDatabasePools || (root.__nishAIDatabasePools = new Map());
 const schemaCache = root.__nishAIDatabaseSchemas || (root.__nishAIDatabaseSchemas = new Map());
+const schemaPreparationRuns = root.__nishAIDatabaseSchemaPreparationRuns || (root.__nishAIDatabaseSchemaPreparationRuns = new Map());
 
 function safePostgresUrl(value) {
   const raw = String(value || "").trim();
@@ -74,6 +75,10 @@ function isRetryableDatabaseConnectionError(error) {
     "connection terminated", "connection timeout", "server closed the connection",
     "socket hang up", "econnreset", "econnrefused", "timed out", "broken pipe",
   ].some(fragment => message.includes(fragment));
+}
+
+function isRetryableSchemaPreparationError(error) {
+  return isRetryableDatabaseConnectionError(error) || String(error?.code || "").toUpperCase() === "55P03";
 }
 
 function retryableErrorCode(error) {
@@ -635,28 +640,40 @@ async function runLegacyFileMigrations(target) {
   } finally { client.release(releaseError); }
 }
 
-export async function ensureAIDatabaseSchema(targetValue, env) {
-  const target = resolveTarget(targetValue, env);
+function prepareAIDatabaseSchemaOnce(target) {
   const key = target.url;
-  for (let attempt = 0; attempt < DATABASE_CONNECTION_RETRY_ATTEMPTS; attempt++) {
-    let promise = schemaCache.get(key);
-    if (!promise) {
-      promise = initializeAIDatabaseSchema(target).catch(error => {
-        if (schemaCache.get(key) === promise) schemaCache.delete(key);
-        throw error;
-      });
-      schemaCache.set(key, promise);
+  const active = schemaPreparationRuns.get(key);
+  if (active) return active;
+  let pending;
+  pending = (async () => {
+    for (let attempt = 0; attempt < DATABASE_CONNECTION_RETRY_ATTEMPTS; attempt++) {
+      let schema = schemaCache.get(key);
+      if (!schema) {
+        schema = initializeAIDatabaseSchema(target).catch(error => {
+          if (schemaCache.get(key) === schema) schemaCache.delete(key);
+          throw error;
+        });
+        schemaCache.set(key, schema);
+      }
+      try {
+        await schema;
+        return await runLegacyFileMigrations(target);
+      } catch (error) {
+        if (attempt + 1 >= DATABASE_CONNECTION_RETRY_ATTEMPTS || !isRetryableSchemaPreparationError(error)) throw error;
+        console.warn("[nish ai database] retrying schema preparation after transient lock or connection failure", retryableErrorCode(error));
+        await waitForDatabaseRetry(attempt);
+      }
     }
-    try {
-      await promise;
-      return await runLegacyFileMigrations(target);
-    } catch (error) {
-      if (attempt + 1 >= DATABASE_CONNECTION_RETRY_ATTEMPTS || !isRetryableDatabaseConnectionError(error)) throw error;
-      console.warn("[nish ai database] retrying schema preparation after connection failure", retryableErrorCode(error));
-      await waitForDatabaseRetry(attempt);
-    }
-  }
-  throw new Error("AI database schema preparation failed.");
+    throw new Error("AI database schema preparation failed.");
+  })().finally(() => {
+    if (schemaPreparationRuns.get(key) === pending) schemaPreparationRuns.delete(key);
+  });
+  schemaPreparationRuns.set(key, pending);
+  return pending;
+}
+
+export async function ensureAIDatabaseSchema(targetValue, env) {
+  return await prepareAIDatabaseSchemaOnce(resolveTarget(targetValue, env));
 }
 
 function publicFileRow(row) {

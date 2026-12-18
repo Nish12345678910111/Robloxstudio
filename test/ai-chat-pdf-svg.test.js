@@ -165,6 +165,67 @@ test("a requested five-page tree article rejects a one-page mockup, retries, and
   assert.ok(result.events.some(event => event.type === "content" && event.delta.includes("ready to download")));
 });
 
+test("a five-page tree PDF recovers from an SVG conversion diagnostic without dropping pages or content", async () => {
+  const request = "Create a polished five-page PDF about trees with substantive writing on every page and a green editorial design.";
+  const invalidPages = treeArticlePages.map(treeArticleSvg);
+  invalidPages[2] = invalidPages[2].replace("</svg>", '<g filter="url(#unsupported-shadow)"><rect x="40" y="40" width="20" height="20"/></g></svg>');
+  const correctedPages = treeArticlePages.map(treeArticleSvg);
+  const result = await runToolCall("create_pdf_file", {}, {
+    messages: [{ role: "user", content: request }],
+    providerToolCalls: [
+      { name: "create_pdf_file", args: { filename: "trees-first-try", title: "Trees: A Field Guide", pages: invalidPages } },
+      { name: "create_pdf_file", args: { filename: "trees-field-guide", title: "Trees: A Field Guide", pages: correctedPages } },
+    ],
+    finalAnswer: "The corrected five-page tree guide is ready to download.",
+  });
+
+  assert.equal(result.providerCalls, 3);
+  assert.deepEqual(result.providerRequests.slice(0, 2).map(request => request.tool_choice), [
+    { type: "function", function: { name: "create_pdf_file" } },
+    { type: "function", function: { name: "create_pdf_file" } },
+  ]);
+  assert.match(result.toolResults[0].error, /SVG page 3: SVG filters are not supported/);
+  assert.equal(result.toolResults[0].maxAttempts, 3);
+  assert.equal(result.toolResults[0].retryable, true);
+  assert.match(result.toolResults[0].hint, /exact requested page count and order.*substantive writing.*visual design intent/i);
+  assert.equal(result.toolResults[1].ok, true);
+  const artifact = result.events.find(event => event.type === "artifact" && event.artifact.mediaType === "application/pdf")?.artifact;
+  assert.ok(artifact);
+  assert.equal(artifact.previewSpec.pageCount, 5);
+  assert.equal(artifact.previewSpec.pages.length, 5);
+  assert.equal((await PDFDocument.load(Buffer.from(artifact.content, "base64"))).getPageCount(), 5);
+  assert.deepEqual(result.events.filter(event => event.type === "tool" && event.name === "create_pdf_file").map(event => event.state), ["running", "failed", "running", "complete"]);
+});
+
+test("PDF generation stops after three failed attempts and never reports an undelivered document as ready", async () => {
+  const request = "Create a polished five-page PDF about trees with substantive writing on every page.";
+  const attempts = [1, 2, 3].map(attempt => {
+    const pages = treeArticlePages.map(treeArticleSvg);
+    pages[attempt - 1] = pages[attempt - 1].replace("</svg>", `<g filter="url(#unsupported-shadow-${attempt})"><rect x="40" y="40" width="20" height="20"/></g></svg>`);
+    return { name: "create_pdf_file", args: { filename: `trees-failed-${attempt}`, title: "Trees: A Field Guide", pages } };
+  });
+  const result = await runToolCall("create_pdf_file", {}, {
+    messages: [{ role: "user", content: request }],
+    providerToolCalls: attempts,
+    finalAnswer: "The five-page tree guide is ready to download.",
+  });
+
+  assert.equal(result.providerCalls, 4, "three converter attempts are followed by text-only final synthesis");
+  assert.deepEqual(result.providerRequests.slice(0, 3).map(request => request.tool_choice), Array(3).fill({ type: "function", function: { name: "create_pdf_file" } }));
+  assert.equal(result.providerRequests[3].tools, undefined, "the exhausted PDF tool is removed from final synthesis");
+  assert.equal(result.providerRequests[3].tool_choice, undefined, "final synthesis is sent without any tool choice after PDF recovery is exhausted");
+  assert.deepEqual(result.toolResults.map(result => result.attempt), [1, 2, 3]);
+  assert.ok(result.toolResults.every(result => result.maxAttempts === 3));
+  assert.equal(result.toolResults[2].retryable, false);
+  assert.match(result.toolResults[2].recovery, /reached the 3-attempt recovery limit/);
+  assert.equal(result.events.filter(event => event.type === "artifact").length, 0);
+  assert.equal(result.events.filter(event => event.type === "tool" && event.state === "failed").length, 3);
+  const resetIndex = result.events.findLastIndex(event => event.type === "reset" && event.scope === "request");
+  const visible = result.events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.match(visible, /I couldn't create the requested PDF.*No PDF artifact was created/i);
+  assert.doesNotMatch(visible, /ready to download/i);
+});
+
 test("the three-message trees handoff preserves the original five-page brief and delivers one verified PDF", async () => {
   const messages = [
     { role: "user", content: "Can you create a PDF about trees, 5 pages?" },
