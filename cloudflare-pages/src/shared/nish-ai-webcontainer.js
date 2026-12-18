@@ -25,7 +25,7 @@ function supportsSharedArrayBuffer() {
   return typeof window !== "undefined" && window.isSecureContext === true && globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === "function";
 }
 
-async function bootWebContainer(importer = url => new Function("url", "return import(url)")(url)) {
+async function bootWebContainer(importer = url => import(/* webpackIgnore: true */ /* turbopackIgnore: true */ /* @vite-ignore */ url)) {
   if (!supportsSharedArrayBuffer()) throw new Error("WebContainer needs cross-origin isolation. This browser is using its isolated Worker/Pyodide fallback.");
   if (!webContainerPromise) {
     webContainerPromise = importer(WEB_CONTAINER_MODULE_URL)

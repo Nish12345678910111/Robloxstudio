@@ -4,6 +4,7 @@ import { NISH_DEVTOOL_DOCUMENT_BY_SLUG } from "./nish-devtools-documents.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
 import { getNishDevToolSeo } from "./nish-devtools-seo.js";
 import { getNishDevToolSample } from "./nish-devtools-samples.js";
+import IsolatedSandboxFrame from "./IsolatedSandboxFrame.jsx";
 import { usePageMeta } from "./usePageMeta.js";
 import { CodeOutput, CodeWorkspace, DocumentWorkspace, MediaWorkspace, QrWorkspace, StyleGallery, VisualWorkspace } from "./NishDevToolsWorkspaces.jsx";
 import NishDevToolsExpandedWorkspace from "./NishDevToolsExpandedWorkspaces.jsx";
@@ -492,13 +493,13 @@ function OutputPreview({ result, previewUrl, onCopy }) {
     const style = Array.isArray(item) ? { name: item[0], value: item[1] } : item;
     return <div className="nd-style-card" key={`${style.name}-${index}`}><div><b>{style.name}</b><button type="button" onClick={() => void onCopy?.(style.value)}>Copy style</button></div><p>{style.value}</p></div>;
   })}</div>;
-  if (result.previewHtml) return <iframe className="nd-preview-frame" title="Sanitized local preview" sandbox="" srcDoc={result.previewHtml} />;
-  if (result.previewType === "html") return <iframe className="nd-preview-frame" title="Generated local HTML preview" sandbox="" srcDoc={result.text || ""} />;
+  if (result.previewHtml) return <IsolatedSandboxFrame className="nd-preview-frame" title="Sanitized local preview" mode="preview" html={result.previewHtml} reloadKey={result.filename} />;
+  if (result.previewType === "html") return <IsolatedSandboxFrame className="nd-preview-frame" title="Generated local HTML preview" mode="preview" html={result.text || ""} reloadKey={result.filename} />;
   if (!previewUrl) return <div className="nd-preview-empty"><span>✓</span><b>Output is ready</b><small>Use Download or Copy Result to save it locally.</small></div>;
   if (result.previewType === "image" || result.mediaType?.startsWith("image/")) return <img className="nd-preview-image" src={previewUrl} alt={`Preview of ${result.filename}`} />;
   if (result.previewType === "video" || result.mediaType?.startsWith("video/")) return <video className="nd-preview-media" src={previewUrl} controls playsInline />;
   if (result.previewType === "audio" || result.mediaType?.startsWith("audio/")) return <audio className="nd-preview-audio" src={previewUrl} controls />;
-  if (result.previewType === "pdf" || result.mediaType === "application/pdf") return <object className="nd-preview-pdf" data={previewUrl} type="application/pdf"><p>PDF is ready. Use Download to save it.</p></object>;
+  if (result.previewType === "pdf" || result.mediaType === "application/pdf") return <iframe className="nd-preview-pdf" title={`PDF preview of ${result.filename || "download"}`} src={previewUrl} />;
   if (result.mediaType === "application/zip" || result.previewType === "text") return <div className="nd-preview-empty"><span>{result.mediaType === "application/zip" ? "▣" : "✓"}</span><b>{result.filename}</b><small>{result.text || "Local file created."}</small></div>;
   return <div className="nd-preview-empty"><span>✓</span><b>{result.filename}</b><small>{result.text || "Output is ready to download."}</small></div>;
 }

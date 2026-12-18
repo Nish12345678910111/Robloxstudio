@@ -1,5 +1,5 @@
 import { makeSession, sessionSecretConfigured } from "../_lib/auth.js";
-import { createUser, dbConfigured, ensureSchema, findUser, safeDatabaseTarget, saveLastIp, touchLogin } from "../_lib/db.js";
+import { createUser, dbConfigured, ensureSchema, findUser, recordAuthRateLimitAttempt, safeDatabaseTarget, saveLastIp, touchLogin } from "../_lib/db.js";
 import { verifyPassword } from "../_lib/passwords.js";
 import { appendSessionCookie, clientIp, json, sameOrigin } from "../_lib/http.js";
 import { safeDatabaseErrorDetails } from "../_lib/db-diagnostics.js";
@@ -7,12 +7,6 @@ import { safeDatabaseErrorDetails } from "../_lib/db-diagnostics.js";
 const AUTH_BUSY = "Login is temporarily unavailable. Please try again shortly.";
 const SESSION_SETUP = "Login setup is incomplete: configure SESSION_SECRET (or ADMIN_PASSWORD) in the hosting environment.";
 const USER_RE = /^[A-Za-z0-9_.-]{3,32}$/;
-const hits = new Map();
-function throttled(key, limit = 12) {
-  const now = Date.now(), recent = (hits.get(key) || []).filter(time => now - time < 60000);
-  recent.push(now); hits.set(key, recent);
-  return recent.length > limit;
-}
 function clean(value, max) { return String(value || "").trim().slice(0, max); }
 export function safeAuthErrorDetails(error) {
   return safeDatabaseErrorDetails(error);
@@ -40,14 +34,20 @@ export async function onRequestPost({ request, env }) {
   if (!sessionSecretConfigured(env)) return json({ error: SESSION_SETUP }, 503);
   const body = await request.json().catch(() => ({}));
   const mode = body.mode === "register" ? "register" : "login";
-  const ip = clientIp(request);
-  if (mode === "register" && throttled(`register|${ip}`, 3)) return json({ error: "Too many sign-up attempts. Wait a minute and try again." }, 429);
+  const ip = clientIp(request).slice(0, 128);
   try { await ensureSchema(env); } catch (error) {
     logAuthFailure("schema initialization failed", error, env);
     return json({ error: AUTH_BUSY }, 503);
   }
   try {
     if (mode === "register") {
+      let rate;
+      try { rate = await recordAuthRateLimitAttempt(JSON.stringify(["register", ip]), 3, env); }
+      catch (error) {
+        logAuthFailure("registration rate-limit storage failed", error, env);
+        return json({ error: AUTH_BUSY }, 503);
+      }
+      if (!rate.allowed) return json({ error: "Too many sign-up attempts. Wait a minute and try again." }, 429);
       const name = clean(body.name, 60), username = clean(body.username, 32), password = String(body.password || "");
       if (name.length < 2) return json({ error: "Please enter your name." }, 400);
       if (!USER_RE.test(username)) return json({ error: "Username must be 3-32 chars: letters, numbers, _ . -" }, 400);
@@ -62,7 +62,13 @@ export async function onRequestPost({ request, env }) {
     }
 
     const username = clean(body.username, 32), password = String(body.password || "");
-    if (throttled(`${username}|${ip}`)) return json({ error: "Too many attempts. Wait a minute and try again." }, 429);
+    let rate;
+    try { rate = await recordAuthRateLimitAttempt(JSON.stringify(["login", username.toLowerCase(), ip]), 12, env); }
+    catch (error) {
+      logAuthFailure("login rate-limit storage failed", error, env);
+      return json({ error: AUTH_BUSY }, 503);
+    }
+    if (!rate.allowed) return json({ error: "Too many attempts. Wait a minute and try again." }, 429);
     await new Promise(resolve => setTimeout(resolve, 350));
     const user = await findUser(username, env);
     if (!user || !await verifyPassword(password, user.password_hash)) return json({ error: "Wrong username or password." }, 401);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileDropzone, useObjectUrl } from "./NishDevToolsWorkspaces.jsx";
+import IsolatedSandboxFrame from "./IsolatedSandboxFrame.jsx";
 import { formatBytes } from "./nish-devtools-core.js";
 import { csvParse } from "./nish-devtools-expanded-utils.js";
 import ToolSelectPopup from "./ToolSelectPopup.jsx";
@@ -356,7 +357,7 @@ function CodeWorkspace(props) {
     asideTitle = "Sandboxed live preview";
     const html = String(options.html || ""), css = String(options.css || ""), js = String(options.javascript || "");
     const srcDoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; font-src data:; media-src data: blob:; form-action 'none'; frame-src 'none'"><style>body{font:16px system-ui;padding:18px;color:#111827}img{max-width:100%}${css}</style>${html}<script>${js.replaceAll("</script", "<\\/script")}</script>`;
-    asideContent = <><iframe className="nr-playground-frame" title="HTML CSS JavaScript sandbox preview" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={srcDoc} /><p className="nr-note">Preview scripts run in an opaque-origin sandbox; outbound network, forms, popups, and top-level navigation are blocked.</p></>;
+    asideContent = <><IsolatedSandboxFrame className="nr-playground-frame" title="HTML CSS JavaScript sandbox preview" mode="run" referrerPolicy="no-referrer" html={srcDoc} reloadKey={srcDoc} /><p className="nr-note">Preview scripts run in an opaque-origin sandbox; outbound network, forms, popups, and top-level navigation are blocked.</p></>;
   } else if (slug === "markdown-live-preview-editor") { asideTitle = "Safe Markdown preview"; asideContent = <article className="nr-markdown-preview">{safeMarkdown(input)}</article>; }
   else if (slug === "ascii-unicode-html-entities") { asideTitle = "Code-point inspector"; const chars = [...input].slice(0, 300); asideContent = <div className="nr-codepoint-grid">{chars.map((char, i) => <div key={i}><b>{char === " " ? "␠" : char}</b><small>U+{char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}</small><small>{char === " " ? "space" : char}</small></div>)}</div>; }
   else if (slug === "color-converter-hex-rgb-hsl") { asideTitle = "Color swatch"; const color = /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(input) ? input : options.swatch || "#5b7cfa"; asideContent = <><div className="nr-color-swatch-large" style={{ background: color }} /><ResultText result={live.output} empty="Enter a color to preview HEX, RGB, HSL, and contrast." /></>; }

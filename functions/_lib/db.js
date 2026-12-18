@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { hashPassword } from "./passwords.js";
 import { safeDatabaseErrorDetails } from "./db-diagnostics.js";
@@ -5,6 +6,8 @@ import { safeDatabaseErrorDetails } from "./db-diagnostics.js";
 const root = globalThis;
 const pools = root.__ncpPagesPools || (root.__ncpPagesPools = new Map());
 const schemaRuns = root.__ncpPagesSchemaRuns || (root.__ncpPagesSchemaRuns = new Map());
+export const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+const AUTH_RATE_LIMIT_RETENTION_MS = 10 * 60_000;
 const dbUrl = env => String(env.AIVEN_DATABASE_URL || env.DATABASE_URL || "");
 export const dbConfigured = env => Boolean(dbUrl(env));
 
@@ -208,6 +211,11 @@ const DDL = [
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       PRIMARY KEY (user_id, note))`,
   `CREATE INDEX IF NOT EXISTS nish_ai_memory_user_created_idx ON nish_ai_memory_cloudphone(user_id, created_at ASC)`,
+  `CREATE TABLE IF NOT EXISTS nish_cloudphone_auth_attempts (
+      address_hash TEXT PRIMARY KEY,
+      attempt_times TIMESTAMPTZ[] NOT NULL DEFAULT ARRAY[]::TIMESTAMPTZ[],
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE INDEX IF NOT EXISTS nish_cloudphone_auth_attempts_updated_idx ON nish_cloudphone_auth_attempts(updated_at)`,
 ];
 
 export async function dbHealth(env) {
@@ -248,6 +256,70 @@ export async function ensureSchema(env) {
     throw error;
   }
   return ready;
+}
+
+// Keep login and registration throttles durable across serverless isolates.
+// The opaque key and per-key advisory lock follow the Postgres authentication
+// attempt pattern used by nish_ai_api_auth_attempts.
+export async function recordAuthRateLimitAttempt(key, limit, env, now = Date.now()) {
+  const rawKey = String(key || "").trim().slice(0, 512);
+  if (!rawKey) throw new Error("An authentication rate-limit key is required.");
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("The authentication rate limit is invalid.");
+  if (!dbConfigured(env)) throw new Error("Database is not configured");
+
+  const addressHash = createHash("sha256").update(rawKey, "utf8").digest("hex");
+  const numericNow = Number(now);
+  const nowMs = Number.isFinite(numericNow) ? numericNow : Date.now();
+  const nowDate = new Date(nowMs);
+  if (!Number.isFinite(nowDate.getTime())) throw new RangeError("The authentication rate-limit time is invalid.");
+
+  const client = await pool(env).connect();
+  let inTransaction = false;
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    inTransaction = true;
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`ncp-auth-rate:${addressHash}`]);
+    const { rows } = await client.query(
+      "SELECT attempt_times FROM public.nish_cloudphone_auth_attempts WHERE address_hash=$1 FOR UPDATE", [addressHash]);
+    const stored = Array.isArray(rows[0]?.attempt_times) ? rows[0].attempt_times : [];
+    const recent = stored.flatMap(value => {
+      const attemptedAt = value instanceof Date ? value.getTime() : new Date(value).getTime();
+      return Number.isFinite(attemptedAt) && nowMs - attemptedAt < AUTH_RATE_LIMIT_WINDOW_MS
+        ? [new Date(attemptedAt)]
+        : [];
+    });
+    recent.push(nowDate);
+    const attempts = recent.slice(-limit - 1);
+    const allowed = attempts.length <= limit;
+    await client.query(`INSERT INTO public.nish_cloudphone_auth_attempts(address_hash,attempt_times,updated_at)
+      VALUES($1,$2::timestamptz[],$3)
+      ON CONFLICT(address_hash) DO UPDATE SET attempt_times=EXCLUDED.attempt_times,updated_at=EXCLUDED.updated_at`,
+    [addressHash, attempts, nowDate]);
+
+    // Prune stale identities in small indexed batches; discarded rows are far
+    // older than the one-minute decision window and contain no raw identifiers.
+    await client.query(`DELETE FROM public.nish_cloudphone_auth_attempts
+      WHERE address_hash IN (
+        SELECT address_hash FROM public.nish_cloudphone_auth_attempts
+        WHERE updated_at<$1 ORDER BY updated_at LIMIT 100
+      )`, [new Date(nowMs - AUTH_RATE_LIMIT_RETENTION_MS)]);
+    await client.query("COMMIT");
+    inTransaction = false;
+
+    const unlockAt = attempts.length > limit
+      ? new Date(attempts[attempts.length - limit].getTime() + AUTH_RATE_LIMIT_WINDOW_MS).getTime()
+      : nowMs;
+    return {
+      allowed,
+      attemptCount: attempts.length,
+      retryAfterSeconds: allowed ? 0 : Math.max(1, Math.ceil((unlockAt - nowMs) / 1_000)),
+    };
+  } catch (error) {
+    if (isConnectionError(error)) releaseError = error;
+    if (inTransaction) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(releaseError); }
 }
 
 export async function ensureAdmin(env) {

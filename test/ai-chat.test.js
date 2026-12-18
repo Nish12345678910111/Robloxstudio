@@ -2644,7 +2644,7 @@ test("interactive chart artifact previews are bounded, escaped, and isolated fro
   assert.doesNotMatch(document, /<\/script><script>alert/);
 
   const viewer = readFileSync(new URL("../cloudflare-pages/src/shared/WorkspaceFileViewerModal.jsx", import.meta.url), "utf8");
-  assert.match(viewer, /sandbox="allow-scripts"/);
+  assert.match(viewer, /IsolatedSandboxFrame[^\n]*mode="run"/);
   assert.doesNotMatch(viewer, /sandbox="[^"]*allow-same-origin/);
   assert.match(viewer, /isInteractiveChart && mode === "chart"/);
   assert.match(viewer, /!isInteractiveChart &&/);

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import IsolatedSandboxFrame from "./IsolatedSandboxFrame.jsx";
 import { interactiveChartPreview } from "./nish-ai-chart-preview.js";
 import { fetchVerifiedServerPdf, isServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
 
@@ -239,10 +240,10 @@ export default function WorkspaceFileViewerModal({ artifact, onClose, onDownload
           ? ["vector-pdf", "nish-pdf-svg"].includes(previewSpec.kind) ? <div className="workspace-svg-pdf-preview"><img src={svgUrl} alt={`Vector artwork page ${page} from ${filename}`} style={{ width: `${100 * zoom}%` }} /></div>
             : <div className="workspace-styled-pdf-scroll"><StyledPdfPreview spec={previewSpec} pageIndex={page - 1} zoom={zoom} /></div>
           : <iframe title={`PDF preview of ${filename}`} src={`${blobUrl}#toolbar=1&navpanes=0`} />
-          : isInteractiveChart && mode === "chart" ? <iframe title={`Interactive chart preview of ${filename}`} sandbox="allow-scripts" srcDoc={interactiveChartPreview(artifact.interactiveChart)} />
+          : isInteractiveChart && mode === "chart" ? <IsolatedSandboxFrame title={`Interactive chart preview of ${filename}`} mode="run" html={interactiveChartPreview(artifact.interactiveChart)} />
             : isImage ? <div className="workspace-image-stage"><img src={blobUrl} alt={`Preview of ${filename}`} style={{ width: `${100 * zoom}%` }} /></div>
             : isSvg ? mode === "source" ? <LineNumberedSource source={source} /> : <div className="workspace-svg-stage"><img src={blobUrl} alt={`SVG preview of ${filename}`} style={{ width: `${100 * zoom}%` }} /></div>
-              : isHtml ? mode === "source" ? <LineNumberedSource source={source} /> : <iframe title={`Sandboxed HTML preview of ${filename}`} sandbox="" srcDoc={isolatedHtmlPreview(source)} />
+              : isHtml ? mode === "source" ? <LineNumberedSource source={source} /> : <IsolatedSandboxFrame title={`Sandboxed HTML preview of ${filename}`} mode="preview" html={isolatedHtmlPreview(source)} reloadKey={filename} />
                 : isMarkdown ? mode === "source" ? <LineNumberedSource source={source} /> : <MarkdownPreview source={source} />
                   : isCsv ? mode === "source" ? <LineNumberedSource source={source} /> : <div className="workspace-csv-table-wrap"><table className="workspace-csv-table"><tbody>{csvRows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => rowIndex === 0 ? <th key={cellIndex}>{cell}</th> : <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div>
                     : isJson && mode === "preview" ? <LineNumberedSource source={jsonPretty} />

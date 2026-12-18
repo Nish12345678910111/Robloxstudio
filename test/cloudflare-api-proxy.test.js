@@ -369,8 +369,20 @@ test("cross-origin and failed production API relays fail safely", async () => {
     assert.equal(blocked.status, 403);
     assert.equal(await blocked.json().then(body => body.error), "Request blocked.");
 
-    const failed = await onRequest({
+    const missingOrigin = await onRequest({
       request: new Request("https://nishproductions.pages.dev/api/auth", { method: "POST", body: "{}" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "shared-key" },
+      next: async () => new Response("not reached"),
+    });
+    assert.equal(missingOrigin.status, 403);
+    assert.equal(await missingOrigin.json().then(body => body.error), "Request blocked.");
+
+    const failed = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/auth", {
+        method: "POST",
+        headers: { origin: "https://nishproductions.pages.dev" },
+        body: "{}",
+      }),
       env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "shared-key" },
       next: async () => new Response("not reached"),
     });
