@@ -14,7 +14,6 @@ import { onRequestGet as friendsGet, onRequestPost as friendsPost, onRequestPatc
 import { onRequestGet as messageRequestsGet, onRequestPost as messageRequestsPost } from "../../../functions/api/message-requests.js";
 import { onRequestGet as pushGet, onRequestPost as pushPost, onRequestDelete as pushDelete } from "../../../functions/api/push.js";
 import { onRequestGet as youtubeCaptionsGet } from "../../../functions/api/youtube-captions.js";
-import { onRequestGet as filesGet, onRequestPost as filesPost, onRequestDelete as fileDelete } from "../../../functions/api/files.js";
 import { onRequestGet as aiMemoryGet, onRequestPost as aiMemoryPost, onRequestDelete as aiMemoryDelete } from "../../../functions/api/ai-memory.js";
 import { onRequestPost as visionPost } from "../../../functions/api/vision.js";
 import { onRequestGet as aiArtifactGet, onRequestHead as aiArtifactHead } from "../../../functions/api/ai-artifacts.js";
@@ -78,15 +77,6 @@ async function dispatch(request, context, method) {
   }
   if (parts.length === 1 && parts[0] === "youtube-captions" && method === "GET") {
     return youtubeCaptionsGet({ request, env });
-  }
-  if (parts.length === 1 && parts[0] === "files") {
-    if (method === "GET") return filesGet({ request, env });
-    if (method === "POST") return filesPost({ request, env });
-  }
-  if (parts.length === 2 && parts[0] === "files") {
-    const params = { id: parts[1] };
-    if (method === "GET") return filesGet({ request, env, params });
-    if (method === "DELETE") return fileDelete({ request, env, params });
   }
   if (parts.length === 1 && parts[0] === "ai-memory") {
     if (method === "GET") return aiMemoryGet({ request, env });

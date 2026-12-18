@@ -92,11 +92,11 @@ test("PDF Studio sends only selected extracted text and enforces the 24,000-char
   assert.deepEqual(empty, { attachments: [], clipped: true, selectedCount: 2 });
 });
 
-test("PDF Studio is routed from chat and its AI request contains extracted text rather than PDF bytes", () => {
+test("PDF Studio remains routed and the database-manager browser route is restored", () => {
   const page = readShared("AIPDFStudioPage.jsx");
   const routes = readFileSync(new URL("../cloudflare-pages/src/main.jsx", import.meta.url), "utf8");
   assert.match(routes, /path === "\/nishaichat\/pdf-studio"\) return <AIPDFStudioPage \/>/);
-  assert.match(routes, /path === "\/nishaichat\/api\/web"\) return <RouteRedirect to="\/nishaichat"/);
+  assert.match(routes, /path === "\/nishaichat\/api\/web"\) return <AIDatabaseManagerPage \/>/);
   assert.match(page, /original bytes are never uploaded by PDF Studio/);
   const askStart = page.indexOf("async function askAi(");
   const requestStart = page.indexOf("body: JSON.stringify({", askStart);

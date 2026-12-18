@@ -667,7 +667,7 @@ test("completed legacy migrations never resurrect account data deleted from a sh
     await deleteAIDatabaseUserData(OWNER_A, env);
     assert.equal(state.fileRows.length, 0);
     assert.equal(state.memoryRows.length, 0);
-    assert.equal(state.legacyRows.get("nish_ai_files_cloudphone").length, 1, "the legacy source is preserved for other account features");
+    assert.equal(state.legacyRows.get("nish_ai_files_cloudphone").length, 1, "the legacy source is retained for migration and is not deleted with the numbered-vault copy");
 
     globalThis.__nishAIDatabaseSchemas.delete(url);
     await ensureAIDatabaseSchema(target, env);
@@ -969,7 +969,7 @@ test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered 
   assert.equal(appended.length, 1, "malformed chunk lengths are rejected before persistence");
 });
 
-test("numbered database completion extracts text from files larger than the shared private-library limit", async () => {
+test("numbered database completion extracts text from files larger than the shared attachment input limit", async () => {
   const secret = "test-only-session-secret";
   const now = Date.now();
   const target = { id: "AI_Database_1", label: "AI_Database_1", index: 1, url: postgresUrl("large-completion"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024 };

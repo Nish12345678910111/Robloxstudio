@@ -178,44 +178,27 @@ test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side p
   }
 });
 
-test("the production Pages proxy bounds and preserves private-file multipart uploads", async () => {
-  let upstreamRequest;
+test("retired account-wide file endpoints return 404 without proxying uploads", async () => {
   let outboundFetches = 0;
-  globalThis.fetch = async request => {
-    outboundFetches++;
-    upstreamRequest = request;
-    return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
-  };
+  globalThis.fetch = async () => { outboundFetches++; return new Response("unexpected upstream", { status: 200 }); };
   try {
-    const form = new FormData();
-    form.set("file", new File([new Uint8Array([0, 1, 2, 255])], "binary.png", { type: "image/png" }));
-    const response = await onRequest({
-      request: new Request("https://nishproductions.pages.dev/api/files", {
-        method: "POST",
-        headers: { origin: "https://nishproductions.pages.dev", "cf-connecting-ip": "203.0.113.7" },
-        body: form,
-      }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "file-proxy-test-key" },
-      next: async () => new Response("unexpected Pages route"),
-    });
-    assert.equal(response.status, 200);
-    assert.equal(outboundFetches, 1);
-    assert.match(upstreamRequest.headers.get("content-type"), /^multipart\/form-data; boundary=/);
-    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
-    const proxiedForm = await upstreamRequest.formData();
-    assert.deepEqual([...new Uint8Array(await proxiedForm.get("file").arrayBuffer())], [0, 1, 2, 255]);
-
-    const oversized = await onRequest({
-      request: new Request("https://nishproductions.pages.dev/api/files", {
-        method: "POST",
-        headers: { origin: "https://nishproductions.pages.dev", "content-type": "multipart/form-data; boundary=unused" },
-        body: new Uint8Array(4 * 1024 * 1024 + 64 * 1024 + 1),
-      }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "file-proxy-test-key" },
-      next: async () => new Response("unexpected Pages route"),
-    });
-    assert.equal(oversized.status, 413);
-    assert.equal(outboundFetches, 1, "oversized bytes are rejected before buffering to Vercel");
+    for (const [path, method, body] of [
+      ["/api/files", "POST", new Uint8Array([1, 2, 3])],
+      ["/api/files/retired-id", "GET", undefined],
+    ]) {
+      const response = await onRequest({
+        request: new Request(`https://nishproductions.pages.dev${path}`, {
+          method,
+          headers: { origin: "https://nishproductions.pages.dev" },
+          ...(body ? { body } : {}),
+        }),
+        env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "retired-file-proxy-key" },
+        next: async () => new Response("unexpected Pages route"),
+      });
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+    }
+    assert.equal(outboundFetches, 0, "retired uploads are rejected before body forwarding");
   } finally {
     globalThis.fetch = realFetch;
   }

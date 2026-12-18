@@ -5,8 +5,6 @@ export const AI_FILE_MAX_EXTRACTED_BYTES = 128 * 1024;
 export const AI_FILE_MAX_ARCHIVE_BYTES = 10 * 1024 * 1024;
 export const AI_FILE_MAX_ARCHIVE_ENTRIES = 50;
 export const AI_FILE_MAX_ENTRIES = 50;
-export const AI_FILE_MAX_USER_BYTES = 25 * 1024 * 1024;
-export const AI_FILE_MAX_USER_FILES = 50;
 export const AI_FILE_CONTEXT_CHARS = 12_000;
 export const AI_FILE_CONTEXT_TOTAL_CHARS = 24_000;
 

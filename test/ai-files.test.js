@@ -3,12 +3,8 @@ import assert from "node:assert/strict";
 import { PDFDocument } from "pdf-lib";
 import { gzipSync } from "node:zlib";
 import { zipSync } from "fflate";
-import { Pool } from "pg";
 import { AI_FILE_MAX_EXTRACTED_BYTES, aiFileCapability, aiFileContextText, extractAIFileText, normalizeAIFileExtension } from "../functions/_lib/ai-file-extract.js";
-import { addAIMemoryNote, deleteAIFile, getAIFile, listAIFiles, saveAIFile } from "../functions/_lib/db.js";
-import { createAIFileHandlers, onRequestDelete as fileDeleteRoute, onRequestGet as fileGetRoute } from "../functions/api/files.js";
 import { createAIFileExtractionHandler } from "../functions/api/file-extract.js";
-import { onRequestDelete as fileIdDeleteRoute, onRequestGet as fileIdGetRoute } from "../functions/api/files/[id].js";
 import { createAIMemoryHandlers } from "../functions/api/ai-memory.js";
 
 const ORIGIN = "https://nish.test";
@@ -46,67 +42,11 @@ function makeTar(entries) {
   return archive;
 }
 
-function createMemoryFileRepository({ maxFiles = 50, maxStorageBytes = 25 * 1024 * 1024 } = {}) {
-  const rows = new Map();
-  const getOwnedRows = owner => [...rows.values()].filter(row => row.user_id === owner);
-  return {
-    rows,
-    async list(owner) {
-      const files = getOwnedRows(owner).sort((a, b) => b.created_at - a.created_at);
-      return { files, fileCount: files.length, storageBytes: files.reduce((sum, file) => sum + file.storage_bytes, 0) };
-    },
-    async create(owner, file, _env, limits = {}) {
-      const existing = getOwnedRows(owner);
-      const used = existing.reduce((sum, row) => sum + row.storage_bytes, 0);
-      if (existing.length >= Math.min(maxFiles, limits.maxFiles || maxFiles)) throw Object.assign(new Error("Full"), { code: "AI_FILE_COUNT_QUOTA_EXCEEDED" });
-      if (used + file.storageBytes > Math.min(maxStorageBytes, limits.maxStorageBytes || maxStorageBytes)) throw Object.assign(new Error("Full"), { code: "AI_FILE_QUOTA_EXCEEDED" });
-      const row = {
-        id: file.id,
-        user_id: owner,
-        filename: file.filename,
-        extension: file.extension,
-        media_type: file.mediaType,
-        file_bytes: file.bytes.slice(),
-        sha256: file.sha256,
-        extraction_mode: file.extractionMode,
-        extraction_status: file.extractionStatus,
-        extracted_text: file.extractedText,
-        file_size: file.bytes.byteLength,
-        extracted_chars: file.extractedText.length,
-        storage_bytes: file.storageBytes,
-        created_at: new Date().toISOString(),
-      };
-      rows.set(`${owner}:${file.id}`, row);
-      return row;
-    },
-    async get(owner, id) { return rows.get(`${owner}:${id}`) || null; },
-    async delete(owner, id) { return rows.delete(`${owner}:${id}`); },
-  };
-}
-
 function makeRequest(path, { method = "GET", owner = OWNER_A, body, headers = {} } = {}) {
   const requestHeaders = new Headers(headers);
   if (owner) requestHeaders.set("x-test-user", owner);
   if (method !== "GET" && !requestHeaders.has("origin")) requestHeaders.set("origin", ORIGIN);
   return new Request(`${ORIGIN}${path}`, { method, headers: requestHeaders, ...(body ? { body } : {}) });
-}
-
-function createFileHandlers(options = {}) {
-  const repository = options.repository || createMemoryFileRepository();
-  const handlers = createAIFileHandlers({
-    repository,
-    ensureSchemaImpl: async () => {},
-    getUserImpl: async request => request.headers.get("x-test-user") ? { id: request.headers.get("x-test-user") } : null,
-    ...(options.extractImpl ? { extractImpl: options.extractImpl } : {}),
-  });
-  return { repository, handlers };
-}
-
-async function uploadFile(handlers, name, contents, owner = OWNER_A, headers = {}) {
-  const form = new FormData();
-  form.set("file", new File([contents], name, { type: "application/octet-stream" }));
-  const request = makeRequest("/api/files", { method: "POST", owner, body: form, headers });
-  return handlers.upload(request, {});
 }
 
 function createMemoryNoteRepository({ maximum = 20 } = {}) {
@@ -138,12 +78,7 @@ function createMemoryHandlers(options = {}) {
   return { repository, handlers };
 }
 
-test("Cloudflare Pages routes file IDs through the authenticated file handlers", () => {
-  assert.equal(fileIdGetRoute, fileGetRoute);
-  assert.equal(fileIdDeleteRoute, fileDeleteRoute);
-});
-
-test("the upload allowlist covers the requested extensions and reports actual extraction capability", () => {
+test("shared extraction recognizes documented extensions and reports bounded capability", () => {
   const requested = ".txt .md .markdown .log .rtf .html .htm .xml .xhtml .svg .pdf .doc .docx .odt .pages .wps .ppt .pptx .odp .key .epub .mobi .csv .tsv .xls .xlsx .xlsm .xlsb .ods .numbers .json .jsonl .yaml .yml .toml .ini .env .sql .db .sqlite .sqlite3 .mdb .accdb .parquet .avro .eml .msg .mbox .pst .ost .ics .vcf .jpg .jpeg .png .webp .gif .bmp .tif .tiff .heic .heif .mp3 .wav .m4a .aac .ogg .flac .wma .opus .mp4 .mov .avi .mkv .webm .wmv .js .ts .jsx .tsx .py .java .c .cpp .cs .go .rs .php .rb .sh .bat .ps1 .zip .rar .7z .tar .gz .tgz".split(" ");
   assert.deepEqual(requested.filter(extension => !normalizeAIFileExtension(extension)), []);
   assert.equal(aiFileCapability(".txt").mode, "direct-text");
@@ -155,7 +90,7 @@ test("the upload allowlist covers the requested extensions and reports actual ex
   assert.equal(normalizeAIFileExtension(".exe"), "");
 });
 
-test("numbered-database extraction can opt into 16 MiB inputs without raising the private-library cap", async () => {
+test("numbered-database extraction can opt into 16 MiB while the default attachment cap stays bounded", async () => {
   const bytes = new Uint8Array(4 * 1024 * 1024 + 1).fill(0x61);
   await assert.rejects(() => extractAIFileText(bytes, "large.txt", ".txt"), /4 MiB/);
   const result = await extractAIFileText(bytes, "large.txt", ".txt", 16 * 1024 * 1024);
@@ -255,46 +190,6 @@ test("GZIP and TGZ extraction uses bounded in-memory decompression", async () =>
   assert.equal(bomb.text, "");
 });
 
-test("private file APIs enforce authenticated tenancy, attachment-only retrieval, context limits, and restart recovery", async () => {
-  const repository = createMemoryFileRepository();
-  const { handlers } = createFileHandlers({ repository });
-  const unauthenticated = await handlers.list(makeRequest("/api/files", { owner: "" }), {});
-  assert.equal(unauthenticated.status, 401);
-
-  const uploaded = await uploadFile(handlers, "../../private.txt", "Persisted after restart");
-  assert.equal(uploaded.status, 201);
-  const result = await uploaded.json();
-  assert.equal(result.file.filename, "private.txt");
-  assert.equal(result.extraction.status, "ready");
-  assert.equal(result.file.mediaType, "text/plain");
-
-  const isolated = await handlers.getOne(makeRequest(`/api/files/${result.file.id}`, { owner: OWNER_B }), {}, { id: result.file.id });
-  assert.equal(isolated.status, 404);
-  const context = await handlers.getOne(makeRequest(`/api/files/${result.file.id}?context=1`), {}, { id: result.file.id });
-  assert.equal(context.status, 200);
-  assert.equal((await context.json()).text, "Persisted after restart");
-
-  const download = await handlers.getOne(makeRequest(`/api/files/${result.file.id}`), {}, { id: result.file.id });
-  assert.equal(download.status, 200);
-  assert.equal(download.headers.get("content-type"), "application/octet-stream");
-  assert.match(download.headers.get("content-disposition"), /attachment/);
-  assert.equal(download.headers.get("x-content-type-options"), "nosniff");
-  assert.equal(await download.text(), "Persisted after restart");
-
-  const nextRuntime = createAIFileHandlers({
-    repository,
-    ensureSchemaImpl: async () => {},
-    getUserImpl: async request => request.headers.get("x-test-user") ? { id: request.headers.get("x-test-user") } : null,
-  });
-  const recovered = await nextRuntime.getOne(makeRequest(`/api/files/${result.file.id}?context=1`), {}, { id: result.file.id });
-  assert.equal(recovered.status, 200, "a recreated handler can retrieve the same repository-backed record");
-
-  const deleted = await handlers.remove(makeRequest(`/api/files/${result.file.id}`, { method: "DELETE" }), {}, { id: result.file.id });
-  assert.equal(deleted.status, 200);
-  const missing = await handlers.getOne(makeRequest(`/api/files/${result.file.id}`), {}, { id: result.file.id });
-  assert.equal(missing.status, 404);
-});
-
 test("the separate file-extraction handler returns bounded text without persisting uploaded bytes", async () => {
   let extractedBytes;
   const handler = createAIFileExtractionHandler({
@@ -321,82 +216,8 @@ test("the separate file-extraction handler returns bounded text without persisti
   assert.equal(unauthenticated.status, 401);
 });
 
-test("PostgreSQL repositories bind owner IDs into reads and serialize quota mutations", async () => {
-  const originalQuery = Pool.prototype.query;
-  const originalConnect = Pool.prototype.connect;
-  const queryLog = [];
-  const fileId = "20decc75-d879-4c1e-8b4f-e7e38301c7e1";
-  const metadataRow = {
-    id: fileId, filename: "private.txt", extension: ".txt", media_type: "text/plain", file_size: 6,
-    sha256: "a".repeat(64), extraction_mode: "direct-text", extraction_status: "ready", extracted_chars: 6,
-    created_at: new Date("2026-01-01T00:00:00Z"), storage_bytes: 12,
-  };
-  let overQuota = false;
-  Pool.prototype.query = async function(sql, params = []) {
-    queryLog.push({ sql: String(sql), params });
-    const normalized = String(sql).replace(/\s+/g, " ").toLowerCase();
-    if (normalized.includes("from nish_ai_files_cloudphone") && normalized.includes("where user_id=$1 and id=$2")) return { rows: [{ ...metadataRow, file_bytes: Buffer.from("secret"), extracted_text: "secret" }] };
-    if (normalized.includes("from nish_ai_files_cloudphone") && normalized.includes("where user_id=$1")) return { rows: [metadataRow] };
-    if (normalized.includes("count(*)::integer as file_count") && normalized.includes("from nish_ai_files_cloudphone")) return { rows: [{ file_count: 1, storage_bytes: "12" }] };
-    if (normalized.startsWith("delete from nish_ai_files_cloudphone")) return { rows: [{ id: fileId }] };
-    return { rows: [] };
-  };
-  const client = {
-    async query(sql, params = []) {
-      queryLog.push({ sql: String(sql), params });
-      const normalized = String(sql).replace(/\s+/g, " ").toLowerCase();
-      if (normalized.includes("count(*)::integer as file_count") && normalized.includes("nish_ai_files_cloudphone")) {
-        return { rows: [{ file_count: overQuota ? 50 : 0, storage_bytes: overQuota ? String(25 * 1024 * 1024) : "0" }] };
-      }
-      if (normalized.includes("select note from nish_ai_memory_cloudphone")) return { rows: [] };
-      if (normalized.startsWith("insert into nish_ai_files_cloudphone")) return { rows: [metadataRow] };
-      return { rows: [] };
-    },
-    release() {},
-  };
-  Pool.prototype.connect = async function() { return client; };
-  try {
-    const env = { DATABASE_URL: "postgres://ai-file-test:ai-file-test@127.0.0.1:5432/ai_file_test?sslmode=disable" };
-    const listed = await listAIFiles(OWNER_A, env);
-    assert.equal(listed.files.length, 1);
-    await getAIFile(OWNER_A, fileId, env);
-    await deleteAIFile(OWNER_A, fileId, env);
-    for (const entry of queryLog.filter(item => /nish_ai_files_cloudphone/i.test(item.sql))) {
-      assert.ok(/where user_id=\$1/i.test(entry.sql), "file reads and deletes bind the authenticated owner in SQL");
-      assert.equal(entry.params[0], OWNER_A);
-    }
-
-    queryLog.length = 0;
-    const saved = await saveAIFile(OWNER_A, {
-      id: fileId, filename: "private.txt", extension: ".txt", mediaType: "text/plain", bytes: safeBytes("secret"),
-      sha256: "a".repeat(64), extractionMode: "direct-text", extractionStatus: "ready", extractedText: "secret", storageBytes: 12,
-    }, env);
-    assert.equal(saved.id, fileId);
-    assert.ok(queryLog.some(entry => /pg_advisory_xact_lock/.test(entry.sql) && entry.params[0] === `nish-ai-files:${OWNER_A}`));
-    const insert = queryLog.find(entry => /insert into nish_ai_files_cloudphone/i.test(entry.sql));
-    assert.equal(insert.params[1], OWNER_A, "the file owner comes from the authenticated server-side identity");
-
-    overQuota = true;
-    queryLog.length = 0;
-    await assert.rejects(() => saveAIFile(OWNER_A, {
-      id: fileId, filename: "next.txt", extension: ".txt", mediaType: "text/plain", bytes: safeBytes("next"),
-      sha256: "b".repeat(64), extractionMode: "direct-text", extractionStatus: "ready", extractedText: "next", storageBytes: 8,
-    }, env), /Private file storage is full/);
-    assert.ok(queryLog.some(entry => entry.sql === "ROLLBACK"));
-    assert.ok(!queryLog.some(entry => /insert into nish_ai_files_cloudphone/i.test(entry.sql)));
-  } finally {
-    Pool.prototype.query = originalQuery;
-    Pool.prototype.connect = originalConnect;
-  }
-});
-
-test("private file and memory APIs reject mixed-scheme origins before authentication or schema setup", async () => {
-  const calls = { fileAuth: 0, fileSchema: 0, memoryAuth: 0, memorySchema: 0 };
-  const fileHandlers = createAIFileHandlers({
-    getUserImpl: async request => { calls.fileAuth++; return request.headers.get("x-test-user") ? { id: request.headers.get("x-test-user") } : null; },
-    ensureSchemaImpl: async () => { calls.fileSchema++; },
-    repository: { list: async () => ({ files: [], fileCount: 0, storageBytes: 0 }) },
-  });
+test("persistent account memory rejects mixed-scheme origins before authentication or schema setup", async () => {
+  const calls = { memoryAuth: 0, memorySchema: 0 };
   const memoryHandlers = createAIMemoryHandlers({
     getUserImpl: async request => { calls.memoryAuth++; return request.headers.get("x-test-user") ? { id: request.headers.get("x-test-user") } : null; },
     ensureSchemaImpl: async () => { calls.memorySchema++; },
@@ -404,45 +225,11 @@ test("private file and memory APIs reject mixed-scheme origins before authentica
   });
   const mismatchedOrigin = url => new Request(url, { headers: { origin: "https://nish.test" } });
 
-  assert.equal((await fileHandlers.list(mismatchedOrigin("http://nish.test/api/files"), {})).status, 403);
   assert.equal((await memoryHandlers.list(mismatchedOrigin("http://nish.test/api/ai-memory"), {})).status, 403);
-  assert.deepEqual(calls, { fileAuth: 0, fileSchema: 0, memoryAuth: 0, memorySchema: 0 });
+  assert.deepEqual(calls, { memoryAuth: 0, memorySchema: 0 });
 
-  assert.equal((await fileHandlers.list(makeRequest("/api/files", { owner: "" }), {})).status, 401);
   assert.equal((await memoryHandlers.list(makeRequest("/api/ai-memory", { owner: "" }), {})).status, 401);
-  assert.deepEqual(calls, { fileAuth: 1, fileSchema: 0, memoryAuth: 1, memorySchema: 0 });
-});
-
-test("private file uploads reject unsupported, empty, cross-origin, and oversized inputs safely", async () => {
-  const { handlers } = createFileHandlers();
-  const unsupported = await uploadFile(handlers, "program.exe", "MZ");
-  assert.equal(unsupported.status, 415);
-  assert.equal((await unsupported.json()).code, "AI_FILE_TYPE_UNSUPPORTED");
-
-  const hiddenEnvironmentFile = await uploadFile(handlers, ".env", "NAME=value");
-  assert.equal(hiddenEnvironmentFile.status, 201);
-  assert.equal((await hiddenEnvironmentFile.json()).file.filename, ".env");
-
-  const empty = await uploadFile(handlers, "empty.txt", new Uint8Array());
-  assert.equal(empty.status, 400);
-
-  const blocked = await uploadFile(handlers, "blocked.txt", "no", OWNER_A, { origin: "https://attacker.test" });
-  assert.equal(blocked.status, 403);
-
-  const large = await uploadFile(handlers, "large.txt", new Uint8Array(5 * 1024 * 1024 + 1));
-  assert.equal(large.status, 413);
-  assert.equal((await large.json()).code, "AI_FILE_TOO_LARGE");
-});
-
-test("database quota failures return a bounded error without deleting existing files", async () => {
-  const repository = createMemoryFileRepository({ maxFiles: 1 });
-  const { handlers } = createFileHandlers({ repository });
-  assert.equal((await uploadFile(handlers, "first.txt", "one")).status, 201);
-  const rejected = await uploadFile(handlers, "second.txt", "two");
-  assert.equal(rejected.status, 409);
-  assert.equal((await rejected.json()).code, "AI_FILE_COUNT_QUOTA_EXCEEDED");
-  const listed = await handlers.list(makeRequest("/api/files"), {});
-  assert.equal((await listed.json()).files.length, 1);
+  assert.deepEqual(calls, { memoryAuth: 1, memorySchema: 0 });
 });
 
 test("account memory is session-scoped, secret-filtered, bounded, and clearable", async () => {

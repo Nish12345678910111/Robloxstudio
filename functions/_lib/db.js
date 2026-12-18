@@ -186,20 +186,6 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx ON push_subscriptions_cloudphone(user_id)`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS signup_ip TEXT`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS last_ip TEXT`,
-  `CREATE TABLE IF NOT EXISTS nish_ai_files_cloudphone (
-      id UUID PRIMARY KEY,
-      user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
-      filename TEXT NOT NULL,
-      extension TEXT NOT NULL,
-      media_type TEXT NOT NULL,
-      file_bytes BYTEA NOT NULL,
-      sha256 TEXT NOT NULL,
-      extraction_mode TEXT NOT NULL,
-      extraction_status TEXT NOT NULL,
-      extracted_text TEXT NOT NULL DEFAULT '',
-      storage_bytes BIGINT NOT NULL CHECK (storage_bytes >= 0),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
-  `CREATE INDEX IF NOT EXISTS nish_ai_files_user_created_idx ON nish_ai_files_cloudphone(user_id, created_at DESC, id)`,
   `CREATE TABLE IF NOT EXISTS nish_ai_chat_artifacts_cloudphone (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
@@ -506,10 +492,6 @@ export const AI_CHAT_ARTIFACT_MAX_USER_BYTES = 32 * 1024 * 1024;
 export const AI_CHAT_ARTIFACT_TTL_SECONDS = 24 * 60 * 60;
 const AI_CHAT_ARTIFACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export class AIFileQuotaError extends Error {
-  constructor(code = "AI_FILE_QUOTA_EXCEEDED") { super("Private file storage is full. Delete an older file or use a smaller upload."); this.name = "AIFileQuotaError"; this.code = code; }
-}
-
 export class AIChatArtifactQuotaError extends Error {
   constructor(code = "AI_CHAT_ARTIFACT_QUOTA_EXCEEDED") {
     super(code === "AI_CHAT_ARTIFACT_COUNT_QUOTA_EXCEEDED"
@@ -627,59 +609,6 @@ export async function deleteAIChatArtifact(userId, artifactId, env) {
 
 export class AIMemoryQuotaError extends Error {
   constructor() { super("Persistent account memory is full. Remove an older note before saving another."); this.name = "AIMemoryQuotaError"; this.code = "AI_MEMORY_QUOTA_EXCEEDED"; }
-}
-
-export async function saveAIFile(userId, file, env, { maxFiles = 50, maxStorageBytes = 25 * 1024 * 1024 } = {}) {
-  const client = await pool(env).connect();
-  let transaction = false, releaseError;
-  try {
-    await client.query("BEGIN");
-    transaction = true;
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`nish-ai-files:${userId}`]);
-    const { rows } = await client.query(
-      `SELECT count(*)::integer AS file_count, COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes
-       FROM nish_ai_files_cloudphone WHERE user_id=$1`, [userId]);
-    const fileCount = Number(rows[0]?.file_count) || 0;
-    const storageBytes = Number(rows[0]?.storage_bytes) || 0;
-    if (fileCount >= maxFiles) throw new AIFileQuotaError("AI_FILE_COUNT_QUOTA_EXCEEDED");
-    if (storageBytes + file.storageBytes > maxStorageBytes) throw new AIFileQuotaError();
-    const result = await client.query(
-      `INSERT INTO nish_ai_files_cloudphone
-        (id,user_id,filename,extension,media_type,file_bytes,sha256,extraction_mode,extraction_status,extracted_text,storage_bytes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-       RETURNING id,filename,extension,media_type,octet_length(file_bytes)::integer AS file_size,sha256,extraction_mode,extraction_status,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes`,
-      [file.id, userId, file.filename, file.extension, file.mediaType, Buffer.from(file.bytes), file.sha256, file.extractionMode, file.extractionStatus, file.extractedText, file.storageBytes]);
-    await client.query("COMMIT");
-    transaction = false;
-    return result.rows[0];
-  } catch (error) {
-    if (isConnectionError(error)) releaseError = error;
-    if (transaction) await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally { client.release(releaseError); }
-}
-
-export async function listAIFiles(userId, env) {
-  const [files, usage] = await Promise.all([
-    query(env, `SELECT id,filename,extension,media_type,octet_length(file_bytes)::integer AS file_size,sha256,
-        extraction_mode,extraction_status,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes
-      FROM nish_ai_files_cloudphone WHERE user_id=$1 ORDER BY created_at DESC,id DESC LIMIT 50`, [userId]),
-    query(env, `SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes
-      FROM nish_ai_files_cloudphone WHERE user_id=$1`, [userId]),
-  ]);
-  return { files: files.rows, fileCount: Number(usage.rows[0]?.file_count) || 0, storageBytes: Number(usage.rows[0]?.storage_bytes) || 0 };
-}
-
-export async function getAIFile(userId, fileId, env) {
-  const { rows } = await query(env, `SELECT id,filename,extension,media_type,file_bytes,sha256,extraction_mode,extraction_status,
-      extracted_text,octet_length(file_bytes)::integer AS file_size,char_length(extracted_text)::integer AS extracted_chars,created_at,storage_bytes
-    FROM nish_ai_files_cloudphone WHERE user_id=$1 AND id=$2 LIMIT 1`, [userId, fileId]);
-  return rows[0] || null;
-}
-
-export async function deleteAIFile(userId, fileId, env) {
-  const { rows } = await query(env, `DELETE FROM nish_ai_files_cloudphone WHERE user_id=$1 AND id=$2 RETURNING id`, [userId, fileId]);
-  return Boolean(rows[0]);
 }
 
 export async function listAIMemoryNotes(userId, env) {
