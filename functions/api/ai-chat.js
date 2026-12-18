@@ -49,6 +49,8 @@ const AI_PROVIDERS = [
   // Kilo's free router permits unauthenticated requests; it is enabled only by
   // the isolated public API or an explicit runtime configuration.
   { key: "KILO_AI_GATEWAY_API_KEY", anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED", modelKey: "KILO_AI_GATEWAY_MODEL", backupModelsKey: "KILO_AI_GATEWAY_BACKUP_MODELS", url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", modelPool: ["kilo-auto/free"], priority: 8 },
+  // The public Horde chat front documents the anonymous key and OpenAI-style API.
+  { key: "AI_HORDE_API_KEY", anonymousEnabledKey: "AI_HORDE_ANONYMOUS_ENABLED", anonymousApiKey: "0000000000", modelKey: "AI_HORDE_MODEL", backupModelsKey: "AI_HORDE_BACKUP_MODELS", url: "https://oai.aihorde.net/v1/chat/completions", model: "koboldcpp/Meta-Llama-3.1-8B-Instruct", maxCompletionTokens: 512, priority: 9 },
 ];
 const AI_PROVIDER_HEALTH = new Map();
 const FREE_AI_PROVIDER_HEALTH = new Map();
@@ -1492,19 +1494,25 @@ function configuredProviderEndpoint(env, provider) {
 }
 
 function configuredProviderCredential(provider, env) {
-  const apiKey = String(env?.[provider.key] || "").trim();
+  const configuredKey = String(env?.[provider.key] || "").trim();
   const anonymousEnabled = Boolean(provider.anonymousEnabledKey)
     && String(env?.[provider.anonymousEnabledKey] || "").trim().toLowerCase() === "true";
+  const anonymousApiKey = anonymousEnabled ? String(provider.anonymousApiKey || "").trim() : "";
+  const apiKey = configuredKey || anonymousApiKey;
   return { apiKey, enabled: Boolean(apiKey) || anonymousEnabled };
 }
 
 export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now = Date.now()) {
+  const freeProviderOrder = Array.isArray(env?.__FREE_AI_PROVIDER_ORDER) ? env.__FREE_AI_PROVIDER_ORDER : [];
   const configured = AI_PROVIDERS.flatMap(provider => {
     const { apiKey, enabled } = configuredProviderCredential(provider, env);
     const url = configuredProviderEndpoint(env, provider);
     if (!enabled || !url) return [];
+    const configuredOrder = freeProviderOrder.indexOf(provider.key);
+    const priority = configuredOrder >= 0 ? configuredOrder : provider.priority;
     return configuredProviderModels(env, provider).map((model, modelIndex) => ({
       ...provider,
+      priority,
       url,
       model,
       modelIndex,
@@ -5421,8 +5429,8 @@ async function providerRequest(provider, messages, signal, fetchImpl, toolChoice
     stream: true,
   };
   if (!minimal) {
-    body.max_tokens = AI_MAX_COMPLETION_TOKENS;
-    if (!omitRepetitionPenalties) {
+    body.max_tokens = Math.min(AI_MAX_COMPLETION_TOKENS, Number(provider.maxCompletionTokens) || AI_MAX_COMPLETION_TOKENS);
+    if (!omitRepetitionPenalties && provider.key !== "AI_HORDE_API_KEY") {
       body.frequency_penalty = 0.45;
       body.presence_penalty = 0.25;
     }
@@ -5478,7 +5486,7 @@ async function summarizeMemoryWithProvider({ providers, previousSummary, message
           ...(provider.key === "GEMINI_API_KEY" && provider.apiKey ? { "x-goog-api-key": provider.apiKey } : {}),
           "content-type": "application/json", accept: "application/json",
         },
-        body: JSON.stringify({ model: provider.model, messages: prompt, stream: false, max_tokens: 2_048, temperature: 0.2 }),
+        body: JSON.stringify({ model: provider.model, messages: prompt, stream: false, max_tokens: Math.min(2_048, Number(provider.maxCompletionTokens) || 2_048), temperature: 0.2 }),
       });
       if (!response.ok) {
         failedStatus = response.status;
@@ -6151,22 +6159,83 @@ function freeModelId(value, fallback) {
   return fallback;
 }
 
-/** An allowlisted, free-only view of Vercel's environment for the public route. */
+const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["openrouter", "kilo"]);
+const FREE_AI_PROVIDER_CONFIG = Object.freeze({
+  openrouter: { key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_MODEL", modelOverrideKey: "FREE_AI_OPENROUTER_MODEL", defaultModel: "openrouter/free", backupPrefix: "OPENROUTER", freeModelOnly: true },
+  groq: { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", modelOverrideKey: "FREE_AI_GROQ_MODEL", defaultModel: "openai/gpt-oss-120b", backupPrefix: "GROQ" },
+  cerebras: { key: "CEREBRAS_API_KEY", modelKey: "CEREBRAS_MODEL", modelOverrideKey: "FREE_AI_CEREBRAS_MODEL", defaultModel: "qwen-3-32b", backupPrefix: "CEREBRAS" },
+  gemini: { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", modelOverrideKey: "FREE_AI_GEMINI_MODEL", defaultModel: "gemini-2.5-flash", backupPrefix: "GEMINI" },
+  cloudflare: { key: "CLOUDFLARE_WORKERS_AI_API_KEY", accountIdKey: "CLOUDFLARE_ACCOUNT_ID", modelKey: "CLOUDFLARE_WORKERS_AI_MODEL", modelOverrideKey: "FREE_AI_CLOUDFLARE_MODEL", defaultModel: "@cf/meta/llama-3.1-8b-instruct", backupPrefix: "CLOUDFLARE_WORKERS_AI" },
+});
+const FREE_AI_PROVIDER_IDS = new Set([...Object.keys(FREE_AI_PROVIDER_CONFIG), "kilo", "aihorde"]);
+
+function selectedFreeAIProviderOrder(value) {
+  const raw = value === undefined || value === null || !String(value).trim()
+    ? DEFAULT_FREE_AI_PROVIDER_ORDER
+    : String(value).split(/[;,\s]+/);
+  return [...new Set(raw.map(provider => String(provider).trim().toLowerCase()).filter(provider => FREE_AI_PROVIDER_IDS.has(provider)))];
+}
+
+function safeFreeModel(value, fallback) {
+  const model = String(value || "").trim();
+  return model && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model) ? model : fallback;
+}
+
+function safeOpenRouterFreeModel(value, fallback) {
+  const model = safeFreeModel(value, fallback);
+  return model === "openrouter/free" || /:free$/i.test(model) ? model : fallback;
+}
+
+function clearProviderBackups(target, prefix) {
+  target[`${prefix}_BACKUP_MODELS`] = "";
+  target[`${prefix}_BACKUP_MODEL`] = "";
+  target[`${prefix}_MODEL_BACKUPS`] = "";
+}
+
+/** An allowlisted view of Vercel's environment for the isolated public route. */
 export function createFreeAIEnvironment(env = {}) {
+  const requestedOrder = selectedFreeAIProviderOrder(env.FREE_AI_PROVIDER_ORDER);
   const freeEnv = {
-    KILO_AI_GATEWAY_ENABLED: "true",
-    KILO_AI_GATEWAY_MODEL: freeModelId(env.KILO_AI_GATEWAY_MODEL, "kilo-auto/free"),
-    KILO_AI_GATEWAY_VISION_MODEL: freeModelId(env.KILO_AI_GATEWAY_VISION_MODEL, "nvidia/nemotron-3.5-super-vl:free"),
     OPENROUTER_VISION_MODEL: "nvidia/nemotron-3.5-super-vl:free",
+    __FREE_AI_PROVIDER_ORDER: [],
   };
-  const openRouterKey = String(env.OPENROUTER_API_KEY || "").trim();
-  if (openRouterKey) {
-    freeEnv.OPENROUTER_API_KEY = openRouterKey;
-    freeEnv.OPENROUTER_MODEL = "openrouter/free";
-    freeEnv.OPENROUTER_BACKUP_MODELS = "";
-    freeEnv.OPENROUTER_BACKUP_MODEL = "";
-    freeEnv.OPENROUTER_MODEL_BACKUPS = "";
+
+  for (const provider of requestedOrder) {
+    if (provider === "kilo") {
+      freeEnv.KILO_AI_GATEWAY_ENABLED = "true";
+      freeEnv.KILO_AI_GATEWAY_MODEL = freeModelId(env.FREE_AI_KILO_MODEL || env.KILO_AI_GATEWAY_MODEL, "kilo-auto/free");
+      freeEnv.KILO_AI_GATEWAY_VISION_MODEL = freeModelId(env.KILO_AI_GATEWAY_VISION_MODEL, "nvidia/nemotron-3.5-super-vl:free");
+      freeEnv.__FREE_AI_PROVIDER_ORDER.push("KILO_AI_GATEWAY_API_KEY");
+      continue;
+    }
+    if (provider === "aihorde") {
+      const apiKey = String(env.AI_HORDE_API_KEY || "").trim();
+      if (apiKey) freeEnv.AI_HORDE_API_KEY = apiKey;
+      else freeEnv.AI_HORDE_ANONYMOUS_ENABLED = "true";
+      freeEnv.AI_HORDE_MODEL = safeFreeModel(env.FREE_AI_HORDE_MODEL || env.AI_HORDE_MODEL, "koboldcpp/Meta-Llama-3.1-8B-Instruct");
+      clearProviderBackups(freeEnv, "AI_HORDE");
+      freeEnv.__FREE_AI_PROVIDER_ORDER.push("AI_HORDE_API_KEY");
+      continue;
+    }
+
+    const config = FREE_AI_PROVIDER_CONFIG[provider];
+    const apiKey = String(env?.[config.key] || "").trim();
+    if (!apiKey) continue;
+    if (config.accountIdKey) {
+      const accountId = String(env?.[config.accountIdKey] || "").trim();
+      if (!/^[a-f0-9]{32}$/i.test(accountId)) continue;
+      freeEnv[config.accountIdKey] = accountId;
+    }
+
+    const requestedModel = env?.[config.modelOverrideKey];
+    freeEnv[config.key] = apiKey;
+    freeEnv[config.modelKey] = config.freeModelOnly
+      ? safeOpenRouterFreeModel(requestedModel, config.defaultModel)
+      : safeFreeModel(requestedModel, config.defaultModel);
+    clearProviderBackups(freeEnv, config.backupPrefix);
+    freeEnv.__FREE_AI_PROVIDER_ORDER.push(config.key);
   }
+
   return freeEnv;
 }
 

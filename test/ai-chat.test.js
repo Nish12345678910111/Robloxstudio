@@ -4024,6 +4024,66 @@ test("configured provider priorities use OpenRouter, Groq, Cerebras, Gemini, Ope
   assert.deepEqual(configured.filter(provider => provider.key === "OPENAI_API_KEY").map(provider => provider.model), ["gpt-4o-mini"]);
 });
 
+test("AI Horde supports its documented anonymous bearer and registered API-key chat path", async () => {
+  const anonymousEnv = { AI_HORDE_ANONYMOUS_ENABLED: "true", AI_HORDE_MODEL: "koboldcpp/Meta-Llama-3.1-8B-Instruct" };
+  const anonymousProvider = configuredAIProviders(anonymousEnv, new Map())[0];
+  assert.equal(anonymousProvider.key, "AI_HORDE_API_KEY");
+  assert.equal(anonymousProvider.url, "https://oai.aihorde.net/v1/chat/completions");
+  assert.equal(anonymousProvider.apiKey, "0000000000");
+  assert.equal(anonymousProvider.maxCompletionTokens, 512);
+  assert.deepEqual(configuredAIProviderNames(anonymousEnv), ["ai_horde"]);
+  assert.equal(hasConfiguredAIProvider(anonymousEnv), true);
+
+  const registered = configuredAIProviders({ AI_HORDE_API_KEY: "registered-horde-key" }, new Map())[0];
+  assert.equal(registered.apiKey, "registered-horde-key", "a configured key takes precedence over anonymous access");
+  assert.deepEqual(configuredAIProviders({}, new Map()), []);
+
+  let requestCount = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello in one sentence." }],
+    env: anonymousEnv,
+    userId: "anonymous-horde-provider-test",
+    fetchImpl: async (url, options) => {
+      requestCount += 1;
+      assert.equal(String(url), "https://oai.aihorde.net/v1/chat/completions");
+      assert.equal(options.headers.authorization, "Bearer 0000000000");
+      const request = JSON.parse(options.body);
+      assert.equal(request.model, "koboldcpp/Meta-Llama-3.1-8B-Instruct");
+      assert.equal(request.max_tokens, 512);
+      assert.equal(request.stream, true);
+      assert.equal("frequency_penalty" in request, false);
+      assert.equal("presence_penalty" in request, false);
+      return upstreamSse([
+        { choices: [{ delta: { content: "Hello from the community worker pool." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(requestCount, 1);
+  assert.ok(events.some(event => event.type === "content" && event.delta.includes("community worker pool")));
+  assert.equal(events.at(-1).type, "done");
+  assert.doesNotMatch(JSON.stringify(events), /0000000000|registered-horde-key/);
+
+  const registeredResponse = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Say hello in one sentence." }],
+    env: { AI_HORDE_API_KEY: "registered-horde-key" },
+    userId: "registered-horde-provider-test",
+    fetchImpl: async (url, options) => {
+      assert.equal(String(url), "https://oai.aihorde.net/v1/chat/completions");
+      assert.equal(options.headers.authorization, "Bearer registered-horde-key");
+      return upstreamSse([
+        { choices: [{ delta: { content: "Hello from a registered account." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const registeredEvents = serverEvents(await registeredResponse.text());
+  assert.ok(registeredEvents.some(event => event.type === "content" && event.delta.includes("registered account")));
+  assert.equal(registeredEvents.at(-1).type, "done");
+  assert.doesNotMatch(JSON.stringify(registeredEvents), /registered-horde-key/);
+});
+
 test("Cloudflare Workers AI requires a scoped token and valid account ID, then uses the documented compatible endpoint", async () => {
   const accountId = "0123456789abcdef0123456789abcdef";
   const env = {
