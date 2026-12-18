@@ -445,7 +445,7 @@ test("production Pages proxy preserves bounded vision requests and rejects overs
       next: async () => new Response("not reached"),
     });
     assert.equal(oversized.status, 413);
-    assert.match(await oversized.text(), /5 MiB/);
+    assert.match(await oversized.text(), /Vision JSON requests are limited to 4\.29 MiB/);
     assert.equal(outboundFetches, 1, "oversized requests are rejected before forwarding to Vercel");
   } finally {
     globalThis.fetch = realFetch;

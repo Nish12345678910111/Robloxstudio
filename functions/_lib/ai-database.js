@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { AI_FILE_MAX_EXTRACTED_BYTES, aiFileContextText } from "./ai-file-extract.js";
+import { AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_UPLOAD_CHUNK_BYTES, formatByteLimit } from "./file-limits.js";
 
-export const AI_DATABASE_MAX_FILE_BYTES = 16 * 1024 * 1024;
-export const AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
-export const AI_DATABASE_UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024;
+export { AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_UPLOAD_CHUNK_BYTES } from "./file-limits.js";
 export const AI_DATABASE_UPLOAD_TTL_SECONDS = 30 * 60;
 export const AI_DATABASE_MAX_FILE_COUNT = 50;
 export const AI_DATABASE_DEFAULT_QUOTA_BYTES = 25 * 1024 * 1024;
@@ -360,7 +359,7 @@ async function migrateLegacyFileSource(client, sourceName) {
     state.cursorId = String(row.id);
     if (!Number.isSafeInteger(fileSize) || fileSize < 1 || fileSize > AI_DATABASE_MAX_FILE_BYTES) {
       state.pendingCount++;
-      pendingReason ||= "One or more legacy originals are empty or exceed the current 16 MiB per-file migration bound; source records remain intact.";
+      pendingReason ||= `One or more legacy originals are empty or exceed the current ${formatByteLimit(AI_DATABASE_MAX_FILE_BYTES)} per-file migration bound; source records remain intact.`;
       continue;
     }
     const declaredStorageBytes = Number(row.storage_bytes);
@@ -668,7 +667,7 @@ export async function startAIDatabaseFileUpload(targetValue, userId, upload, env
   const expectedBytes = Number(upload?.expectedBytes);
   if (!UUID_RE.test(String(upload?.id || ""))) throw aiDatabaseUploadError("Invalid upload session identifier.", "AI_DATABASE_UPLOAD_INVALID", 400);
   if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1) throw aiDatabaseUploadError("Choose a non-empty file.", "AI_DATABASE_FILE_EMPTY", 400);
-  if (expectedBytes > AI_DATABASE_MAX_FILE_BYTES) throw aiDatabaseUploadError("Files are limited to 16 MiB each.", "AI_DATABASE_FILE_TOO_LARGE", 413);
+  if (expectedBytes > AI_DATABASE_MAX_FILE_BYTES) throw aiDatabaseUploadError(`Files are limited to ${formatByteLimit(AI_DATABASE_MAX_FILE_BYTES)} each.`, "AI_DATABASE_FILE_TOO_LARGE", 413);
   await ensureAIDatabaseSchema(target, env);
   const client = await poolForUrl(target.url).connect();
   let transaction = false;
@@ -691,7 +690,7 @@ export async function startAIDatabaseFileUpload(targetValue, userId, upload, env
     const maxFiles = Number(target.maxFiles) || AI_DATABASE_MAX_FILE_COUNT;
     const maxStorageBytes = Number(target.maxStorageBytes) || AI_DATABASE_DEFAULT_QUOTA_BYTES;
     if (fileCount + uploadCount >= maxFiles) throw Object.assign(new Error(`This AI database's file vault is full (${maxFiles} files). Delete an older file first.`), { code: "AI_DATABASE_FILE_COUNT_QUOTA", status: 409 });
-    if (storageBytes + reservedBytes + expectedBytes + AI_FILE_MAX_EXTRACTED_BYTES > maxStorageBytes) throw Object.assign(new Error("This AI database's file vault is full. Delete an older file or upload a smaller file."), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
+    if (storageBytes + reservedBytes + expectedBytes + AI_FILE_MAX_EXTRACTED_BYTES > maxStorageBytes) throw Object.assign(new Error(`This AI database's ${formatByteLimit(maxStorageBytes)} storage allowance would be exceeded. Delete an older file or upload a smaller file.`), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
     await client.query(`INSERT INTO public.nish_ai_manager_file_uploads
         (id,user_id,filename,extension,media_type,expected_size,upload_bytes,created_at,expires_at)
       VALUES($1,$2,$3,$4,$5,$6,''::bytea,now(),now()+($7 * interval '1 second'))`,
@@ -847,7 +846,7 @@ export async function saveAIDatabaseFile(targetValue, userId, file, env, { uploa
     const maxFiles = Number(target.maxFiles) || AI_DATABASE_MAX_FILE_COUNT;
     const maxStorageBytes = Number(target.maxStorageBytes) || AI_DATABASE_DEFAULT_QUOTA_BYTES;
     if (fileCount + uploadCount >= maxFiles) throw Object.assign(new Error(`This AI database's file vault is full (${maxFiles} files). Delete an older file first.`), { code: "AI_DATABASE_FILE_COUNT_QUOTA", status: 409 });
-    if (currentStorageBytes + reservedBytes + storedStorageBytes > maxStorageBytes) throw Object.assign(new Error("This AI database's file vault is full. Delete an older file or upload a smaller file."), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
+    if (currentStorageBytes + reservedBytes + storedStorageBytes > maxStorageBytes) throw Object.assign(new Error(`This AI database's ${formatByteLimit(maxStorageBytes)} storage allowance would be exceeded. Delete an older file or upload a smaller file.`), { code: "AI_DATABASE_FILE_QUOTA", status: 409 });
     const result = await client.query(`INSERT INTO public.ai_database
         (id,user_id,filename,extension,media_type,file_bytes,sha256,extraction_mode,extraction_status,extracted_text,storage_bytes)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)

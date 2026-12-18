@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { json, readLimitedBody } from "../_lib/http.js";
-import { MAX_VISION_REQUEST_BYTES, VisionInputError, validateVisionInput } from "../_lib/vision-image.js";
+import { MAX_VISION_IMAGE_BYTES, MAX_VISION_REQUEST_BYTES, VisionInputError, validateVisionInput } from "../_lib/vision-image.js";
+import { formatByteLimit } from "../_lib/file-limits.js";
 import { resolveVercelAIUrl } from "./api.js";
 
 const MAX_AUTH_TOKEN_LENGTH = 4_096;
@@ -164,7 +165,8 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
   try { raw = await readLimitedBody(request, MAX_VISION_REQUEST_BYTES); }
   catch (error) {
     const tooLarge = error instanceof RangeError;
-    return apiJson(request, safeError(tooLarge ? "Images are limited to 5 MiB of decoded JPEG, PNG, or WebP data." : "Invalid image request.", tooLarge ? "VISION_IMAGE_TOO_LARGE" : "VISION_REQUEST_INVALID", tooLarge ? 413 : 400), tooLarge ? 413 : 400);
+    const message = tooLarge ? `Vision JSON requests are limited to ${formatByteLimit(MAX_VISION_REQUEST_BYTES)}; image data is limited to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)} after Base64 decoding.` : "Invalid image request.";
+    return apiJson(request, safeError(message, tooLarge ? "VISION_IMAGE_TOO_LARGE" : "VISION_REQUEST_INVALID", tooLarge ? 413 : 400), tooLarge ? 413 : 400);
   }
   let body;
   try { body = JSON.parse(raw); }
