@@ -29,6 +29,25 @@ function publicError(message, status, headers = {}) {
   return cors(json({ ok: false, error: message }, status, headers));
 }
 
+function logRelayFailure(requestId, stage, error) {
+  const name = typeof error?.name === "string" && /^[A-Za-z][A-Za-z0-9]{0,31}$/.test(error.name)
+    ? error.name
+    : "Error";
+  const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,32}$/.test(error.code)
+    ? error.code
+    : undefined;
+  try {
+    console.error(JSON.stringify({
+      source: "free-ai-relay",
+      event: "upstream_failure",
+      requestId,
+      stage,
+      name,
+      ...(code ? { code } : {}),
+    }));
+  } catch {}
+}
+
 function trustedClientAddress(request) {
   const address = String(request.headers.get("cf-connecting-ip") || "").trim();
   return address && address.length <= 64 && !/[\s,\u0000-\u001f\u007f]/.test(address) ? address : "";
@@ -50,7 +69,8 @@ async function relay(request) {
   const address = trustedClientAddress(request);
   if (address) headers.set("x-forwarded-for", address);
 
-  const init = { method, headers, redirect: "error", signal: request.signal };
+  // This URL is fixed to our Vercel project; follow its canonical deployment redirect rather than reporting it as a transport outage.
+  const init = { method, headers, redirect: "follow", signal: request.signal };
   if (method === "POST") {
     try { init.body = await readLimitedBody(request, MAX_FREE_AI_BODY_BYTES); }
     catch (error) {
@@ -59,12 +79,30 @@ async function relay(request) {
     }
   }
 
+  const requestId = crypto.randomUUID();
+  let upstream;
   try {
-    const upstream = await fetch(VERCEL_FREE_AI_URL, init);
-    return cors(upstream);
-  } catch {
-    return publicError("The free AI service is temporarily unavailable. Please retry.", 503);
+    upstream = await fetch(VERCEL_FREE_AI_URL, init);
+  } catch (error) {
+    logRelayFailure(requestId, "fetch", error);
+    return publicError("The free AI service is temporarily unavailable. Please retry.", 503, {
+      "retry-after": "3",
+      "x-request-id": requestId,
+    });
   }
+
+  let response;
+  try {
+    response = cors(upstream);
+  } catch (error) {
+    logRelayFailure(requestId, "response", error);
+    return publicError("The free AI service is temporarily unavailable. Please retry.", 503, {
+      "retry-after": "3",
+      "x-request-id": requestId,
+    });
+  }
+  if (!response.headers.has("x-request-id")) response.headers.set("x-request-id", requestId);
+  return response;
 }
 
 export function onRequestOptions() {

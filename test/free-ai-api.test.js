@@ -604,13 +604,177 @@ test("Pages relay uses a clean upstream request and does not forward a browser c
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("access-control-allow-origin"), "*");
     assert.equal(response.headers.get("set-cookie"), null);
+    assert.match(response.headers.get("x-request-id"), /^[0-9a-f-]{36}$/i);
     assert.equal(captured.url, "https://nishcloudphone.vercel.app/api/free-ai");
+    assert.equal(captured.init.redirect, "follow");
     assert.equal(captured.init.headers.get("cookie"), null);
     assert.equal(captured.init.headers.get("authorization"), null);
     assert.equal(captured.init.headers.get("x-forwarded-for"), "203.0.113.45");
     assert.equal(captured.init.headers.get("x-database-connection-key"), null);
     assert.equal(captured.init.headers.get("x-ncp-api-proxy"), null);
     assert.equal(captured.init.body.includes("Hello"), true);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Pages relay correlates fetch failures without logging request or error contents", async () => {
+  const previousFetch = globalThis.fetch;
+  const previousConsoleError = console.error;
+  const logged = [];
+  globalThis.fetch = async () => { throw new TypeError("network failure; private prompt must not be logged"); };
+  console.error = value => logged.push(String(value));
+  try {
+    const response = await pagesFreeAIRelay({
+      request: new Request("https://nishproductions.pages.dev/free_ai/web/api", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "private prompt" }] }),
+      }),
+    });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("retry-after"), "3");
+    const requestId = response.headers.get("x-request-id");
+    assert.match(requestId, /^[0-9a-f-]{36}$/i);
+    assert.deepEqual(await response.json(), {
+      ok: false,
+      error: "The free AI service is temporarily unavailable. Please retry.",
+    });
+    assert.equal(logged.length, 1);
+    assert.deepEqual(JSON.parse(logged[0]), {
+      source: "free-ai-relay",
+      event: "upstream_failure",
+      requestId,
+      stage: "fetch",
+      name: "TypeError",
+    });
+    assert.doesNotMatch(JSON.stringify(logged), /private prompt|network failure/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    console.error = previousConsoleError;
+  }
+});
+
+test("Pages relay passes upstream HTTP errors through rather than mislabeling them as relay failures", async () => {
+  const previousFetch = globalThis.fetch;
+  const providerError = JSON.stringify({ ok: false, error: "The upstream provider returned an error." });
+  globalThis.fetch = async () => new Response(providerError, {
+    status: 503,
+    headers: { "content-type": "application/json", "x-request-id": "vercel-request-id" },
+  });
+  try {
+    const response = await pagesFreeAIRelay({
+      request: new Request("https://nishproductions.pages.dev/free_ai/web/api", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] }),
+      }),
+    });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("x-request-id"), "vercel-request-id");
+    assert.equal(response.headers.get("retry-after"), null);
+    assert.deepEqual(await response.json(), JSON.parse(providerError));
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Pages relay forwards an SSE body incrementally without buffering it", async () => {
+  const previousFetch = globalThis.fetch;
+  const encoder = new TextEncoder();
+  let releaseSecondChunk;
+  const sseBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`data: {"type":"content","delta":"first"}\n\n`));
+      releaseSecondChunk = () => {
+        controller.enqueue(encoder.encode(`data: {"type":"done"}\n\n`));
+        controller.close();
+      };
+    },
+  });
+  globalThis.fetch = async () => new Response(sseBody, { headers: { "content-type": "text/event-stream" } });
+  try {
+    const response = await pagesFreeAIRelay({
+      request: new Request("https://nishproductions.pages.dev/free_ai/web/api", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] }),
+      }),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const first = await reader.read();
+    assert.match(new TextDecoder().decode(first.value), /first/);
+    const waitingForSecond = reader.read();
+    let resolved = false;
+    void waitingForSecond.then(() => { resolved = true; });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(resolved, false, "the relay must leave the provider stream open while awaiting later tokens");
+    releaseSecondChunk();
+    const second = await waitingForSecond;
+    assert.match(new TextDecoder().decode(second.value), /done/);
+    assert.equal((await reader.read()).done, true);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("Pages-to-Vercel Free AI POST streams a minimal chat completion end to end", async () => {
+  const previousFetch = globalThis.fetch;
+  const relayRequests = [];
+  const providerRequests = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === "https://nishcloudphone.vercel.app/api/free-ai") {
+      relayRequests.push({ url, init, headers: new Headers(init.headers) });
+      return vercelFreeAIPost(new Request(url, {
+        method: init.method,
+        headers: init.headers,
+        body: init.body,
+        redirect: init.redirect,
+        signal: init.signal,
+      }));
+    }
+    providerRequests.push({ url, init, body: JSON.parse(init.body) });
+    return upstreamSse([
+      { choices: [{ delta: { content: "Hello from the streamed Free AI response." }, finish_reason: null }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }] },
+    ]);
+  };
+  try {
+    const response = await pagesFreeAIRelay({
+      request: new Request("https://nishproductions.pages.dev/free_ai/web/api", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: "ncp_session=must-not-forward",
+          authorization: "Bearer must-not-forward",
+          "cf-connecting-ip": `198.51.100.${Math.floor(Math.random() * 200) + 1}`,
+        },
+        body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] }),
+      }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /text\/event-stream/i);
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+    assert.match(response.headers.get("x-request-id"), /^[0-9a-f-]{36}$/i);
+    const stream = await response.text();
+    assert.match(stream, /Hello from the streamed Free AI response/);
+    assert.match(stream, /"type":"done"/);
+
+    assert.equal(relayRequests.length, 1);
+    assert.equal(relayRequests[0].url, "https://nishcloudphone.vercel.app/api/free-ai");
+    assert.equal(relayRequests[0].init.method, "POST");
+    assert.equal(relayRequests[0].init.redirect, "follow");
+    assert.equal(relayRequests[0].headers.get("cookie"), null);
+    assert.equal(relayRequests[0].headers.get("authorization"), null);
+    assert.deepEqual(JSON.parse(relayRequests[0].init.body), { messages: [{ role: "user", content: "Hello" }] });
+
+    assert.equal(providerRequests.length, 1);
+    assert.equal(providerRequests[0].url, "https://ai-gateway.kilo.ai/api/v1/chat/completions");
+    assert.equal(providerRequests[0].body.model, "kilo-auto/free");
+    assert.equal(providerRequests[0].body.stream, true);
   } finally {
     globalThis.fetch = previousFetch;
   }
