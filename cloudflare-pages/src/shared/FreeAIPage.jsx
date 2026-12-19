@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
 import { normalizePinnedArtifactFiles } from "./nish-ai-chat-files.js";
-import { FREE_AI_API_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./free-ai-models.js";
+import { FREE_AI_API_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./free-ai-models.js";
 import { FREE_AI_PAGE_META } from "./free-ai-seo.js";
 import "./free-ai.css";
 
@@ -67,6 +67,7 @@ export default function FreeAIPage() {
   usePageMeta(FREE_AI_PAGE_META);
   const [turns, setTurns] = useState([]);
   const [draft, setDraft] = useState("");
+  const [selectedModel, setSelectedModel] = useState(FREE_AI_RANDOM_MODEL);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
@@ -116,7 +117,7 @@ export default function FreeAIPage() {
         credentials: "omit",
         signal: controller.signal,
         headers: { "content-type": "application/json", accept: "text/event-stream, application/json" },
-        body: JSON.stringify({ messages: nextHistory, currentUserRequest: prompt }),
+        body: JSON.stringify({ model: selectedModel, messages: nextHistory, currentUserRequest: prompt }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
@@ -266,6 +267,15 @@ export default function FreeAIPage() {
         </div>
         {error && <div className="free-ai-error" role="alert">{error}</div>}
         <form className="free-ai-composer" onSubmit={send}>
+          <div className="free-ai-model-picker">
+            <label htmlFor="free-ai-model">Model</label>
+            <select id="free-ai-model" value={selectedModel} onChange={event => setSelectedModel(event.target.value)} disabled={busy} aria-describedby="free-ai-model-note">
+              <option value={FREE_AI_RANDOM_MODEL}>Random free pool · {FREE_AI_RANDOM_MODEL}</option>
+              {FREE_AI_MODEL_CATALOG.map(model => <option key={model.id} value={model.id}>{model.label} · {model.id}</option>)}
+            </select>
+            <a href={FREE_AI_MODEL_DOCUMENT_PATH}>Details</a>
+          </div>
+          <p className="free-ai-model-picker-note" id="free-ai-model-note">Explicit models have separate availability and limits; some may affect upstream usage costs.</p>
           <label className="free-ai-sr-only" htmlFor="free-ai-prompt">Your message</label>
           <textarea id="free-ai-prompt" value={draft} onChange={event => setDraft(event.target.value)} maxLength={MAX_MESSAGE_CHARS} placeholder="Ask a question, request a draft, or describe a file…" rows={3} disabled={busy} />
           <div className="free-ai-composer-footer"><span>{draft.length.toLocaleString()} / {MAX_MESSAGE_CHARS.toLocaleString()} · {Math.max(0, remainingMessages)} messages left in this context</span><div>{busy && <button type="button" className="free-ai-cancel" onClick={() => abortRef.current?.abort()}>Stop</button>}<button type="submit" className="free-ai-send" disabled={busy || !draft.trim()}>Send <span aria-hidden="true">↗</span></button></div></div>

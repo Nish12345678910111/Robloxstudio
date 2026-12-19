@@ -8,6 +8,34 @@ import { onRequest as pagesFreeAIRelay } from "../functions/nishaichat/free_ai/w
 import { onRequest as legacyPagesFreeAIRelay } from "../functions/free_ai/web/api.js";
 import { GET as vercelFreeAIGet, HEAD as vercelFreeAIHead, OPTIONS as vercelFreeAIOptions, POST as vercelFreeAIPost } from "../app/api/free-ai/route.js";
 
+const EXPECTED_PUBLIC_MODEL_IDS = Object.freeze([
+  "auto:free",
+  "gpt-oss-20b",
+  "gpt-oss-120b",
+  "qwen-3.8-27b",
+  "kimi-k2-instruct-0905",
+  "kimi-k2-instruct",
+  "llama-4-maverick",
+  "gpt-oss-safeguard-20b",
+  "llama-guard-4-12b",
+  "llama-prompt-guard-2-22m",
+  "llama-prompt-guard-2-86m",
+]);
+const EXPECTED_RANDOM_MODEL_IDS = Object.freeze(["auto:free", "gpt-oss-20b", "gpt-oss-120b"]);
+const EXPECTED_PUBLIC_GROQ_MODEL_TARGETS = Object.freeze([
+  Object.freeze(["gpt-oss-20b", "openai/gpt-oss-20b"]),
+  Object.freeze(["gpt-oss-120b", "openai/gpt-oss-120b"]),
+  Object.freeze(["qwen-3.8-27b", "qwen/qwen3.8-27b"]),
+  Object.freeze(["kimi-k2-instruct-0905", "moonshotai/kimi-k2-instruct-0905"]),
+  Object.freeze(["kimi-k2-instruct", "moonshotai/kimi-k2-instruct"]),
+  Object.freeze(["llama-4-maverick", "meta-llama/llama-4-maverick-17b-128e-instruct"]),
+  Object.freeze(["gpt-oss-safeguard-20b", "openai/gpt-oss-safeguard-20b"]),
+  Object.freeze(["llama-guard-4-12b", "meta-llama/Llama-Guard-4-12B"]),
+  Object.freeze(["llama-prompt-guard-2-22m", "meta-llama/llama-prompt-guard-2-22m"]),
+  Object.freeze(["llama-prompt-guard-2-86m", "meta-llama/llama-prompt-guard-2-86m"]),
+]);
+const EXPECTED_PUBLIC_GROQ_MODELS = Object.freeze(EXPECTED_PUBLIC_GROQ_MODEL_TARGETS.map(([, upstream]) => upstream));
+
 function userMessageRequest({ body, headers = {} } = {}) {
   return new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api", {
     method: "POST",
@@ -53,7 +81,7 @@ test("free AI environment is limited to Groq and BazaarLink with a strict upstre
   });
   assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, ["BAZAARLINK_API_KEY", "GROQ_API_KEY"]);
   assert.deepEqual(env.__FREE_AI_MODEL_ALLOWLISTS, {
-    GROQ_API_KEY: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
+    GROQ_API_KEY: [...EXPECTED_PUBLIC_GROQ_MODELS],
     BAZAARLINK_API_KEY: ["auto:free"],
   });
   assert.equal(env.GROQ_API_KEY, "groq-secret");
@@ -68,8 +96,8 @@ test("free AI environment is limited to Groq and BazaarLink with a strict upstre
   const candidates = configuredAIProviders(env, new Map(), Date.now(), () => 0);
   assert.deepEqual(candidates.map(({ key, model }) => [key, model]), [
     ["BAZAARLINK_API_KEY", "auto:free"],
-    ["GROQ_API_KEY", "openai/gpt-oss-120b"],
-    ["GROQ_API_KEY", "openai/gpt-oss-20b"],
+    ...["openai/gpt-oss-120b", ...EXPECTED_PUBLIC_GROQ_MODELS.filter(model => model !== "openai/gpt-oss-120b")]
+      .map(model => ["GROQ_API_KEY", model]),
   ]);
   const toolNames = FREE_API_PROVIDER_TOOLS.map(tool => tool.function.name);
   for (const databaseTool of ["search_database_files", "load_database_file", "pin_file", "search_ai_database_files", "read_ai_database_file"]) {
@@ -98,8 +126,10 @@ test("public Free AI uses only configured Groq and BazaarLink credentials even w
   assert.deepEqual([...new Set(configuredAIProviders(env, new Map(), Date.now(), () => 0).map(provider => provider.key))], [
     "GROQ_API_KEY", "BAZAARLINK_API_KEY",
   ]);
-  assert.deepEqual(FREE_AI_MODEL_IDS, ["auto:free", "gpt-oss-20b", "gpt-oss-120b"]);
-  assert.deepEqual([...new Set(configuredAIProviders(env).map(provider => provider.model))].sort(), ["auto:free", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+  assert.deepEqual(FREE_AI_MODEL_IDS, EXPECTED_PUBLIC_MODEL_IDS);
+  assert.deepEqual([...new Set(configuredAIProviders(env).map(provider => provider.model))].sort(), ["auto:free", ...EXPECTED_PUBLIC_GROQ_MODELS].sort());
+  const privateGroqPool = configuredAIProviders({ GROQ_API_KEY: "private-groq-key", GROQ_MODEL: "openai/gpt-oss-20b" });
+  assert.deepEqual([...new Set(privateGroqPool.map(provider => provider.model))].sort(), ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
   assert.equal("OPENROUTER_API_KEY" in env, false);
   assert.equal("GEMINI_API_KEY" in env, false);
   assert.equal("CLOUDFLARE_WORKERS_AI_API_KEY" in env, false);
@@ -127,7 +157,7 @@ test("public Free AI uses a smaller bounded output-token budget by default", () 
   assert.equal(createFreeAIEnvironment({ AI_MAX_COMPLETION_TOKENS: "16000" }).AI_MAX_COMPLETION_TOKENS, "4096", "the private chat budget cannot silently raise the public API budget");
 });
 
-test("public free model candidates are exactly the allowlisted Groq GPT-OSS and BazaarLink targets", () => {
+test("public free model candidates are exactly the allowlisted Groq and BazaarLink targets", () => {
   const env = createFreeAIEnvironment({
     FREE_AI_PROVIDER_ORDER: "groq,bazaarlink",
     GROQ_API_KEY: "groq-secret",
@@ -141,20 +171,21 @@ test("public free model candidates are exactly the allowlisted Groq GPT-OSS and 
   });
   const candidates = configuredAIProviders(env, new Map(), Date.now(), () => 0);
   assert.deepEqual(candidates.map(({ key, model, url }) => [key, model, url]), [
-    ["GROQ_API_KEY", "openai/gpt-oss-120b", "https://api.groq.com/openai/v1/chat/completions"],
-    ["GROQ_API_KEY", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1/chat/completions"],
+    ...["openai/gpt-oss-120b", ...EXPECTED_PUBLIC_GROQ_MODELS.filter(model => model !== "openai/gpt-oss-120b")]
+      .map(model => ["GROQ_API_KEY", model, "https://api.groq.com/openai/v1/chat/completions"]),
     ["BAZAARLINK_API_KEY", "auto:free", "https://bazaarlink.ai/api/v1/chat/completions"],
   ]);
   assert.equal(candidates.some(provider => /paid-model|gpt-4o-mini|groq-secret|bazaarlink-secret/.test(provider.model)), false);
-  assert.deepEqual(FREE_AI_MODEL_IDS, ["auto:free", "gpt-oss-20b", "gpt-oss-120b"]);
+  assert.deepEqual(FREE_AI_MODEL_IDS, EXPECTED_PUBLIC_MODEL_IDS);
   assert.equal(FREE_AI_MODEL_IDS.includes("openai/gpt-oss-20b"), false, "provider-specific model names stay private to the server mapping");
 });
 test("published Free AI model IDs are provider-neutral aliases, not upstream model names", () => {
-  assert.deepEqual(FREE_AI_MODEL_IDS, ["auto:free", "gpt-oss-20b", "gpt-oss-120b"]);
-  assert.deepEqual(FREE_AI_RANDOM_MODEL_IDS, FREE_AI_MODEL_IDS);
+  assert.deepEqual(FREE_AI_MODEL_IDS, EXPECTED_PUBLIC_MODEL_IDS);
+  assert.deepEqual(EXPECTED_PUBLIC_GROQ_MODEL_TARGETS.map(([id]) => id), EXPECTED_PUBLIC_MODEL_IDS.filter(id => id !== "auto:free"));
+  assert.deepEqual(FREE_AI_RANDOM_MODEL_IDS, EXPECTED_RANDOM_MODEL_IDS);
   assert.deepEqual(FREE_AI_MODEL_CATALOG.map(({ id }) => id), FREE_AI_MODEL_IDS);
   assert.deepEqual(getFreeAIModelSelectionSnapshot(), {
-    models: ["auto:free", "gpt-oss-20b", "gpt-oss-120b"],
+    models: EXPECTED_PUBLIC_MODEL_IDS,
     randomModel: "random:free",
     maxModelChoices: 4,
   });
@@ -164,9 +195,10 @@ test("published Free AI model IDs are provider-neutral aliases, not upstream mod
     BAZAARLINK_API_KEY: "catalog-bazaarlink-key",
   });
   const upstreamModels = [...new Set(configuredAIProviders(env, new Map(), Date.now(), () => 0).map(provider => provider.model))].sort();
-  assert.deepEqual(upstreamModels, ["auto:free", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+  assert.deepEqual(upstreamModels, ["auto:free", ...EXPECTED_PUBLIC_GROQ_MODELS].sort());
   assert.equal(FREE_AI_MODEL_IDS.some(model => model.includes("/")), false);
-  assert.equal(FREE_AI_MODEL_IDS.includes("openai/gpt-oss-20b"), false);
+  assert.equal(FREE_AI_MODEL_IDS.some(model => EXPECTED_PUBLIC_GROQ_MODELS.includes(model)), false);
+  assert.ok(FREE_AI_MODEL_CATALOG.filter(model => model.random).every(model => EXPECTED_RANDOM_MODEL_IDS.includes(model.id)));
 });
 test("public Free AI can use Groq's allowlisted GPT-OSS models without leaking its key", async () => {
   let captured;
@@ -202,8 +234,12 @@ test("public Free AI can use Groq's allowlisted GPT-OSS models without leaking i
 
 test("public Free AI maps each published Groq and BazaarLink alias to its configured provider model", async () => {
   const cases = [
-    { id: "gpt-oss-20b", env: { FREE_AI_PROVIDER_ORDER: "groq", GROQ_API_KEY: "groq-map-key" }, url: "https://api.groq.com/openai/v1/chat/completions", upstream: "openai/gpt-oss-20b" },
-    { id: "gpt-oss-120b", env: { FREE_AI_PROVIDER_ORDER: "groq", GROQ_API_KEY: "groq-map-key" }, url: "https://api.groq.com/openai/v1/chat/completions", upstream: "openai/gpt-oss-120b" },
+    ...EXPECTED_PUBLIC_GROQ_MODEL_TARGETS.map(([id, upstream]) => ({
+      id,
+      env: { FREE_AI_PROVIDER_ORDER: "groq", GROQ_API_KEY: "groq-map-key" },
+      url: "https://api.groq.com/openai/v1/chat/completions",
+      upstream,
+    })),
     { id: "auto:free", env: { FREE_AI_PROVIDER_ORDER: "bazaarlink", BAZAARLINK_API_KEY: "bazaar-map-key" }, url: "https://bazaarlink.ai/api/v1/chat/completions", upstream: "auto:free" },
   ];
   for (const model of cases) {
@@ -225,6 +261,36 @@ test("public Free AI maps each published Groq and BazaarLink alias to its config
     });
     assert.equal(response.status, 200, model.id);
     assert.deepEqual(captured, { url: model.url, model: model.upstream }, model.id);
+  }
+});
+
+test("explicit safety classifiers omit unsupported tools and sampling parameters", async () => {
+  const models = EXPECTED_PUBLIC_GROQ_MODEL_TARGETS.filter(([id]) => id.startsWith("llama-guard") || id.startsWith("llama-prompt-guard"));
+  for (const [id, upstream] of models) {
+    let captured;
+    const response = await onRequestFreePost({
+      request: userMessageRequest({ body: { model: id, messages: [{ role: "user", content: "Classify this benign prompt." }] } }),
+      env: { FREE_AI_PROVIDER_ORDER: "groq", GROQ_API_KEY: "groq-classifier-key" },
+      rateLimitImpl: () => ({ limited: false, retryAfterSeconds: 0 }),
+      providerHealthStore: new Map(),
+      providerModelRandom: () => 0,
+      providerDiagnosticLogger: () => {},
+      fetchImpl: async (url, init) => {
+        captured = { url: String(url), body: JSON.parse(init.body) };
+        return upstreamSse([
+          { choices: [{ delta: { content: "benign" }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ]);
+      },
+    });
+    assert.equal(response.status, 200, id);
+    assert.equal(captured.url, "https://api.groq.com/openai/v1/chat/completions", id);
+    assert.equal(captured.body.model, upstream, id);
+    assert.equal("tools" in captured.body, false, `${id} does not receive tool declarations`);
+    assert.equal("tool_choice" in captured.body, false, `${id} does not receive a tool choice`);
+    assert.equal("temperature" in captured.body, false, `${id} omits its unsupported sampling parameter`);
+    assert.equal("frequency_penalty" in captured.body, false, `${id} omits its unsupported repetition penalty`);
+    assert.equal("presence_penalty" in captured.body, false, `${id} omits its unsupported repetition penalty`);
   }
 });
 

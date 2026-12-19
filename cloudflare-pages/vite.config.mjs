@@ -8,7 +8,7 @@ import { CLOUDFLARE_HOME_SEO } from "./src/shared/public-home-seo.js";
 import { getNishDevToolSeo, getNishDevToolDocumentSeo } from "./src/shared/nish-devtools-seo.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js";
 import { renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
-import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH } from "./src/shared/free-ai-models.js";
+import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./src/shared/free-ai-models.js";
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -99,7 +99,7 @@ function renderFreeAIDocumentsFallback() {
 }
 
 function renderFreeAIModelsFallback() {
-  const models = FREE_AI_MODEL_CATALOG.map(model => `<li><code>${escapeHtml(model.id)}</code> — ${escapeHtml(model.label)}. ${escapeHtml(model.description)}</li>`).join("");
+  const models = FREE_AI_MODEL_CATALOG.map(model => `<li><code>${escapeHtml(model.id)}</code> — ${escapeHtml(model.label)}. ${escapeHtml(model.description)} ${model.random ? `Included in ${FREE_AI_RANDOM_MODEL}.` : "Explicit selection only."}</li>`).join("");
   return `<noscript><main><h1>Available model IDs</h1><p>Use one of these provider-neutral aliases with the Free AI API. Availability can change.</p><ul>${models}</ul><a href="${FREE_AI_PAGE_PATH}#api">Return to the Free AI API guide</a></main></noscript>`;
 }
 

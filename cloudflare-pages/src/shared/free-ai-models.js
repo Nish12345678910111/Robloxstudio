@@ -1,10 +1,11 @@
 // Provider-neutral public IDs accepted by the password-free Free AI API.
 // The server maps these aliases to its isolated, server-managed provider pool.
+// Specialized safety classifiers are explicit-only and never enter random:free.
 export const FREE_AI_MODEL_CATALOG = Object.freeze([
   Object.freeze({
     id: "auto:free",
     label: "Automatic free route",
-    description: "A provider-managed route; availability and upstream model routing can change.",
+    description: "A provider-managed route for a currently available free model; upstream routing can change.",
     random: true,
   }),
   Object.freeze({
@@ -18,6 +19,54 @@ export const FREE_AI_MODEL_CATALOG = Object.freeze([
     label: "GPT-OSS 120B",
     description: "A higher-capacity option for more involved reasoning and writing tasks.",
     random: true,
+  }),
+  Object.freeze({
+    id: "qwen-3.8-27b",
+    label: "Qwen 3.8 27B",
+    description: "A multimodal general-purpose model with reasoning, coding, and dialogue modes.",
+    random: false,
+  }),
+  Object.freeze({
+    id: "kimi-k2-instruct-0905",
+    label: "Kimi K2 Instruct 0905",
+    description: "A long-context model for agentic tasks, coding, and problem solving.",
+    random: false,
+  }),
+  Object.freeze({
+    id: "kimi-k2-instruct",
+    label: "Kimi K2 Instruct",
+    description: "A long-context general-purpose model with reasoning and tool-use support.",
+    random: false,
+  }),
+  Object.freeze({
+    id: "llama-4-maverick",
+    label: "Llama 4 Maverick",
+    description: "A multimodal model for text, image understanding, and tool-assisted tasks.",
+    random: false,
+  }),
+  Object.freeze({
+    id: "gpt-oss-safeguard-20b",
+    label: "GPT-OSS Safeguard 20B · safety classification",
+    description: "A specialized policy-based safety classifier, not a general-purpose chat model.",
+    random: false,
+  }),
+  Object.freeze({
+    id: "llama-guard-4-12b",
+    label: "Llama Guard 4 12B · content moderation",
+    description: "A specialized text and image content-safety classifier, not a general-purpose chat model.",
+    random: false,
+  }),
+  Object.freeze({
+    id: "llama-prompt-guard-2-22m",
+    label: "Llama Prompt Guard 2 22M · prompt security",
+    description: "A small classifier for detecting prompt-injection and jailbreak attempts.",
+    random: false,
+  }),
+  Object.freeze({
+    id: "llama-prompt-guard-2-86m",
+    label: "Llama Prompt Guard 2 86M · prompt security",
+    description: "A larger classifier for detecting prompt-injection and jailbreak attempts.",
+    random: false,
   }),
 ]);
 

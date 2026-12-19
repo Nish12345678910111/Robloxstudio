@@ -60,6 +60,13 @@
 .free-ai-thinking i:nth-child(2){animation-delay:.18s}.free-ai-thinking i:nth-child(3){animation-delay:.36s}
 @keyframes free-ai-dot{to{opacity:.35;transform:translateY(-3px)}}
 .free-ai-composer{margin:0 14px 14px;padding:11px;border:1px solid rgba(174,184,217,.18);border-radius:15px;background:#0a0f1c}
+.free-ai-model-picker{display:flex;align-items:center;gap:9px;padding:1px 4px 8px;color:var(--free-muted);font-size:10px}
+.free-ai-model-picker label{color:var(--free-dim);font-weight:750}
+.free-ai-model-picker select{min-width:0;max-width:min(620px,75%);padding:6px 9px;border:1px solid var(--free-line);border-radius:8px;color:#dce4fa;background:#11182a;font:inherit;font-size:10px}
+.free-ai-model-picker select:focus-visible{outline:2px solid var(--free-cyan);outline-offset:2px}
+.free-ai-model-picker select:disabled{opacity:.6}
+.free-ai-model-picker a{margin-left:auto;color:var(--free-cyan);text-decoration:none;white-space:nowrap}
+.free-ai-model-picker-note{margin:0;padding:0 4px 8px;color:var(--free-dim);font-size:9px;line-height:1.5}
 .free-ai-composer textarea{display:block;width:100%;resize:vertical;min-height:66px;max-height:220px;padding:9px 8px;border:0;outline:0;color:var(--free-ink);background:transparent;font:inherit;font-size:14px;line-height:1.5}
 .free-ai-composer textarea::placeholder{color:#68728b}
 .free-ai-composer textarea:focus{box-shadow:none}

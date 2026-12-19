@@ -146,7 +146,10 @@ test("the password-free AI page documents model selection without provider discl
   assert.match(freeAIPage, /60 per hour/);
   assert.match(freeAIPage, /Requests are processed by external AI services/);
   assert.match(freeAIPage, /FREE_AI_RANDOM_MODEL/);
+  assert.match(freeAIPage, /FREE_AI_MODEL_CATALOG\.map\(model/);
+  assert.match(freeAIPage, /model: selectedModel/);
   assert.match(freeAIPage, /FREE_AI_MODEL_DOCUMENT_PATH/);
+  assert.match(freeAIPage, /Explicit models have separate availability and limits/);
   assert.match(freeAIPage, /random:free/);
   assert.match(freeAIPage, /up to four ordered choices in <code>models<\/code>/);
   assert.doesNotMatch(freeAIPage, /CONFIGURATION SNAPSHOT|providerStatus|functionCallingLabel/);
@@ -161,6 +164,7 @@ test("the password-free AI page documents model selection without provider discl
   assert.doesNotMatch(freeAIPagesRelay, /DATABASE_CONNECTION_KEY|x-database-connection-key|x-ncp-api-proxy|request\.headers\.get\("cookie"\)/);
   assert.match(freeAIVercelRoute, /onRequestFreePost\(\{ request, env, browserImpl: browsePublicPage, publicJsonImpl: fetchPublicJson \}\)/);
   assert.match(freeAIStyles, /\.free-ai-hero/);
+  assert.match(freeAIStyles, /\.free-ai-model-picker/);
   assert.match(freeAIStyles, /@media\(max-width:620px\)/);
   assert.match(read("../README.md"), /### Password-free Free AI page and API/);
 });
