@@ -409,6 +409,8 @@ test("all-in-one and specialized Unicode text tools produce copy-ready, readable
   assert.equal((await runNishDevTool("small-caps-generator", "Hello", [], { mode: "Small caps" })).text, "Hᴇʟʟᴏ");
   assert.ok((await runNishDevTool("zalgo-glitch-text", "Hello", [], { intensity: "Light" })).text.length > 5);
   assert.equal((await runNishDevTool("upside-down-text", "Hello", [], { mode: "Reverse order" })).text, "olleH");
+  assert.equal((await runNishDevTool("word-order-reverser", "one two three", [], {})).text, "three two one");
+  assert.equal((await runNishDevTool("line-reverser", "first\nlast", [], {})).text, "last\nfirst");
   assert.equal((await runNishDevTool("aesthetic-vaporwave-text", "Hello", [], {})).text, "Ｈｅｌｌｏ");
   assert.equal((await runNishDevTool("strikethrough-underline-text", "abc", [], { mode: "Strike through" })).text, "a̶b̶c̶");
   assert.match((await runNishDevTool("ascii-banner-generator", "NISH", [], {})).text, /█/);

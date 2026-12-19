@@ -80,3 +80,50 @@ test("device capability report respects privacy options", async () => {
     }
   }
 });
+
+test("timed agendas, milestone maps, and mini Gantt schedules use only supplied dates and durations", async () => {
+  const agenda = JSON.parse((await runExpandedNishDevTool("meeting-agenda-planner", "", [], {
+    meeting: "Sprint review", minutes: 50, topics: "Updates\nDecisions\nNext steps",
+  })).text);
+  assert.deepEqual(agenda.agenda, [
+    { topic: "Updates", minutes: 17, startMinute: 0, endMinute: 17 },
+    { topic: "Decisions", minutes: 17, startMinute: 17, endMinute: 34 },
+    { topic: "Next steps", minutes: 16, startMinute: 34, endMinute: 50 },
+  ]);
+  await assert.rejects(runExpandedNishDevTool("meeting-agenda-planner", "", [], {
+    meeting: "Short meeting", minutes: 5, topics: "One\nTwo\nThree\nFour\nFive\nSix",
+  }), /at least one minute per agenda item/);
+
+  const milestones = JSON.parse((await runExpandedNishDevTool("project-milestone-map", "", [], {
+    project: "Release", startDate: "2026-03-01", milestones: "Kickoff | 2026-03-01 | Alex\nReview | 2026-03-10 | Sam\nLaunch",
+  })).text);
+  assert.equal(milestones.milestones[0].daysFromStart, 0);
+  assert.equal(milestones.milestones[1].daysFromStart, 9);
+  assert.equal(milestones.milestones[2].name, "Launch");
+  assert.equal("dueDate" in milestones.milestones[2], false, "missing dates are not inferred");
+  await assert.rejects(runExpandedNishDevTool("project-milestone-map", "", [], {
+    startDate: "2026-03-02", milestones: "Kickoff | 2026-03-01 | Alex",
+  }), /cannot be due before the project start date/);
+
+  const gantt = JSON.parse((await runExpandedNishDevTool("mini-gantt-planner", "", [], {
+    startDate: "2026-02-28", tasks: "Design, 2\nBuild, 3",
+  })).text);
+  assert.equal(gantt.totalDurationDays, 5);
+  assert.deepEqual(gantt.tasks, [
+    { name: "Design", durationDays: 2, startDay: 1, endDay: 2, startDate: "2026-02-28", endDate: "2026-03-01" },
+    { name: "Build", durationDays: 3, startDay: 3, endDay: 5, startDate: "2026-03-02", endDate: "2026-03-04" },
+  ]);
+});
+
+test("PII redactor reports substitutions it actually performed and honors disabled patterns", async () => {
+  const text = "Email ana@example.com; phone 202-555-0199; ID 4111 1111 1111 1111";
+  const result = JSON.parse((await runExpandedNishDevTool("pii-redactor", text, [], { emails: true, phones: true, numbers: true })).text);
+  assert.match(result.redacted, /\[EMAIL\]/);
+  assert.match(result.redacted, /\[PHONE\]/);
+  assert.match(result.redacted, /\[NUMBER\]/);
+  assert.equal(result.itemsRedacted, 3);
+
+  const disabled = JSON.parse((await runExpandedNishDevTool("pii-redactor", text, [], { emails: false, phones: false, numbers: false })).text);
+  assert.equal(disabled.redacted, text);
+  assert.equal(disabled.itemsRedacted, 0);
+});

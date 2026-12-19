@@ -1,0 +1,323 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  AI_UTILITY_TOOL_CANDIDATE_IDS,
+  AI_UTILITY_TOOL_IDS,
+  AI_UTILITY_TOOLS,
+  executeAIUtilityTool,
+} from "../functions/_lib/ai-utility-tools.js";
+import {
+  AI_CLIENT_TOOL_DEFINITIONS,
+  AI_PROVIDER_TOOLS,
+  AI_TOOLS,
+  DIRECT_API_PROVIDER_TOOLS,
+  FREE_API_PROVIDER_TOOLS,
+  createAIStreamResponse,
+} from "../functions/api/ai-chat.js";
+import { EXTRA_BROWSER_TOOL_IDS } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
+import { NISH_DEVTOOLS, NISH_DEVTOOL_BY_SLUG } from "../cloudflare-pages/src/shared/nish-devtools-catalog.js";
+
+const EXPECTED_REGISTERED_IDS = Object.freeze([
+  "string_similarity",
+  "words_to_number",
+  "regex_generate_from_examples",
+  "matrix_operations",
+  "prime_check",
+  "prime_factorize",
+  "gcd_lcm",
+  "env_var_name_validate",
+  "lorem_ipsum_code",
+  "markdown_lint",
+  "swot_analysis_draft",
+  "pricing_tier_compare",
+  "email_subject_line_suggest",
+  "risk_register_draft",
+  "okr_draft_assist",
+  "customer_persona_draft",
+  "elevator_pitch_draft",
+  "competitive_feature_matrix",
+]);
+
+// These candidates are already covered by a dedicated DevTool. Keep a single
+// implementation rather than registering a second AI function for the same job.
+const EXISTING_DEVTOOL_COVERAGE = Object.freeze({
+  word_frequency_count: "word-frequency-analyzer",
+  text_case_convert: "case-converter",
+  reverse_text: ["word-order-reverser", "line-reverser", "upside-down-text"],
+  palindrome_check: "palindrome-checker",
+  text_wrap: "line-wrap-formatter",
+  strip_html_tags: "html-to-plain-text-cleaner",
+  json_flatten: "json-flattener",
+  json_unflatten: "json-unflattener",
+  yaml_to_json: "yaml-json",
+  json_to_yaml: "yaml-json",
+  csv_summarize: "csv-summary-stats",
+  number_to_words: "number-words-speller",
+  roman_numeral_convert: "roman-numeral-converter",
+  ascii_art_text: "ascii-art-text-renderer",
+  text_redact: "pii-redactor",
+  statistics_summary: "statistics-mean-median-mode",
+  bmi_calculate: "bmi-metric-calculator",
+  json_diff: "json-diff-viewer",
+  http_status_explain: "http-status-reference",
+  semver_compare: "semver-comparator",
+  semver_bump: "semver-bumper",
+  sql_query_format: "sql-formatter",
+  meeting_agenda_generate: "meeting-agenda-planner",
+  project_timeline_draft: "project-milestone-map",
+});
+
+const EXERCISES = [
+  {
+    name: "string_similarity",
+    args: { textA: "kitten", textB: "sitting" },
+    invalid: { textA: "x".repeat(2_001), textB: "x" },
+    verify: result => { assert.equal(result.distance, 3); assert.equal(result.similarity, 0.571429); assert.equal(result.similarityPercent, 57.14); },
+  },
+  {
+    name: "words_to_number",
+    args: { words: "one hundred and six" },
+    invalid: { words: "about a dozen" },
+    verify: result => assert.equal(result.number, 106),
+  },
+  {
+    name: "matrix_operations",
+    args: { operation: "add", matrixA: [[1, 2], [3, 4]], matrixB: [[5, 6], [7, 8]] },
+    invalid: { operation: "add", matrixA: [[1, 2]], matrixB: [[3], [4]] },
+    verify: result => assert.deepEqual(result.matrix, [[6, 8], [10, 12]]),
+  },
+  {
+    name: "prime_check",
+    args: { number: 97 },
+    invalid: { number: 1.5 },
+    verify: result => assert.equal(result.prime, true),
+  },
+  {
+    name: "prime_factorize",
+    args: { number: 360 },
+    invalid: { number: 1 },
+    verify: result => assert.deepEqual(result.factors, [{ prime: 2, exponent: 3 }, { prime: 3, exponent: 2 }, { prime: 5, exponent: 1 }]),
+  },
+  {
+    name: "gcd_lcm",
+    args: { values: [12, 18] },
+    invalid: { values: [12] },
+    verify: result => { assert.equal(result.gcd, "6"); assert.equal(result.lcm, "36"); },
+  },
+  {
+    name: "env_var_name_validate",
+    args: { name: "VALID_NAME_2" },
+    invalid: { name: "2INVALID" },
+    verify: result => assert.equal(result.valid, true),
+    verifyInvalid: result => { assert.equal(result.ok, true); assert.equal(result.valid, false); },
+  },
+  {
+    name: "markdown_lint",
+    args: { markdown: "# Title\n\nText\n" },
+    invalid: { markdown: "x".repeat(24_001) },
+    verify: result => { assert.equal(result.ok, true); assert.equal(result.checkedLines, 4); },
+  },
+  {
+    name: "regex_generate_from_examples",
+    args: { positiveExamples: ["item-101-end", "item-202-end"], negativeExamples: ["other-101-end"] },
+    invalid: { positiveExamples: [] },
+    verify: result => { assert.equal(typeof result.pattern, "string"); assert.ok(result.pattern.length > 0); },
+  },
+  {
+    name: "lorem_ipsum_code",
+    args: { language: "javascript", lines: 2 },
+    invalid: { language: "javascript; run code", lines: 2 },
+    verify: result => { assert.equal(result.lines, 2); assert.equal(result.codeComments.split("\n").length, 2); assert.ok(result.codeComments.toLowerCase().includes("placeholder")); },
+  },
+  {
+    name: "swot_analysis_draft",
+    args: { context: "A small local tutoring service", strengths: ["Flexible hours"], weaknesses: [], opportunities: [], threats: [] },
+    invalid: { context: "A local service", strengths: [7], weaknesses: [], opportunities: [], threats: [] },
+    verify: result => { assert.deepEqual(result.strengths, ["Flexible hours"]); assert.deepEqual(result.threats, []); },
+  },
+  {
+    name: "pricing_tier_compare",
+    args: { tiers: [
+      { name: "Basic", price: 5, currency: "USD", billingPeriod: "month", features: ["Email support"] },
+      { name: "Plus", price: 10, currency: "USD", billingPeriod: "month", features: ["Priority support"] },
+    ] },
+    invalid: { tiers: [
+      { name: "Basic", price: -5, currency: "USD", billingPeriod: "month", features: [] },
+      { name: "Plus", price: 10, currency: "USD", billingPeriod: "month", features: [] },
+    ] },
+    verify: result => { assert.equal(result.comparableOnListedPrice, true); assert.equal(result.lowestListedPrice, 5); },
+  },
+  {
+    name: "email_subject_line_suggest",
+    args: { keyMessage: "Schedule update", audience: "Team", tone: "friendly" },
+    invalid: { keyMessage: "  " },
+    verify: result => { assert.ok(result.subjects.includes("Schedule update")); assert.ok(result.subjects.length <= 5); },
+  },
+  {
+    name: "risk_register_draft",
+    args: { risks: [{ name: "Supplier delay", likelihood: 3, impact: 4, mitigation: "Keep a backup supplier", owner: "Operations" }] },
+    invalid: { risks: [{ name: "Supplier delay", likelihood: 6, impact: 4, mitigation: "" }] },
+    verify: result => assert.equal(result.risks[0].score, 12),
+  },
+  {
+    name: "okr_draft_assist",
+    args: { objective: "Improve onboarding", keyResults: ["Reduce median completion time to the supplied target"] },
+    invalid: { objective: "Improve onboarding", keyResults: [] },
+    verify: result => { assert.equal(result.objective, "Improve onboarding"); assert.equal(result.owner, "Not supplied"); },
+  },
+  {
+    name: "customer_persona_draft",
+    args: { evidence: "Interview notes say new customers need simpler setup.", goals: ["Finish setup quickly"], painPoints: ["Unclear first steps"], behaviors: [], constraints: [] },
+    invalid: { evidence: "  ", goals: [], painPoints: [], behaviors: [], constraints: [] },
+    verify: result => { assert.deepEqual(result.goals, ["Finish setup quickly"]); assert.equal(result.personaName, "Not supplied"); },
+  },
+  {
+    name: "elevator_pitch_draft",
+    args: { product: "Setup Guide", audience: "small teams", problem: "new tools take time to configure", solution: "a step-by-step checklist", differentiator: "it uses the team's own requirements" },
+    invalid: { product: "", audience: "small teams", problem: "a problem", solution: "a solution", differentiator: "a difference" },
+    verify: result => { assert.match(result.pitch, /small teams/); assert.match(result.pitch, /user-supplied differentiator/); },
+  },
+  {
+    name: "competitive_feature_matrix",
+    args: { products: [
+      { name: "A", features: [{ feature: "Offline mode", status: "yes" }] },
+      { name: "B", features: [{ feature: "Offline mode", status: "unknown" }] },
+    ] },
+    invalid: { products: [
+      { name: "A", features: [{ feature: "Offline mode", status: "mostly" }] },
+      { name: "B", features: [] },
+    ] },
+    verify: result => assert.deepEqual(result.featureMatrix[0], { feature: "Offline mode", products: [{ name: "A", status: "yes" }, { name: "B", status: "unknown" }] }),
+  },
+];
+
+test("utility candidates are completely audited and only distinct tools are registered across routes", () => {
+  assert.equal(AI_UTILITY_TOOL_CANDIDATE_IDS.length, 42);
+  assert.equal(new Set(AI_UTILITY_TOOL_CANDIDATE_IDS).size, AI_UTILITY_TOOL_CANDIDATE_IDS.length, "candidate IDs are unique");
+  assert.deepEqual(AI_UTILITY_TOOL_IDS, EXPECTED_REGISTERED_IDS);
+  assert.deepEqual(AI_UTILITY_TOOLS.map(tool => tool.function.name), AI_UTILITY_TOOL_IDS);
+  assert.equal(new Set(AI_UTILITY_TOOL_IDS).size, AI_UTILITY_TOOL_IDS.length);
+
+  const excluded = Object.keys(EXISTING_DEVTOOL_COVERAGE);
+  assert.deepEqual(
+    [...AI_UTILITY_TOOL_CANDIDATE_IDS].sort(),
+    [...AI_UTILITY_TOOL_IDS, ...excluded].sort(),
+    "every candidate is either registered or explicitly covered by an existing DevTool",
+  );
+  for (const [candidate, configuredSlugs] of Object.entries(EXISTING_DEVTOOL_COVERAGE)) {
+    const devtoolSlugs = Array.isArray(configuredSlugs) ? configuredSlugs : [configuredSlugs];
+    for (const devtoolSlug of devtoolSlugs) {
+      assert.ok(NISH_DEVTOOL_BY_SLUG.has(devtoolSlug), `${candidate} is covered by ${devtoolSlug}`);
+    }
+    assert.equal(AI_UTILITY_TOOL_IDS.includes(candidate), false);
+  }
+
+  const serverNames = AI_TOOLS.map(tool => tool.function.name);
+  const providerNames = AI_PROVIDER_TOOLS.map(tool => tool.function.name);
+  const directNames = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name);
+  const freeNames = FREE_API_PROVIDER_TOOLS.map(tool => tool.function.name);
+  for (const [label, names] of [
+    ["server", serverNames], ["combined provider", providerNames], ["direct API", directNames], ["Free AI", freeNames],
+  ]) {
+    assert.equal(new Set(names).size, names.length, `${label} registry has no duplicate function names`);
+    for (const name of AI_UTILITY_TOOL_IDS) assert.equal(names.filter(item => item === name).length, 1, `${name} is listed once in ${label}`);
+  }
+  for (const name of AI_UTILITY_TOOL_IDS) {
+    assert.equal(AI_CLIENT_TOOL_DEFINITIONS.some(tool => tool.function.name === name), false, `${name} is not a browser/client tool`);
+    assert.equal(EXTRA_BROWSER_TOOL_IDS.includes(name), false, `${name} is not duplicated in the browser registry`);
+    assert.equal(NISH_DEVTOOL_BY_SLUG.has(name.replaceAll("_", "-")), false, `${name} is not duplicated in the DevTools slug catalog`);
+  }
+
+  // Existing server/browser registries already cover neighboring requested work.
+  for (const name of ["compare_unit_prices", "convert_units", "fetch_public_json"]) {
+    assert.ok(serverNames.includes(name), `${name} remains served by the server tool catalog`);
+  }
+  for (const name of ["cron_schedule_explain", "csv_analyze_convert", "regex_test_extract", "json_transform_query"]) {
+    assert.ok(EXTRA_BROWSER_TOOL_IDS.includes(name), `${name} remains served by the browser tool catalog`);
+  }
+});
+
+test("website requests expose only intent-matched utilities and stay within the provider tool cap", async () => {
+  const requests = [
+    ["string_similarity", "Compare the string similarity of kitten and sitting."],
+    ["words_to_number", "Convert the English number words one hundred and six to an integer."],
+    ["matrix_operations", "Add these matrices: [[1, 2]] and [[3, 4]]."],
+    ["prime_check", "Check whether 97 is prime."],
+    ["prime_factorize", "Prime factorize 360."],
+    ["gcd_lcm", "Calculate the GCD and LCM of 12 and 18."],
+    ["env_var_name_validate", "Validate this environment variable name: VALID_NAME."],
+    ["markdown_lint", "Lint this Markdown style: # Title"],
+    ["regex_generate_from_examples", "Generate a regex from these examples: item-1-end and item-2-end."],
+    ["lorem_ipsum_code", "Make placeholder code comments in JavaScript."],
+    ["swot_analysis_draft", "Draft a SWOT analysis from these facts."],
+    ["pricing_tier_compare", "Compare these pricing tiers."],
+    ["email_subject_line_suggest", "Suggest email subject lines for this message."],
+    ["risk_register_draft", "Format this risk register."],
+    ["okr_draft_assist", "Draft an OKR objective and key results."],
+    ["customer_persona_draft", "Create a customer persona draft from this evidence."],
+    ["elevator_pitch_draft", "Write an elevator pitch for this product."],
+    ["competitive_feature_matrix", "Build a competitive feature matrix from these products."],
+  ];
+  for (const [expectedName, intent] of requests) {
+    let body;
+    const response = await createAIStreamResponse({
+      messages: [{ role: "user", content: intent }],
+      currentUserRequest: intent,
+      env: { BAZAARLINK_API_KEY: "utility-intent-test-key" },
+      providerHealthStore: new Map(),
+      fetchImpl: async (_url, options) => {
+        body = JSON.parse(options.body);
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "Acknowledged." }, finish_reason: "stop" }] })}\\n\\ndata: [DONE]\\n\\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+    const selected = body.tools.map(tool => tool.function.name).filter(name => AI_UTILITY_TOOL_IDS.includes(name));
+    assert.deepEqual(selected, [expectedName], `${expectedName} is offered only for its matching user intent`);
+    assert.ok(body.tools.length <= 100, "the website tool request remains within the provider's 100-tool cap");
+  }
+
+  const combinedIntent = requests.map(([, intent]) => intent).join(" ");
+  let combinedBody;
+  const combined = await createAIStreamResponse({
+    messages: [{ role: "user", content: combinedIntent }],
+    currentUserRequest: combinedIntent,
+    env: { BAZAARLINK_API_KEY: "utility-cap-test-key" },
+    providerHealthStore: new Map(),
+    fetchImpl: async (_url, options) => {
+      combinedBody = JSON.parse(options.body);
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "Acknowledged." }, finish_reason: "stop" }] })}\\n\\ndata: [DONE]\\n\\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  });
+  await combined.text();
+  const selectedUtilities = combinedBody.tools.map(tool => tool.function.name).filter(name => AI_UTILITY_TOOL_IDS.includes(name));
+  assert.ok(selectedUtilities.length <= 6, "unrequested-by-cap utilities are withheld rather than exceeding the provider limit");
+  assert.ok(combinedBody.tools.length <= 100);
+});
+
+test("every registered stateless utility returns a bounded result and rejects malformed inputs", async () => {
+  assert.deepEqual(EXERCISES.map(exercise => exercise.name).sort(), [...AI_UTILITY_TOOL_IDS].sort());
+  for (const exercise of EXERCISES) {
+    const result = await executeAIUtilityTool(exercise.name, exercise.args);
+    assert.equal(result?.ok, true, `${exercise.name} returns a success envelope`);
+    assert.doesNotThrow(() => JSON.stringify(result), `${exercise.name} returns serializable JSON`);
+    exercise.verify(result);
+    if (exercise.verifyInvalid) {
+      const invalidResult = await executeAIUtilityTool(exercise.name, exercise.invalid);
+      exercise.verifyInvalid(invalidResult);
+    } else {
+      await assert.rejects(
+        executeAIUtilityTool(exercise.name, exercise.invalid),
+        error => error instanceof Error && Boolean(error.message),
+        `${exercise.name} rejects malformed or out-of-range input instead of fabricating a result`,
+      );
+    }
+    await assert.rejects(executeAIUtilityTool(exercise.name, {}), Error, `${exercise.name} rejects missing required input`);
+  }
+  await assert.rejects(executeAIUtilityTool("not_registered", {}), /Unknown stateless utility/);
+  await assert.rejects(executeAIUtilityTool("string_similarity", null), /Tool arguments must be an object/);
+});

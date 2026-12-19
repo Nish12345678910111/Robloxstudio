@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
 import { normalizePinnedArtifactFiles } from "./nish-ai-chat-files.js";
-import { FREE_AI_API_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./free-ai-models.js";
+import { FREE_AI_API_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL, getFreeAIPlaygroundModelSelection } from "./free-ai-models.js";
 import { FREE_AI_PAGE_META } from "./free-ai-seo.js";
+import { createToolMarkupStreamParser } from "./nish-ai-tool-markup.js";
 import "./free-ai.css";
 
 const API_PATH = FREE_AI_API_PATH;
@@ -13,10 +14,33 @@ const FREE_AI_MODEL_OPTIONS = Object.freeze([
   Object.freeze({
     id: FREE_AI_RANDOM_MODEL,
     label: "Random · model pool",
-    description: "Tries the listed compact models and the automatic free route, then falls back to the next available choice.",
+    description: "Rotates through available listed choices and tries the next after an upstream failure.",
   }),
   ...FREE_AI_MODEL_CATALOG,
 ]);
+const FREE_AI_TOOL_LABELS = Object.freeze({
+  search_web: "Search the web", browse_public_page: "Read a public page", fetch_public_json: "Fetch public JSON",
+  calculate: "Calculate", calculate_loan_estimate: "Estimate a loan payment", compare_unit_prices: "Compare unit prices",
+  convert_units: "Convert units", get_current_time: "Check the time", get_current_weather: "Check current weather",
+  get_location_info: "Look up location details", get_exchange_rate: "Check an exchange rate", get_air_quality: "Check air quality",
+  get_sun_times: "Check sunrise and sunset", get_crypto_price: "Check a crypto price", get_recent_earthquakes: "Check recent earthquakes",
+  get_iss_location: "Check the space station location", create_text_file: "Create a text file", create_docx_file: "Create a Word document",
+  create_invoice_file: "Create an invoice", create_odt_file: "Create an ODT document", create_pptx_file: "Create a presentation",
+  create_epub_file: "Create an EPUB book", create_pdf_file: "Create a PDF", svg_to_pdf: "Convert SVG to PDF",
+  create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file", create_xlsx_file: "Create a spreadsheet",
+  create_svg_image: "Create an SVG illustration", pin_file_for_delivery: "Prepare files for download",
+  analyze_attached_image: "Analyze the attached image", understand_video: "Analyze video frames",
+  string_similarity: "Compare text", words_to_number: "Convert words to a number", regex_generate_from_examples: "Draft a regex pattern",
+  matrix_operations: "Calculate a matrix", prime_check: "Check a prime number", prime_factorize: "Factor an integer",
+  gcd_lcm: "Calculate GCD and LCM", env_var_name_validate: "Check a variable name", lorem_ipsum_code: "Create placeholder comments",
+  markdown_lint: "Check Markdown style", swot_analysis_draft: "Organize SWOT notes", pricing_tier_compare: "Compare pricing tiers",
+  email_subject_line_suggest: "Suggest email subjects", risk_register_draft: "Structure a risk register",
+  okr_draft_assist: "Format OKRs", customer_persona_draft: "Organize persona evidence",
+  elevator_pitch_draft: "Draft an elevator pitch", competitive_feature_matrix: "Build a feature matrix",
+});
+function freeAIToolLabel(name) {
+  return FREE_AI_TOOL_LABELS[String(name || "")] || "Tool step";
+}
 
 function modelOptionDomId(modelId) {
   return `free-ai-model-option-${String(modelId).replace(/[^a-zA-Z0-9_-]/g, "-")}`;
@@ -175,6 +199,9 @@ export default function FreeAIPage() {
     }
 
     const modelForRequest = modelOverride;
+    let modelSelection;
+    try { modelSelection = getFreeAIPlaygroundModelSelection(modelForRequest); }
+    catch (reason) { setError(reason?.message || "Choose a listed model ID or random:free."); return; }
     const nextHistory = [...baseHistory, { role: "user", content: prompt }];
     const assistantIndex = baseTurns.length + 1;
     setTurns([...baseTurns, { role: "user", content: prompt }, { role: "assistant", content: "", artifacts: [], tools: [] }]);
@@ -194,6 +221,14 @@ export default function FreeAIPage() {
         return typeof updater === "function" ? updater(turn) : { ...turn, ...updater };
       }));
     };
+    const createDisplayMarkupParser = () => createToolMarkupStreamParser(text => {
+      if (text) updateAssistant(current => ({ ...current, content: current.content + text }));
+    });
+    let displayMarkupParser = createDisplayMarkupParser();
+    const restartDisplayMarkupParser = () => {
+      displayMarkupParser.finish();
+      displayMarkupParser = createDisplayMarkupParser();
+    };
 
     try {
       const response = await fetch(API_PATH, {
@@ -201,7 +236,7 @@ export default function FreeAIPage() {
         credentials: "omit",
         signal: controller.signal,
         headers: { "content-type": "application/json", accept: "text/event-stream, application/json" },
-        body: JSON.stringify({ model: modelForRequest, messages: nextHistory, currentUserRequest: prompt }),
+        body: JSON.stringify({ ...modelSelection, messages: nextHistory, currentUserRequest: prompt }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
@@ -218,7 +253,11 @@ export default function FreeAIPage() {
       const handleEvent = payload => {
         if (!payload || typeof payload.type !== "string") return;
         if (payload.type === "content" && typeof payload.delta === "string") {
-          updateAssistant(current => ({ ...current, content: current.content + payload.delta }));
+          displayMarkupParser.push(payload.delta);
+        } else if (payload.type === "model" && typeof payload.modelId === "string" && FREE_AI_MODEL_IDS.includes(payload.modelId)) {
+          updateAssistant(current => ({ ...current, modelId: payload.modelId }));
+        } else if (payload.type === "checkpoint" || payload.type === "reset") {
+          restartDisplayMarkupParser();
         } else if (payload.type === "artifact" && payload.artifact && typeof payload.artifact.content === "string") {
           const id = typeof payload.artifact.id === "string" ? payload.artifact.id : "";
           if (id) {
@@ -260,21 +299,25 @@ export default function FreeAIPage() {
         if (payload) handleEvent(payload);
       };
 
-      while (!terminal) {
-        const { value, done } = await reader.read();
-        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-        let boundary;
-        while ((boundary = buffer.search(/\r?\n\r?\n/)) >= 0) {
-          const block = buffer.slice(0, boundary);
-          const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)[0];
-          buffer = buffer.slice(boundary + separator.length);
-          dispatchBlock(block);
-          if (terminal) break;
+      try {
+        while (!terminal) {
+          const { value, done } = await reader.read();
+          buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+          let boundary;
+          while ((boundary = buffer.search(/\r?\n\r?\n/)) >= 0) {
+            const block = buffer.slice(0, boundary);
+            const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)[0];
+            buffer = buffer.slice(boundary + separator.length);
+            dispatchBlock(block);
+            if (terminal) break;
+          }
+          if (done) {
+            if (buffer.trim()) dispatchBlock(buffer);
+            break;
+          }
         }
-        if (done) {
-          if (buffer.trim()) dispatchBlock(buffer);
-          break;
-        }
+      } finally {
+        displayMarkupParser.finish();
       }
       if (terminal) {
         try { await reader.cancel(); } catch {}
@@ -349,7 +392,8 @@ export default function FreeAIPage() {
           {turns.map((turn, index) => <article key={`${index}-${turn.role}`} className={`free-ai-message ${turn.role}`}>
             <div className="free-ai-message-label">{turn.role === "user" ? "YOU" : "NISH AI"}</div>
             <div className="free-ai-message-content">{turn.content || (busy && index === turns.length - 1 ? <span className="free-ai-thinking"><i /><i /><i /> Thinking</span> : null)}</div>
-            {turn.tools?.length > 0 && <details className="free-ai-tool-details"><summary>{turn.tools.length} tool {turn.tools.length === 1 ? "step" : "steps"}</summary><ul>{turn.tools.map((tool, toolIndex) => <li key={`${tool.name}-${toolIndex}`}><b>{tool.name.replaceAll("_", " ")}</b>{tool.summary ? ` · ${tool.summary}` : ""}</li>)}</ul></details>}
+            {turn.modelId && <small className="free-ai-model-used">Model ID used: <code>{turn.modelId}</code></small>}
+            {turn.tools?.length > 0 && <details className="free-ai-tool-details"><summary>{turn.tools.length} tool {turn.tools.length === 1 ? "step" : "steps"}</summary><ul>{turn.tools.map((tool, toolIndex) => <li key={`${tool.name}-${toolIndex}`}><b>{freeAIToolLabel(tool.name)}</b>{tool.summary ? ` · ${tool.summary}` : ""}</li>)}</ul></details>}
             {turn.artifacts?.length > 0 && <div className="free-ai-artifacts"><strong>Created files</strong>{turn.artifacts.map((artifact, artifactIndex) => <button type="button" key={`${artifact.filename}-${artifactIndex}`} onClick={() => downloadArtifact(artifact)}><span aria-hidden="true">⇩</span>{artifact.filename || "Download file"}<small>{artifact.mediaType || "file"}</small></button>)}</div>}
           </article>)}
         </div>
@@ -414,7 +458,7 @@ export default function FreeAIPage() {
             </div>
             <a href={FREE_AI_MODEL_DOCUMENT_PATH}>Details</a>
           </div>
-          <p className="free-ai-model-picker-note" id="free-ai-model-note">Search and choose a model. Random tries the compact listed models and automatic free route; access and quotas vary.</p>
+          <p className="free-ai-model-picker-note" id="free-ai-model-note">Choose a named model to use that choice alone. If it cannot respond, use Retry with automatic free models or select Random. Random rotates through available listed choices and tries another after an upstream failure; access and quotas vary.</p>
           <label className="free-ai-sr-only" htmlFor="free-ai-prompt">Your message</label>
           <textarea id="free-ai-prompt" value={draft} onChange={event => setDraft(event.target.value)} maxLength={MAX_MESSAGE_CHARS} placeholder="Ask a question, request a draft, or describe a file…" rows={3} disabled={busy} />
           <div className="free-ai-composer-footer"><span>{draft.length.toLocaleString()} / {MAX_MESSAGE_CHARS.toLocaleString()} · {Math.max(0, remainingMessages)} messages left in this context</span><div>{busy && <button type="button" className="free-ai-cancel" onClick={() => abortRef.current?.abort()}>Stop</button>}<button type="submit" className="free-ai-send" disabled={busy || !draft.trim()}>Send <span aria-hidden="true">↗</span></button></div></div>
@@ -430,7 +474,7 @@ export default function FreeAIPage() {
         <article className="free-ai-api-card free-ai-code-card"><div className="free-ai-code-head"><span>REQUEST BODY</span><button type="button" onClick={() => copy("request", EXAMPLE_REQUEST)}>{copied === "request" ? "Copied" : "Copy JSON"}</button></div><pre><code>{EXAMPLE_REQUEST}</code></pre></article>
       </div>
       <article className="free-ai-api-card free-ai-curl-card"><div className="free-ai-code-head"><span>STREAM WITH CURL</span><button type="button" onClick={() => copy("curl", curlExample)}>{copied === "curl" ? "Copied" : "Copy command"}</button></div><pre><code>{curlExample}</code></pre></article>
-      <div className="free-ai-api-footnotes"><p><b>Stream events:</b> <code>content</code> for text, <code>artifact</code> for generated-file bytes, and <code>pinned_files</code> to confirm the request-scoped files that are delivered; consume only file IDs listed in <code>pinned_files</code> with their matching <code>artifact</code> events. <code>tool</code>/<code>tools_used</code> report server actions, and <code>done</code> or <code>error</code> finishes the stream. No client-side tool handoffs are offered.</p><p><b>Optional request context:</b> send <code>workspaceFiles</code> or client-provided <code>pinnedFiles</code> as arrays of <code>{"{ filename, content }"}</code>; <code>attachments</code> accepts extracted UTF-8 text only. When supported, include <code>visionDescription</code>, an image as <code>visionImage: {"{ imageBase64, mediaType }"}</code>, or up to eight timestamped <code>videoFrames</code>. Context is bounded, request-only, and must be sent again when needed.</p><p><b>Stateless by design:</b> resend the messages you want the model to see on every call. Database, account memory, sign-in, chat-title persistence, and resumable/client handoff state are not available on this endpoint.</p></div>
+      <div className="free-ai-api-footnotes"><p><b>Stream events:</b> <code>content</code> for text, <code>model</code> for the public model ID used, <code>artifact</code> for generated-file bytes, and <code>pinned_files</code> to confirm the request-scoped files that are delivered; consume only file IDs listed in <code>pinned_files</code> with their matching <code>artifact</code> events. <code>tool</code>/<code>tools_used</code> report server actions, and <code>done</code> or <code>error</code> finishes the stream. No client-side tool handoffs are offered.</p><p><b>Optional request context:</b> send <code>workspaceFiles</code> or client-provided <code>pinnedFiles</code> as arrays of <code>{"{ filename, content }"}</code>; <code>attachments</code> accepts extracted UTF-8 text only. When supported, include <code>visionDescription</code>, an image as <code>visionImage: {"{ imageBase64, mediaType }"}</code>, or up to eight timestamped <code>videoFrames</code>. Context is bounded, request-only, and must be sent again when needed.</p><p><b>Stateless by design:</b> resend the messages you want the model to see on every call. Database, account memory, sign-in, chat-title persistence, and resumable/client handoff state are not available on this endpoint.</p></div>
     </section>
 
     <section className="free-ai-privacy" id="privacy">

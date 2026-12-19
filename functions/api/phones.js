@@ -21,6 +21,8 @@ async function reconcileQuotaRows(rows, env) {
   );
   if (!activeRows.length) return;
   const phoneIds = activeRows.map(row => String(row.phone_id));
+  // Search the legacy workflow only to reconcile its existing runs; fresh
+  // phone dispatches below always use the pinned cloudPhoneWorkflowEnv.
   const workflowEnvs = [
     cloudPhoneWorkflowEnv(env),
     { ...env, GITHUB_WORKFLOW: "cloud-phone.yml" },

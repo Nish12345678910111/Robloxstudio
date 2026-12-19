@@ -151,9 +151,9 @@ test("the password-free AI page documents model selection without provider discl
   assert.match(freeAIPage, /role="combobox"/);
   assert.match(freeAIPage, /aria-activedescendant/);
   assert.match(freeAIPage, /role="listbox"/);
-  assert.match(freeAIPage, /model: modelForRequest/);
+  assert.match(freeAIPage, /getFreeAIPlaygroundModelSelection\(modelForRequest\)/);
   assert.match(freeAIPage, /FREE_AI_MODEL_DOCUMENT_PATH/);
-  assert.match(freeAIPage, /Search and choose a model/);
+  assert.match(freeAIPage, /Choose a named model to use that choice alone/);
   assert.match(freeAIPage, /Retry with automatic free models/);
   assert.match(freeAIPage, /Check the notice below/);
   assert.match(freeAIPage, /random:free/);

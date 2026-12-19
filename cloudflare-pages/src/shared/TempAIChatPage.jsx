@@ -9,7 +9,7 @@ import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "./nish-ai-virt
 import { filterPinnedChatArtifacts, normalizeChatFileLink, normalizePinnedArtifactFiles, resolveSavedChatFile } from "./nish-ai-chat-files.js";
 import { fetchVerifiedServerPdf, isServerStoredPdfArtifact, isServerPdfArtifactExpired } from "./nish-ai-chat-artifacts.js";
 import { parseFencedBlocks } from "./tempaichat-markdown.js";
-import { stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
+import { createToolMarkupStreamParser, stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
 import { buildContinuationHistory, buildContinuationPrompt, buildConversationContext, buildConversationHistory, findLatestInterruptedTask, isContinuationRequest } from "./tempaichat-history.js";
 import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
@@ -201,6 +201,14 @@ const SERVER_TOOL_LABELS = Object.freeze({
   get_current_time: "Check the time", recall_chat_memory: "Recall chat memory", set_chat_title: "Name this chat", create_text_file: "Create a text file",
   create_pdf_file: "Create a PDF", create_docx_file: "Create a Word document", create_odt_file: "Create an ODT document", create_pptx_file: "Create a presentation", create_epub_file: "Create an EPUB book",
   create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file", create_xlsx_file: "Create a spreadsheet", create_svg_image: "Create an SVG image",
+  string_similarity: "Compare text", words_to_number: "Convert words to a number", matrix_operations: "Calculate a matrix",
+  prime_check: "Check a prime number", prime_factorize: "Factor an integer", gcd_lcm: "Calculate GCD and LCM",
+  env_var_name_validate: "Check a variable name", markdown_lint: "Check Markdown style",
+  regex_generate_from_examples: "Draft a regex pattern", lorem_ipsum_code: "Create placeholder comments",
+  swot_analysis_draft: "Organize SWOT notes", pricing_tier_compare: "Compare pricing tiers",
+  email_subject_line_suggest: "Suggest email subjects", risk_register_draft: "Structure a risk register",
+  okr_draft_assist: "Format OKRs", customer_persona_draft: "Organize persona evidence",
+  elevator_pitch_draft: "Draft an elevator pitch", competitive_feature_matrix: "Build a feature matrix",
 });
 const humanizeToolName = name => String(name || "tool").replace(/_/g, " ");
 const toolLabels = Object.freeze({
@@ -251,6 +259,14 @@ const FRIENDLY_TOOL_STATUS = Object.freeze({
   verify_output: "Checking the result…", queue_agent_steps: "Updating project…", pin_files_to_context: "Saving chat notes…",
   format_and_lint_code: "Checking code…", regex_tester_and_extractor: "Checking text…", json_csv_transformer: "Updating data…",
   save_chat_memory_note: "Saving chat notes…", recall_chat_memory: "Recalling chat memory…", get_current_datetime_tz: "Checking the time…",
+  string_similarity: "Comparing text…", words_to_number: "Converting number words…", matrix_operations: "Calculating a matrix…",
+  prime_check: "Checking a number…", prime_factorize: "Factoring an integer…", gcd_lcm: "Calculating GCD and LCM…",
+  env_var_name_validate: "Checking a variable name…", markdown_lint: "Checking Markdown style…",
+  regex_generate_from_examples: "Drafting a regex pattern…", lorem_ipsum_code: "Creating placeholder comments…",
+  swot_analysis_draft: "Organizing SWOT notes…", pricing_tier_compare: "Comparing pricing tiers…",
+  email_subject_line_suggest: "Suggesting email subjects…", risk_register_draft: "Structuring a risk register…",
+  okr_draft_assist: "Formatting OKRs…", customer_persona_draft: "Organizing persona evidence…",
+  elevator_pitch_draft: "Drafting an elevator pitch…", competitive_feature_matrix: "Building a feature matrix…",
 });
 
 function friendlyWorkingStatus(message) {
@@ -1331,6 +1347,17 @@ export default function TempAIChatPage() {
       timelineChars += blockText.length;
       updateMessage(assistantMessage.id, message => ({ ...message, timeline: currentTimeline, pinnedFiles: requestPinnedFiles }));
     };
+    const createDisplayMarkupParser = () => createToolMarkupStreamParser(text => {
+      if (!text || !isRequestCurrent()) return;
+      currentContent += text;
+      appendTimelineText("answer", text);
+      updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
+    });
+    let displayMarkupParser = createDisplayMarkupParser();
+    const finishDisplayMarkupParser = () => {
+      displayMarkupParser.finish();
+      displayMarkupParser = createDisplayMarkupParser();
+    };
     const appendTimelineTool = toolKey => {
       const id = `tool-phase-${toolKey}`;
       if (currentTimeline.some(block => block.id === id)) return;
@@ -1493,7 +1520,8 @@ export default function TempAIChatPage() {
               : `${failureText} (HTTP ${response.status}).`;
           throw new Error(error);
         }
-        await readEvents(response, event => {
+        try {
+          await readEvents(response, event => {
           if (!isRequestCurrent()) return;
           // Ignore legacy reasoning events defensively; private provider reasoning is never rendered or saved.
           if (event.type === "reasoning") return;
@@ -1514,16 +1542,14 @@ export default function TempAIChatPage() {
             ? event.delta
             : event.type === "delta" && typeof event.text === "string" ? event.text : null;
           if (contentDelta !== null) {
-            const nextContent = stripToolMarkupForDisplay(`${currentContent}${contentDelta}`);
-            const visibleDelta = nextContent.startsWith(currentContent) ? nextContent.slice(currentContent.length) : nextContent;
-            currentContent = nextContent;
-            appendTimelineText("answer", visibleDelta);
-            updateMessage(assistantMessage.id, message => ({ ...message, content: currentContent }));
+            displayMarkupParser.push(contentDelta);
           } else if (event.type === "checkpoint") {
+            finishDisplayMarkupParser();
             closeTimelinePhase();
             checkpointContent = currentContent;
             checkpointTimelineIds = new Set(currentTimeline.map(block => block.id));
           } else if (event.type === "reset") {
+            finishDisplayMarkupParser();
             if (event.scope === "provider") {
               currentTimeline = currentTimeline.filter(block => checkpointTimelineIds.has(block.id));
               timelineChars = currentTimeline.reduce((total, block) => total + (typeof block.text === "string" ? block.text.length : 0), 0);
@@ -1605,7 +1631,10 @@ export default function TempAIChatPage() {
             closeTimelinePhase();
             completed = true;
           }
-        }, resetIdleTimer);
+          }, resetIdleTimer);
+        } finally {
+          finishDisplayMarkupParser();
+        }
         }
         await artifactPersistence;
         if (!isRequestCurrent()) break;
