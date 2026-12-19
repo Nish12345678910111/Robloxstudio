@@ -17,12 +17,14 @@ import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex,
 import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versions.js";
 import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 import { MAX_VISION_IMAGE_BYTES, MAX_VISION_SOURCE_BYTES, formatByteLimit } from "../../../functions/_lib/file-limits.js";
+import { FREE_AI_PAGE_PATH } from "./free-ai-models.js";
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 // Browser sessions use the same-origin API; authenticated server routing keeps service tokens out of the browser.
 const TEMP_AI_CHAT_API_URL = "/api/ai-chat";
+const FREE_AI_SIDEBAR_PATH = FREE_AI_PAGE_PATH;
 const MAX_VISION_IMAGE_PIXELS = 16_000_000;
 const MAX_DECODED_IMAGE_PIXELS = 80_000_000;
 const MAX_PARALLEL_BROWSER_TOOLS = 3;
@@ -1836,7 +1838,7 @@ export default function TempAIChatPage() {
     if (typedContent.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
 
     let visionDescription = "";
-    let visionImage = null;
+    let visionImagePayload = null;
     if (selectedImage) {
       if (selectedImage.size < 1 || selectedImage.size > MAX_VISION_SOURCE_BYTES) {
         setError(`Choose a non-empty image up to ${formatByteLimit(MAX_VISION_SOURCE_BYTES)}. It will be converted or resized to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)} before secure analysis.`);
@@ -1849,7 +1851,7 @@ export default function TempAIChatPage() {
       try {
         const analysis = await requestVisionDescription(selectedImage, controller.signal);
         visionDescription = analysis.description;
-        visionImage = analysis.image;
+        visionImagePayload = analysis.image;
       } catch (reason) {
         if (reason?.name !== "AbortError") setError(reason?.message || "The image could not be analyzed. Please try again.");
         return;
@@ -1883,7 +1885,7 @@ export default function TempAIChatPage() {
       ...(continuationTask?.assistantMessage?.workflowState ? { workflowState: continuationTask.assistantMessage.workflowState } : {}),
       ...(continuationTask ? { mode: "continue" } : {}),
       ...(visionDescription ? { visionDescription } : {}),
-      ...(visionImage ? { visionImage } : {}),
+      ...(visionImagePayload ? { visionImage: visionImagePayload } : {}),
     });
   }
 
@@ -2339,6 +2341,9 @@ export default function TempAIChatPage() {
       <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} role={sidebarOpen ? "dialog" : undefined} aria-modal={sidebarOpen ? "true" : undefined} aria-label="Chat history">
         <div className="temp-ai-sidebar-heading"><div><b>Chat history</b><small>Saved in this browser</small></div><button type="button" className="temp-ai-sidebar-dismiss" aria-label="Close chat history" onClick={() => setSidebarOpen(false)}>×</button></div>
         <button type="button" className="temp-ai-new" disabled={!memoryLoaded || busy || storageCleaning} onClick={createNewChat}><span aria-hidden="true">＋</span> New chat</button>
+        <a className="temp-ai-sidebar-free-ai" href={FREE_AI_SIDEBAR_PATH} aria-label="Open Free AI API page">
+          <span className="temp-ai-sidebar-free-ai-icon" aria-hidden="true">✦</span><span><b>Free AI API</b><small>Public chat · API guide</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">↗</span>
+        </a>
         <a className="temp-ai-pdf-studio-link" href="/nishaichat/pdf-studio">
           <b>PDF Studio</b><small>Review, edit, and ask AI · files stay local</small>
         </a>
@@ -2421,7 +2426,7 @@ export default function TempAIChatPage() {
             <div className="temp-ai-composer-actions">
               <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label={`Attach an image up to ${formatByteLimit(MAX_VISION_SOURCE_BYTES)}; images are resized to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)}`}>＋ Image</button>
               {(busy || imageProcessing) && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
-              <button type="submit" className="temp-ai-send-button" disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Preparing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
+              <button type="button" className="temp-ai-send-button" onClick={sendMessage} disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Preparing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
             </div>
           </div>
         </form>

@@ -75,6 +75,33 @@ const SECURITY_HEADERS = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
 };
+const FREE_AI_CANONICAL_ROUTES = new Map([
+  ["/nishaichat/free_ai/web", "/nishaichat/free_ai/web"],
+  ["/nishaichat/free_ai/web/documents/models", "/nishaichat/free_ai/web/documents/models"],
+  ["/nishaichat/free_ai/web/api", "/nishaichat/free_ai/web/api"],
+  ["/free_ai", "/nishaichat/free_ai/web"],
+  ["/free_ai/web", "/nishaichat/free_ai/web"],
+  ["/nishaichat/free_ai", "/nishaichat/free_ai/web"],
+]);
+
+function canonicalFreeAIRoute(pathname) {
+  const normalizedPath = String(pathname || "").replace(/\/+$/, "").toLowerCase() || "/";
+  return FREE_AI_CANONICAL_ROUTES.get(normalizedPath) || null;
+}
+
+function isPublicIndexablePage(pathname) {
+  const path = pathname === "/" ? "/" : String(pathname || "").replace(/\/+$/, "");
+  return path === "/"
+    || path === "/home"
+    || path === "/nishdevtools"
+    || path === "/nishdevtools/tool-documents"
+    || /^\/nishdevtools\/[a-z0-9-]+$/.test(path)
+    || /^\/nishdevtools\/tool-documents\/[a-z0-9-]+$/.test(path)
+    || path === "/nishaichat/free_ai/web"
+    || path === "/nishaichat/free_ai/web/documents/models"
+    || path === "/terms"
+    || path === "/privacy";
+}
 
 function withSecurityHeaders(response, pathname, sandboxMode = "") {
   const headers = new Headers(response.headers);
@@ -89,7 +116,7 @@ function withSecurityHeaders(response, pathname, sandboxMode = "") {
     headers.set("Cross-Origin-Embedder-Policy", "credentialless");
     headers.set("Cache-Control", "no-store");
   }
-  if (pathname === "/" || pathname === "/home" || pathname === "/home/") headers.delete("X-Robots-Tag");
+  if (isPublicIndexablePage(pathname)) headers.delete("X-Robots-Tag");
   else headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
 
   // Preserve multiple Set-Cookie headers when the Pages runtime exposes them.
@@ -277,7 +304,15 @@ async function proxyApiRequest(request, env) {
 export async function onRequest({ request, next, env = {} }) {
   let response;
   const requestUrl = new URL(request.url);
-  if (requestUrl.pathname === ISOLATED_SANDBOX_PATH) {
+  const canonicalFreeAIPath = canonicalFreeAIRoute(requestUrl.pathname);
+  if (canonicalFreeAIPath && requestUrl.pathname !== canonicalFreeAIPath) {
+    const canonicalUrl = new URL(request.url);
+    canonicalUrl.pathname = canonicalFreeAIPath;
+    response = new Response(null, {
+      status: 308,
+      headers: { location: canonicalUrl.toString(), "cache-control": "public, max-age=86400" },
+    });
+  } else if (requestUrl.pathname === ISOLATED_SANDBOX_PATH) {
     response = await isolatedSandboxResponse(request);
   } else if (isProductionApiRequest(request, env)) {
     try {

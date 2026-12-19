@@ -2,6 +2,9 @@ User-agent: *
 Allow: /
 Disallow: /api
 Disallow: /cloudphone
+Allow: /nishaichat/free_ai/web
+Allow: /nishaichat/free_ai/web/documents/models
+Disallow: /nishaichat/free_ai/web/api
 Disallow: /nishaichat
 Disallow: /tempaichat
 Disallow: /login

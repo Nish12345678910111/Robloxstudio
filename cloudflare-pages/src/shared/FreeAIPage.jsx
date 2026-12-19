@@ -1,21 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
 import { normalizePinnedArtifactFiles } from "./nish-ai-chat-files.js";
+import { FREE_AI_API_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./free-ai-models.js";
+import { FREE_AI_PAGE_META } from "./free-ai-seo.js";
 import "./free-ai.css";
 
-const API_PATH = "/free_ai/web/api";
-const FREE_AI_PAGE_META = Object.freeze({
-  title: "Free AI Chat & API | Nish Productions",
-  description: "Try a stateless, password-free AI chat and streaming JSON API. No account or phone number required.",
-  canonical: "https://nishproductions.pages.dev/free_ai/web",
-  siteName: "Nish Productions",
-  keywords: ["free AI chat", "stateless AI API", "streaming AI API", "Nish Productions"],
-});
+const API_PATH = FREE_AI_API_PATH;
 const MAX_MESSAGES = 64;
 const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 80_000;
 
 const EXAMPLE_REQUEST = JSON.stringify({
+  model: FREE_AI_RANDOM_MODEL,
   messages: [{ role: "user", content: "Explain how a rainbow forms in three short bullet points." }],
   currentUserRequest: "Explain how a rainbow forms in three short bullet points.",
 }, null, 2);
@@ -67,20 +63,6 @@ function eventPayload(block) {
   try { return JSON.parse(data); } catch { return null; }
 }
 
-function functionCallingLabel(mode) {
-  if (mode === "supported") return "Function calling documented";
-  if (mode === "worker_dependent") return "Depends on online workers";
-  if (mode === "best_effort") return "Best-effort tool calls";
-  return "Depends on routed model";
-}
-
-function modelAvailabilityLabel(mode) {
-  if (mode === "dynamic_workers") return "Models and workers change live";
-  if (mode === "dynamic_free_router") return "Routes to changing free models";
-  if (mode === "dynamic_router") return "Provider-managed model routing";
-  return "Configured candidates; not probed";
-}
-
 export default function FreeAIPage() {
   usePageMeta(FREE_AI_PAGE_META);
   const [turns, setTurns] = useState([]);
@@ -88,8 +70,6 @@ export default function FreeAIPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
-  const [providerStatus, setProviderStatus] = useState(null);
-  const [providerStatusLoading, setProviderStatusLoading] = useState(true);
   const abortRef = useRef(null);
   const endpoint = `${window.location.origin}${API_PATH}`;
   const curlExample = `curl --no-buffer --silent --show-error \\\n  -H "Content-Type: application/json" \\\n  --data '${EXAMPLE_REQUEST.replaceAll("'", "'\\''")}' \\\n  "${endpoint}"`;
@@ -101,29 +81,6 @@ export default function FreeAIPage() {
     abortRef.current = null;
     current?.abort();
   }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    const loadProviderStatus = async () => {
-      try {
-        const response = await fetch(API_PATH, {
-          method: "GET",
-          credentials: "omit",
-          signal: controller.signal,
-          headers: { accept: "application/json" },
-        });
-        const payload = await response.json();
-        if (!response.ok || !payload?.ok || !payload.providerStatus) throw new Error("Provider status is unavailable.");
-        setProviderStatus(payload.providerStatus);
-      } catch {
-        if (!controller.signal.aborted) setProviderStatus(null);
-      } finally {
-        if (!controller.signal.aborted) setProviderStatusLoading(false);
-      }
-    };
-    void loadProviderStatus();
-    return () => controller.abort();
-  }, []);
-
   const send = async event => {
     event?.preventDefault();
     const prompt = draft.trim();
@@ -277,14 +234,14 @@ export default function FreeAIPage() {
   return <main id="top" className="free-ai-page">
     <header className="free-ai-nav">
       <a className="free-ai-brand" href="/home" aria-label="Nish Productions home"><span className="free-ai-mark">N</span><span>Nish AI <small>Free access</small></span></a>
-      <a className="free-ai-nav-link" href="#api">API guide <span aria-hidden="true">↘</span></a>
+      <nav className="free-ai-nav-actions" aria-label="Free AI navigation"><a className="free-ai-nav-link" href="#api">API guide <span aria-hidden="true">↘</span></a><a className="free-ai-nav-link" href={FREE_AI_MODEL_DOCUMENT_PATH}>Model IDs <span aria-hidden="true">↗</span></a></nav>
     </header>
 
     <section className="free-ai-hero">
       <div className="free-ai-eyebrow"><i /> NO ACCOUNT REQUIRED</div>
       <h1>Ideas in.<br /><em>Answers out.</em></h1>
       <p>A public, stateless AI chat and JSON API for quick questions, research, calculations, and generated files. No password or phone number required.</p>
-      <div className="free-ai-hero-actions"><a className="free-ai-button" href="#try">Try a prompt <span aria-hidden="true">↓</span></a><a className="free-ai-text-link" href="#api">Read the API guide</a></div>
+      <div className="free-ai-hero-actions"><a className="free-ai-button" href="#try">Try a prompt <span aria-hidden="true">↓</span></a><a className="free-ai-text-link" href="#api">Read the API guide</a><a className="free-ai-text-link" href={FREE_AI_MODEL_DOCUMENT_PATH}>View model IDs</a></div>
       <div className="free-ai-hero-orb" aria-hidden="true"><span>✳</span></div>
     </section>
 
@@ -293,25 +250,6 @@ export default function FreeAIPage() {
       <article><span>02 / EXPLORE</span><h2>Look up public information</h2><p>Ask for current facts, public-page research, and supported live data. Verify important details from the returned sources.</p></article>
       <article><span>03 / CREATE</span><h2>Build downloadable files</h2><p>Request supported text and document formats, spreadsheets, PDFs, or original SVG illustrations. Artifacts arrive in the stream for you to download.</p></article>
       <article><span>04 / UNDERSTAND</span><h2>Use supplied context</h2><p>Include bounded text or workspace context in a request; image and sampled-video understanding may be available when the service supports it.</p></article>
-    </section>
-
-    <section className="free-ai-status" aria-labelledby="free-ai-status-heading">
-      <div className="free-ai-status-intro">
-        <div><span className="free-ai-kicker">CONFIGURATION SNAPSHOT</span><h2 id="free-ai-status-heading">Providers &amp; capabilities</h2><p>Only upstreams selected and configured for this deployment appear here. This is not a live health, quota, or billing check.</p></div>
-        <span className="free-ai-status-count" aria-live="polite">{providerStatusLoading ? "Loading…" : providerStatus ? `${providerStatus.providers?.length || 0} configured` : "Unavailable"}</span>
-      </div>
-      <div className="free-ai-status-provider-grid">
-        {providerStatus?.providers?.length ? providerStatus.providers.map(provider => <article key={provider.id}>
-          <div className="free-ai-status-provider-head"><h3>{provider.name}</h3><span>{functionCallingLabel(provider.functionCalling)}<br />{modelAvailabilityLabel(provider.modelAvailability)}</span></div>
-          <div className="free-ai-status-models">{provider.models.map(model => <code key={model}>{model}</code>)}</div>
-        </article>) : <p className="free-ai-status-empty">{providerStatusLoading ? "Loading configured upstreams…" : providerStatus ? "No upstream provider is configured for this deployment." : "Configuration status is temporarily unavailable; you can still try the chat."}</p>}
-      </div>
-      {providerStatus && <div className="free-ai-status-capabilities">
-        <p><b>Server tools</b><span>{providerStatus.capabilities?.serverTools?.available ? `${providerStatus.capabilities.serverTools.count} available; invocation depends on model support.` : "Unavailable"}</span></p>
-        <p><b>Reliable function calling</b><span>{providerStatus.capabilities?.functionCalling?.reliableProviders?.length ? providerStatus.capabilities.functionCalling.reliableProviders.join(", ") : "Not confirmed for the currently configured models."}</span></p>
-        <p><b>Images &amp; sampled video</b><span>{providerStatus.capabilities?.vision?.available ? providerStatus.capabilities.vision.providers.map(provider => `${provider.name} (${provider.models.join(", ")})`).join("; ") : "No vision model is configured."}</span></p>
-      </div>}
-      <p className="free-ai-status-note">Groq, OpenRouter, Cloudflare, and BazaarLink candidates may be used when configured; free-plan eligibility, quotas, model availability, and function-calling behavior can change. BazaarLink describes its auto:free limits as 10 requests/minute and 150/day, with best-effort tool calls. AI Horde depends on currently online workers and declared model capabilities, which this configuration snapshot does not query live.</p>
     </section>
 
     <section className="free-ai-playground" id="try">
@@ -337,9 +275,9 @@ export default function FreeAIPage() {
     </section>
 
     <section className="free-ai-api-section" id="api">
-      <div className="free-ai-section-heading"><div><span className="free-ai-kicker">FOR DEVELOPERS</span><h2>A simple streaming API</h2></div><span className="free-ai-method">POST · SSE</span></div>
+      <div className="free-ai-section-heading"><div><span className="free-ai-kicker">FOR DEVELOPERS</span><h2>A simple streaming API</h2></div><div className="free-ai-api-heading-actions"><a className="free-ai-button" href={FREE_AI_MODEL_DOCUMENT_PATH}>Open model documentation <span aria-hidden="true">↗</span></a><span className="free-ai-method">POST · SSE</span></div></div>
       <div className="free-ai-api-grid">
-        <article className="free-ai-api-card free-ai-endpoint-card"><span className="free-ai-kicker">ENDPOINT</span><div className="free-ai-endpoint"><code>{endpoint}</code><button type="button" onClick={() => copy("endpoint", endpoint)}>{copied === "endpoint" ? "Copied" : "Copy"}</button></div><p>Send JSON with a conversation history; no Authorization header or API key is required. The response is a Server-Sent Events stream; read each <code>data:</code> line as JSON.</p><div className="free-ai-api-limit"><b>Request bounds</b><span>4 MiB total · 64 messages · 8,000 characters per message</span><span>80,000 characters of conversation context</span></div></article>
+        <article className="free-ai-api-card free-ai-endpoint-card"><span className="free-ai-kicker">ENDPOINT</span><div className="free-ai-endpoint"><code>{endpoint}</code><button type="button" onClick={() => copy("endpoint", endpoint)}>{copied === "endpoint" ? "Copied" : "Copy"}</button></div><p>Send JSON with a conversation history; no Authorization header or API key is required. The response is a Server-Sent Events stream; read each <code>data:</code> line as JSON.</p><div className="free-ai-api-limit"><b>Request bounds</b><span>4 MiB total · 64 messages · 8,000 characters per message</span><span>80,000 characters of conversation context</span><span>4,096 output-token default</span></div><p className="free-ai-model-guidance"><b>Choose a model:</b> set <code>model</code> to one model ID, or pass up to four ordered choices in <code>models</code>; the API tries those choices in order. If omitted, or set to <code>random:free</code>, the API randomly chooses from its configured free-model pool; upstream availability can change. <a href={FREE_AI_MODEL_DOCUMENT_PATH}>Browse model IDs <span aria-hidden="true">↗</span></a></p></article>
         <article className="free-ai-api-card free-ai-code-card"><div className="free-ai-code-head"><span>REQUEST BODY</span><button type="button" onClick={() => copy("request", EXAMPLE_REQUEST)}>{copied === "request" ? "Copied" : "Copy JSON"}</button></div><pre><code>{EXAMPLE_REQUEST}</code></pre></article>
       </div>
       <article className="free-ai-api-card free-ai-curl-card"><div className="free-ai-code-head"><span>STREAM WITH CURL</span><button type="button" onClick={() => copy("curl", curlExample)}>{copied === "curl" ? "Copied" : "Copy command"}</button></div><pre><code>{curlExample}</code></pre></article>
@@ -347,7 +285,7 @@ export default function FreeAIPage() {
     </section>
 
     <section className="free-ai-privacy">
-      <div className="free-ai-privacy-symbol">◎</div><div><span className="free-ai-kicker">A NOTE ABOUT PRIVACY & AVAILABILITY</span><h2>Use it thoughtfully.</h2><p>This app does not save your prompts, conversation transcript, or generated files in its database. A short-lived, per-instance in-memory counter uses your network IP for abuse limits (8 requests per minute and 60 per hour); those limits are best-effort and may vary across service instances. Requests are processed by external AI services, which may apply their own logging, retention, and availability rules. Avoid sending passwords, API keys, financial details, or other sensitive information. Free capacity and response times can change.</p></div>
+      <div className="free-ai-privacy-symbol">◎</div><div><span className="free-ai-kicker">A NOTE ABOUT PRIVACY & AVAILABILITY</span><h2>Use it thoughtfully.</h2><p>This app does not save your prompts, conversation transcript, or generated files in its database. A short-lived, per-instance in-memory counter uses your network IP for abuse limits (8 requests per minute and 60 per hour); those limits are best-effort and may vary across service instances. Each app instance accepts up to four simultaneous streams; when busy, retry after the response's wait hint. Requests are processed by external AI services, which may apply their own logging, retention, and availability rules. Avoid sending passwords, API keys, financial details, or other sensitive information. Free capacity and response times can change.</p></div>
     </section>
 
     <footer className="free-ai-footer"><a href="/home">Nish Productions</a><span>Free access · No account · No persistent chat</span><a href="#top" onClick={event => { event.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Back to top ↑</a></footer>

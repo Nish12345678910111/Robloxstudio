@@ -8,6 +8,8 @@ import { CLOUDFLARE_HOME_SEO } from "./src/shared/public-home-seo.js";
 import { getNishDevToolSeo, getNishDevToolDocumentSeo } from "./src/shared/nish-devtools-seo.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js";
 import { renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
+import { FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_MODEL_IDS } from "./src/shared/free-ai-models.js";
+import { FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = path.resolve(root, "..");
@@ -87,6 +89,15 @@ function renderDocumentsHubFallback() {
   return `<noscript><main><p>Nish DevTools · Documentation</p><h1>Tool documents for ${NISH_DEVTOOL_DOCUMENTS.length} browser tools</h1><p>Browse purpose, features, instructions, use cases, and related documents for every Nish DevTool.</p>${sections}</main></noscript>`;
 }
 
+function renderFreeAIPageFallback() {
+  return `<noscript><main><h1>Free AI Chat &amp; API</h1><p>Try a stateless, password-free AI chat and streaming JSON API. No account or phone number required.</p><p>The API accepts bounded conversation history and returns a Server-Sent Events stream.</p><a href="${FREE_AI_PAGE_PATH}#api">Read the API guide</a> · <a href="${FREE_AI_MODEL_DOCUMENT_PATH}">View model IDs</a></main></noscript>`;
+}
+
+function renderFreeAIModelsFallback() {
+  const models = FREE_AI_MODEL_IDS.map(model => `<li><code>${escapeHtml(model)}</code></li>`).join("");
+  return `<noscript><main><h1>Available model IDs</h1><p>Use one of these IDs with the Free AI API. Availability can change.</p><ul>${models}</ul><a href="${FREE_AI_PAGE_PATH}#api">Return to the Free AI API guide</a></main></noscript>`;
+}
+
 function staticToolSeoPages() {
   return {
     name: "nish-devtools-static-seo-pages",
@@ -96,6 +107,16 @@ function staticToolSeoPages() {
       const homePath = path.join(outputDirectory, "home.html");
       await writeFile(homePath, renderSeoHead(template, CLOUDFLARE_HOME_SEO), "utf8");
       await writeFile(path.join(outputDirectory, "sitemap.xml"), renderNishSitemapXml(), "utf8");
+      const freeAIPath = path.join(outputDirectory, `${FREE_AI_PAGE_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(freeAIPath), { recursive: true });
+      const freeAIHtml = renderSeoHead(template, FREE_AI_PAGE_META)
+        .replace('<div id="root"></div>', `<div id="root"></div>${renderFreeAIPageFallback()}`);
+      await writeFile(freeAIPath, freeAIHtml, "utf8");
+      const freeAIModelsPath = path.join(outputDirectory, `${FREE_AI_MODEL_DOCUMENT_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(freeAIModelsPath), { recursive: true });
+      const freeAIModelsHtml = renderSeoHead(template, FREE_AI_MODELS_META)
+        .replace('<div id="root"></div>', `<div id="root"></div>${renderFreeAIModelsFallback()}`);
+      await writeFile(freeAIModelsPath, freeAIModelsHtml, "utf8");
       const hubPath = path.join(outputDirectory, "nishdevtools", "index.html");
       await mkdir(path.dirname(hubPath), { recursive: true });
       await writeFile(hubPath, renderSeoHead(template, getNishDevToolSeo()), "utf8");

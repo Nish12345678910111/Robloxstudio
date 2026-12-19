@@ -12,9 +12,11 @@ import TempAIChatPage from "./shared/TempAIChatPage.jsx";
 import AIDatabaseManagerPage from "./shared/AIDatabaseManagerPage.jsx";
 import AIPDFStudioPage from "./shared/AIPDFStudioPage.jsx";
 const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
+const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 const NishDevToolsDocumentsPage = lazy(() => import("./shared/NishDevToolsDocumentsPage.jsx"));
 import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-routes.js";
+import { FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
 import "./shared/globals.css";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
@@ -82,6 +84,7 @@ function DashboardRoute({ initialUserId = null }) {
 function App() {
   const presence = useLivePresence();
   const path = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
+  const lowerPath = path.toLowerCase();
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <RouteRedirect to="/cloudphone/login" text="Moving login into Cloud Phone…" />;
   if (path === "/home") return <PublicHome presence={presence} />;
@@ -98,11 +101,14 @@ function App() {
     const canonicalPath = path.replace(/^\/tempaichat(?=\/|$)/, "/nishaichat");
     return <RouteRedirect to={`${canonicalPath}${window.location.search}`} text="Moving Nish AI Chat to its new address…" />;
   }
-  if (path === "/nishaichat/free_ai" || path === "/nishaichat/free_ai/web") {
-    return <RouteRedirect to={`/free_ai/web${window.location.search}`} text="Opening Free AI…" />;
+  if (lowerPath === FREE_AI_MODEL_DOCUMENT_PATH.toLowerCase()) return <Suspense fallback={<Loading text="Loading model documentation…" />}><FreeAIModelsPage /></Suspense>;
+  if (lowerPath === FREE_AI_PAGE_PATH.toLowerCase()) {
+    if (path !== FREE_AI_PAGE_PATH) return <RouteRedirect to={`${FREE_AI_PAGE_PATH}${window.location.search}`} text="Opening Free AI…" />;
+    return <Suspense fallback={<Loading text="Loading Free AI…" />}><FreeAIPage /></Suspense>;
   }
-  if (path === "/free_ai") return <RouteRedirect to="/free_ai/web" text="Opening Free AI…" />;
-  if (path === "/free_ai/web") return <Suspense fallback={<Loading text="Loading Free AI…" />}><FreeAIPage /></Suspense>;
+  if (["/free_ai", "/free_ai/web", "/nishaichat/free_ai"].includes(lowerPath)) {
+    return <RouteRedirect to={`${FREE_AI_PAGE_PATH}${window.location.search}`} text="Opening Free AI…" />;
+  }
   if (path === "/nishaichat/api/web") return <AIDatabaseManagerPage />;
   if (path === "/nishaichat/pdf-studio") return <AIPDFStudioPage />;
   if (path === "/nishaichat") return <TempAIChatPage />;

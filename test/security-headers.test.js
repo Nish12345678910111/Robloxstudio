@@ -10,9 +10,10 @@ const applicationPaths = [
   "/", "/home", "/login", "/cloudphone", "/cloudphone/login", "/cloudphone/signup",
   "/chat", "/chat/login", "/chat/signup", "/nishaichat", "/nishaichat/login", "/nishaichat/signup",
   "/nishaichat/pdf-studio", "/nishaichat/api/web", "/terms", "/privacy", "/user/1000000/chat",
-  "/nishdevtools", "/nishdevtools/tool-documents",
+  "/nishdevtools", "/nishdevtools/tool-documents", "/nishdevtools/unknown/extra", "/nishdevtools/tool-documents/unknown/extra",
 ];
 const pagePaths = [...new Set([...applicationPaths, ...publishedPaths])];
+const indexablePaths = new Set(["/", ...publishedPaths]);
 
 function cspDirectives(value) {
   return new Map(value.split(";").map(part => {
@@ -30,6 +31,7 @@ test("the required site-wide CSP is present on every sitemap and application pag
       next: async () => new Response("page route test", { headers: { "content-type": "text/html; charset=utf-8" } }),
     });
     assert.equal(response.status, 200, pathname);
+    assert.equal(response.headers.get("x-robots-tag"), indexablePaths.has(pathname) ? null : "noindex, nofollow, noarchive", pathname);
     const header = response.headers.get("content-security-policy");
     assert.ok(header, `missing CSP for ${pathname}`);
     const directives = cspDirectives(header);
@@ -48,6 +50,55 @@ test("the required site-wide CSP is present on every sitemap and application pag
     assert.deepEqual(directives.get("form-action"), ["'self'"], pathname);
     assert.doesNotMatch(directives.get("script-src").join(" "), /unsafe-inline|unsafe-eval/);
   }
+});
+
+test("Free AI case variants and legacy page aliases redirect to canonical lowercase URLs", async () => {
+  const routes = [
+    { pathname: "/nishaichat/free_ai/Web", target: "/nishaichat/free_ai/web", search: "?source=case" },
+    { pathname: "/nishaichat/free_ai/web/Documents/Models/", target: "/nishaichat/free_ai/web/documents/models", search: "?source=docs" },
+    { pathname: "/Nishaichat/Free_AI/Web/API", target: "/nishaichat/free_ai/web/api", method: "POST", search: "?model=auto%3Afree", body: "{\"model\":\"auto:free\"}" },
+    { pathname: "/FREE_AI/", target: "/nishaichat/free_ai/web" },
+  ];
+
+  for (const route of routes) {
+    const method = route.method || "GET";
+    const originalUrl = new URL(`${route.pathname}${route.search || ""}`, ORIGIN);
+    let nextCalled = false;
+    const request = new Request(originalUrl, {
+      method,
+      ...(route.body ? { headers: { "content-type": "application/json" }, body: route.body } : {}),
+    });
+    const response = await onRequest({
+      request,
+      env: { CF_PAGES_BRANCH: "preview" },
+      next: async () => { nextCalled = true; return new Response("should not reach the SPA"); },
+    });
+    const expectedUrl = new URL(`${route.target}${originalUrl.search}`, ORIGIN).toString();
+    assert.equal(response.status, 308, route.pathname);
+    assert.equal(response.headers.get("location"), expectedUrl, route.pathname);
+    assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow, noarchive", route.pathname);
+    assert.equal(request.method, method, route.pathname);
+    assert.equal(request.bodyUsed, false, route.pathname);
+    assert.equal(nextCalled, false, route.pathname);
+  }
+
+  let legacyAPIRouteReached = false;
+  const legacyPreflight = await onRequest({
+    request: new Request(`${ORIGIN}/free_ai/web/api`, { method: "OPTIONS", headers: { origin: "https://client.example" } }),
+    env: { CF_PAGES_BRANCH: "preview" },
+    next: async () => {
+      legacyAPIRouteReached = true;
+      return new Response(null, { status: 204, headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
+        "access-control-allow-headers": "Content-Type",
+      } });
+    },
+  });
+  assert.equal(legacyAPIRouteReached, true, "the old API alias remains available for existing clients");
+  assert.equal(legacyPreflight.status, 204, "preserving the API alias avoids redirecting browser CORS preflights");
+  assert.equal(legacyPreflight.headers.get("location"), null);
+  assert.equal(legacyPreflight.headers.get("access-control-allow-origin"), "*");
 });
 
 test("isolated run and inert preview documents have separate sandbox-only response CSPs", async () => {
