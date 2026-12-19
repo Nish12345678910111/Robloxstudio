@@ -7,6 +7,11 @@ async function browsePublicPage(...args) {
   return renderPublicPage(...args);
 }
 
+async function fetchPublicJson(...args) {
+  const { fetchPublicJson: readPublicJson } = await import("./headless-browser.js");
+  return readPublicJson(...args);
+}
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 // Current-information requests can require several upstream calls before the SSE stream finishes.
@@ -34,5 +39,6 @@ export async function POST(request) {
     env,
     trustedTempAIChat,
     browserImpl: browsePublicPage,
+    publicJsonImpl: fetchPublicJson,
   });
 }

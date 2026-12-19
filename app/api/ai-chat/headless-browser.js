@@ -1,5 +1,6 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, createServer } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { connect as netConnect, isIP } from "node:net";
 import { tmpdir } from "node:os";
 import chromium from "@sparticuz/chromium";
@@ -16,6 +17,8 @@ const MAX_TOTAL_RESPONSE_BYTES = 12 * 1024 * 1024;
 const MAX_TUNNEL_RESPONSE_BYTES = 6 * 1024 * 1024;
 const MAX_REDIRECTS = 6;
 const MAX_PAGE_TEXT_CHARS = 2_800;
+const MAX_PUBLIC_JSON_BYTES = 8_000;
+const MAX_PUBLIC_JSON_DURATION_MS = 8_000;
 const MAX_EXTRACTION_NODES = 6_000;
 const MAX_PAGE_LINKS = 6;
 const BLOCKED_RESOURCE_TYPES = new Set(["eventsource", "font", "image", "manifest", "media", "object", "other", "ping", "prefetch", "preload", "subframe", "websocket"]);
@@ -91,6 +94,107 @@ export async function resolvePublicWebUrl(value, { lookupHostname = dnsLookup } 
 
 export async function assertPublicWebUrl(value, options = {}) {
   return (await resolvePublicWebUrl(value, options)).url;
+}
+
+/** One JSON-only public GET, pinned to validated DNS and bounded before parsing. */
+export async function fetchPublicJson(args = {}, { signal, lookupHostname = dnsLookup, requestImpl } = {}) {
+  if (signal?.aborted) throw signal.reason || new Error("Public JSON request was cancelled.");
+  const requestedLimit = args.maxBytes === undefined ? 6_000 : args.maxBytes;
+  if (!Number.isInteger(requestedLimit) || requestedLimit < 256 || requestedLimit > MAX_PUBLIC_JSON_BYTES) {
+    throw new Error(`Public JSON responses must be limited to 256-${MAX_PUBLIC_JSON_BYTES} bytes.`);
+  }
+  const destination = await resolvePublicWebUrl(args.url, { lookupHostname });
+  if (signal?.aborted) throw signal.reason || new Error("Public JSON request was cancelled.");
+  const address = destination.addresses[0];
+  const hostname = cleanHostname(destination.url.hostname);
+  const transport = requestImpl || (destination.url.protocol === "https:" ? httpsRequest : httpRequest);
+  const options = {
+    hostname: address.address,
+    family: address.family,
+    port: destination.url.protocol === "https:" ? 443 : 80,
+    method: "GET",
+    path: `${destination.url.pathname}${destination.url.search}`,
+    headers: {
+      accept: "application/json",
+      "accept-encoding": "identity",
+      connection: "close",
+      host: destination.url.host,
+    },
+    agent: false,
+  };
+  if (destination.url.protocol === "https:" && !isIP(hostname)) options.servername = hostname;
+
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    let response = null;
+    let timer;
+    let request;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abortRequest);
+    };
+    const fail = error => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      response?.destroy();
+      request?.destroy();
+      reject(error instanceof Error ? error : new Error("Public JSON request failed."));
+    };
+    const abortRequest = () => fail(signal.reason || new Error("Public JSON request was cancelled."));
+    try {
+      request = transport(options, incoming => {
+        response = incoming;
+        const status = Number(incoming.statusCode) || 0;
+        if (status >= 300 && status < 400) { fail(new Error("Redirects are disabled for public JSON requests.")); return; }
+        if (status < 200 || status >= 300) { fail(new Error(`Public JSON endpoint returned HTTP ${status || "an invalid status"}.`)); return; }
+        const contentType = String(incoming.headers["content-type"] || "").split(";", 1)[0].trim().toLowerCase();
+        if (!/^application\/(?:json|[a-z0-9][a-z0-9.+-]*\+json)$/.test(contentType)) {
+          fail(new Error("The public endpoint did not return an application/json response."));
+          return;
+        }
+        const contentEncoding = String(incoming.headers["content-encoding"] || "identity").trim().toLowerCase();
+        if (contentEncoding && contentEncoding !== "identity") {
+          fail(new Error("Compressed public JSON responses are not supported."));
+          return;
+        }
+        const declaredLength = String(incoming.headers["content-length"] || "");
+        if (declaredLength && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > requestedLimit)) {
+          fail(new Error(`The public JSON response exceeds the ${requestedLimit}-byte limit.`));
+          return;
+        }
+        const chunks = [];
+        let totalBytes = 0;
+        incoming.on("data", chunk => {
+          totalBytes += chunk.byteLength;
+          if (totalBytes > requestedLimit) { fail(new Error(`The public JSON response exceeds the ${requestedLimit}-byte limit.`)); return; }
+          chunks.push(Buffer.from(chunk));
+        });
+        incoming.on("aborted", () => fail(new Error("The public JSON response ended before completion.")));
+        incoming.on("error", () => fail(new Error("The public JSON response could not be read.")));
+        incoming.on("end", () => {
+          if (settled) return;
+          try {
+            const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, totalBytes)).replace(/^\uFEFF/, "");
+            const data = JSON.parse(text);
+            settled = true;
+            cleanup();
+            resolve({ ok: true, url: destination.url.href.slice(0, MAX_URL_LENGTH), status, contentType, byteLength: totalBytes, data });
+          } catch {
+            fail(new Error("The public endpoint returned invalid UTF-8 JSON."));
+          }
+        });
+      });
+      request.setTimeout(MAX_PUBLIC_JSON_DURATION_MS, () => fail(new Error("The public JSON request exceeded its 8-second time limit.")));
+      request.on("error", () => fail(new Error("The public JSON endpoint could not be reached safely.")));
+      timer = setTimeout(() => fail(new Error("The public JSON request exceeded its 8-second time limit.")), MAX_PUBLIC_JSON_DURATION_MS);
+      if (signal?.aborted) { abortRequest(); return; }
+      signal?.addEventListener("abort", abortRequest, { once: true });
+      request.end();
+    } catch {
+      fail(new Error("The public JSON endpoint could not be reached safely."));
+    }
+  });
 }
 
 function proxyError(response, status = 403, message = "Public web proxy rejected this request.") {

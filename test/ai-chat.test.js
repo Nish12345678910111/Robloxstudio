@@ -1,16 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
 import { strFromU8, unzipSync } from "fflate";
-import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, configuredAIProviderNames, generateDesignedPdf, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
+import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, createRequestArtifactRegistry, configuredAIProviderNames, generateDesignedPdf, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
 import { createToolMarkupStreamParser, parseToolCallMarkup, stripToolMarkupForDisplay } from "../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "../cloudflare-pages/src/shared/nish-ai-virtual-tools.js";
 import { runSafeAwk } from "../cloudflare-pages/src/shared/nish-ai-virtual-awk.js";
-import { filterPinnedChatArtifacts, resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
+import { filterPinnedChatArtifacts, normalizePinnedArtifactFiles, resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
 import { createBrowserChatStore, createChatRecord, sanitizeStoredMessage } from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
 import { interactiveChartPreview, sanitizeInteractiveChart } from "../cloudflare-pages/src/shared/nish-ai-chart-preview.js";
 import { onRequestPatch as updateAccount } from "../functions/api/me.js";
@@ -21,6 +22,7 @@ import { onRequest as tempAIChatApiSlash, onRequestOptions as tempAIChatApiOptio
 import { onRequest as nishAIChatApi, onRequestOptions as nishAIChatApiOptions } from "../functions/nishaichat/api.js";
 import { onRequest as nishAIChatApiSlash, onRequestOptions as nishAIChatApiSlashOptions } from "../functions/nishaichat/api/index.js";
 import { readLimitedBody } from "../functions/_lib/http.js";
+import { fetchPublicJson } from "../app/api/ai-chat/headless-browser.js";
 import { SAFE_TEXT_FILE_MEDIA_TYPES } from "../functions/_lib/ai-text-files.js";
 import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 import { CHAT_MESSAGE_PAGE_SIZE, CURRENT_HISTORY_INDEX_MAX_BYTES, SAVED_CHATS_INDEX_MAX_BYTES, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages, utf8ByteLength } from "../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
@@ -89,7 +91,7 @@ function firstLocalZipEntry(bytes) {
   };
 }
 
-async function runToolCall(name, args, { generateTitle = false, directApiClient = false, toolFetchImpl, messages = [{ role: "user", content: name === "svg_to_pdf" ? "Convert this SVG file to a PDF." : name === "create_pdf_file" ? "Create a PDF document." : `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [], attachments = [] } = {}) {
+async function runToolCall(name, args, { generateTitle = false, directApiClient = false, toolFetchImpl, publicJsonImpl, messages = [{ role: "user", content: name === "svg_to_pdf" ? "Convert this SVG file to a PDF." : name === "create_pdf_file" ? "Create a PDF document." : `Run the ${name} tool.` }], memoryLimit = 20, currentHistoryIndex = [], savedChatsIndex = [], workspaceFiles = [], attachments = [] } = {}) {
   let providerCalls = 0;
   let firstRequestMessages = [];
   let firstRequestToolNames = [];
@@ -102,6 +104,7 @@ async function runToolCall(name, args, { generateTitle = false, directApiClient 
     currentHistoryIndex,
     savedChatsIndex,
     directApiClient,
+    publicJsonImpl,
     env: { BAZAARLINK_API_KEY: "test-key" },
     userId: "tool-test",
     generateTitle,
@@ -337,7 +340,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "browse_public_page", "search_database_files", "load_database_file", "pin_file", "calculate", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "analyze_attached_image", "understand_video"]);
+  assert.deepEqual(tools, ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video"]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, SAFE_TEXT_FILE_MEDIA_TYPES);
@@ -359,7 +362,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /Never use Pollinations/);
   assert.match(AI_SYSTEM_PROMPT, /Automatically call recall_chat_memory whenever the user references past conversations, earlier messages in this chat, or asks what they said or what you talked about before/);
   assert.match(AI_SYSTEM_PROMPT, /full current-chat history and compact saved-chat index arrive from the browser for this request only/);
-  assert.match(AI_SYSTEM_PROMPT, /create_svg_image to make an original, self-contained SVG/);
+  assert.match(AI_SYSTEM_PROMPT, /create_svg_image to create and emit one original, self-contained SVG artifact/);
   assert.match(AI_SYSTEM_PROMPT, /user requests any PDF deliverable.*MUST call create_pdf_file/);
   assert.match(AI_SYSTEM_PROMPT, /a bespoke SVG page in svg \(one page\) or ordered pages/);
   assert.match(AI_SYSTEM_PROMPT, /never use the server's fixed text-document renderer or any canned page template/);
@@ -413,7 +416,7 @@ test("direct API tools are scoped to server tools plus client-owned virtual CLI 
   assert.match(DIRECT_API_SYSTEM_PROMPT, /never infer execution from tool status events alone/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /caller owns any per-user\/per-chat RAM state/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /does not persist conversation, CLI, or curl state/);
-  assert.match(DIRECT_API_SYSTEM_PROMPT, /only describe artifacts that arrive in artifact SSE events/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /only describe artifacts whose IDs appear in a pinned_files SSE event and whose matching artifact SSE events arrived/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /two optional client-side tools, run_virtual_cli and run_curl/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /The API never executes run_virtual_cli or run_curl/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /Use run_curl only for bounded public HTTPS GET\/HEAD requests/);
@@ -594,16 +597,272 @@ test("message attachment cards accept only pinned turn files and explicitly pinn
     { filename: "other.js", isPinned: false },
   ]);
   assert.deepEqual(visible.map(file => file.id), ["turn-pinned", "flag-pinned"]);
+  const emitted = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", filename: "report.txt", mediaType: "text/plain", content: "hello" };
+  const confirmed = normalizePinnedArtifactFiles([
+    { id: emitted.id, filename: emitted.filename, mediaType: emitted.mediaType, byteLength: 5 },
+    { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", filename: emitted.filename, mediaType: emitted.mediaType, byteLength: 5 },
+    { id: emitted.id, filename: emitted.filename, mediaType: emitted.mediaType, byteLength: 6 },
+  ], [emitted]);
+  assert.deepEqual(confirmed, [{ id: emitted.id, filename: "report.txt", mediaType: "text/plain", byteLength: 5 }], "pin metadata must match an artifact emitted during the same request and its UTF-8 size");
+  assert.deepEqual(filterPinnedChatArtifacts([emitted], confirmed), [emitted]);
+  assert.deepEqual(filterPinnedChatArtifacts([emitted], []), [], "an artifact is not offered until pinned_files confirms it");
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const bubble = page.slice(page.indexOf("const MessageBubble = memo(function MessageBubble"), page.indexOf("function retryAfterSeconds"));
   const artifactQueueStart = page.indexOf("const queueArtifactPersistence =");
   const artifactQueueEnd = page.indexOf("resetIdleTimer();", artifactQueueStart);
   const artifactQueue = page.slice(artifactQueueStart, artifactQueueEnd);
-  assert.match(bubble, /filterPinnedChatArtifacts\(message\.artifacts, message\.pinnedFiles\)/);
+  assert.match(bubble, /filterPinnedChatArtifacts\(message\.artifacts, message\.pinnedArtifacts\)/);
   assert.match(page, /pinnedFiles: requestPinnedFiles/);
+  assert.match(page, /event\.type === "pinned_files" && Array\.isArray\(event\.files\)/);
+  assert.match(page, /normalizePinnedArtifactFiles\(event\.files, \[\.\.\.requestArtifactEvents\.values\(\)\]\)/);
+  assert.match(page, /confirmedPdf = confirmed\.map\(file => requestArtifactEvents\.get\(file\.id\)\)\.find\(artifact => artifact\?\.mediaType === "application\/pdf"\)/);
+  assert.doesNotMatch(page, /if \(event\.artifact\.mediaType === "application\/pdf"\) setPreviewArtifact\(event\.artifact\)/);
+  assert.match(page, /if \(confirmedPdf\) setPreviewArtifact\(confirmedPdf\)/);
   assert.match(page, /if \(toolName === "pin_files_to_context"\)/);
-  assert.match(artifactQueue, /return \{ \.\.\.message, artifacts: next\.slice\(-12\) \}/);
+  assert.match(artifactQueue, /return \{ \.\.\.message, artifacts: next\.slice\(-20\) \}/);
   assert.doesNotMatch(artifactQueue, /workspaceFiles\.map|artifacts:\s*\[\.\.\.activeChatRef\.current\?\.workspaceFiles/);
+});
+
+test("website and authenticated direct API streams deliver only artifacts confirmed by pinned_files", async () => {
+  const originalFetch = globalThis.fetch;
+  const prompt = "Create a JSON file named delivery.json with a short ready status.";
+  try {
+    for (const directApi of [false, true]) {
+    let providerCalls = 0;
+    const providerRequests = [];
+    let pinnedToolResult = null;
+    const providerFetch = async (_url, options) => {
+      providerCalls++;
+      const request = JSON.parse(options.body);
+      providerRequests.push(request);
+      assert.ok(request.tools.some(tool => tool.function.name === "pin_file_for_delivery"));
+      if (providerCalls === 1) return jsonApiResponse({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "delivery-create-call", type: "function", function: {
+          name: "create_json_file", arguments: JSON.stringify({ filename: "delivery", data: { status: "ready" } }),
+        } }],
+      } }] });
+      if (providerCalls === 2) {
+        const fileMessage = request.messages.filter(message => message.role === "tool").map(message => {
+          try { return JSON.parse(message.content); } catch { return null; }
+        }).find(result => result?.artifactId);
+        assert.ok(fileMessage?.artifactId, "the successful file tool returns a request-scoped artifact ID");
+        return jsonApiResponse({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant",
+          tool_calls: [{ id: "delivery-pin-call", type: "function", function: {
+            name: "pin_file_for_delivery", arguments: JSON.stringify({ artifact_ids: [fileMessage.artifactId] }),
+          } }],
+        } }] });
+      }
+      const pinMessage = request.messages.filter(message => message.role === "tool").map(message => {
+        try { return JSON.parse(message.content); } catch { return null; }
+      }).find(result => result?.artifactIds);
+      pinnedToolResult = pinMessage;
+      assert.equal(pinMessage?.artifactIds?.length, 1);
+      return upstreamSse([
+        { choices: [{ delta: { content: "delivery.json is ready." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    };
+
+    let response;
+    if (directApi) {
+      globalThis.fetch = providerFetch;
+      response = await aiChat({
+        request: new Request(`https://nish.test/api/ai-chat`, {
+          method: "POST",
+          headers: { origin: "https://nish.test", "content-type": "application/json", "cf-connecting-ip": `198.51.100.${Math.floor(Math.random() * 200) + 1}` },
+          body: JSON.stringify({ messages: [{ role: "user", content: prompt }], currentUserRequest: prompt }),
+        }),
+        env: { BAZAARLINK_API_KEY: "direct-delivery-test-key" },
+        trustedTempAIChat: true,
+        getUserImpl: async () => null,
+      });
+    } else {
+      response = await createAIStreamResponse({
+        messages: [{ role: "user", content: prompt }],
+        currentUserRequest: prompt,
+        env: { BAZAARLINK_API_KEY: "website-delivery-test-key" },
+        fetchImpl: providerFetch,
+      });
+    }
+
+    assert.equal(response.status, 200);
+    const events = serverEvents(await response.text());
+    const artifactIndex = events.findIndex(event => event.type === "artifact");
+    const pinIndex = events.findIndex(event => event.type === "pinned_files");
+    assert.ok(artifactIndex >= 0 && pinIndex > artifactIndex, "the artifact bytes arrive before the confirmation metadata");
+    const artifact = events[artifactIndex].artifact;
+    const pinned = events[pinIndex].files;
+    assert.equal(pinned.length, 1);
+    assert.equal(pinned[0].id, artifact.id);
+    assert.equal(pinned[0].filename, artifact.filename);
+    assert.equal(pinned[0].mediaType, artifact.mediaType);
+    assert.equal(pinned[0].byteLength, new TextEncoder().encode(artifact.content).byteLength);
+    assert.deepEqual(pinnedToolResult.artifactIds, [artifact.id]);
+    assert.equal(events.at(-1).type, "done");
+    if (directApi) assert.ok(events.some(event => event.type === "tools_used" && event.tools.some(tool => tool.name === "pin_file_for_delivery")));
+    assert.doesNotMatch(JSON.stringify(events), /direct-delivery-test-key|website-delivery-test-key/);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("authenticated stored-PDF delivery emits only verified pinned references, never inline bytes", async () => {
+  const artifactId = "55555555-5555-4555-8555-555555555555";
+  const requestKey = "66666666-6666-4666-8666-666666666666";
+  const registrationCalls = [];
+  let providerCalls = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create a one-page PDF checklist." }],
+    currentUserRequest: "Create a one-page PDF checklist.",
+    artifactRequestKey: requestKey,
+    userId: "pdf-delivery-owner",
+    env: { BAZAARLINK_API_KEY: "stored-pdf-delivery-test-key" },
+    providerHealthStore: new Map(),
+    registerPdfArtifactImpl: async (userId, key, file) => {
+      registrationCalls.push({ userId, key, filename: file.filename, mediaType: file.mediaType, size: file.size });
+      return {
+        id: artifactId,
+        filename: file.filename,
+        mediaType: file.mediaType,
+        size: file.size,
+        sha256: file.sha256,
+        pageCount: file.pageCount,
+        previewSpec: file.previewSpec,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        created: true,
+      };
+    },
+    fetchImpl: async (_url, options) => {
+      providerCalls++;
+      const request = JSON.parse(options.body);
+      if (providerCalls === 1) return jsonApiResponse({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant", tool_calls: [{ id: "stored-pdf-create", type: "function", function: {
+          name: "create_pdf_file", arguments: JSON.stringify({ filename: "checklist", title: "Checklist", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><rect width="100" height="100" fill="#ffffff"/><text x="10" y="25" font-size="12" fill="#111111">Ready</text></svg>' }),
+        } }],
+      } }] });
+      if (providerCalls === 2) {
+        const creation = request.messages.filter(message => message.role === "tool").map(message => {
+          try { return JSON.parse(message.content); } catch { return null; }
+        }).find(result => result?.artifactId);
+        assert.equal(creation?.artifactId, artifactId);
+        assert.equal(creation?.downloadUrl, `/api/ai-artifacts/${artifactId}`);
+        return jsonApiResponse({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", tool_calls: [{ id: "stored-pdf-pin", type: "function", function: {
+            name: "pin_file_for_delivery", arguments: JSON.stringify({ artifact_ids: [artifactId] }),
+          } }],
+        } }] });
+      }
+      return upstreamSse([
+        { choices: [{ delta: { content: "The PDF checklist is ready." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  assert.equal(response.status, 200);
+  const events = serverEvents(await response.text());
+  const artifactIndex = events.findIndex(event => event.type === "artifact");
+  const pinIndex = events.findIndex(event => event.type === "pinned_files");
+  assert.ok(artifactIndex >= 0 && pinIndex > artifactIndex);
+  const artifact = events[artifactIndex].artifact;
+  assert.equal(artifact.id, artifactId);
+  assert.equal(artifact.serverStored, true);
+  assert.equal(typeof artifact.content, "undefined", "the browser receives only the protected download reference");
+  assert.equal(artifact.downloadUrl, `/api/ai-artifacts/${artifactId}`);
+  assert.deepEqual(events[pinIndex].files, [{
+    id: artifactId,
+    filename: "checklist.pdf",
+    mediaType: "application/pdf",
+    byteLength: artifact.size,
+    downloadUrl: artifact.downloadUrl,
+  }]);
+  assert.deepEqual(registrationCalls, [{ userId: "pdf-delivery-owner", key: requestKey, filename: "checklist.pdf", mediaType: "application/pdf", size: artifact.size }]);
+  assert.equal(events.at(-1).type, "done");
+  assert.doesNotMatch(JSON.stringify(events), /stored-pdf-delivery-test-key/);
+});
+
+test("delivery registry accepts 20 files and exactly 10 MiB, and rejects invalid, unknown, or oversized pins", () => {
+  const makeId = index => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  const registry = createRequestArtifactRegistry();
+  const ids = [];
+  for (let index = 1; index <= 21; index++) {
+    const artifact = { id: makeId(index), filename: `note-${index}.txt`, mediaType: "text/plain", content: "x" };
+    const prepared = registry.prepare(artifact);
+    assert.equal(registry.register(prepared).added, true);
+    ids.push(artifact.id);
+  }
+  const twenty = registry.pin(ids.slice(0, 20));
+  assert.equal(twenty.length, 20, "the 20-file upper boundary is accepted");
+  assert.throws(() => registry.pin(ids), /artifact_ids must contain 1-20/);
+  assert.throws(() => registry.pin([]), /artifact_ids must contain 1-20/);
+  assert.throws(() => registry.pin(["not-a-uuid"]), /valid artifact UUID/);
+  assert.throws(() => registry.pin([makeId(99)]), /emitted by file tools in this exact request/);
+  assert.deepEqual(registry.pin([ids[0], ids[0]]).map(file => file.id), [ids[0]], "duplicate IDs are safely collapsed");
+
+  const storedPdf = (id, filename, size) => ({
+    id,
+    filename,
+    mediaType: "application/pdf",
+    serverStored: true,
+    size,
+    sha256: "a".repeat(64),
+    pageCount: 1,
+    downloadUrl: `/api/ai-artifacts/${id}`,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const registerStoredPdf = (target, artifact) => assert.equal(target.register(target.prepare(artifact)).added, true);
+  const fiveMiB = 5 * 1024 * 1024;
+  const exactLimitRegistry = createRequestArtifactRegistry();
+  const exactA = storedPdf(makeId(101), "first.pdf", fiveMiB);
+  const exactB = storedPdf(makeId(102), "second.pdf", fiveMiB);
+  registerStoredPdf(exactLimitRegistry, exactA);
+  registerStoredPdf(exactLimitRegistry, exactB);
+  assert.equal(exactLimitRegistry.pin([exactA.id, exactB.id]).reduce((total, file) => total + file.byteLength, 0), 10 * 1024 * 1024,
+    "the aggregate 10 MiB boundary is accepted for verified stored PDFs");
+
+  const overLimitRegistry = createRequestArtifactRegistry();
+  const overA = storedPdf(makeId(103), "first.pdf", fiveMiB);
+  const overB = storedPdf(makeId(104), "second.pdf", fiveMiB + 1);
+  registerStoredPdf(overLimitRegistry, overA);
+  registerStoredPdf(overLimitRegistry, overB);
+  assert.throws(() => overLimitRegistry.pin([overA.id, overB.id]), /limited to 10 MiB/);
+  assert.throws(() => overLimitRegistry.prepare({ ...storedPdf(makeId(105), "unsafe.pdf", 10), downloadUrl: "https://attacker.test/file.pdf" }), /secure artifact download reference failed verification/);
+});
+
+test("pin_file_for_delivery rejects a valid UUID not emitted in this request and sends no confirmation", async () => {
+  let providerCalls = 0;
+  let rejectedToolResult;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Deliver the report from an earlier request." }],
+    currentUserRequest: "Deliver the report from an earlier request.",
+    env: { BAZAARLINK_API_KEY: "pin-failure-test-key" },
+    providerHealthStore: new Map(),
+    fetchImpl: async (_url, init) => {
+      providerCalls++;
+      if (providerCalls === 1) return jsonApiResponse({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant", tool_calls: [{ id: "unknown-prior-file-pin", type: "function", function: {
+          name: "pin_file_for_delivery", arguments: JSON.stringify({ artifact_ids: ["88888888-8888-4888-8888-888888888888"] }),
+        } }],
+      } }] });
+      const request = JSON.parse(init.body);
+      rejectedToolResult = request.messages.find(message => message.role === "tool" && message.tool_call_id === "unknown-prior-file-pin")?.content;
+      assert.ok(rejectedToolResult, "the provider receives a bounded tool failure rather than a delivery confirmation");
+      return upstreamSse([
+        { choices: [{ delta: { content: "I could not confirm that earlier file for delivery." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const toolResult = events.find(event => event.type === "tool" && event.name === "pin_file_for_delivery" && event.state === "failed");
+  assert.match(rejectedToolResult || "", /Only artifact UUIDs emitted by file tools in this exact request/);
+  assert.equal(toolResult?.state, "failed");
+  assert.equal(events.some(event => event.type === "pinned_files"), false);
+  assert.equal(events.some(event => event.type === "artifact"), false);
+  assert.equal(events.at(-1).type, "done");
+  assert.equal(providerCalls, 2);
 });
 
 test("Nish AI Chat paginates eighty messages in batches of twenty-five and preserves scroll position", () => {
@@ -1387,6 +1646,96 @@ test("public JSON API tests enforce HTTPS allowlists, safe POST paths, and bound
   await assert.rejects(runBrowserTool("api_test", { url: "https://jsonplaceholder.typicode.com/users", method: "POST", body: "{}" }, { fetchImpl: noFetch }), /safe echo\/demo endpoints/);
   await assert.rejects(runBrowserTool("api_test", { url: "https://jsonplaceholder.typicode.com/posts", method: "POST", body: JSON.stringify({ access_token: "never send" }) }, { fetchImpl: noFetch }), /Secret-like field names/);
   assert.equal(unsafeFetches, 0);
+});
+
+test("fetch_public_json pins public DNS and rejects redirects, bad MIME, oversize bodies, and timeouts", async () => {
+  const hostname = "json.example.com";
+  const resolved = [];
+  const lookupHostname = async value => {
+    resolved.push(value);
+    return [{ address: "1.1.1.1", family: 4 }];
+  };
+  const createMockRequest = ({ statusCode = 200, headers = {}, chunks = [], timeout = false, abort = null } = {}) => {
+    let captured;
+    const requestImpl = (options, onResponse) => {
+      captured = options;
+      const request = new EventEmitter();
+      request.setTimeout = (_milliseconds, callback) => { request.timeoutCallback = callback; };
+      request.destroy = () => {};
+      request.end = () => {
+        if (timeout) { queueMicrotask(() => request.timeoutCallback?.()); return; }
+        if (abort) { queueMicrotask(abort); return; }
+        const response = new EventEmitter();
+        response.statusCode = statusCode;
+        response.headers = headers;
+        response.destroy = () => {};
+        onResponse(response);
+        queueMicrotask(() => {
+          for (const chunk of chunks) response.emit("data", Buffer.from(chunk));
+          response.emit("end");
+        });
+      };
+      return request;
+    };
+    return { requestImpl, get captured() { return captured; } };
+  };
+
+  const json = JSON.stringify({ ok: true, value: 42 });
+  const valid = createMockRequest({
+    headers: { "content-type": "application/json; charset=utf-8", "content-length": String(Buffer.byteLength(json)), "content-encoding": "identity" },
+    chunks: [json],
+  });
+  const result = await fetchPublicJson({ url: `https://${hostname}/v1/data?q=7`, maxBytes: 256 }, {
+    lookupHostname,
+    requestImpl: valid.requestImpl,
+  });
+  assert.deepEqual(result.data, { ok: true, value: 42 });
+  assert.equal(result.status, 200);
+  assert.equal(result.byteLength, Buffer.byteLength(json));
+  assert.deepEqual(resolved, [hostname]);
+  assert.equal(valid.captured.hostname, "1.1.1.1", "the socket target is the validated address, not a second DNS lookup");
+  assert.equal(valid.captured.servername, hostname, "TLS still verifies the original hostname");
+  assert.equal(valid.captured.method, "GET");
+  assert.equal(valid.captured.port, 443);
+  assert.equal(valid.captured.path, "/v1/data?q=7");
+  assert.equal(valid.captured.headers.host, hostname);
+  assert.equal(valid.captured.headers.accept, "application/json");
+  assert.equal(valid.captured.headers["accept-encoding"], "identity");
+  assert.equal("authorization" in valid.captured.headers, false);
+
+  let unsafeRequests = 0;
+  await assert.rejects(fetchPublicJson({ url: "http://127.0.0.1/private" }, {
+    requestImpl: () => { unsafeRequests++; throw new Error("must not be called"); },
+  }), /Local and private/);
+  await assert.rejects(fetchPublicJson({ url: `https://${hostname}/data` }, {
+    lookupHostname: async () => [{ address: "10.10.0.8", family: 4 }],
+    requestImpl: () => { unsafeRequests++; throw new Error("must not be called"); },
+  }), /private|blocked/i);
+  assert.equal(unsafeRequests, 0);
+  await assert.rejects(fetchPublicJson({ url: `https://${hostname}/data`, maxBytes: 255 }, { lookupHostname }), /256-8000/);
+
+  for (const [spec, expected] of [
+    [{ statusCode: 302, headers: { location: "https://attacker.example/" } }, /Redirects are disabled/],
+    [{ headers: { "content-type": "text/html" }, chunks: ["<html>"] }, /application\/json/],
+    [{ headers: { "content-type": "application/json", "content-encoding": "gzip" } }, /Compressed/],
+    [{ headers: { "content-type": "application/json", "content-length": "257" } }, /exceeds the 256-byte limit/],
+    [{ headers: { "content-type": "application/json" }, chunks: ["x".repeat(257)] }, /exceeds the 256-byte limit/],
+    [{ headers: { "content-type": "application/json" }, chunks: ["not-json"] }, /invalid UTF-8 JSON/],
+    [{ headers: { "content-type": "application/json" }, chunks: [new Uint8Array([0xff, 0xfe])] }, /invalid UTF-8 JSON/],
+  ]) {
+    const mock = createMockRequest(spec);
+    await assert.rejects(fetchPublicJson({ url: `https://${hostname}/data`, maxBytes: 256 }, { lookupHostname, requestImpl: mock.requestImpl }), expected);
+  }
+
+  const timed = createMockRequest({ timeout: true });
+  await assert.rejects(fetchPublicJson({ url: `https://${hostname}/slow` }, { lookupHostname, requestImpl: timed.requestImpl }), /8-second time limit/);
+  const controller = new AbortController();
+  const aborted = createMockRequest({ abort: () => controller.abort(new Error("test cancellation")) });
+  await assert.rejects(fetchPublicJson({ url: `https://${hostname}/abort` }, {
+    signal: controller.signal,
+    lookupHostname,
+    requestImpl: aborted.requestImpl,
+  }), /test cancellation/);
 });
 
 test("the three-second JavaScript sandbox captures logs and return values", async () => {
@@ -3036,6 +3385,28 @@ test("all server tools execute successfully and return usable results or artifac
   const exercises = [
     { name: "search_web", args: { query: "ordinary example query" }, verify: ({ toolResult }) => assert.deepEqual(toolResult.results, []) },
     { name: "calculate", args: { expression: "-2^2 + 6" }, verify: ({ toolResult }) => assert.equal(toolResult.result, 2) },
+    { name: "calculate_loan_estimate", args: { principal: 1_200, annualRatePercent: 0, termMonths: 12 }, verify: ({ toolResult }) => {
+      assert.equal(toolResult.monthlyPayment, 100);
+      assert.equal(toolResult.totalPaid, 1_200);
+      assert.equal(toolResult.estimatedInterest, 0);
+      assert.match(toolResult.note, /estimate rounded to two decimal places/);
+    } },
+    { name: "compare_unit_prices", args: { items: [
+      { label: "Bulk rice", totalPrice: 10, quantity: 2, unit: "kg", currency: "INR" },
+      { label: "Small bag", totalPrice: 8, quantity: 1, unit: "kg", currency: "INR" },
+    ] }, verify: ({ toolResult }) => {
+      assert.equal(toolResult.cheapest[0].label, "Bulk rice");
+      assert.deepEqual(toolResult.ranked.map(item => item.pricePerUnit), [5, 8]);
+      assert.match(toolResult.note, /No unit conversion, tax, shipping, or quality adjustment/);
+    } },
+    { name: "fetch_public_json", args: { url: "https://json.example.test/v1/status", maxBytes: 256 }, publicJsonImpl: async (args, { signal }) => {
+      assert.deepEqual(args, { url: "https://json.example.test/v1/status", maxBytes: 256 });
+      assert.ok(signal instanceof AbortSignal);
+      return { ok: true, status: 200, contentType: "application/json", byteLength: 11, data: { ready: true } };
+    }, verify: ({ toolResult }) => {
+      assert.equal(toolResult.status, 200);
+      assert.deepEqual(toolResult.data, { ready: true });
+    } },
     { name: "convert_units", args: { value: 2, from: "km", to: "m" }, verify: ({ toolResult }) => assert.deepEqual(toolResult, { value: 2000, from: "km", to: "m" }) },
     { name: "get_current_time", args: { timezone: "Asia/Kolkata" }, verify: ({ toolResult }) => {
       assert.equal(toolResult.timezone, "Asia/Kolkata");
@@ -3067,6 +3438,21 @@ test("all server tools execute successfully and return usable results or artifac
       assert.match(document, /• Safe item/);
       assert.match(document, /A &lt;tag&gt; is text\./);
       assert.match(strFromU8(entries["docProps/core.xml"]), /Ada &amp; Team/);
+    } },
+    { name: "create_invoice_file", args: { filename: "invoice", invoiceNumber: "INV-42", issueDate: "2026-12-01", currency: "INR", taxRatePercent: 5, items: [
+      { description: "Design work", quantity: 2, unitPrice: 100 },
+      { description: "Review", quantity: 1, unitPrice: 50 },
+    ] }, verify: ({ artifact, toolResult }) => {
+      assert.equal(artifact.filename, "invoice.docx");
+      assert.equal(artifact.mediaType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+      assert.equal(artifact.encoding, "base64");
+      assert.deepEqual(toolResult.invoiceSummary, { itemCount: 2, currency: "INR", subtotal: 250, total: 262.5, taxRatePercent: 5, taxAmount: 12.5 });
+      const document = strFromU8(unzipSync(new Uint8Array(Buffer.from(artifact.content, "base64")))["word/document.xml"]);
+      assert.match(document, /Invoice number: INV-42/);
+      assert.match(document, /INR 250\.00/);
+      assert.match(document, /INR 12\.50/);
+      assert.match(document, /INR 262\.50/);
+      assert.match(document, /Name: Not supplied/);
     } },
     { name: "create_odt_file", args: { filename: "notes", title: "Notes", content: "# Opening\n\nA <safe> paragraph.\n- First item", creator: "Writer & Co" }, verify: ({ artifact }) => {
       assert.equal(artifact.filename, "notes.odt");
@@ -3152,10 +3538,13 @@ test("all server tools execute successfully and return usable results or artifac
       assert.doesNotMatch(artifact.content, /script|bad\(\)/);
     } },
   ];
-  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "analyze_attached_image", "understand_video", ...REALTIME_DATA_TOOL_NAMES]);
+  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...REALTIME_DATA_TOOL_NAMES]);
   assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
-    const execution = await runToolCall(exercise.name, exercise.args, { generateTitle: exercise.generateTitle === true });
+    const execution = await runToolCall(exercise.name, exercise.args, {
+      generateTitle: exercise.generateTitle === true,
+      publicJsonImpl: exercise.publicJsonImpl,
+    });
     assert.equal(execution.providerCalls, 2, `${exercise.name} should return control to the assistant`);
     assert.equal(execution.toolResult?.error, undefined, `${exercise.name} should not return an error`);
     assert.ok(execution.events.some(event => event.type === "tool" && event.name === exercise.name && event.state === "complete"), `${exercise.name} should report completion`);
@@ -3617,7 +4006,7 @@ test("AI completion streams separate content events and never returns the server
       ]);
     },
   });
-  assert.equal(captured.url, "https://api.bazaarlink.ai/v1/chat/completions");
+  assert.equal(captured.url, "https://bazaarlink.ai/api/v1/chat/completions");
   assert.equal(captured.options.headers.authorization, "Bearer test-server-only-key");
   assert.equal(captured.body.model, "auto:free");
   assert.equal(captured.body.stream, true);
@@ -5391,7 +5780,7 @@ test("a stalled model times out and silently fails over to the next configured p
   const events = serverEvents(output);
   assert.deepEqual(attempts, [
     "https://api.deepseek.com/chat/completions",
-    "https://api.bazaarlink.ai/v1/chat/completions",
+    "https://bazaarlink.ai/api/v1/chat/completions",
   ]);
   assert.equal(events.some(event => event.type === "status"), false);
   assert.equal(events.some(event => event.type === "error"), false);
@@ -5449,7 +5838,7 @@ test("the first-token deadline is not reset by SSE frames that contain no genera
   const events = serverEvents(await response.text());
   assert.deepEqual(attempts, [
     "https://api.deepseek.com/chat/completions",
-    "https://api.bazaarlink.ai/v1/chat/completions",
+    "https://bazaarlink.ai/api/v1/chat/completions",
   ]);
   assert.deepEqual(events.filter(event => event.type === "content").map(event => event.delta).join(""), "The first-token fallback answered.");
   assert.equal(events.some(event => event.type === "error"), false);
@@ -5669,7 +6058,7 @@ test("explicit API diagnostics reveal only provider, attempt, HTTP status, and s
   const events = serverEvents(output);
   assert.deepEqual(events.find(event => event.type === "provider_diagnostics"), {
     type: "provider_diagnostics",
-    attempts: [{ provider: "openai", attempt: 1, status: 401, reason: "http_error" }],
+    attempts: [{ provider: "openai", attempt: 1, status: 401, reason: "auth" }],
   });
   assert.equal(events.at(-1).type, "error");
   assert.equal(events.at(-1).error, "The AI service is temporarily unavailable. Please try again.");
@@ -6560,6 +6949,7 @@ test("PDF requests require the PDF tool and stream a one-page artifact with the 
   assert.deepEqual(JSON.parse(toolMessage.content), {
     ok: true,
     filename: "website-checklist.pdf",
+    artifactId: artifact.id,
     mediaType: "application/pdf",
     pageCount: 1,
     previewSpecFilename: "website-checklist.pdf.design.json",

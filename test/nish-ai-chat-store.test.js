@@ -40,6 +40,58 @@ test("browser-saved chats persist through the localStorage fallback and remain i
   assert.equal(saved.messages[1].artifacts[0].content, "temporary file bytes");
   assert.match(JSON.stringify(saved), /temporary file bytes/);
 
+  const delivery = normalizeChatRecord({
+    id: "delivery-chat",
+    accountId: "account-a",
+    messages: [{
+      id: "delivery-answer",
+      role: "assistant",
+      content: "The report is ready.",
+      artifacts: [{ id: "33333333-3333-4333-8333-333333333333", filename: "report.txt", mediaType: "text/plain", content: "delivered bytes" }],
+      pinnedArtifacts: [{ id: "33333333-3333-4333-8333-333333333333", filename: "report.txt", mediaType: "text/plain", byteLength: 15, extra: "discarded" }],
+    }],
+  }, "account-a");
+  assert.deepEqual(delivery.messages[0].pinnedArtifacts, [{ id: "33333333-3333-4333-8333-333333333333", filename: "report.txt", mediaType: "text/plain", byteLength: 15 }]);
+  assert.equal(JSON.stringify(delivery.messages[0].pinnedArtifacts).includes("delivered bytes"), false);
+  const unsafeDelivery = normalizeChatRecord({
+    id: "unsafe-delivery-chat",
+    accountId: "account-a",
+    messages: [{
+      id: "unsafe-answer", role: "assistant", content: "",
+      pinnedArtifacts: [
+        { id: "not-a-uuid", filename: "unsafe.txt", mediaType: "text/plain", byteLength: 5 },
+        { id: "44444444-4444-4444-8444-444444444444", filename: "../unsafe.txt", mediaType: "text/plain", byteLength: 5 },
+      ],
+    }],
+  }, "account-a");
+  assert.equal(unsafeDelivery.messages[0].pinnedArtifacts, undefined);
+
+  const pinnedArtifactId = index => `77777777-7777-4777-8777-${String(index).padStart(12, "0")}`;
+  const boundedRefs = normalizeChatRecord({
+    id: "bounded-delivery-chat",
+    accountId: "account-a",
+    messages: [{ id: "bounded-answer", role: "assistant", content: "",
+      pinnedArtifacts: Array.from({ length: 21 }, (_, index) => ({
+        id: pinnedArtifactId(index + 1), filename: `file-${index + 1}.txt`, mediaType: "text/plain", byteLength: 1,
+      })),
+    }],
+  }, "account-a");
+  assert.equal(boundedRefs.messages[0].pinnedArtifacts.length, 20);
+  assert.equal(boundedRefs.messages[0].pinnedArtifacts[0].id, pinnedArtifactId(2), "persistence keeps only the newest 20 confirmations");
+  const byteBoundedRefs = normalizeChatRecord({
+    id: "byte-bounded-delivery-chat",
+    accountId: "account-a",
+    messages: [{ id: "byte-bounded-answer", role: "assistant", content: "",
+      pinnedArtifacts: [
+        { id: pinnedArtifactId(30), filename: "large-a.pdf", mediaType: "application/pdf", byteLength: 5 * 1024 * 1024 },
+        { id: pinnedArtifactId(31), filename: "large-b.pdf", mediaType: "application/pdf", byteLength: 5 * 1024 * 1024 + 1 },
+        { id: pinnedArtifactId(32), filename: "unsafe.txt", mediaType: "text/plain\r\nset-cookie: leaked", byteLength: 1 },
+      ],
+    }],
+  }, "account-a");
+  assert.deepEqual(byteBoundedRefs.messages[0].pinnedArtifacts.map(file => file.id), [pinnedArtifactId(30)],
+    "stored references enforce the aggregate 10 MiB cap and reject header-injection MIME values");
+
   const loaded = await store.get("account-a", chat.id);
   assert.equal(loaded.memorySummary, chat.memorySummary);
   assert.equal(loaded.workspaceFiles[0].filename, "src/main.lua");

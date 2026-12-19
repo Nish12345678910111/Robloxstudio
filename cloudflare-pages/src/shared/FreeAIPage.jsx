@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
+import { normalizePinnedArtifactFiles } from "./nish-ai-chat-files.js";
 import "./free-ai.css";
 
 const API_PATH = "/free_ai/web/api";
@@ -66,6 +67,20 @@ function eventPayload(block) {
   try { return JSON.parse(data); } catch { return null; }
 }
 
+function functionCallingLabel(mode) {
+  if (mode === "supported") return "Function calling documented";
+  if (mode === "worker_dependent") return "Depends on online workers";
+  if (mode === "best_effort") return "Best-effort tool calls";
+  return "Depends on routed model";
+}
+
+function modelAvailabilityLabel(mode) {
+  if (mode === "dynamic_workers") return "Models and workers change live";
+  if (mode === "dynamic_free_router") return "Routes to changing free models";
+  if (mode === "dynamic_router") return "Provider-managed model routing";
+  return "Configured candidates; not probed";
+}
+
 export default function FreeAIPage() {
   usePageMeta(FREE_AI_PAGE_META);
   const [turns, setTurns] = useState([]);
@@ -73,6 +88,8 @@ export default function FreeAIPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const [providerStatus, setProviderStatus] = useState(null);
+  const [providerStatusLoading, setProviderStatusLoading] = useState(true);
   const abortRef = useRef(null);
   const endpoint = `${window.location.origin}${API_PATH}`;
   const curlExample = `curl --no-buffer --silent --show-error \\\n  -H "Content-Type: application/json" \\\n  --data '${EXAMPLE_REQUEST.replaceAll("'", "'\\''")}' \\\n  "${endpoint}"`;
@@ -83,6 +100,28 @@ export default function FreeAIPage() {
     const current = abortRef.current;
     abortRef.current = null;
     current?.abort();
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const loadProviderStatus = async () => {
+      try {
+        const response = await fetch(API_PATH, {
+          method: "GET",
+          credentials: "omit",
+          signal: controller.signal,
+          headers: { accept: "application/json" },
+        });
+        const payload = await response.json();
+        if (!response.ok || !payload?.ok || !payload.providerStatus) throw new Error("Provider status is unavailable.");
+        setProviderStatus(payload.providerStatus);
+      } catch {
+        if (!controller.signal.aborted) setProviderStatus(null);
+      } finally {
+        if (!controller.signal.aborted) setProviderStatusLoading(false);
+      }
+    };
+    void loadProviderStatus();
+    return () => controller.abort();
   }, []);
 
   const send = async event => {
@@ -133,12 +172,29 @@ export default function FreeAIPage() {
       let buffer = "";
       let streamError = "";
       let terminal = false;
+      const requestArtifactEvents = new Map();
       const handleEvent = payload => {
         if (!payload || typeof payload.type !== "string") return;
         if (payload.type === "content" && typeof payload.delta === "string") {
           updateAssistant(current => ({ ...current, content: current.content + payload.delta }));
         } else if (payload.type === "artifact" && payload.artifact && typeof payload.artifact.content === "string") {
-          updateAssistant(current => ({ ...current, artifacts: [...(current.artifacts || []), payload.artifact] }));
+          const id = typeof payload.artifact.id === "string" ? payload.artifact.id : "";
+          if (id) {
+            requestArtifactEvents.set(id, payload.artifact);
+            if (requestArtifactEvents.size > 64) requestArtifactEvents.delete(requestArtifactEvents.keys().next().value);
+          }
+        } else if (payload.type === "pinned_files" && Array.isArray(payload.files)) {
+          const confirmed = normalizePinnedArtifactFiles(payload.files, [...requestArtifactEvents.values()]);
+          const delivered = confirmed.flatMap(file => {
+            const artifact = requestArtifactEvents.get(file.id);
+            return artifact && typeof artifact.content === "string" ? [{ ...artifact, isPinned: true }] : [];
+          });
+          if (delivered.length) updateAssistant(current => {
+            const existing = Array.isArray(current.artifacts) ? current.artifacts : [];
+            const merged = new Map(existing.map(artifact => [artifact.id, artifact]));
+            for (const artifact of delivered) merged.set(artifact.id, artifact);
+            return { ...current, artifacts: [...merged.values()].slice(-20) };
+          });
         } else if (payload.type === "tool" && typeof payload.name === "string") {
           updateAssistant(current => ({
             ...current,
@@ -239,6 +295,25 @@ export default function FreeAIPage() {
       <article><span>04 / UNDERSTAND</span><h2>Use supplied context</h2><p>Include bounded text or workspace context in a request; image and sampled-video understanding may be available when the service supports it.</p></article>
     </section>
 
+    <section className="free-ai-status" aria-labelledby="free-ai-status-heading">
+      <div className="free-ai-status-intro">
+        <div><span className="free-ai-kicker">CONFIGURATION SNAPSHOT</span><h2 id="free-ai-status-heading">Providers &amp; capabilities</h2><p>Only upstreams selected and configured for this deployment appear here. This is not a live health, quota, or billing check.</p></div>
+        <span className="free-ai-status-count" aria-live="polite">{providerStatusLoading ? "Loading…" : providerStatus ? `${providerStatus.providers?.length || 0} configured` : "Unavailable"}</span>
+      </div>
+      <div className="free-ai-status-provider-grid">
+        {providerStatus?.providers?.length ? providerStatus.providers.map(provider => <article key={provider.id}>
+          <div className="free-ai-status-provider-head"><h3>{provider.name}</h3><span>{functionCallingLabel(provider.functionCalling)}<br />{modelAvailabilityLabel(provider.modelAvailability)}</span></div>
+          <div className="free-ai-status-models">{provider.models.map(model => <code key={model}>{model}</code>)}</div>
+        </article>) : <p className="free-ai-status-empty">{providerStatusLoading ? "Loading configured upstreams…" : providerStatus ? "No upstream provider is configured for this deployment." : "Configuration status is temporarily unavailable; you can still try the chat."}</p>}
+      </div>
+      {providerStatus && <div className="free-ai-status-capabilities">
+        <p><b>Server tools</b><span>{providerStatus.capabilities?.serverTools?.available ? `${providerStatus.capabilities.serverTools.count} available; invocation depends on model support.` : "Unavailable"}</span></p>
+        <p><b>Reliable function calling</b><span>{providerStatus.capabilities?.functionCalling?.reliableProviders?.length ? providerStatus.capabilities.functionCalling.reliableProviders.join(", ") : "Not confirmed for the currently configured models."}</span></p>
+        <p><b>Images &amp; sampled video</b><span>{providerStatus.capabilities?.vision?.available ? providerStatus.capabilities.vision.providers.map(provider => `${provider.name} (${provider.models.join(", ")})`).join("; ") : "No vision model is configured."}</span></p>
+      </div>}
+      <p className="free-ai-status-note">Groq, OpenRouter, Cloudflare, and BazaarLink candidates may be used when configured; free-plan eligibility, quotas, model availability, and function-calling behavior can change. BazaarLink describes its auto:free limits as 10 requests/minute and 150/day, with best-effort tool calls. AI Horde depends on currently online workers and declared model capabilities, which this configuration snapshot does not query live.</p>
+    </section>
+
     <section className="free-ai-playground" id="try">
       <div className="free-ai-section-heading"><div><span className="free-ai-kicker">A SMALL, PRIVATE-TO-THIS-TAB PLAYGROUND</span><h2>Try it now</h2></div><button type="button" className="free-ai-reset" onClick={reset} disabled={!turns.length && !busy}>New chat <span aria-hidden="true">↺</span></button></div>
       <div className="free-ai-chat-card">
@@ -268,7 +343,7 @@ export default function FreeAIPage() {
         <article className="free-ai-api-card free-ai-code-card"><div className="free-ai-code-head"><span>REQUEST BODY</span><button type="button" onClick={() => copy("request", EXAMPLE_REQUEST)}>{copied === "request" ? "Copied" : "Copy JSON"}</button></div><pre><code>{EXAMPLE_REQUEST}</code></pre></article>
       </div>
       <article className="free-ai-api-card free-ai-curl-card"><div className="free-ai-code-head"><span>STREAM WITH CURL</span><button type="button" onClick={() => copy("curl", curlExample)}>{copied === "curl" ? "Copied" : "Copy command"}</button></div><pre><code>{curlExample}</code></pre></article>
-      <div className="free-ai-api-footnotes"><p><b>Stream events:</b> <code>content</code> for text, <code>artifact</code> for generated files, <code>tool</code>/<code>tools_used</code> for server actions, and <code>done</code> or <code>error</code> to finish. No client-side tool handoffs are offered.</p><p><b>Optional request context:</b> send <code>workspaceFiles</code> or client-provided <code>pinnedFiles</code> as arrays of <code>{"{ filename, content }"}</code>; <code>attachments</code> accepts extracted UTF-8 text only. When supported, include <code>visionDescription</code>, an image as <code>visionImage: {"{ imageBase64, mediaType }"}</code>, or up to eight timestamped <code>videoFrames</code>. Context is bounded, request-only, and must be sent again when needed.</p><p><b>Stateless by design:</b> resend the messages you want the model to see on every call. Database, account memory, sign-in, chat-title persistence, and resumable/client handoff state are not available on this endpoint.</p></div>
+      <div className="free-ai-api-footnotes"><p><b>Stream events:</b> <code>content</code> for text, <code>artifact</code> for generated-file bytes, and <code>pinned_files</code> to confirm the request-scoped files that are delivered; consume only file IDs listed in <code>pinned_files</code> with their matching <code>artifact</code> events. <code>tool</code>/<code>tools_used</code> report server actions, and <code>done</code> or <code>error</code> finishes the stream. No client-side tool handoffs are offered.</p><p><b>Optional request context:</b> send <code>workspaceFiles</code> or client-provided <code>pinnedFiles</code> as arrays of <code>{"{ filename, content }"}</code>; <code>attachments</code> accepts extracted UTF-8 text only. When supported, include <code>visionDescription</code>, an image as <code>visionImage: {"{ imageBase64, mediaType }"}</code>, or up to eight timestamped <code>videoFrames</code>. Context is bounded, request-only, and must be sent again when needed.</p><p><b>Stateless by design:</b> resend the messages you want the model to see on every call. Database, account memory, sign-in, chat-title persistence, and resumable/client handoff state are not available on this endpoint.</p></div>
     </section>
 
     <section className="free-ai-privacy">

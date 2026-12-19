@@ -6,7 +6,7 @@ import { runBrowserTool } from "./tempaichat-tools.js";
 import { AI_CLIENT_TOOLS as ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS, AI_CLIENT_TOOL_IDS as ALL_AI_CLIENT_TOOL_IDS } from "../../../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "./nish-ai-browser-tools.js";
 import { mergeArtifactsIntoWorkspace, runNishAIClientTool } from "./nish-ai-virtual-tools.js";
-import { filterPinnedChatArtifacts, normalizeChatFileLink, resolveSavedChatFile } from "./nish-ai-chat-files.js";
+import { filterPinnedChatArtifacts, normalizeChatFileLink, normalizePinnedArtifactFiles, resolveSavedChatFile } from "./nish-ai-chat-files.js";
 import { fetchVerifiedServerPdf, isServerStoredPdfArtifact, isServerPdfArtifactExpired } from "./nish-ai-chat-artifacts.js";
 import { parseFencedBlocks } from "./tempaichat-markdown.js";
 import { stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
@@ -527,7 +527,7 @@ const MessageBubble = memo(function MessageBubble({
   const activeVersionIndex = Number.isSafeInteger(Number(message.activeVersionIndex))
     ? Math.max(0, Math.min(versions.length - 1, Number(message.activeVersionIndex)))
     : 0;
-  const fileCards = filterPinnedChatArtifacts(message.artifacts, message.pinnedFiles);
+  const fileCards = filterPinnedChatArtifacts(message.artifacts, message.pinnedArtifacts);
   const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
 
   useEffect(() => {
@@ -1296,6 +1296,10 @@ export default function TempAIChatPage() {
     const requestPinnedFiles = Array.isArray(assistantMessage.pinnedFiles)
       ? pinnedFileReferences(assistantMessage.pinnedFiles)
       : pinnedFileReferences(activeChatRef.current?.pinnedFiles);
+    const requestArtifactEvents = new Map();
+    let deliveredArtifactFiles = Array.isArray(assistantMessage.pinnedArtifacts)
+      ? assistantMessage.pinnedArtifacts.slice(0, 20)
+      : [];
     const closeTimelinePhase = () => {
       activeTimelineType = "";
       activeTimelineId = "";
@@ -1371,7 +1375,7 @@ export default function TempAIChatPage() {
     };
     const queueArtifactPersistence = (messageId, incoming) => {
       if (!isRequestCurrent()) return Promise.resolve();
-      const additions = (Array.isArray(incoming) ? incoming : []).filter(artifact => artifact && (typeof artifact.content === "string" || isServerStoredPdfArtifact(artifact))).slice(0, 12);
+      const additions = (Array.isArray(incoming) ? incoming : []).filter(artifact => artifact && (typeof artifact.content === "string" || isServerStoredPdfArtifact(artifact))).slice(0, 20);
       if (!additions.length) return Promise.resolve();
       const task = artifactPersistence.catch(() => {}).then(async () => {
         if (!isRequestCurrent() || activeChatRef.current?.id !== requestChatId) return;
@@ -1384,7 +1388,7 @@ export default function TempAIChatPage() {
             if (index >= 0) next.splice(index, 1);
             next.push(artifact);
           }
-          return { ...message, artifacts: next.slice(-12) };
+          return { ...message, artifacts: next.slice(-20) };
         });
         messagesRef.current = nextMessages;
         setMessages(nextMessages);
@@ -1568,10 +1572,23 @@ export default function TempAIChatPage() {
             });
           } else if (event.type === "tool_result" && ["search_database_files", "load_database_file", "pin_file", "search_ai_database_files", "read_ai_database_file"].includes(event.name)) {
             void queueDatabaseFileCardPersistence(assistantMessage.id, event.cards);
+          } else if (event.type === "pinned_files" && Array.isArray(event.files)) {
+            const confirmed = normalizePinnedArtifactFiles(event.files, [...requestArtifactEvents.values()]);
+            if (!confirmed.length) return;
+            const merged = new Map(deliveredArtifactFiles.map(file => [file.id, file]));
+            for (const file of confirmed) merged.set(file.id, file);
+            deliveredArtifactFiles = [...merged.values()].slice(-20);
+            const confirmedPdf = confirmed.map(file => requestArtifactEvents.get(file.id)).find(artifact => artifact?.mediaType === "application/pdf");
+            if (confirmedPdf) setPreviewArtifact(confirmedPdf);
+            updateMessage(assistantMessage.id, message => ({ ...message, pinnedArtifacts: deliveredArtifactFiles }));
           } else if (event.type === "artifact" && event.artifact
             && (typeof event.artifact.content === "string" || isServerStoredPdfArtifact(event.artifact))) {
+            const id = String(event.artifact.id || "");
+            if (id) {
+              requestArtifactEvents.set(id, event.artifact);
+              if (requestArtifactEvents.size > 64) requestArtifactEvents.delete(requestArtifactEvents.keys().next().value);
+            }
             void queueArtifactPersistence(assistantMessage.id, [event.artifact]);
-            if (event.artifact.mediaType === "application/pdf") setPreviewArtifact(event.artifact);
           } else if (event.type === "handoff") {
             closeTimelinePhase();
             handoffEvent = event;
