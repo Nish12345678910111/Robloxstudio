@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
 import { strFromU8, unzipSync } from "fflate";
-import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, createRequestArtifactRegistry, configuredAIProviderNames, generateDesignedPdf, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
+import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, createRequestArtifactRegistry, configuredAIProviderNames, configuredNishAIChatProviders, generateDesignedPdf, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
@@ -44,11 +44,19 @@ function invokeNishAIChat(options) {
 }
 
 function createAIStreamResponse(options) {
-  return createAIStreamResponseWithGlobalHealth({ ...options, providerHealthStore: options.providerHealthStore || new Map() });
+  return createAIStreamResponseWithGlobalHealth({
+    ...options,
+    configuredProvidersImpl: options.configuredProvidersImpl || configuredAIProviders,
+    providerHealthStore: options.providerHealthStore || new Map(),
+  });
 }
 
 function createAIConversationSummary(options) {
-  return createAIConversationSummaryWithGlobalHealth({ ...options, providerHealthStore: options.providerHealthStore || new Map() });
+  return createAIConversationSummaryWithGlobalHealth({
+    ...options,
+    configuredProvidersImpl: options.configuredProvidersImpl || configuredAIProviders,
+    providerHealthStore: options.providerHealthStore || new Map(),
+  });
 }
 
 function memoryStorage() {
@@ -2682,6 +2690,91 @@ test("the app limiter returns an exact retry window and does not count blocked r
   assert.deepEqual(consumeAIRateLimit(userId, ip, start + 60_000), { limited: false, retryAfterSeconds: 0 });
 });
 
+test("authenticated main chat enforces the durable account/IP limiter before provider dispatch", async () => {
+  let providerCalled = false;
+  let limiterArguments;
+  const origin = "https://nishcloudphone.test";
+  const response = await aiChat({
+    request: new Request(`${origin}/api/ai-chat`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", "cf-connecting-ip": "203.0.113.91" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Please answer briefly." }] }),
+    }),
+    env: { BAZAARLINK_API_KEY: "main-chat-rate-limit-test-key" },
+    getUserImpl: async () => ({ id: "durable-chat-rate-user" }),
+    ensureSchemaImpl: async () => {},
+    listAIMemoryNotesImpl: async () => [],
+    consumeAIRateLimitImpl: async (...args) => {
+      limiterArguments = args;
+      return { limited: true, retryAfterSeconds: 37 };
+    },
+    createAIStreamResponseImpl: async () => {
+      providerCalled = true;
+      return new Response("unexpected provider dispatch");
+    },
+  });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("retry-after"), "37");
+  assert.equal((await response.json()).code, "APP_RATE_LIMIT");
+  assert.equal(limiterArguments[0], "durable-chat-rate-user");
+  assert.equal(limiterArguments[1], "203.0.113.91");
+  assert.equal(limiterArguments[3], "durable-chat-rate-user");
+  assert.equal(providerCalled, false);
+});
+
+test("chat fails closed when the durable account/IP limiter cannot be checked", async () => {
+  let providerCalled = false;
+  const origin = "https://nishcloudphone.test";
+  const response = await aiChat({
+    request: new Request(`${origin}/api/ai-chat`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", "cf-connecting-ip": "203.0.113.92" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Please answer briefly." }] }),
+    }),
+    env: { GROQ_API_KEY: "main-chat-rate-limit-outage-test-key" },
+    getUserImpl: async () => ({ id: "durable-chat-rate-outage-user" }),
+    ensureSchemaImpl: async () => {},
+    listAIMemoryNotesImpl: async () => [],
+    consumeAIRateLimitImpl: async () => { throw new Error("private database failure details"); },
+    createAIStreamResponseImpl: async () => {
+      providerCalled = true;
+      return new Response("unexpected provider dispatch");
+    },
+  });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "AI_RATE_LIMIT_UNAVAILABLE");
+  assert.equal(providerCalled, false);
+});
+
+test("conversation-summary requests use the separate durable account/IP limiter before provider work", async () => {
+  const origin = "https://nishcloudphone.test";
+  let limiterArguments;
+  const response = await aiChat({
+    request: new Request(`${origin}/api/ai-chat`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", "cf-connecting-ip": "203.0.113.93" },
+      body: JSON.stringify({
+        action: "summarize",
+        previousSummary: "",
+        messages: [{ role: "user", content: "Please summarize this short chat." }],
+      }),
+    }),
+    env: { GROQ_API_KEY: "summary-durable-rate-limit-test-key" },
+    getUserImpl: async () => ({ id: "durable-summary-rate-user" }),
+    ensureSchemaImpl: async () => {},
+    consumeAIConversationSummaryRateLimitImpl: async (...args) => {
+      limiterArguments = args;
+      return { limited: true, retryAfterSeconds: 43 };
+    },
+  });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("retry-after"), "43");
+  assert.equal((await response.json()).code, "AI_MEMORY_RATE_LIMIT");
+  assert.equal(limiterArguments[0], "durable-summary-rate-user");
+  assert.equal(limiterArguments[1], "203.0.113.93");
+  assert.equal(limiterArguments[3], "durable-summary-rate-user");
+});
+
 test("conversation-memory summaries use an independent bounded limiter and validate provider output", async () => {
   const userId = "summary-rate-limit-unit-test";
   const ip = "203.0.113.43";
@@ -2783,7 +2876,8 @@ test("missing AI configuration returns a provider-neutral error without calling 
   assert.equal(diagnostic.error, "Nish AI Chat is currently unavailable. Please contact support.");
   assert.equal(diagnostic.code, "AI_NOT_CONFIGURED");
   assert.equal(providerCalled, false);
-  assert.equal(hasConfiguredAIProvider({ GEMINI_API_KEY: " gemini-test-key " }), true);
+  assert.equal(hasConfiguredAIProvider({ GEMINI_API_KEY: " gemini-test-key " }), false, "Gemini is not an allowed main-chat provider");
+  assert.equal(hasConfiguredAIProvider({ OPENROUTER_API_KEY: "openrouter-test-key" }), false, "OpenRouter is not an allowed main-chat provider");
   assert.equal(hasConfiguredAIProvider({ GROQ_API_KEY: "  ", OPENROUTER_API_KEY: "" }), false);
   assert.equal(hasConfiguredAIProvider({ CLOUDFLARE_WORKERS_AI_API_KEY: "workers-key" }), false, "a key without its account-specific endpoint is not a usable provider");
   assert.equal(hasConfiguredAIProvider({ CLOUDFLARE_WORKERS_AI_API_KEY: "workers-key", CLOUDFLARE_ACCOUNT_ID: "not-an-account-id" }), false);
@@ -4141,14 +4235,14 @@ test("normal chat exposes focused vision analysis only with a validated image an
     messages: [{ role: "user", content: "Can you read the small label in the attached image?" }],
     visionDescription: "The first-pass description notes a small object on a table.",
     visionImage: { imageBase64, mediaType: "image/png" },
-    env: { GEMINI_API_KEY: "vision-tool-test-key" },
+    env: { GROQ_API_KEY: "vision-tool-test-key" },
     userId: "vision-tool-call-test-user",
     clientAddress: "203.0.113.248",
     fetchImpl: async (url, options) => {
       const request = JSON.parse(options.body);
-      if (String(url).includes(":generateContent")) {
+      if (request.model === "qwen/qwen3.8-27b") {
         visionRequests.push({ url: String(url), body: request });
-        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Focused result: the label reads READY." }] } }] }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ choices: [{ message: { content: "Focused result: the label reads READY." } }] }), { headers: { "content-type": "application/json" } });
       }
       chatRequests.push({ url: String(url), body: request });
       if (chatRequests.length === 1) {
@@ -4166,9 +4260,10 @@ test("normal chat exposes focused vision analysis only with a validated image an
   assert.equal(chatRequests.length, 2);
   assert.equal(visionRequests.length, 1);
   assert.ok(chatRequests[0].body.tools.some(tool => tool.function.name === "analyze_attached_image"));
+  assert.equal(visionRequests[0].url, "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(JSON.stringify(chatRequests[0].body.messages).includes(imageBase64), false, "raw image bytes stay out of the model's text messages");
-  assert.equal(visionRequests[0].body.contents[0].parts[1].inlineData.data, imageBase64);
-  assert.match(visionRequests[0].body.contents[0].parts[0].text, /Read the small label/);
+  assert.equal(visionRequests[0].body.messages[0].content[1].image_url.url, `data:image/png;base64,${imageBase64}`);
+  assert.match(visionRequests[0].body.messages[0].content[0].text, /Read the small label/);
   const visionResult = JSON.parse(chatRequests[1].body.messages.find(message => message.role === "tool").content);
   assert.deepEqual(visionResult, { ok: true, description: "Focused result: the label reads READY.", mediaType: "image/png" });
   const events = serverEvents(output);
@@ -4434,7 +4529,7 @@ test("configured provider priorities use the current supported provider pools an
   assert.deepEqual(configuredAIProviderNames({
     OPENROUTER_API_KEY: "openrouter", GROQ_API_KEY: "groq",
     GEMINI_API_KEY: "gemini", OPENAI_API_KEY: "openai", DEEPSEEK_API_KEY: "deepseek", BAZAARLINK_API_KEY: "legacy",
-  }), ["openrouter", "groq", "gemini", "openai", "deepseek", "bazaarlink"]);
+  }), ["groq", "bazaarlink"], "status names are filtered to the providers available to main chat");
   assert.deepEqual(configured.filter(provider => provider.key === "OPENROUTER_API_KEY").map(provider => provider.model), [
     "openrouter/free",
     "nvidia/nemotron-3.5-super-vl:free",
@@ -4452,6 +4547,53 @@ test("configured provider priorities use the current supported provider pools an
   assert.equal(configured.find(provider => provider.model === "z-ai/glm-5.3:free").temperature, null, "the always-reasoning GLM model keeps its provider sampling default");
   assert.equal(configured.find(provider => provider.key === "DEEPSEEK_API_KEY").temperature, null, "DeepSeek reasoner rejects the usual temperature parameter");
   assert.equal(configured.find(provider => provider.key === "OPENAI_API_KEY").temperature, 0.5);
+});
+
+test("authenticated Nish AI Chat providers are restricted to Groq, BazaarLink, and Cloudflare Workers AI", () => {
+  const env = {
+    OPENROUTER_API_KEY: "must-not-run-openrouter",
+    GROQ_API_KEY: "allowed-groq",
+    GEMINI_API_KEY: "must-not-run-gemini",
+    CLOUDFLARE_WORKERS_AI_API_KEY: "allowed-cloudflare",
+    CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    OPENAI_API_KEY: "must-not-run-openai",
+    DEEPSEEK_API_KEY: "must-not-run-deepseek",
+    BAZAARLINK_API_KEY: "allowed-bazaarlink",
+    KILO_AI_GATEWAY_API_KEY: "must-not-run-kilo",
+    AI_HORDE_API_KEY: "must-not-run-horde",
+  };
+  const configured = configuredNishAIChatProviders(env, new Map());
+  assert.deepEqual([...new Set(configured.map(provider => provider.key))], [
+    "GROQ_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "BAZAARLINK_API_KEY",
+  ]);
+  assert.deepEqual(configuredAIProviderNames(env), ["groq", "cloudflare_workers_ai", "bazaarlink"]);
+  assert.deepEqual(getAIProviderStatusSnapshot(env, new Map()).providers.map(provider => provider.name), [
+    "groq", "cloudflare_workers_ai", "bazaarlink",
+  ]);
+  for (const key of ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY"]) {
+    assert.equal(hasConfiguredAIProvider({ [key]: "disallowed-only" }), false, `${key} cannot configure main chat by itself`);
+  }
+  assert.equal(hasConfiguredAIProvider({ CLOUDFLARE_WORKERS_AI_API_KEY: "key", CLOUDFLARE_ACCOUNT_ID: "invalid" }), false);
+});
+
+test("production chat dispatch never calls a configured non-allowlisted provider", async () => {
+  const calls = [];
+  const response = await createAIStreamResponseWithGlobalHealth({
+    messages: [{ role: "user", content: "Say hello briefly." }],
+    env: { OPENROUTER_API_KEY: "must-not-run", BAZAARLINK_API_KEY: "allowed-bazaarlink" },
+    userId: "main-provider-allowlist-test",
+    providerHealthStore: new Map(),
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), model: JSON.parse(options.body).model });
+      return upstreamSse([
+        { choices: [{ delta: { content: "Hello from BazaarLink." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Hello from BazaarLink/);
+  assert.deepEqual(calls, [{ url: "https://bazaarlink.ai/api/v1/chat/completions", model: "auto:free" }]);
 });
 
 test("AI temperature uses a moderate default, clamps overrides, and omits unsupported dynamic/reasoning parameters", () => {
@@ -4485,15 +4627,25 @@ test("long conversation validation accepts the expanded 80,000-character context
   assert.throws(() => validateHistory(messages), /conversation is too long/);
 });
 
-test("AI Horde supports its documented anonymous bearer and registered API-key chat path", async () => {
+test("AI Horde stays outside authenticated main chat while its generic provider adapter remains testable", async () => {
   const anonymousEnv = { AI_HORDE_ANONYMOUS_ENABLED: "true", AI_HORDE_MODEL: "koboldcpp/Meta-Llama-3.1-8B-Instruct" };
   const anonymousProvider = configuredAIProviders(anonymousEnv, new Map())[0];
   assert.equal(anonymousProvider.key, "AI_HORDE_API_KEY");
   assert.equal(anonymousProvider.url, "https://oai.aihorde.net/v1/chat/completions");
   assert.equal(anonymousProvider.apiKey, "0000000000");
   assert.equal(anonymousProvider.maxCompletionTokens, 512);
-  assert.deepEqual(configuredAIProviderNames(anonymousEnv), ["ai_horde"]);
-  assert.equal(hasConfiguredAIProvider(anonymousEnv), true);
+  assert.deepEqual(configuredAIProviderNames(anonymousEnv), []);
+  assert.equal(hasConfiguredAIProvider(anonymousEnv), false);
+
+  let productionCalls = 0;
+  const restrictedMainChat = await createAIStreamResponseWithGlobalHealth({
+    messages: [{ role: "user", content: "Say hello in one sentence." }],
+    env: anonymousEnv,
+    providerHealthStore: new Map(),
+    fetchImpl: async () => { productionCalls++; return new Response("unexpected disallowed provider call"); },
+  });
+  assert.equal(restrictedMainChat.status, 503);
+  assert.equal(productionCalls, 0);
 
   const registered = configuredAIProviders({ AI_HORDE_API_KEY: "registered-horde-key" }, new Map())[0];
   assert.equal(registered.apiKey, "registered-horde-key", "a configured key takes precedence over anonymous access");
@@ -4672,14 +4824,12 @@ test("Vercel provider health only exposes names to the key-verified TempAIChat P
   });
   assert.equal(health.status, 200);
   const payload = await health.json();
-  assert.deepEqual(payload.configuredProviders, ["openrouter", "groq", "gemini"]);
-  assert.equal(payload.configuredProviderCount, 3);
-  assert.equal(payload.eligibleProviderCount, 3);
-  assert.equal(payload.configuredModelCount, 9);
+  assert.deepEqual(payload.configuredProviders, ["groq"]);
+  assert.equal(payload.configuredProviderCount, 1);
+  assert.equal(payload.eligibleProviderCount, 1);
+  assert.equal(payload.configuredModelCount, 2);
   assert.deepEqual(payload.providers.map(provider => [provider.name, provider.status, provider.eligibleNow]), [
-    ["openrouter", "not_checked", true],
     ["groq", "not_checked", true],
-    ["gemini", "not_checked", true],
   ]);
   assert.match(payload.quotaNote, /rate-limit values/i);
   assert.doesNotMatch(JSON.stringify(payload), /private-(?:openrouter|groq|gemini)-secret|connection-key/);
@@ -4721,10 +4871,11 @@ test("provider health exposes only observed rate-limit headers and instance-loca
   assert.ok(snapshot.providers[0].rateLimit.observedAt);
   assert.doesNotMatch(JSON.stringify(snapshot), /private-groq-secret/);
 
-  const unknown = getAIProviderStatusSnapshot({ GEMINI_API_KEY: "another-secret" }, new Map());
+  const unknown = getAIProviderStatusSnapshot({ BAZAARLINK_API_KEY: "another-secret" }, new Map());
   assert.equal(unknown.providers[0].status, "not_checked");
   assert.equal(unknown.providers[0].eligibleNow, true, "eligible means not cooling down, not a live guarantee that the provider accepts requests");
   assert.equal(unknown.providers[0].rateLimit, null, "no upstream quota headers means quota is unknown");
+  assert.deepEqual(getAIProviderStatusSnapshot({ GEMINI_API_KEY: "disallowed-secret" }, new Map()).providers, [], "non-allowlisted providers are absent from the main-chat status API");
 
   const now = Date.now();
   const cooling = getAIProviderStatusSnapshot({ GROQ_API_KEY: "another-secret" }, new Map([["GROQ_API_KEY", {
@@ -5078,29 +5229,32 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
       assert.equal(options.headers.get("x-database-connection-key"), connectionKey);
       return new Response(JSON.stringify({
         ok: true,
-        configuredProviders: ["openrouter", "groq", "gemini"],
-        providers: [{
-          name: "openrouter", models: ["openrouter/free"], status: "healthy", eligibleNow: true,
-          cooldownSeconds: 0, lastHttpStatus: 200, lastCheckedAt: "2026-12-12T00:00:00.000Z",
-          successfulRequests: 5, recentFailures: 0, firstByteLatencyMs: 321,
-          rateLimit: {
-            requests: { limit: 100, remaining: 42, resetSeconds: 60 },
-            tokens: { limit: 100_000, remaining: 90_000, resetSeconds: null },
-            observedAt: "2026-12-12T00:00:00.000Z",
+        configuredProviders: ["openrouter", "groq", "gemini", "cloudflare_workers_ai", "bazaarlink"],
+        providers: [
+          { name: "openrouter", models: ["openrouter/free"], status: "healthy", eligibleNow: true },
+          {
+            name: "groq", models: ["openai/gpt-oss-120b"], status: "healthy", eligibleNow: true,
+            cooldownSeconds: 0, lastHttpStatus: 200, lastCheckedAt: "2026-12-12T00:00:00.000Z",
+            successfulRequests: 5, recentFailures: 0, firstByteLatencyMs: 321,
+            rateLimit: {
+              requests: { limit: 100, remaining: 42, resetSeconds: 60 },
+              tokens: { limit: 100_000, remaining: 90_000, resetSeconds: null },
+              observedAt: "2026-12-12T00:00:00.000Z",
+            },
+            apiKey: "must-not-be-forwarded",
           },
-          apiKey: "must-not-be-forwarded",
-        }],
+        ],
       }), { headers: { "content-type": "application/json" } });
     },
   });
   assert.equal(health.status, 200);
   const healthPayload = await health.json();
   assert.equal(healthPayload.ok, true);
-  assert.deepEqual(healthPayload.configuredProviders, ["openrouter", "groq", "gemini"]);
-  assert.deepEqual(healthPayload.providersByRuntime, { vercel: ["openrouter", "groq", "gemini"], pages: [] });
+  assert.deepEqual(healthPayload.configuredProviders, ["groq", "cloudflare_workers_ai", "bazaarlink"]);
+  assert.deepEqual(healthPayload.providersByRuntime, { vercel: ["groq", "cloudflare_workers_ai", "bazaarlink"], pages: [] });
   assert.deepEqual(healthPayload.providerSummary, { configuredCount: 3, eligibleCount: 1, configuredModelCount: 1 });
   assert.deepEqual(healthPayload.providers, [{
-    name: "openrouter", models: ["openrouter/free"], status: "healthy", eligibleNow: true,
+    name: "groq", models: ["openai/gpt-oss-120b"], status: "healthy", eligibleNow: true,
     cooldownSeconds: 0, lastHttpStatus: 200, lastCheckedAt: "2026-12-12T00:00:00.000Z",
     successfulRequests: 5, recentFailures: 0, firstByteLatencyMs: 321,
     rateLimit: {
@@ -5311,7 +5465,7 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
       assert.equal(options.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
       assert.equal(options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
       assert.equal(options.headers.get("x-database-connection-key"), healthConnectionKey);
-      return new Response(JSON.stringify({ ok: true, configuredProviders: ["openrouter", "gemini"] }), {
+      return new Response(JSON.stringify({ ok: true, configuredProviders: ["groq", "cloudflare_workers_ai"] }), {
         headers: { "content-type": "application/json" },
       });
     },
@@ -5320,8 +5474,8 @@ test("Cloudflare /tempaichat/api routes enforce bearer auth, expose safe health,
   assert.equal(health.status, 200);
   assert.deepEqual(healthBody, {
     ok: true,
-    configuredProviders: ["openrouter", "gemini"],
-    providersByRuntime: { vercel: ["openrouter", "gemini"], pages: [] },
+    configuredProviders: ["groq", "cloudflare_workers_ai"],
+    providersByRuntime: { vercel: ["groq", "cloudflare_workers_ai"], pages: [] },
     providerSummary: { configuredCount: 2, eligibleCount: 0, configuredModelCount: 0 },
     providers: [],
     quotaNote: "Only recent upstream rate-limit headers are shown; provider billing credits, exact free-tier balances, and unreported quotas are not exposed.",

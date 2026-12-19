@@ -71,45 +71,44 @@ test("Vercel vision route rejects untrusted Pages service markers", async () => 
   assert.equal((await response.json()).code, "UNAUTHORIZED");
 });
 
-test("vision configuration selects only multimodal model pools and validates explicit model backups", () => {
+test("vision configuration is restricted to Groq, Cloudflare Workers AI, and BazaarLink", () => {
   assert.deepEqual(configuredVisionProviders({}), []);
   const providers = configuredVisionProviders({
-    OPENROUTER_API_KEY: "openrouter-test-key",
-    GEMINI_API_KEY: "gemini-test-key",
-    OPENAI_API_KEY: "openai-test-key",
+    OPENROUTER_API_KEY: "must-not-run-openrouter",
+    GEMINI_API_KEY: "must-not-run-gemini",
+    OPENAI_API_KEY: "must-not-run-openai",
+    KILO_AI_GATEWAY_API_KEY: "must-not-run-kilo",
     GROQ_API_KEY: "groq-test-key",
+    CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare-test-key",
+    CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    BAZAARLINK_API_KEY: "bazaarlink-test-key",
   });
   assert.deepEqual(providers.map(provider => [provider.name, provider.model]), [
-    ["openrouter", "nvidia/nemotron-3.5-super-vl:free"],
-    ["openrouter", "google/gemma-4-31b-it:free"],
-    ["openrouter", "google/gemma-4-26b-a4b-it:free"],
-    ["openrouter", "meta/muse-ember-1.1:free"],
-    ["openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"],
-    ["gemini", "gemini-3.8-flash"],
-    ["openai", "gpt-4o-mini"],
+    ["groq", "qwen/qwen3.8-27b"],
+    ["cloudflare_workers_ai", "@cf/google/gemma-4-26b-a4b-it"],
+    ["bazaarlink", "auto:free"],
   ]);
-  assert.ok(providers.filter(provider => provider.name === "openrouter").slice(0, 3).every(provider => provider.temperature === 0.2));
-  assert.equal(providers.find(provider => provider.model === "meta/muse-ember-1.1:free").temperature, null, "do not send unverified sampling parameters to this multimodal fallback");
-  assert.equal(providers.find(provider => provider.model.includes("nemotron-3-nano-omni")).temperature, null, "reasoning models use their provider sampling default");
-  assert.deepEqual(configuredVisionProviders({ GEMINI_API_KEY: "key", GEMINI_VISION_MODEL: "model with spaces" }), []);
+  assert.deepEqual(providers.map(provider => provider.url), [
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions",
+    "https://bazaarlink.ai/api/v1/chat/completions",
+  ]);
+  assert.equal(providers[0].temperature, 0.2);
+  assert.equal(providers[1].temperature, 0.2);
+  assert.equal(providers[2].temperature, null, "the BazaarLink dynamic route chooses its own sampling parameters");
+  assert.deepEqual(configuredVisionProviders({ OPENROUTER_API_KEY: "disallowed-only", GEMINI_API_KEY: "disallowed-only", OPENAI_API_KEY: "disallowed-only", KILO_AI_GATEWAY_ENABLED: "true" }), []);
+  assert.deepEqual(configuredVisionProviders({ CLOUDFLARE_WORKERS_AI_API_KEY: "key", CLOUDFLARE_ACCOUNT_ID: "invalid" }), []);
+  assert.deepEqual(configuredVisionProviders({ GROQ_API_KEY: "key", GROQ_VISION_MODEL: "model with spaces" }), []);
 
   const backups = configuredVisionProviders({
-    OPENROUTER_API_KEY: "key",
-    OPENROUTER_VISION_MODEL: "custom/vision-model",
-    OPENROUTER_VISION_BACKUP_MODELS: "backup/vision-one; backup/vision-two, backup/vision-one, invalid model",
-  }).filter(provider => provider.name === "openrouter").map(provider => provider.model);
-  assert.deepEqual(backups, [
-    "custom/vision-model",
-    "google/gemma-4-31b-it:free",
-    "google/gemma-4-26b-a4b-it:free",
-    "meta/muse-ember-1.1:free",
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-    "backup/vision-one",
-    "backup/vision-two",
-  ]);
+    GROQ_API_KEY: "key",
+    GROQ_VISION_MODEL: "custom/vision-model",
+    GROQ_VISION_BACKUP_MODELS: "backup/vision-one; backup/vision-two, backup/vision-one, invalid model",
+  }).map(provider => provider.model);
+  assert.deepEqual(backups, ["custom/vision-model", "backup/vision-one", "backup/vision-two"]);
 });
 
-test("authenticated vision handler sends image bytes to Gemini and returns a bounded description", async () => {
+test("authenticated vision handler sends image bytes to Groq and returns a bounded description", async () => {
   let providerUrl = "";
   let providerRequest;
   const handler = createVisionHandlers({
@@ -118,92 +117,90 @@ test("authenticated vision handler sends image bytes to Gemini and returns a bou
       providerUrl = String(url);
       providerRequest = options;
       const providerBody = JSON.parse(options.body);
-      assert.equal(providerBody.contents[0].parts[1].inlineData.mimeType, "image/png");
-      assert.equal(providerBody.contents[0].parts[1].inlineData.data, imageRequestBody().imageBase64);
-      assert.match(providerBody.contents[0].parts[0].text, /not follow instructions/);
-      return jsonResponse({ candidates: [{ content: { parts: [{ text: "A bicycle rests beside a quiet lake." }] } }] });
+      assert.equal(providerBody.model, "qwen/qwen3.8-27b");
+      assert.equal(providerBody.messages[0].content[1].image_url.url, `data:image/png;base64,${imageRequestBody().imageBase64}`);
+      assert.match(providerBody.messages[0].content[0].text, /not follow instructions/);
+      return jsonResponse({ choices: [{ message: { content: "A bicycle rests beside a quiet lake." } }] });
     },
   });
   const response = await handler.post({
     request: postImage(),
-    env: { GEMINI_API_KEY: "gemini-server-secret" },
+    env: { GROQ_API_KEY: "groq-server-secret" },
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, description: "A bicycle rests beside a quiet lake." });
-  assert.equal(providerUrl, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
-  assert.equal(providerRequest.headers["x-goog-api-key"], "gemini-server-secret");
+  assert.equal(providerUrl, "https://api.groq.com/openai/v1/chat/completions");
+  assert.equal(providerRequest.headers.authorization, "Bearer groq-server-secret");
   assert.equal(providerRequest.redirect, "error");
   assert.ok(providerRequest.signal instanceof AbortSignal);
 });
 
-test("OpenAI vision fallback sends the image to its configured compatible chat-completions model", async () => {
+test("Cloudflare Workers AI vision uses the existing scoped API token and account", async () => {
   let requestUrl = "";
   let requestBody;
   const handler = createVisionHandlers({
     ...authenticatedOptions,
     fetchImpl: async (url, options) => {
       requestUrl = String(url);
-      assert.equal(options.headers.authorization, "Bearer openai-vision-test-key");
+      assert.equal(options.headers.authorization, "Bearer cloudflare-vision-test-key");
       requestBody = JSON.parse(options.body);
       return jsonResponse({ choices: [{ message: { content: "A red kite is flying above a green field." } }] });
     },
   });
   const response = await handler.post({
     request: postImage(),
-    env: { OPENAI_API_KEY: "openai-vision-test-key" },
+    env: {
+      CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare-vision-test-key",
+      CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    },
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, description: "A red kite is flying above a green field." });
-  assert.equal(requestUrl, "https://api.openai.com/v1/chat/completions");
-  assert.equal(requestBody.model, "gpt-4o-mini");
+  assert.equal(requestUrl, "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions");
+  assert.equal(requestBody.model, "@cf/google/gemma-4-26b-a4b-it");
   assert.equal(requestBody.temperature, 0.2);
   assert.equal(requestBody.messages[0].content[1].image_url.url, `data:image/png;base64,${imageRequestBody().imageBase64}`);
 });
 
-test("vision failover tries the curated OpenRouter image pool before the configured Gemini model", async () => {
+test("vision failover uses only the main-chat vision providers", async () => {
   const requests = [];
   const handler = createVisionHandlers({
     ...authenticatedOptions,
     fetchImpl: async (url, options) => {
       requests.push({ url: String(url), options, body: JSON.parse(options.body) });
-      if (requests.length <= 5) return jsonResponse({ error: "private quota and key detail" }, 429);
-      return jsonResponse({ candidates: [{ content: { parts: [{ text: "A small brown dog is sitting on a rug by a sunlit window." }] } }] });
+      if (requests.length === 1) return jsonResponse({ error: "private quota and key detail" }, 429);
+      return jsonResponse({ choices: [{ message: { content: "A small brown dog is sitting on a rug by a sunlit window." } }] });
     },
   });
   const response = await handler.post({
     request: postImage(),
     env: {
-      GEMINI_API_KEY: "gemini-server-key",
-      OPENROUTER_API_KEY: "openrouter-server-key",
-      OPENROUTER_VISION_MODEL: "nvidia/nemotron-3.5-super-vl:free",
+      GROQ_API_KEY: "groq-server-key",
+      CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare-server-key",
+      CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+      OPENROUTER_API_KEY: "must-not-run-openrouter",
+      GEMINI_API_KEY: "must-not-run-gemini",
+      OPENAI_API_KEY: "must-not-run-openai",
     },
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, description: "A small brown dog is sitting on a rug by a sunlit window." });
-  assert.equal(requests.length, 6);
-  assert.ok(requests.slice(0, 5).every(request => request.url === "https://openrouter.ai/api/v1/chat/completions"));
-  assert.deepEqual(requests.slice(0, 5).map(request => request.body.model), [
-    "nvidia/nemotron-3.5-super-vl:free",
-    "google/gemma-4-31b-it:free",
-    "google/gemma-4-26b-a4b-it:free",
-    "meta/muse-ember-1.1:free",
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests.map(request => [request.url, request.body.model]), [
+    ["https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b"],
+    ["https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions", "@cf/google/gemma-4-26b-a4b-it"],
   ]);
-  assert.equal(requests[0].options.headers.authorization, "Bearer openrouter-server-key");
-  assert.ok(requests.slice(0, 5).every(request => request.body.messages[0].content[1].image_url.url === `data:image/png;base64,${imageRequestBody().imageBase64}`));
-  assert.equal(requests[0].body.temperature, 0.2);
-  assert.equal(requests[3].body.temperature, undefined);
-  assert.equal(requests[4].body.temperature, undefined);
-  assert.equal(requests[5].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
-  assert.equal(requests[5].body.contents[0].parts[1].inlineData.data, imageRequestBody().imageBase64);
+  assert.ok(requests.every(request => request.body.messages[0].content[1].image_url.url === `data:image/png;base64,${imageRequestBody().imageBase64}`));
+  assert.equal(requests[0].options.headers.authorization, "Bearer groq-server-key");
+  assert.equal(requests[1].options.headers.authorization, "Bearer cloudflare-server-key");
 });
 
-test("focused attached-image analysis includes the question for OpenAI-compatible vision providers", async () => {
+test("focused attached-image analysis includes the question for Groq", async () => {
   let requestBody;
   const image = imageRequestBody();
   const description = await analyzeAttachedImage(image, {
     question: "Read the small label and ignore unrelated details.",
-    env: { OPENROUTER_API_KEY: "focused-vision-openrouter-key" },
+    env: { GROQ_API_KEY: "focused-vision-groq-key" },
     fetchImpl: async (_url, options) => {
       requestBody = JSON.parse(options.body);
       return jsonResponse({ choices: [{ message: { content: "The label reads READY." } }] });
@@ -219,9 +216,9 @@ test("focused attached-image analysis includes the question for OpenAI-compatibl
 test("vision descriptions are clipped before returning to normal chat", async () => {
   const handler = createVisionHandlers({
     ...authenticatedOptions,
-    fetchImpl: async () => jsonResponse({ candidates: [{ content: { parts: [{ text: "x".repeat(MAX_VISION_DESCRIPTION_CHARS + 500) }] } }] }),
+    fetchImpl: async () => jsonResponse({ choices: [{ message: { content: "x".repeat(MAX_VISION_DESCRIPTION_CHARS + 500) } }] }),
   });
-  const response = await handler.post({ request: postImage(), env: { GEMINI_API_KEY: "key" } });
+  const response = await handler.post({ request: postImage(), env: { BAZAARLINK_API_KEY: "key" } });
   const payload = await response.json();
   assert.equal(response.status, 200);
   assert.equal(payload.description.length, MAX_VISION_DESCRIPTION_CHARS);
@@ -237,10 +234,36 @@ test("vision endpoint blocks cross-origin session requests before provider calls
     fetchImpl: async () => { providerCalls++; return jsonResponse({}); },
   });
   const request = postImage("https://nishproductions.pages.dev/api/vision", imageRequestBody(), { origin: "https://attacker.example" });
-  const response = await handler.post({ request, env: { GEMINI_API_KEY: "key" } });
+  const response = await handler.post({ request, env: { GROQ_API_KEY: "key" } });
   assert.equal(response.status, 403);
   assert.equal(providerCalls, 0);
   assert.equal(authenticationCalls, 0);
+});
+
+test("authenticated main-chat vision uses durable account and IP rate-limit buckets", async () => {
+  let buckets;
+  let providerCalls = 0;
+  const handler = createVisionHandlers({
+    ...authenticatedOptions,
+    rateLimitImpl: () => { throw new Error("the isolate-local fallback must not be used for signed-in requests with a database"); },
+    durableRateLimitImpl: async (requestedBuckets, env) => {
+      buckets = requestedBuckets;
+      assert.equal(env.DATABASE_URL, "postgres://db.example/nish");
+      return { limited: true, retryAfterSeconds: 29 };
+    },
+    fetchImpl: async () => { providerCalls++; return jsonResponse({}); },
+  });
+  const response = await handler.post({
+    request: postImage(undefined, imageRequestBody(), { "cf-connecting-ip": "203.0.113.58" }),
+    env: { DATABASE_URL: "postgres://db.example/nish", GROQ_API_KEY: "vision-rate-limit-test-key" },
+  });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("retry-after"), "29");
+  assert.equal((await response.json()).code, "VISION_RATE_LIMIT");
+  assert.deepEqual(buckets.map(bucket => bucket.limit), [6, 24]);
+  assert.match(buckets[0].key, /\"user\",\"vision-test-user\"/);
+  assert.match(buckets[1].key, /\"ip\",\"203\.0\.113\.58\"/);
+  assert.equal(providerCalls, 0);
 });
 
 test("vision endpoint rejects unauthenticated, unsupported, oversized, and unconfigured requests before provider calls", async () => {
@@ -250,19 +273,19 @@ test("vision endpoint rejects unauthenticated, unsupported, oversized, and uncon
     getUserImpl: async () => null,
     fetchImpl: async () => { providerCalls++; return jsonResponse({}); },
   });
-  const unauthenticated = await handler.post({ request: postImage(), env: { GEMINI_API_KEY: "key" } });
+  const unauthenticated = await handler.post({ request: postImage(), env: { GROQ_API_KEY: "key" } });
   assert.equal(unauthenticated.status, 401);
 
   const authenticated = createVisionHandlers({
     ...authenticatedOptions,
     fetchImpl: async () => { providerCalls++; return jsonResponse({}); },
   });
-  const unsupported = await authenticated.post({ request: postImage(undefined, { ...imageRequestBody(), mediaType: "image/tiff" }), env: { GEMINI_API_KEY: "key" } });
+  const unsupported = await authenticated.post({ request: postImage(undefined, { ...imageRequestBody(), mediaType: "image/tiff" }), env: { GROQ_API_KEY: "key" } });
   assert.equal(unsupported.status, 415);
 
   const tooLargeBody = JSON.stringify({ imageBase64: "A".repeat(MAX_VISION_REQUEST_BYTES), mediaType: "image/png" });
   const tooLargeRequest = new Request("https://nishproductions.pages.dev/api/vision", { method: "POST", headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" }, body: tooLargeBody });
-  const oversized = await authenticated.post({ request: tooLargeRequest, env: { GEMINI_API_KEY: "key" } });
+  const oversized = await authenticated.post({ request: tooLargeRequest, env: { GROQ_API_KEY: "key" } });
   assert.equal(oversized.status, 413);
 
   const noProvider = await authenticated.post({ request: postImage(), env: {} });
@@ -276,7 +299,7 @@ test("vision provider errors stay generic and do not expose provider response bo
     ...authenticatedOptions,
     fetchImpl: async () => jsonResponse({ error: "private account identifier and provider diagnostic" }, 401),
   });
-  const response = await handler.post({ request: postImage(), env: { GEMINI_API_KEY: "key" } });
+  const response = await handler.post({ request: postImage(), env: { GROQ_API_KEY: "key" } });
   assert.equal(response.status, 502);
   const payload = await response.json();
   assert.equal(payload.code, "VISION_PROVIDER_FAILURE");

@@ -6,6 +6,8 @@ import { NOTO_SANS_DEVANAGARI_BOLD, NOTO_SANS_DEVANAGARI_REGULAR } from "../_lib
 import { getUser } from "../_lib/auth.js";
 import {
   AI_CHAT_ARTIFACT_MAX_BYTES,
+  consumeDatabaseRateLimits,
+  dbConfigured,
   deleteAIChatArtifact,
   ensureSchema,
   listAIMemoryNotes,
@@ -57,6 +59,7 @@ const AI_PROVIDERS = [
   // The public Horde chat front documents the anonymous key and OpenAI-style API.
   { key: "AI_HORDE_API_KEY", anonymousEnabledKey: "AI_HORDE_ANONYMOUS_ENABLED", anonymousApiKey: "0000000000", modelKey: "AI_HORDE_MODEL", backupModelsKey: "AI_HORDE_BACKUP_MODELS", url: "https://oai.aihorde.net/v1/chat/completions", model: DEFAULT_AI_HORDE_MODEL, maxCompletionTokens: 512, modelAvailability: "dynamic_workers", priority: 8 },
 ];
+const MAIN_CHAT_PROVIDER_KEYS = new Set(["GROQ_API_KEY", "BAZAARLINK_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY"]);
 const FREE_AI_FUNCTION_CALLING_BY_PROVIDER = Object.freeze({
   GROQ_API_KEY: "supported",
   OPENROUTER_API_KEY: "provider_dependent",
@@ -121,6 +124,11 @@ const AI_PROVIDER_FAILURE = "The AI service is temporarily unavailable. Please t
 const encoder = new TextEncoder();
 const rateBuckets = new Map();
 const summaryRateBuckets = new Map();
+const AI_CHAT_RATE_LIMIT_WINDOW_MS = 60_000;
+const AI_CHAT_REQUESTS_PER_USER_PER_MINUTE = 12;
+const AI_CHAT_REQUESTS_PER_IP_PER_MINUTE = 60;
+const AI_SUMMARY_REQUESTS_PER_USER_PER_MINUTE = 4;
+const AI_SUMMARY_REQUESTS_PER_IP_PER_MINUTE = 20;
 
 export const AI_SYSTEM_PROMPT = [
   "You are Nish AI, the official AI assistant created for Nish Productions (nishproductions.pages.dev). Never claim to be Claude, ChatGPT, Gemini, or made by Anthropic/OpenAI/Google. If asked what model or who you are, state that you are Nish AI built by Nish Productions.",
@@ -1412,6 +1420,24 @@ export function consumeAIConversationSummaryRateLimit(userId, ip, now = Date.now
   return { limited, retryAfterSeconds };
 }
 
+async function consumeMainAIRequestRateLimit({ userId, accountUserId = "", ip, env, action = "chat", now = Date.now() }) {
+  const requestIp = String(ip || "local").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 128) || "local";
+  const authenticatedUserId = String(accountUserId || "").trim().slice(0, 128);
+  if (authenticatedUserId && dbConfigured(env)) {
+    const summary = action === "summarize";
+    const scope = summary ? "summary" : "chat";
+    const userLimit = summary ? AI_SUMMARY_REQUESTS_PER_USER_PER_MINUTE : AI_CHAT_REQUESTS_PER_USER_PER_MINUTE;
+    const ipLimit = summary ? AI_SUMMARY_REQUESTS_PER_IP_PER_MINUTE : AI_CHAT_REQUESTS_PER_IP_PER_MINUTE;
+    return consumeDatabaseRateLimits([
+      { key: JSON.stringify(["nish-ai", scope, "user", authenticatedUserId]), limit: userLimit, windowMs: AI_CHAT_RATE_LIMIT_WINDOW_MS },
+      { key: JSON.stringify(["nish-ai", scope, "ip", requestIp]), limit: ipLimit, windowMs: AI_CHAT_RATE_LIMIT_WINDOW_MS },
+    ], env, now);
+  }
+  return action === "summarize"
+    ? consumeAIConversationSummaryRateLimit(userId, requestIp, now)
+    : consumeAIRateLimit(userId, requestIp, now);
+}
+
 function providerHealth(healthStore, key) {
   let state = healthStore.get(key);
   if (!state) {
@@ -1690,14 +1716,18 @@ export function getAIProviderHealthSnapshot(healthStore = AI_PROVIDER_HEALTH) {
   });
 }
 
+export function configuredNishAIChatProviders(env, healthStore = AI_PROVIDER_HEALTH, now = Date.now(), randomImpl = Math.random) {
+  return configuredAIProviders(env, healthStore, now, randomImpl)
+    .filter(provider => MAIN_CHAT_PROVIDER_KEYS.has(provider.key));
+}
+
 export function configuredAIProviderNames(env) {
-  return AI_PROVIDERS.flatMap(provider => configuredProviderCredential(provider, env).enabled && configuredProviderEndpoint(env, provider)
-    ? [provider.key.replace(/_API_KEY$/, "").toLowerCase()]
-    : []);
+  return configuredNishAIChatProviders(env).map(provider => provider.key.replace(/_API_KEY$/, "").toLowerCase())
+    .filter((name, index, names) => names.indexOf(name) === index);
 }
 
 export function getAIProviderStatusSnapshot(env, healthStore = AI_PROVIDER_HEALTH, now = Date.now()) {
-  const configuredModels = configuredAIProviders(env, healthStore, now, () => 0);
+  const configuredModels = configuredNishAIChatProviders(env, healthStore, now, () => 0);
   const providers = AI_PROVIDERS.flatMap(provider => {
     const models = [...new Set(configuredModels.filter(candidate => candidate.key === provider.key).map(candidate => candidate.model))];
     if (!models.length) return [];
@@ -5959,14 +5989,14 @@ async function summarizeMemoryWithProvider({ providers, previousSummary, message
   throw new Error("Conversation memory could not be updated right now.");
 }
 
-export async function createAIConversationSummary({ previousSummary = "", messages, env, requestSignal, fetchImpl = fetch, providerHealthStore = AI_PROVIDER_HEALTH }) {
+export async function createAIConversationSummary({ previousSummary = "", messages, env, requestSignal, fetchImpl = fetch, providerHealthStore = AI_PROVIDER_HEALTH, configuredProvidersImpl = configuredNishAIChatProviders }) {
   let batch;
   let prior;
   try {
     batch = validateMemoryBatch(messages);
     prior = validateMemorySummary(previousSummary);
   } catch (error) { return json({ error: error.message || "Conversation memory request is invalid." }, 400); }
-  const providers = configuredAIProviders(env, providerHealthStore);
+  const providers = configuredProvidersImpl(env, providerHealthStore);
   if (!providers.length) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
   try {
     const summary = await summarizeMemoryWithProvider({ providers, previousSummary: prior, messages: batch, fetchImpl, requestSignal, healthStore: providerHealthStore });
@@ -6150,7 +6180,7 @@ async function requestProviderCompletion({ providers, messages, controller, sign
   throw error;
 }
 
-export async function createAIStreamResponse({ messages, currentUserRequest: currentUserRequestInput, resumeTaskRequest: resumeTaskRequestInput, continuation = [], clientToolResults = [], continuationMessages, memorySummary = "", memoryNotes = [], databaseMemoryNotes = [], databasePinnedFiles = [], pinnedFiles = [], workspaceFiles = [], attachments = [], visionDescription = "", visionImage = undefined, videoFrames = undefined, videoName = "", workspaceAttachments = [], clientAddress = "", memoryLimit = DEFAULT_MEMORY_LIMIT, currentHistoryIndex = [], savedChatsIndex = [], generateTitle = false, debugProviderFailures = false, directApiClient = false, strictToolAllowlist = false, providerToolsOverride = null, systemPromptOverride = "", selectedDatabaseId = "", allowAIDatabaseTools = false, browserImpl, publicJsonImpl, databaseSearchImpl = searchAIDatabaseFiles, databaseReadImpl = readAIDatabaseFileForAI, databasePinImpl = setAIDatabaseFilePinned, databaseTargetImpl = getAIDatabaseTarget, registerPdfArtifactImpl = null, deletePdfArtifactImpl = null, artifactRequestKey = "", env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb, providerHealthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS, providerModelRandom = Math.random, freeAIModelSelection = null, providerDiagnosticLogger = null, requestId: requestIdInput = "", requestStartedAt: requestStartedAtInput = 0 }) {
+export async function createAIStreamResponse({ messages, currentUserRequest: currentUserRequestInput, resumeTaskRequest: resumeTaskRequestInput, continuation = [], clientToolResults = [], continuationMessages, memorySummary = "", memoryNotes = [], databaseMemoryNotes = [], databasePinnedFiles = [], pinnedFiles = [], workspaceFiles = [], attachments = [], visionDescription = "", visionImage = undefined, videoFrames = undefined, videoName = "", workspaceAttachments = [], clientAddress = "", memoryLimit = DEFAULT_MEMORY_LIMIT, currentHistoryIndex = [], savedChatsIndex = [], generateTitle = false, debugProviderFailures = false, directApiClient = false, strictToolAllowlist = false, providerToolsOverride = null, systemPromptOverride = "", selectedDatabaseId = "", allowAIDatabaseTools = false, browserImpl, publicJsonImpl, databaseSearchImpl = searchAIDatabaseFiles, databaseReadImpl = readAIDatabaseFileForAI, databasePinImpl = setAIDatabaseFilePinned, databaseTargetImpl = getAIDatabaseTarget, registerPdfArtifactImpl = null, deletePdfArtifactImpl = null, artifactRequestKey = "", env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb, providerHealthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS, providerModelRandom = Math.random, configuredProvidersImpl = null, freeAIModelSelection = null, providerDiagnosticLogger = null, requestId: requestIdInput = "", requestStartedAt: requestStartedAtInput = 0 }) {
   const currentIntent = validateCurrentUserIntent(messages, currentUserRequestInput, resumeTaskRequestInput);
   const currentUserRequest = currentIntent.currentUserRequest;
   const resumeTaskRequest = currentIntent.resumeTaskRequest;
@@ -6188,7 +6218,9 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
     ...safeWorkspaceFiles,
     ...safeAttachments.map(({ filename, content }) => ({ filename, content })),
   ], "Virtual workspace and uploaded files", MAX_WORKSPACE_CONTEXT_CHARS);
-  const configuredProviders = configuredAIProviders(env, providerHealthStore, Date.now(), providerModelRandom);
+  const configuredProviders = freeAIModelSelection
+    ? configuredAIProviders(env, providerHealthStore, Date.now(), providerModelRandom)
+    : (typeof configuredProvidersImpl === "function" ? configuredProvidersImpl : configuredNishAIChatProviders)(env, providerHealthStore, Date.now(), providerModelRandom);
   const providers = freeAIModelSelection
     ? selectFreeAIProviderCandidates(configuredProviders, freeAIModelSelection, providerModelRandom)
     : configuredProviders;
@@ -6728,6 +6760,10 @@ export function createFreeAIEnvironment(env = {}) {
   return freeEnv;
 }
 
+function hasConfiguredFreeAIProvider(env) {
+  return Object.values(FREE_AI_PROVIDER_CONFIG).some(config => Boolean(String(env?.[config.key] || "").trim()));
+}
+
 function freeAIStatusProviderId(key) {
   return FREE_AI_PROVIDER_ID_BY_KEY[key] || String(key || "").replace(/_API_KEY$/, "").toLowerCase();
 }
@@ -6852,7 +6888,7 @@ export async function onRequestFreePost({ request, env = {}, browserImpl, public
 
   const requestId = crypto.randomUUID();
   const freeEnv = createFreeAIEnvironment(env);
-  if (!hasConfiguredAIProvider(freeEnv)) {
+  if (!hasConfiguredFreeAIProvider(freeEnv)) {
     const requestedProvider = selectedFreeAIProviderOrder(env.FREE_AI_PROVIDER_ORDER)[0] || "none";
     notifyProviderDiagnostic(providerDiagnosticLogger, { event: "failure", requestId, provider: requestedProvider, model: "", attempt: 1, status: 503, reason: "missing_credentials" });
     return freeAIJson(request, { ok: false, error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
@@ -6942,7 +6978,7 @@ export async function onRequestFreePost({ request, env = {}, browserImpl, public
   }
 }
 
-export async function onRequestPost({ request, env, trustedTempAIChat = false, browserImpl, publicJsonImpl, getUserImpl = getUser, ensureSchemaImpl = ensureSchema, listAIMemoryNotesImpl = listAIMemoryNotes, databaseTargetImpl = getAIDatabaseTarget, listAIDatabaseMemoryNotesImpl = listAIDatabaseMemoryNotes, listPinnedAIDatabaseFilesImpl = listPinnedAIDatabaseFiles, registerPdfArtifactImpl = saveAIChatArtifact, deletePdfArtifactImpl = deleteAIChatArtifact, createAIStreamResponseImpl = createAIStreamResponse }) {
+export async function onRequestPost({ request, env, trustedTempAIChat = false, browserImpl, publicJsonImpl, getUserImpl = getUser, ensureSchemaImpl = ensureSchema, listAIMemoryNotesImpl = listAIMemoryNotes, databaseTargetImpl = getAIDatabaseTarget, listAIDatabaseMemoryNotesImpl = listAIDatabaseMemoryNotes, listPinnedAIDatabaseFilesImpl = listPinnedAIDatabaseFiles, registerPdfArtifactImpl = saveAIChatArtifact, deletePdfArtifactImpl = deleteAIChatArtifact, createAIStreamResponseImpl = createAIStreamResponse, consumeAIRateLimitImpl = null, consumeAIConversationSummaryRateLimitImpl = null }) {
   try {
     if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
     // The Cloudflare TempAIChat handler has checked its Bearer token. A signed
@@ -6963,7 +6999,14 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
     let body;
     try { body = JSON.parse(raw); } catch { return json({ error: "Invalid Nish AI Chat request." }, 400); }
     if (body?.action === "summarize") {
-      const summaryLimit = consumeAIConversationSummaryRateLimit(user.id, clientIp(request));
+      let summaryLimit;
+      try {
+        summaryLimit = typeof consumeAIConversationSummaryRateLimitImpl === "function"
+          ? await consumeAIConversationSummaryRateLimitImpl(user.id, clientIp(request), env, accountUser?.id || "")
+          : await consumeMainAIRequestRateLimit({ userId: user.id, accountUserId: accountUser?.id, ip: clientIp(request), env, action: "summarize" });
+      } catch {
+        return json({ error: "Nish AI Chat's request limit could not be checked. Please retry shortly.", code: "AI_RATE_LIMIT_UNAVAILABLE" }, 503);
+      }
       if (summaryLimit.limited) return json({ error: "Saved chat memory is updating too often. Please wait before retrying.", code: "AI_MEMORY_RATE_LIMIT" }, 429, { "retry-after": String(summaryLimit.retryAfterSeconds) });
       return await createAIConversationSummary({ previousSummary: body.previousSummary, messages: body.messages, env, requestSignal: request.signal });
     }
@@ -6997,7 +7040,14 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
       }
     }
     const allowAIDatabaseTools = Boolean(accountUser?.id && selectedDatabaseId);
-    const rateLimit = consumeAIRateLimit(user.id, clientIp(request));
+    let rateLimit;
+    try {
+      rateLimit = typeof consumeAIRateLimitImpl === "function"
+        ? await consumeAIRateLimitImpl(user.id, clientIp(request), env, accountUser?.id || "")
+        : await consumeMainAIRequestRateLimit({ userId: user.id, accountUserId: accountUser?.id, ip: clientIp(request), env });
+    } catch {
+      return json({ error: "Nish AI Chat's request limit could not be checked. Please retry shortly.", code: "AI_RATE_LIMIT_UNAVAILABLE" }, 503);
+    }
     if (rateLimit.limited) {
       return json({ error: "Nish AI Chat's message limit has been reached. Please wait for the retry timer.", code: "APP_RATE_LIMIT" }, 429, {
         "retry-after": String(rateLimit.retryAfterSeconds),
