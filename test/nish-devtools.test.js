@@ -11,8 +11,8 @@ import { CLOUDFLARE_HOME_SEO } from "../cloudflare-pages/src/shared/public-home-
 import { NISH_DEVTOOL_DOCUMENTS, NISH_DEVTOOL_DOCUMENT_BY_SLUG, getNishDevToolDocument, groupNishDevToolDocuments } from "../cloudflare-pages/src/shared/nish-devtools-documents.js";
 import { parseNishToolDocumentRoute } from "../cloudflare-pages/src/shared/nish-devtools-document-routes.js";
 import { renderNishSitemapXml } from "../cloudflare-pages/src/shared/nish-devtools-sitemap.js";
-import { FREE_AI_MODEL_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/free-ai-models.js";
-import { FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "../cloudflare-pages/src/shared/free-ai-seo.js";
+import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/free-ai-models.js";
+import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "../cloudflare-pages/src/shared/free-ai-seo.js";
 import { REPLACEMENT_TOOL_SLUGS } from "../cloudflare-pages/src/shared/nish-devtools-replacement-processor.js";
 import { REQUESTED_USER_DEVTOOLS, REQUESTED_USER_DEVTOOL_GROUPS } from "../cloudflare-pages/src/shared/nish-devtools-user-catalog.js";
 import { runExpandedNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-expanded-processor.js";
@@ -146,7 +146,7 @@ test("documentation routes accept hyphenated and URL-encoded tool documents path
   assert.equal(parseNishToolDocumentRoute("/nishdevtools/tool%20documents/%E0%A4%A"), null);
 });
 
-test("sitemap and SEO metadata cover seven canonical public pages, all 800 tools, and all 800 tool documents", () => {
+test("sitemap and SEO metadata cover eight canonical public pages, all 800 tools, and all 800 tool documents", () => {
   const sitemap = read("../cloudflare-pages/public/sitemap.xml");
   const urls = sitemap.split("<loc>").slice(1).map(entry => entry.split("</loc>")[0]);
   const robots = read("../cloudflare-pages/public/robots.txt");
@@ -161,9 +161,9 @@ test("sitemap and SEO metadata cover seven canonical public pages, all 800 tools
   const freeAIModelsPage = read("../cloudflare-pages/src/shared/FreeAIModelsPage.jsx");
   const freeAIModels = read("../cloudflare-pages/src/shared/free-ai-models.js");
 
-  const publicUrls = ["/home", "/nishdevtools", "/nishdevtools/tool-documents", FREE_AI_PAGE_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
-  assert.equal(urls.length, 1_607);
-  assert.equal(new Set(urls).size, 1_607);
+  const publicUrls = ["/home", "/nishdevtools", "/nishdevtools/tool-documents", FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
+  assert.equal(urls.length, 1_608);
+  assert.equal(new Set(urls).size, 1_608);
   assert.deepEqual(urls.slice(0, publicUrls.length), publicUrls);
   assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`);
   assert.deepEqual(urls.slice(publicUrls.length, publicUrls.length + NISH_DEVTOOLS.length), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
@@ -174,17 +174,24 @@ test("sitemap and SEO metadata cover seven canonical public pages, all 800 tools
   assert.ok(sitemap.includes('xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'));
   assert.ok(robots.includes("User-agent: *\nAllow: /\n"));
   assert.ok(robots.includes(`Sitemap: ${NISH_DEVTOOLS_SITE_ORIGIN}/sitemap.xml`));
+  assert.ok(robots.includes(`Allow: ${FREE_AI_DOCUMENTS_PATH}`));
   assert.ok(robots.includes(`Allow: ${FREE_AI_MODEL_DOCUMENT_PATH}`));
+  assert.ok(sitemap.includes(`${NISH_DEVTOOLS_SITE_ORIGIN}${FREE_AI_DOCUMENTS_PATH}`));
   assert.ok(sitemap.includes(`${NISH_DEVTOOLS_SITE_ORIGIN}${FREE_AI_MODEL_DOCUMENT_PATH}`));
   assert.equal(FREE_AI_PAGE_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${FREE_AI_PAGE_PATH}`);
+  assert.equal(FREE_AI_DOCUMENTS_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${FREE_AI_DOCUMENTS_PATH}`);
   assert.equal(FREE_AI_MODELS_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${FREE_AI_MODEL_DOCUMENT_PATH}`);
   assert.ok(viteConfig.includes("FREE_AI_PAGE_META"));
+  assert.ok(viteConfig.includes("FREE_AI_DOCUMENTS_META"));
   assert.ok(viteConfig.includes("FREE_AI_MODELS_META"));
+  assert.ok(viteConfig.includes("renderFreeAIDocumentsFallback"));
   assert.ok(viteConfig.includes("renderFreeAIModelsFallback"));
+  assert.ok(viteConfig.includes("FREE_AI_DOCUMENTS_PATH.slice(1)"));
   assert.ok(viteConfig.includes("FREE_AI_MODEL_DOCUMENT_PATH.slice(1)"));
   assert.ok(viteConfig.includes("FREE_AI_PAGE_PATH.slice(1)"));
   assert.ok(freeAIPage.includes("random:free"));
-  assert.ok(freeAIModelsPage.includes("FREE_AI_MODEL_IDS"));
+  assert.ok(freeAIModelsPage.includes("FREE_AI_MODEL_CATALOG"));
+  assert.ok(freeAIModels.includes("export const FREE_AI_MODEL_IDS = Object.freeze(FREE_AI_MODEL_CATALOG.map(model => model.id))"));
   assert.ok(freeAIModels.includes("export const FREE_AI_RANDOM_MODEL = \"random:free\""));
   assert.doesNotMatch(`${freeAIPage}${freeAIModelsPage}`, /Groq|OpenRouter|Cloudflare|BazaarLink|AI Horde|Kilo|Gemini|Providers &amp; capabilities/);
   assert.ok(seoModule.includes("Free Online"));

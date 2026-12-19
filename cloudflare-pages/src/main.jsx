@@ -12,11 +12,12 @@ import TempAIChatPage from "./shared/TempAIChatPage.jsx";
 import AIDatabaseManagerPage from "./shared/AIDatabaseManagerPage.jsx";
 import AIPDFStudioPage from "./shared/AIPDFStudioPage.jsx";
 const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
+const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
 const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 const NishDevToolsDocumentsPage = lazy(() => import("./shared/NishDevToolsDocumentsPage.jsx"));
 import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-routes.js";
-import { FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
+import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
 import "./shared/globals.css";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
@@ -101,6 +102,7 @@ function App() {
     const canonicalPath = path.replace(/^\/tempaichat(?=\/|$)/, "/nishaichat");
     return <RouteRedirect to={`${canonicalPath}${window.location.search}`} text="Moving Nish AI Chat to its new address…" />;
   }
+  if (lowerPath === FREE_AI_DOCUMENTS_PATH.toLowerCase()) return <Suspense fallback={<Loading text="Loading Free AI documents…" />}><FreeAIDocumentsPage /></Suspense>;
   if (lowerPath === FREE_AI_MODEL_DOCUMENT_PATH.toLowerCase()) return <Suspense fallback={<Loading text="Loading model documentation…" />}><FreeAIModelsPage /></Suspense>;
   if (lowerPath === FREE_AI_PAGE_PATH.toLowerCase()) {
     if (path !== FREE_AI_PAGE_PATH) return <RouteRedirect to={`${FREE_AI_PAGE_PATH}${window.location.search}`} text="Opening Free AI…" />;

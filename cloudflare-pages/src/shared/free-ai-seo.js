@@ -1,5 +1,5 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
-import { FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./free-ai-models.js";
+import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./free-ai-models.js";
 
 export { FREE_AI_PAGE_PATH };
 export const FREE_AI_PAGE_META = Object.freeze({
@@ -8,6 +8,14 @@ export const FREE_AI_PAGE_META = Object.freeze({
   canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}${FREE_AI_PAGE_PATH}`,
   siteName: "Nish Productions",
   keywords: ["free AI chat", "stateless AI API", "streaming AI API", "Nish Productions"],
+});
+
+export const FREE_AI_DOCUMENTS_META = Object.freeze({
+  title: "Free AI Documentation | Nish Productions",
+  description: "Browse the API guide, available model IDs, and privacy and availability notes for Nish Productions Free AI.",
+  canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}${FREE_AI_DOCUMENTS_PATH}`,
+  siteName: "Nish Productions",
+  keywords: ["Free AI documentation", "Free AI API guide", "Nish Productions"],
 });
 
 export const FREE_AI_MODELS_META = Object.freeze({

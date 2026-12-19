@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
 import { normalizePinnedArtifactFiles } from "./nish-ai-chat-files.js";
-import { FREE_AI_API_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./free-ai-models.js";
+import { FREE_AI_API_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./free-ai-models.js";
 import { FREE_AI_PAGE_META } from "./free-ai-seo.js";
 import "./free-ai.css";
 
@@ -234,7 +234,7 @@ export default function FreeAIPage() {
   return <main id="top" className="free-ai-page">
     <header className="free-ai-nav">
       <a className="free-ai-brand" href="/home" aria-label="Nish Productions home"><span className="free-ai-mark">N</span><span>Nish AI <small>Free access</small></span></a>
-      <nav className="free-ai-nav-actions" aria-label="Free AI navigation"><a className="free-ai-nav-link" href="#api">API guide <span aria-hidden="true">↘</span></a><a className="free-ai-nav-link" href={FREE_AI_MODEL_DOCUMENT_PATH}>Model IDs <span aria-hidden="true">↗</span></a></nav>
+      <nav className="free-ai-nav-actions" aria-label="Free AI navigation"><a className="free-ai-nav-link" href={FREE_AI_DOCUMENTS_PATH}>Documents <span aria-hidden="true">↗</span></a><a className="free-ai-nav-link" href="#api">API guide <span aria-hidden="true">↘</span></a><a className="free-ai-nav-link" href={FREE_AI_MODEL_DOCUMENT_PATH}>Model IDs <span aria-hidden="true">↗</span></a></nav>
     </header>
 
     <section className="free-ai-hero">
@@ -284,8 +284,8 @@ export default function FreeAIPage() {
       <div className="free-ai-api-footnotes"><p><b>Stream events:</b> <code>content</code> for text, <code>artifact</code> for generated-file bytes, and <code>pinned_files</code> to confirm the request-scoped files that are delivered; consume only file IDs listed in <code>pinned_files</code> with their matching <code>artifact</code> events. <code>tool</code>/<code>tools_used</code> report server actions, and <code>done</code> or <code>error</code> finishes the stream. No client-side tool handoffs are offered.</p><p><b>Optional request context:</b> send <code>workspaceFiles</code> or client-provided <code>pinnedFiles</code> as arrays of <code>{"{ filename, content }"}</code>; <code>attachments</code> accepts extracted UTF-8 text only. When supported, include <code>visionDescription</code>, an image as <code>visionImage: {"{ imageBase64, mediaType }"}</code>, or up to eight timestamped <code>videoFrames</code>. Context is bounded, request-only, and must be sent again when needed.</p><p><b>Stateless by design:</b> resend the messages you want the model to see on every call. Database, account memory, sign-in, chat-title persistence, and resumable/client handoff state are not available on this endpoint.</p></div>
     </section>
 
-    <section className="free-ai-privacy">
-      <div className="free-ai-privacy-symbol">◎</div><div><span className="free-ai-kicker">A NOTE ABOUT PRIVACY & AVAILABILITY</span><h2>Use it thoughtfully.</h2><p>This app does not save your prompts, conversation transcript, or generated files in its database. A short-lived, per-instance in-memory counter uses your network IP for abuse limits (8 requests per minute and 60 per hour); those limits are best-effort and may vary across service instances. Each app instance accepts up to four simultaneous streams; when busy, retry after the response's wait hint. Requests are processed by external AI services, which may apply their own logging, retention, and availability rules. Avoid sending passwords, API keys, financial details, or other sensitive information. Free capacity and response times can change.</p></div>
+    <section className="free-ai-privacy" id="privacy">
+      <div className="free-ai-privacy-symbol">◎</div><div><span className="free-ai-kicker">A NOTE ABOUT PRIVACY & AVAILABILITY</span><h2>Use it thoughtfully.</h2><p>This app does not save your prompts, conversation transcript, or generated files in its database. A short-lived, per-instance in-memory counter uses your network IP for abuse limits (8 requests per minute and 60 per hour); those limits are best-effort and may vary across service instances. Each app instance accepts up to four simultaneous streams; when busy, retry after the response's wait hint. Requests are processed by external AI services, which may apply their own logging, retention, availability, quotas, or usage charges under their current terms. Avoid sending passwords, API keys, financial details, or other sensitive information. Free capacity and response times can change.</p></div>
     </section>
 
     <footer className="free-ai-footer"><a href="/home">Nish Productions</a><span>Free access · No account · No persistent chat</span><a href="#top" onClick={event => { event.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Back to top ↑</a></footer>

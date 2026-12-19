@@ -77,6 +77,7 @@ const SECURITY_HEADERS = {
 };
 const FREE_AI_CANONICAL_ROUTES = new Map([
   ["/nishaichat/free_ai/web", "/nishaichat/free_ai/web"],
+  ["/nishaichat/free_ai/web/documents", "/nishaichat/free_ai/web/documents"],
   ["/nishaichat/free_ai/web/documents/models", "/nishaichat/free_ai/web/documents/models"],
   ["/nishaichat/free_ai/web/api", "/nishaichat/free_ai/web/api"],
   ["/free_ai", "/nishaichat/free_ai/web"],
@@ -98,6 +99,7 @@ function isPublicIndexablePage(pathname) {
     || /^\/nishdevtools\/[a-z0-9-]+$/.test(path)
     || /^\/nishdevtools\/tool-documents\/[a-z0-9-]+$/.test(path)
     || path === "/nishaichat/free_ai/web"
+    || path === "/nishaichat/free_ai/web/documents"
     || path === "/nishaichat/free_ai/web/documents/models"
     || path === "/terms"
     || path === "/privacy";

@@ -27,7 +27,7 @@ import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOLS, AI_CLIENT_TOOL_NAMES as BASE_A
 import { AUTONOMOUS_AGENT_TOOL_IDS, EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { createToolMarkupStreamParser } from "../../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
 import { CURRENT_HISTORY_INDEX_MAX_BYTES, DEFAULT_MEMORY_LIMIT, SAVED_CHATS_INDEX_MAX_BYTES, sanitizeCurrentHistoryIndex, sanitizeSavedChatsIndex, utf8ByteLength } from "../../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
-import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL } from "../../cloudflare-pages/src/shared/free-ai-models.js";
+import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL, FREE_AI_RANDOM_MODEL_IDS } from "../../cloudflare-pages/src/shared/free-ai-models.js";
 
 export const AI_MODEL = "auto:free";
 export const MAX_HISTORY_MESSAGES = 64;
@@ -1705,7 +1705,7 @@ function selectFreeAIProviderCandidates(providers, modelSelection, randomImpl = 
   }
   const selectedModels = modelSelection?.mode === "explicit"
     ? modelSelection.models.filter(model => candidatesByPublicModel.has(model))
-    : rotateModelCandidates(FREE_AI_MODEL_IDS.filter(model => candidatesByPublicModel.has(model)), randomImpl);
+    : rotateModelCandidates(FREE_AI_RANDOM_MODEL_IDS.filter(model => candidatesByPublicModel.has(model)), randomImpl);
   return selectedModels.map(model => candidatesByPublicModel.get(model)).filter(Boolean).slice(0, MAX_FREE_AI_PROVIDER_ATTEMPTS);
 }
 
@@ -6681,6 +6681,7 @@ export function onRequestFreeOptions({ request }) {
 const FREE_AI_PUBLIC_MODEL_TARGETS = Object.freeze({
   "auto:free": Object.freeze({ providerKey: "BAZAARLINK_API_KEY", upstreamModel: "auto:free" }),
   "gpt-oss-20b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-20b" }),
+  "gpt-oss-120b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-120b" }),
 });
 const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["groq", "bazaarlink"]);
 const FREE_AI_PROVIDER_CONFIG = Object.freeze({
@@ -6690,7 +6691,10 @@ const FREE_AI_PROVIDER_CONFIG = Object.freeze({
     modelOverrideKey: "FREE_AI_GROQ_MODEL",
     defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel,
     backupPrefix: "GROQ",
-    modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel]),
+    modelAllowlist: Object.freeze([
+      FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-120b"].upstreamModel,
+    ]),
   },
   bazaarlink: {
     key: "BAZAARLINK_API_KEY",

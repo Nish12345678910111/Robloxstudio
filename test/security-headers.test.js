@@ -55,6 +55,7 @@ test("the required site-wide CSP is present on every sitemap and application pag
 test("Free AI case variants and legacy page aliases redirect to canonical lowercase URLs", async () => {
   const routes = [
     { pathname: "/nishaichat/free_ai/Web", target: "/nishaichat/free_ai/web", search: "?source=case" },
+    { pathname: "/nishaichat/free_ai/web/Documents/", target: "/nishaichat/free_ai/web/documents", search: "?source=docs-index" },
     { pathname: "/nishaichat/free_ai/web/Documents/Models/", target: "/nishaichat/free_ai/web/documents/models", search: "?source=docs" },
     { pathname: "/Nishaichat/Free_AI/Web/API", target: "/nishaichat/free_ai/web/api", method: "POST", search: "?model=auto%3Afree", body: "{\"model\":\"auto:free\"}" },
     { pathname: "/FREE_AI/", target: "/nishaichat/free_ai/web" },

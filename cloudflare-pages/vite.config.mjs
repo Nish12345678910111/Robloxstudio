@@ -8,8 +8,8 @@ import { CLOUDFLARE_HOME_SEO } from "./src/shared/public-home-seo.js";
 import { getNishDevToolSeo, getNishDevToolDocumentSeo } from "./src/shared/nish-devtools-seo.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js";
 import { renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
-import { FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_MODEL_IDS } from "./src/shared/free-ai-models.js";
-import { FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
+import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH } from "./src/shared/free-ai-models.js";
+import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = path.resolve(root, "..");
@@ -93,9 +93,14 @@ function renderFreeAIPageFallback() {
   return `<noscript><main><h1>Free AI Chat &amp; API</h1><p>Try a stateless, password-free AI chat and streaming JSON API. No account or phone number required.</p><p>The API accepts bounded conversation history and returns a Server-Sent Events stream.</p><a href="${FREE_AI_PAGE_PATH}#api">Read the API guide</a> · <a href="${FREE_AI_MODEL_DOCUMENT_PATH}">View model IDs</a></main></noscript>`;
 }
 
+function renderFreeAIDocumentsFallback() {
+  const documents = FREE_AI_DOCUMENTS.map(document => `<li><a href="${escapeHtml(document.href)}">${escapeHtml(document.title)}</a> — ${escapeHtml(document.description)}</li>`).join("");
+  return `<noscript><main><h1>Free AI documentation</h1><p>Browse the public API guide, model IDs, and privacy and availability notes.</p><ul>${documents}</ul></main></noscript>`;
+}
+
 function renderFreeAIModelsFallback() {
-  const models = FREE_AI_MODEL_IDS.map(model => `<li><code>${escapeHtml(model)}</code></li>`).join("");
-  return `<noscript><main><h1>Available model IDs</h1><p>Use one of these IDs with the Free AI API. Availability can change.</p><ul>${models}</ul><a href="${FREE_AI_PAGE_PATH}#api">Return to the Free AI API guide</a></main></noscript>`;
+  const models = FREE_AI_MODEL_CATALOG.map(model => `<li><code>${escapeHtml(model.id)}</code> — ${escapeHtml(model.label)}. ${escapeHtml(model.description)}</li>`).join("");
+  return `<noscript><main><h1>Available model IDs</h1><p>Use one of these provider-neutral aliases with the Free AI API. Availability can change.</p><ul>${models}</ul><a href="${FREE_AI_PAGE_PATH}#api">Return to the Free AI API guide</a></main></noscript>`;
 }
 
 function staticToolSeoPages() {
@@ -112,6 +117,11 @@ function staticToolSeoPages() {
       const freeAIHtml = renderSeoHead(template, FREE_AI_PAGE_META)
         .replace('<div id="root"></div>', `<div id="root"></div>${renderFreeAIPageFallback()}`);
       await writeFile(freeAIPath, freeAIHtml, "utf8");
+      const freeAIDocumentsPath = path.join(outputDirectory, `${FREE_AI_DOCUMENTS_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(freeAIDocumentsPath), { recursive: true });
+      const freeAIDocumentsHtml = renderSeoHead(template, FREE_AI_DOCUMENTS_META)
+        .replace('<div id="root"></div>', `<div id="root"></div>${renderFreeAIDocumentsFallback()}`);
+      await writeFile(freeAIDocumentsPath, freeAIDocumentsHtml, "utf8");
       const freeAIModelsPath = path.join(outputDirectory, `${FREE_AI_MODEL_DOCUMENT_PATH.slice(1)}.html`);
       await mkdir(path.dirname(freeAIModelsPath), { recursive: true });
       const freeAIModelsHtml = renderSeoHead(template, FREE_AI_MODELS_META)
