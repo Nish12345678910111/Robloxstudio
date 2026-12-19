@@ -6,6 +6,7 @@ import { PDFDocument } from "pdf-lib";
 import { strFromU8, unzipSync } from "fflate";
 import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, createRequestArtifactRegistry, configuredAIProviderNames, configuredNishAIChatProviders, generateDesignedPdf, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
+import { AI_UTILITY_TOOL_IDS } from "../functions/_lib/ai-utility-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
 import { createToolMarkupStreamParser, parseToolCallMarkup, stripToolMarkupForDisplay } from "../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
@@ -34,8 +35,12 @@ const SUNSET_IMAGE_REQUEST = "Create a detailed sunset-over-the-sea illustration
 const SPARSE_SUNSET_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520" viewBox="0 0 800 520"><rect width="800" height="520" fill="#ffffff"/><path d="M0 440Q400 390 800 440L800 520H0Z" fill="#172e3c"/></svg>';
 const SUNSET_IMAGE_SVG = readFileSync(new URL("./fixtures/sunset-over-sea.svg", import.meta.url), "utf8").trim();
 const testTempAIAuthenticationAttempt = async ({ valid }) => ({ ok: true, allowed: valid === true, locked: false, failures: 0 });
-const DIRECT_API_TEMPORARY_TOOL_NAMES = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name)
-  .filter(name => !["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image"].includes(name));
+const DIRECT_API_TEMPORARY_TOOL_NAMES = [
+  ...DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name =>
+    !AI_UTILITY_TOOL_IDS.includes(name)
+    && !["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image"].includes(name)),
+  ...AI_UTILITY_TOOL_IDS,
+];
 const REALTIME_DATA_TOOL_NAMES = ["get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location"];
 
 function invokeTempAIChat(options) {
@@ -352,7 +357,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video"]);
+  assert.deepEqual(tools, ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...AI_UTILITY_TOOL_IDS]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, SAFE_TEXT_FILE_MEDIA_TYPES);
@@ -477,9 +482,12 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /if \(event\.type === "reasoning"\) return/);
   assert.doesNotMatch(page, /reasoningText|reasoningActive/);
   assert.match(page, /stripToolMarkupForDisplay\(content\)/);
-  assert.match(page, /const nextContent = stripToolMarkupForDisplay\(`\$\{currentContent\}\$\{contentDelta\}`\)/);
+  assert.match(page, /createToolMarkupStreamParser\(text => \{/);
+  assert.match(page, /displayMarkupParser\.push\(contentDelta\)/);
+  assert.match(page, /const finishDisplayMarkupParser = \(\) => \{\s*displayMarkupParser\.finish\(\);/);
+  assert.match(page, /appendTimelineText\("answer", text\)/);
   assert.match(page, /type !== "answer"/);
-  assert.match(page, /appendTimelineText\("answer", visibleDelta\)/);
+  assert.match(page, /appendTimelineText\("answer", text\)/);
   assert.match(page, /const appendTimelineTool = toolKey =>/);
   assert.doesNotMatch(page, /TOOL_PROGRESS_BANNERS|appendReasoningText/);
   assert.match(page, /block\.type === "tool"/);
@@ -3751,7 +3759,7 @@ test("all server tools execute successfully and return usable results or artifac
       assert.doesNotMatch(artifact.content, /script|bad\(\)/);
     } },
   ];
-  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...REALTIME_DATA_TOOL_NAMES]);
+  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...REALTIME_DATA_TOOL_NAMES, ...AI_UTILITY_TOOL_IDS]);
   assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
     const execution = await runToolCall(exercise.name, exercise.args, {
@@ -3834,6 +3842,17 @@ test("incomplete and residual tool markup is stripped by the stream parser and d
   assert.equal(visible.join(""), "Visible answer.  Still visible. ");
   assert.equal(calls.length, 0, "an incomplete call must not execute");
   assert.equal(stripToolMarkupForDisplay(`safe <tool_call>{"name":"search_web","arguments":{"query":"secret"}}</tool_call> text </tool_call> <｜DSML｜invoke name="calculate">`), "safe  text  ");
+
+  const incrementallyVisible = [];
+  const displayParser = createToolMarkupStreamParser(text => incrementallyVisible.push(text));
+  for (const delta of [
+    "Safe response. <tool_",
+    `call>{"name":"hidden","arguments":{"query":"PRIVATE_OPENING_ARGUMENT"}}</tool_call> Still safe. <｜DSML｜inv`,
+    `oke name="hidden"><｜DSML｜parameter name="query">PRIVATE_DSML_ARGUMENT</｜DSML｜parameter></｜DSML｜invoke> Complete.`,
+  ]) displayParser.push(delta);
+  displayParser.finish();
+  assert.equal(incrementallyVisible.join(""), "Safe response.  Still safe.  Complete.");
+  assert.doesNotMatch(incrementallyVisible.join(""), /PRIVATE_|tool_call|DSML/);
 });
 
 test("chat naming is available on new turns and hidden after one title change per request", async () => {
@@ -4323,8 +4342,8 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   });
   await response.text();
   assert.equal(requestBody.tool_choice, "auto");
-  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - 6, "database, PDF artifact, and image-only tools are omitted unless this request authorizes them");
-  assert.ok(!requestBody.tools.some(tool => ["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image"].includes(tool.function.name)));
+  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - AI_UTILITY_TOOL_IDS.length - 6, "unrequested stateless utilities, database, PDF artifact, and image-only tools are omitted");
+  assert.ok(!requestBody.tools.some(tool => ["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image", ...AI_UTILITY_TOOL_IDS].includes(tool.function.name)));
   assert.ok(["create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "npm_pypi_package_lookup"].every(name => requestBody.tools.some(tool => tool.function.name === name)));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "set_chat_title"), "existing chats may request a title change");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
@@ -5373,6 +5392,11 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
   }]);
   assert.match(healthPayload.quotaNote, /Only recent upstream rate-limit headers/);
   assert.doesNotMatch(JSON.stringify(healthPayload), /must-not-be-forwarded/);
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const providerStatusDocs = readme.slice(readme.indexOf("A successful Pages relay response"), readme.indexOf("Authenticated Nish AI Chat has a strict provider allowlist:"));
+  assert.match(providerStatusDocs, /"providerSummary": \{\"configuredCount\": 3, \"eligibleCount\": 3, \"configuredModelCount\": 5\}/);
+  assert.match(providerStatusDocs, /"providersByRuntime"/);
+  assert.doesNotMatch(providerStatusDocs, /"configuredProviderCount"/);
 
   const preflight = await nishAIChatApiOptions({
     request: new Request(`${origin}/nishaichat/api/`, {

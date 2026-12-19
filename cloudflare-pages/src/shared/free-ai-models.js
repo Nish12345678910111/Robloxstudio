@@ -26,6 +26,16 @@ export const FREE_AI_MODEL_IDS = Object.freeze(FREE_AI_MODEL_CATALOG.map(model =
 export const FREE_AI_RANDOM_MODEL_IDS = Object.freeze(FREE_AI_MODEL_CATALOG.filter(model => model.random).map(model => model.id));
 export const FREE_AI_RANDOM_MODEL = "random:free";
 export const FREE_AI_MAX_MODEL_CHOICES = 4;
+
+/** Keep a named choice explicit; only random:free opts into the automatic pool. */
+export function getFreeAIPlaygroundModelSelection(modelId) {
+  if (modelId === FREE_AI_RANDOM_MODEL) return { model: FREE_AI_RANDOM_MODEL };
+  if (typeof modelId !== "string" || !FREE_AI_MODEL_IDS.includes(modelId)) {
+    throw new Error("Choose a listed model ID or random:free.");
+  }
+  return { model: modelId };
+}
+
 export const FREE_AI_PAGE_PATH = "/nishaichat/free_ai/web";
 export const FREE_AI_API_PATH = `${FREE_AI_PAGE_PATH}/api`;
 export const FREE_AI_DOCUMENTS_PATH = `${FREE_AI_PAGE_PATH}/documents`;

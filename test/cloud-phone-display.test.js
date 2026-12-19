@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { dispatchPhone } from "../functions/_lib/github.js";
+import { cloudPhoneWorkflowEnv, dispatchPhone } from "../functions/_lib/github.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const startScript = read("../scripts/mobile-phone/start.sh");
@@ -10,6 +10,9 @@ const workflowScript = existsSync(workflowPath) ? readFileSync(workflowPath, "ut
 const viewerScript = read("../scripts/mobile-phone/viewer.py");
 const githubScript = read("../functions/_lib/github.js");
 const phonesApiScript = read("../functions/api/phones.js");
+const meApiScript = read("../functions/api/me.js");
+const envExample = read("../.env.example");
+const readme = read("../README.md");
 const dashboardScript = read("../cloudflare-pages/src/shared/Dashboard.jsx");
 const phoneRouteScript = read("../cloudflare-pages/src/shared/PhoneRoute.jsx");
 
@@ -109,12 +112,32 @@ test("ARM64 dispatch includes the selected Android 15 ARM64 edition", async () =
     return new Response(null, { status: 204 });
   };
   try {
-    await dispatchPhone("phone-test", { GITHUB_TOKEN: "test-token" }, "android15-arm64");
+    await dispatchPhone("phone-test", cloudPhoneWorkflowEnv({
+      GITHUB_TOKEN: "test-token",
+      GITHUB_WORKFLOW: "cloud-phone.yml",
+    }), "android15-arm64");
   } finally {
     globalThis.fetch = originalFetch;
   }
   assert.match(request.url, /cloud-phone-new-arm64\.yml\/dispatches$/);
   assert.equal(request.body.inputs.edition, "android15-arm64");
+});
+
+test("Cloud Phone dispatch stays pinned while cleanup can reconcile legacy workflow runs", () => {
+  assert.match(githubScript, /const WORKFLOW = env => env\.GITHUB_WORKFLOW \|\| "cloud-phone-new-arm64\.yml"/);
+  assert.match(githubScript, /GITHUB_WORKFLOW: "cloud-phone-new-arm64\.yml"/);
+  assert.match(phonesApiScript, /cloudPhoneWorkflowEnv\(env\)[\s\S]*?GITHUB_WORKFLOW: "cloud-phone\.yml"/);
+  assert.match(phonesApiScript, /Search the legacy workflow only to reconcile its existing runs/);
+  const createHandler = phonesApiScript.slice(phonesApiScript.indexOf("export async function onRequestPost"));
+  assert.match(createHandler, /const workflowEnv = cloudPhoneWorkflowEnv\(env\)/);
+  assert.match(createHandler, /await dispatchPhone\(phoneId, workflowEnv, edition\)/);
+  assert.doesNotMatch(createHandler, /cloud-phone\.yml/);
+  assert.match(meApiScript, /const workflowEnv = cloudPhoneWorkflowEnv\(env\)/);
+  assert.match(meApiScript, /const workflowEnvs = \[workflowEnv, \{ \.\.\.env, GITHUB_WORKFLOW: "cloud-phone\.yml" \}\]/);
+  assert.match(meApiScript, /workflowEnvs\.map\(candidate => findRunsByPhoneIds\(phones\.map\(phone => phone\.phone_id\), candidate\)\)/);
+  assert.match(envExample, /^GITHUB_WORKFLOW=cloud-phone-new-arm64\.yml$/m);
+  assert.match(readme, /`GITHUB_WORKFLOW=cloud-phone-new-arm64\.yml`/);
+  assert.doesNotMatch(`${envExample}\n${readme}`, /GITHUB_WORKFLOW=cloud-phone\.yml/);
 });
 
 test("unsupported Android editions are rejected before GitHub access", async () => {

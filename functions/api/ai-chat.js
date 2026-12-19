@@ -24,6 +24,7 @@ import { createDocxFile, createEpubFile, createOdtFile, createPptxFile } from ".
 import { redactCredentialContext } from "../_lib/ai-context-redaction.js";
 import { analyzeAttachedImage, analyzeVideoFrames, configuredVisionProviders, consumeVisionRateLimit } from "./vision.js";
 import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOLS, AI_CLIENT_TOOL_NAMES as BASE_AI_CLIENT_TOOL_NAMES, normalizeAIClientToolArguments } from "../_lib/ai-client-tools.js";
+import { AI_UTILITY_TOOLS, AI_UTILITY_TOOL_NAMES, executeAIUtilityTool } from "../_lib/ai-utility-tools.js";
 import { AUTONOMOUS_AGENT_TOOL_IDS, EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { createToolMarkupStreamParser } from "../../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
 import { CURRENT_HISTORY_INDEX_MAX_BYTES, DEFAULT_MEMORY_LIMIT, SAVED_CHATS_INDEX_MAX_BYTES, sanitizeCurrentHistoryIndex, sanitizeSavedChatsIndex, utf8ByteLength } from "../../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
@@ -357,6 +358,7 @@ export const AI_TOOLS = [
   functionTool("understand_video", "Understand a user-attached video by analyzing the timestamped image frames already supplied with this request. Use this when the user asks about the video's visible content. The tool analyzes up to eight browser-extracted frames in chronological order; it does not process audio and is not a full-rate analysis of every video frame.", {
     question: { type: "string", maxLength: 1_000, description: "The user's question to focus the visual analysis on; keep it concise." },
   }),
+  ...AI_UTILITY_TOOLS,
 ];
 const AI_CLIENT_TOOL_NAMES = new Set([...BASE_AI_CLIENT_TOOL_NAMES].filter(name => name !== "image_generate"));
 const AI_CLIENT_TOOLS = BASE_AI_CLIENT_TOOLS.filter(tool => tool?.function?.name !== "image_generate");
@@ -1032,6 +1034,34 @@ const WEBSITE_PROVIDER_TOOLS_WITHOUT_DATABASE = AI_PROVIDER_TOOLS.filter(tool =>
 function providerToolsForRequest(directApiClient, allowAIDatabaseTools) {
   if (directApiClient) return allowAIDatabaseTools ? DIRECT_API_PROVIDER_TOOLS : DIRECT_API_TEMPORARY_PROVIDER_TOOLS;
   return allowAIDatabaseTools ? AI_PROVIDER_TOOLS : WEBSITE_PROVIDER_TOOLS_WITHOUT_DATABASE;
+}
+
+const AI_UTILITY_INTENT_PATTERNS = Object.freeze([
+  ["string_similarity", /\b(?:string|text)\s+similarity\b|\blevenshtein\b|\bedit distance\b|\bclosest strings?\b/i],
+  ["words_to_number", /\b(?:words?|word form)\b.{0,30}\b(?:to|into|as)\s+(?:an?\s+)?(?:number|integer)\b|\b(?:number|integer)\b.{0,30}\b(?:from|in)\s+(?:english\s+)?words?\b/i],
+  ["matrix_operations", /\b(?:determinant|transpose|linear algebra|matrix multiplication|matrix addition|matrix subtraction|matrix inversion|matrix inverse)\b|\bmatrix\s+(?:operations?|calculations?|arithmetic|multiplication|addition|subtraction|inverse|inversion|transpose)\b|\b(?:add|subtract|multiply|invert|transpose|calculate)\b.{0,60}\bmatrices?\b|\bmatrices?\b.{0,60}\b(?:add|subtract|multiply|invert|transpose)\b/i],
+  ["prime_check", /\b(?:is|check|test|whether|primality)\b.{0,80}\bprime\b|\bprime\b.{0,80}\b(?:primality|is|check|test)\b/i],
+  ["prime_factorize", /\b(?:prime\s+factor(?:ization|isation|s)?|factoriz(?:e|ation)|factoris(?:e|ation))\b/i],
+  ["gcd_lcm", /\b(?:gcd|lcm|greatest common divisor|least common multiple)\b/i],
+  ["env_var_name_validate", /\b(?:environment|env)[\s-]*(?:variable|var)[\s-]*(?:name|identifier)\b|\b(?:check|validate)\s+(?:if\s+)?(?:the\s+)?(?:env|environment)\s+(?:variable|var)\b/i],
+  ["markdown_lint", /\b(?:markdown|md)\s+(?:lint|linting|style check)\b|\b(?:lint|check the style of)\s+(?:this\s+)?markdown\b/i],
+  ["regex_generate_from_examples", /\b(?:generate|create|build|infer|derive)\b.{0,50}\b(?:regex|regular expression)\b.{0,50}\b(?:examples?|samples?)\b|\b(?:regex|regular expression)\b.{0,50}\bfrom\s+(?:these\s+)?(?:examples?|samples?)\b/i],
+  ["lorem_ipsum_code", /\b(?:placeholder|sample|stub|lorem[- ]ipsum)\b.{0,50}\b(?:code|comment|implementation)\b|\b(?:code|comment)\b.{0,50}\b(?:placeholder|sample|stub)\b/i],
+  ["swot_analysis_draft", /\bSWOT\b|\bstrengths?\s+(?:and|,|\/)\s*weaknesses?\b/i],
+  ["pricing_tier_compare", /\b(?:compare|comparison|side[- ]by[- ]side)\b.{0,80}\b(?:pricing|subscription|plan|tier)s?\b|\b(?:pricing|subscription)\s+tiers?\b/i],
+  ["email_subject_line_suggest", /\bemail\s+subject\s+lines?\b|\bsubject\s+lines?\s+(?:for|suggestions?|ideas?)\b/i],
+  ["risk_register_draft", /\brisk\s+register\b/i],
+  ["okr_draft_assist", /\b(?:draft|format|organize|structure)\b.{0,40}\bOKRs?\b|\bOKR\b.{0,40}\b(?:draft|objective|key results)\b/i],
+  ["customer_persona_draft", /\b(?:draft|create|structure|build)\b.{0,40}\b(?:customer|buyer|user)\s+persona\b|\bpersona\s+draft\b/i],
+  ["elevator_pitch_draft", /\belevator\s+pitch\b/i],
+  ["competitive_feature_matrix", /\b(?:competitive|competitor|feature)\s+(?:feature\s+)?matrix\b|\bcompare\b.{0,50}\bcompetitors?\b.{0,50}\bfeatures?\b/i],
+]);
+function requestedAIUtilityToolNames(currentUserRequest, messages) {
+  const history = Array.isArray(messages)
+    ? messages.slice(-6).filter(message => message?.role === "user").map(message => typeof message.content === "string" ? message.content : "")
+    : [];
+  const text = [currentUserRequest, ...history].join("\n").slice(-12_000);
+  return new Set(AI_UTILITY_INTENT_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([name]) => name));
 }
 
 const CLIENT_ARTIFACT_TYPES = new Set([
@@ -5201,6 +5231,7 @@ async function readAIDatabaseFileForAI(args, env, { userId, selectedDatabaseId, 
 
 async function executeTool(name, args, { emitArtifact, emitPinnedFiles, artifactRegistry, emitTitle, searchImpl, browserImpl, publicJsonImpl, databaseSearchImpl = searchAIDatabaseFiles, databaseReadImpl = readAIDatabaseFileForAI, databasePinImpl = setAIDatabaseFilePinned, databaseTargetImpl = getAIDatabaseTarget, providerHealthStore = AI_PROVIDER_HEALTH, signal, textFileBuffers, env, workspaceFiles = [], allowChatTitle = true, conversationMessages = [], pdfIntentRequest = "", registerPdfArtifactImpl = null, deletePdfArtifactImpl = null, artifactRequestKey = "", currentHistoryIndex = [], savedChatsIndex = [], memoryLimit = DEFAULT_MEMORY_LIMIT, directApiClient = false, fetchImpl = fetch, videoFrames = [], videoName = "attached video", visionImage = null, userId = "", selectedDatabaseId = "", clientAddress = "", currentUserRequest = "" }) {
   if (signal?.aborted) throw new Error("Request was cancelled.");
+  if (AI_UTILITY_TOOL_NAMES.has(name)) return await executeAIUtilityTool(name, args);
   if (name === "get_ai_provider_status") {
     if (!directApiClient) throw new Error("Provider health is available only to the authorized direct API client.");
     return {
@@ -6344,12 +6375,19 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
       const requestCompletion = (contextMessages, toolChoice) => {
         emit(controller, { type: "checkpoint" });
         const availableTools = Array.isArray(providerToolsOverride) ? providerToolsOverride : providerToolsForRequest(directApiClient, canUseAIDatabase);
-        const tools = availableTools.filter(tool => {
+        const requestTools = availableTools.filter(tool => {
           const name = tool.function.name;
           if (!allowChatTitle && name === "set_chat_title") return false;
           if (name === "analyze_attached_image" && !safeVisionImage) return false;
           return !PDF_ARTIFACT_TOOL_NAMES.has(name) || (requiredPdfToolPending && !requiredPdfToolRetriesExhausted && name === requiredPdfToolName);
         });
+        const requestUtilityNames = directApiClient || Array.isArray(providerToolsOverride)
+          ? new Set(AI_UTILITY_TOOL_NAMES)
+          : requestedAIUtilityToolNames(currentUserRequest, messages);
+        const ordinaryTools = requestTools.filter(tool => !AI_UTILITY_TOOL_NAMES.has(tool.function.name));
+        const requestedUtilityTools = requestTools.filter(tool => requestUtilityNames.has(tool.function.name));
+        const utilityToolSlots = Math.max(0, MAX_PROVIDER_TOOL_COUNT - ordinaryTools.length);
+        const tools = [...ordinaryTools, ...requestedUtilityTools.slice(0, utilityToolSlots)];
         const selectedToolName = toolChoice?.type === "function" ? String(toolChoice.function?.name || "") : "";
         const requireSelectedTool = Boolean(
           (generateTitle && selectedToolName === "set_chat_title")
@@ -6360,6 +6398,12 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
           providers, messages: contextMessages, controller, signal: abort.signal, fetchImpl, toolChoice, requireSelectedTool,
           preserveProviderOrder: freeAIModelSelection?.mode === "explicit", tools, strictToolAllowlist, healthStore: providerHealthStore,
           providerFirstByteTimeoutMs, providerIdleTimeoutMs, providerDiagnosticLogger, requestId,
+        }).then(completion => {
+          const publicModelId = freeAIModelSelection
+            ? FREE_AI_PUBLIC_MODEL_ID_BY_UPSTREAM[`${completion.providerKey}:${completion.model}`]
+            : "";
+          if (publicModelId) emit(controller, { type: "model", modelId: publicModelId });
+          return completion;
         });
       };
       const requestCompletionWithRecovery = async (contextMessages, toolChoice, continuationToolChoice = toolChoice, allowFinalSynthesisRetry = false) => {
@@ -6729,6 +6773,9 @@ const FREE_AI_PUBLIC_MODEL_TARGETS = Object.freeze({
 });
 const FREE_AI_PUBLIC_MODEL_TARGETS_BY_UPSTREAM = Object.freeze(Object.fromEntries(
   Object.values(FREE_AI_PUBLIC_MODEL_TARGETS).map(target => [`${target.providerKey}:${target.upstreamModel}`, target]),
+));
+const FREE_AI_PUBLIC_MODEL_ID_BY_UPSTREAM = Object.freeze(Object.fromEntries(
+  Object.entries(FREE_AI_PUBLIC_MODEL_TARGETS).map(([publicModelId, target]) => [`${target.providerKey}:${target.upstreamModel}`, publicModelId]),
 ));
 const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["groq", "gemini", "bazaarlink"]);
 const FREE_AI_PROVIDER_CONFIG = Object.freeze({

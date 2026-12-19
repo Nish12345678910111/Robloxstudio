@@ -92,6 +92,7 @@
 .free-ai-error button{flex:none;padding:8px 10px;border:1px solid rgba(145,226,212,.3);border-radius:8px;color:#c8fff3;background:rgba(145,226,212,.08);font-size:10px;font-weight:700}
 .free-ai-error button:hover{border-color:rgba(145,226,212,.58);background:rgba(145,226,212,.14)}
 .free-ai-playground-note{margin:12px 3px 0;color:var(--free-dim);font-size:11px;line-height:1.6}
+.free-ai-model-used{display:block;margin-top:7px;color:var(--free-muted);font-size:10px}.free-ai-model-used code{color:var(--free-cyan);font-family:var(--free-mono)}
 .free-ai-tool-details{margin-top:12px;color:var(--free-muted);font-size:11px}
 .free-ai-tool-details summary{cursor:pointer;color:var(--free-cyan)}
 .free-ai-tool-details ul{margin:9px 0 0;padding-left:18px;line-height:1.65}

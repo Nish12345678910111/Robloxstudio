@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { FREE_API_PROVIDER_TOOLS, configuredAIProviders, createFreeAIEnvironment, getFreeAIModelSelectionSnapshot, onRequestFreeGet, onRequestFreeOptions, onRequestFreePost } from "../functions/api/ai-chat.js";
-import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL, FREE_AI_RANDOM_MODEL_IDS } from "../cloudflare-pages/src/shared/free-ai-models.js";
+import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL, FREE_AI_RANDOM_MODEL_IDS, getFreeAIPlaygroundModelSelection } from "../cloudflare-pages/src/shared/free-ai-models.js";
 import { consumeFreeAIRateLimit } from "../functions/_lib/free-ai-rate-limit.js";
 import { onRequest as pagesFreeAIRelay } from "../functions/nishaichat/free_ai/web/api.js";
 import { onRequest as legacyPagesFreeAIRelay } from "../functions/free_ai/web/api.js";
@@ -367,6 +367,32 @@ test("public Free AI maps each public alias to its configured Groq, Gemini, or B
     assert.deepEqual(captured, { url: model.url, model: model.upstream }, model.id);
   }
 });
+test("a single explicit Free AI model is not silently replaced after an upstream failure", async () => {
+  const attempts = [];
+  const response = await onRequestFreePost({
+    request: userMessageRequest({ body: { model: "gpt-oss-20b", messages: [{ role: "user", content: "Hello" }] } }),
+    env: {
+      FREE_AI_PROVIDER_ORDER: "groq,gemini,bazaarlink",
+      GROQ_API_KEY: "explicit-groq-key",
+      GEMINI_API_KEY: "unused-gemini-key",
+      BAZAARLINK_API_KEY: "unused-bazaarlink-key",
+    },
+    rateLimitImpl: () => ({ limited: false, retryAfterSeconds: 0 }),
+    providerHealthStore: new Map(),
+    providerModelRandom: () => 0,
+    providerDiagnosticLogger: () => {},
+    fetchImpl: async url => {
+      attempts.push(String(url));
+      return new Response("private upstream error", { status: 503 });
+    },
+  });
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  assert.deepEqual(attempts, ["https://api.groq.com/openai/v1/chat/completions"]);
+  assert.match(stream, /"type":"error"/);
+  assert.doesNotMatch(stream, /private upstream error|unused-gemini-key|unused-bazaarlink-key/);
+});
+
 test("Gemini Flash-Lite uses the private server key and the bounded public token budget", async () => {
   let captured;
   const response = await onRequestFreePost({
@@ -480,6 +506,19 @@ test("Free API emits a bounded pinned_files confirmation only for a matching gen
   }]);
   assert.equal(events.at(-1).type, "done");
   assert.doesNotMatch(stream, /free-delivery-provider-key/);
+});
+
+test("Free AI playground keeps named choices single-model and reserves fallback for the automatic pool", () => {
+  for (const modelId of FREE_AI_MODEL_IDS) {
+    assert.deepEqual(getFreeAIPlaygroundModelSelection(modelId), { model: modelId });
+  }
+  assert.deepEqual(getFreeAIPlaygroundModelSelection(FREE_AI_RANDOM_MODEL), { model: FREE_AI_RANDOM_MODEL });
+  assert.throws(() => getFreeAIPlaygroundModelSelection("unlisted/model"), /Choose a listed model ID/);
+
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIPage.jsx", import.meta.url), "utf8");
+  assert.match(page, /Choose a named model to use that choice alone/);
+  assert.match(page, /Retry with automatic free models/);
+  assert.match(page, /getFreeAIPlaygroundModelSelection\(modelForRequest\)/);
 });
 
 test("public GET documents model selection without exposing provider configuration", async () => {

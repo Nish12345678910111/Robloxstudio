@@ -27,9 +27,9 @@ weekly-study-timetable|Weekly Study Timetable|Allocate subjects to days and time
 habit-streak-tracker|Habit Streak Tracker|Check off daily habits in a locally saved seven-day progress board.
 eisenhower-priority-matrix|Eisenhower Priority Matrix|Sort tasks into urgent, schedule, delegate, and remove quadrants.
 checklist-builder|Interactive Checklist Builder|Create a task list, mark items complete, and save a browser-local checklist.
-meeting-agenda-planner|Meeting Agenda Planner|Arrange timed agenda items, owners, and outcomes into a meeting-ready plan.
-project-milestone-map|Project Milestone Planner|Create milestone names, owners, and due dates in a lightweight timeline.
-mini-gantt-planner|Mini Gantt Schedule Planner|Set start dates and durations to preview task bars across a project schedule.
+meeting-agenda-planner|Meeting Agenda Planner|Split the meeting duration across supplied agenda items and show each item's time offsets.
+project-milestone-map|Project Milestone Planner|Create an ordered milestone list with optional due dates and owners.
+mini-gantt-planner|Mini Gantt Schedule Planner|Schedule named tasks sequentially from supplied durations and an optional project start date.
 time-block-planner|Time Block Day Planner|Assign activities to flexible time blocks and check for overlaps.
 meal-plan-builder|Weekly Meal Plan Builder|Plan meals for a week and organize an optional local shopping list.
 workout-week-planner|Workout Week Planner|Arrange movement sessions and rest days in a simple seven-day schedule.

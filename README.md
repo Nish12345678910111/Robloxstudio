@@ -57,15 +57,17 @@ curl --fail-with-body --silent --show-error \
   "$NISH_AI_API_URL"
 ```
 
-A successful response includes `configuredProviders`, `configuredProviderCount`, `eligibleProviderCount`, `configuredModelCount`, and a `providers` array with model IDs, instance-local health (`not_checked`, `healthy`, `degraded`, or `cooldown`), cooldown seconds, last HTTP status/time, recent success/failure counters, first-byte latency, and a `rateLimit` snapshot when an upstream response supplied recognizable request/token limit headers. The direct model can also call the direct-only `get_ai_provider_status` tool to answer provider-status questions from the same snapshot; it never exposes keys or performs a live probe. For example (values are illustrative):
+A successful Pages relay response includes `configuredProviders`, `providersByRuntime`, a `providerSummary` object (`configuredCount`, `eligibleCount`, and `configuredModelCount`), and a `providers` array with model IDs, instance-local health (`not_checked`, `healthy`, `degraded`, or `cooldown`), cooldown seconds, last HTTP status/time, recent success/failure counters, first-byte latency, and a `rateLimit` snapshot when an upstream response supplied recognizable request/token limit headers. The direct model can also call the direct-only `get_ai_provider_status` tool; it reads the same Vercel-side snapshot, exposes its counts at the top level, never returns keys, and does not perform a live probe. For example (values are illustrative):
 
 ```json
 {
   "ok": true,
   "configuredProviders": ["groq", "cloudflare_workers_ai", "bazaarlink"],
-  "configuredProviderCount": 3,
-  "eligibleProviderCount": 3,
-  "configuredModelCount": 5,
+  "providersByRuntime": {
+    "vercel": ["groq", "cloudflare_workers_ai", "bazaarlink"],
+    "pages": []
+  },
+  "providerSummary": {"configuredCount": 3, "eligibleCount": 3, "configuredModelCount": 5},
   "providers": [
     {
       "name": "groq",
@@ -74,6 +76,7 @@ A successful response includes `configuredProviders`, `configuredProviderCount`,
       "eligibleNow": true,
       "cooldownSeconds": 0,
       "lastHttpStatus": null,
+      "lastCheckedAt": null,
       "successfulRequests": 0,
       "recentFailures": 0,
       "firstByteLatencyMs": null,
@@ -86,6 +89,7 @@ A successful response includes `configuredProviders`, `configuredProviderCount`,
       "eligibleNow": true,
       "cooldownSeconds": 0,
       "lastHttpStatus": 200,
+      "lastCheckedAt": "2026-12-12T10:00:00.000Z",
       "successfulRequests": 14,
       "recentFailures": 0,
       "firstByteLatencyMs": 430,
@@ -102,13 +106,16 @@ A successful response includes `configuredProviders`, `configuredProviderCount`,
       "eligibleNow": true,
       "cooldownSeconds": 0,
       "lastHttpStatus": null,
+      "lastCheckedAt": null,
       "successfulRequests": 0,
       "recentFailures": 0,
       "firstByteLatencyMs": null,
       "rateLimit": null
     }
   ],
-  "quotaNote": "Only recent upstream rate-limit headers are shown; provider billing credits, exact free-tier balances, and unreported quotas are not exposed."
+  "quotaNote": "Only recent upstream rate-limit headers are shown; provider billing credits, exact free-tier balances, and unreported quotas are not exposed.",
+  "vercelConnected": true,
+  "vercelReferences": 1
 }
 ```
 
@@ -336,7 +343,7 @@ Prompts and outputs are not saved by this app, but requests are processed by ext
    - `AI_MAX_COMPLETION_TOKENS=12288` — regular chat output budget; hard cap 16,384 and provider-specific limits still apply.
    - `GITHUB_OWNER=Nish12345678910111`
    - `GITHUB_REPO=Robloxstudio`
-   - `GITHUB_WORKFLOW=cloud-phone.yml`
+   - `GITHUB_WORKFLOW=cloud-phone-new-arm64.yml`
    - `GITHUB_API_BASE=https://api.github.com`
 
    Optional fallback token secrets are `GITHUB_TOKEN_FALLBACK_1`, `GITHUB_TOKEN_FALLBACK_2`, and `GITHUB_TOKEN_FALLBACK_3`. Add them only if you have additional repository-scoped tokens.

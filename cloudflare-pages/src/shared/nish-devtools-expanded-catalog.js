@@ -206,7 +206,7 @@ const PLANNER_CONTROLS = {
   "eisenhower-priority-matrix": [textarea("tasks", "Tasks (one per line)", "Plan next week\nReply to email\nReview draft")],
   "checklist-builder": [text("title", "Checklist name", "My checklist"), textarea("items", "Tasks (one per line)", "First task\nSecond task")],
   "meeting-agenda-planner": [text("meeting", "Meeting title", "Weekly sync"), number("minutes", "Meeting length (minutes)", 45, 5, 480), textarea("topics", "Agenda items (one per line)", "Updates\nDecisions\nNext steps")],
-  "project-milestone-map": [text("project", "Project name", "New project"), date("startDate", "Start date"), textarea("milestones", "Milestones (one per line)", "Kickoff\nPrototype\nReview\nLaunch")],
+  "project-milestone-map": [text("project", "Project name", "New project"), date("startDate", "Project start date"), textarea("milestones", "Milestones: name | due date (YYYY-MM-DD) | owner", "Kickoff\nPrototype\nReview\nLaunch")],
   "mini-gantt-planner": [date("startDate", "Project start"), textarea("tasks", "Tasks as name, duration-days per line", "Research, 3\nBuild, 7\nReview, 2")],
   "time-block-planner": [time("dayStart", "Day starts", "08:00"), number("blockMinutes", "Block length (minutes)", 30, 10, 180), textarea("blocks", "Activities (one per line)", "Plan\nFocus work\nBreak\nWrap up")],
   "meal-plan-builder": [select("diet", "Plan style", ["Flexible", "Vegetarian", "Vegan", "High-protein"], "Flexible"), textarea("notes", "Foods to include or avoid", "")],
