@@ -1,11 +1,13 @@
 import { getUser } from "../_lib/auth.js";
+import { adminOnlyResponse } from "../_lib/admin-access.js";
 import { ensureSchema, findUserByNumericId, listFriendData, createFriendRequest, getFriendship, respondFriendRequest, removeFriendship } from "../_lib/db.js";
 import { json, sameOrigin } from "../_lib/http.js";
 
 async function guard(request, env, mutate = false) {
   if (mutate && !sameOrigin(request)) return { response: json({ error: "Request blocked." }, 403) };
   const user = await getUser(request, env);
-  if (!user) return { response: json({ error: "unauthorized" }, 401) };
+  const accessDenied = adminOnlyResponse(user);
+  if (accessDenied) return { response: accessDenied };
   await ensureSchema(env);
   return { user };
 }

@@ -62,8 +62,11 @@ export async function onRequestPost({ request, env }) {
     }
 
     const username = clean(body.username, 32), password = String(body.password || "");
+    // The seeded administrator login gets a tighter per-network rolling limit.
+    // Every login still uses the durable shared database bucket across isolates.
+    const loginLimit = username.toLowerCase() === "admin" ? 5 : 12;
     let rate;
-    try { rate = await recordAuthRateLimitAttempt(JSON.stringify(["login", username.toLowerCase(), ip]), 12, env); }
+    try { rate = await recordAuthRateLimitAttempt(JSON.stringify(["login", username.toLowerCase(), ip]), loginLimit, env); }
     catch (error) {
       logAuthFailure("login rate-limit storage failed", error, env);
       return json({ error: AUTH_BUSY }, 503);

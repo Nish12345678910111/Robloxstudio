@@ -1,8 +1,9 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN, NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
+import { NISH_DISCORD_TOOLS } from "./nish-discord-tools-seo.js";
 
 export const CLOUDFLARE_HOME_SEO = Object.freeze({
-  title: `Nish Productions | Cloud Phone, Chat & ${NISH_DEVTOOLS_TOOL_COUNT}+ Free Browser Tools`,
-  description: `Discover Nish Productions: launch Nish Cloud Phone, join Nish Chat, try Nish AI Chat, and explore ${NISH_DEVTOOLS_TOOL_COUNT}+ free browser tools from Nish DevTools.`,
+  title: "Nish Productions | Cloud Phone, Chat & Discord Tools",
+  description: `Nish Productions: Nish Cloud Phone, Nish Chat, Nish AI Chat, ${NISH_DEVTOOLS_TOOL_COUNT}+ free Nish DevTools, and ${NISH_DISCORD_TOOLS.length} browser-only Discord tools for polls, webhooks, and timestamps.`,
   keywords: [
     "Nish Productions",
     "Nish Cloud Phone",
@@ -12,6 +13,9 @@ export const CLOUDFLARE_HOME_SEO = Object.freeze({
     "free browser tools",
     "online developer tools",
     "Nish DevTools",
+    "Nish Discord Tools",
+    "Discord webhook builder",
+    "Discord poll builder",
     "Base64, PDF, video, and image tools",
   ],
   canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}/home`,

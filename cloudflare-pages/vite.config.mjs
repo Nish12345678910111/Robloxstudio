@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { NISH_DEVTOOLS } from "./src/shared/nish-devtools-catalog.js";
+import { NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT, getNishDiscordToolPath, getNishDiscordToolSeo } from "./src/shared/nish-discord-tools-seo.js";
 import { CLOUDFLARE_HOME_SEO } from "./src/shared/public-home-seo.js";
 import { getNishDevToolSeo, getNishDevToolDocumentSeo } from "./src/shared/nish-devtools-seo.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js";
@@ -103,6 +104,19 @@ function renderFreeAIModelsFallback() {
   return `<noscript><main><h1>Available model IDs</h1><p>Use one of these provider-neutral aliases with the Free AI API. Availability can change.</p><ul>${models}</ul><a href="${FREE_AI_PAGE_PATH}#api">Return to the Free AI API guide</a></main></noscript>`;
 }
 
+function renderDiscordHubFallback() {
+  const links = NISH_DISCORD_TOOLS.map(tool => `<li><a href="${escapeHtml(getNishDiscordToolPath(tool.slug))}">${escapeHtml(tool.title)}</a> — ${escapeHtml(tool.description)}</li>`).join("");
+  const faq = getNishDiscordToolSeo("").jsonLd["@graph"].find(node => node["@type"] === "FAQPage");
+  const questions = faq.mainEntity.map(item => `<section><h2>${escapeHtml(item.name)}</h2><p>${escapeHtml(item.acceptedAnswer.text)}</p></section>`).join("");
+  return `<noscript><main><p>Nish Productions · Browser-only Discord utilities</p><h1>Nish Discord Tools</h1><p>Build polls, webhook embeds, timestamps, bot invites, server plans, and share previews with browser-first utilities.</p><ul>${links}</ul><h2>Privacy and use</h2>${questions}</main></noscript>`;
+}
+
+function renderDiscordToolFallback(tool) {
+  const faqs = (tool.faqs || []).map(([question, answer]) => `<section><h2>${escapeHtml(question)}</h2><p>${escapeHtml(answer)}</p></section>`).join("");
+  const path = getNishDiscordToolPath(tool.slug);
+  return `<noscript><main><p>Nish Discord Tools · ${escapeHtml(tool.category)}</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><p>Use this browser-based tool to review a local preview, generate or validate output, and export it when available.</p><h2>Quick answers</h2>${faqs}<a href="${escapeHtml(path || NISH_DISCORD_TOOLS_ROOT)}">Open ${escapeHtml(tool.shortTitle)}</a> · <a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a></main></noscript>`;
+}
+
 function staticToolSeoPages() {
   return {
     name: "nish-devtools-static-seo-pages",
@@ -133,6 +147,19 @@ function staticToolSeoPages() {
       const documentHubPath = path.join(outputDirectory, "nishdevtools", "tool-documents.html");
       const documentHubHtml = renderSeoHead(template, getNishDevToolDocumentSeo());
       await writeFile(documentHubPath, documentHubHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderDocumentsHubFallback()}`), "utf8");
+      const discordHubPath = path.join(outputDirectory, NISH_DISCORD_TOOLS_ROOT.slice(1), "index.html");
+      await mkdir(path.dirname(discordHubPath), { recursive: true });
+      const discordHubHtml = renderSeoHead(template, getNishDiscordToolSeo());
+      await writeFile(discordHubPath, discordHubHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderDiscordHubFallback()}`), "utf8");
+      for (const tool of NISH_DISCORD_TOOLS) {
+        const route = getNishDiscordToolPath(tool.slug);
+        if (!route) continue;
+        const pagePath = path.join(outputDirectory, `${route.slice(1)}.html`);
+        await mkdir(path.dirname(pagePath), { recursive: true });
+        const metadata = getNishDiscordToolSeo(tool.slug);
+        const pageHtml = renderSeoHead(template, metadata);
+        await writeFile(pagePath, pageHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderDiscordToolFallback(tool)}`), "utf8");
+      }
       for (const tool of NISH_DEVTOOLS) {
         const pagePath = path.join(outputDirectory, "nishdevtools", `${tool.slug}.html`);
         await writeFile(pagePath, renderSeoHead(template, getNishDevToolSeo(tool), tool), "utf8");

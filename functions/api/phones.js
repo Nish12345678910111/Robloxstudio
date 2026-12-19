@@ -1,4 +1,5 @@
 import { getUser, tokenConfigured } from "../_lib/auth.js";
+import { adminOnlyResponse } from "../_lib/admin-access.js";
 import { createPhoneRow, dbConfigured, deletePhoneRow, ensureSchema, linkRun, listPhoneRows, setPhoneStatus } from "../_lib/db.js";
 import { cancelRun, cloudPhoneWorkflowEnv, deleteRun, dispatchPhone, findRunsByPhoneIds, getRunStatus, listPhones } from "../_lib/github.js";
 import { json, sameOrigin } from "../_lib/http.js";
@@ -85,7 +86,8 @@ async function reconcileQuotaRows(rows, env) {
 export async function onRequestGet({ request, env }) {
   const workflowEnv = cloudPhoneWorkflowEnv(env);
   const user = await getUser(request, env);
-  if (!user) return json({ error: "unauthorized" }, 401);
+  const accessDenied = adminOnlyResponse(user);
+  if (accessDenied) return accessDenied;
   if (!dbConfigured(env)) return json({ phones: [], totalPhones: 0, notice: "Service setup is in progress. Please try again shortly." });
 
   let rows = [];
@@ -184,7 +186,8 @@ export async function onRequestPost({ request, env }) {
   const workflowEnv = cloudPhoneWorkflowEnv(env);
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   const user = await getUser(request, env);
-  if (!user) return json({ error: "unauthorized" }, 401);
+  const accessDenied = adminOnlyResponse(user);
+  if (accessDenied) return accessDenied;
   if (!dbConfigured(env)) return json({ error: "Service setup is in progress. Please try again shortly." }, 503);
   if (!tokenConfigured(env)) return json({ error: BUSY }, 503);
 

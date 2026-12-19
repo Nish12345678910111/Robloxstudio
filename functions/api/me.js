@@ -94,6 +94,7 @@ export async function onRequestDelete({ request, env }) {
   const ip = clientIp(request);
   const user = await getUser(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
+  if (user.role === "admin") return json({ error: "The administrator account cannot be deleted through self-service." }, 403);
   let deleteBody;
   try { deleteBody = JSON.parse(await readLimitedBody(request, 8_192)); }
   catch { return json({ error: "Invalid account deletion request." }, 400); }

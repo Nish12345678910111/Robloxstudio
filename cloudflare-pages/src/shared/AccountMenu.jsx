@@ -42,8 +42,7 @@ export default function AccountMenu({ user, currentProduct = "Cloud Phone" }) {
     }
     window.dispatchEvent(new Event("nish-account-logout"));
     const next = location.pathname + location.search;
-    const loginPath = currentProduct === "Nish Chat" ? "/chat/login" : currentProduct === "Nish AI Chat" ? "/nishaichat/login" : "/cloudphone/login";
-    location.replace(loginPath + "?next=" + encodeURIComponent(next));
+    location.replace("/home/account/login?next=" + encodeURIComponent(next));
   }
 
   async function saveAccount(event) {
@@ -91,7 +90,7 @@ export default function AccountMenu({ user, currentProduct = "Cloud Phone" }) {
       <header className="account-menu-title"><div><small>YOUR ACCOUNT</small><b>{user?.name || user?.username}</b></div>
         <button type="button" className="account-menu-close" aria-label="Close account menu" onClick={() => { setOpen(false); setEditing(false); }}>×</button>
       </header>
-      <p className="account-menu-identity">@{user?.username} · users/{user?.numeric_id}</p>
+      <p className="account-menu-identity">@{user?.username} · users/{user?.numeric_id} · {user?.role === "admin" ? "Administrator" : "Member"}</p>
       {error && !editing && <p className="account-menu-error" role="alert">{error}</p>}
       <nav className="account-menu-links" aria-label="Your Nish Productions apps">
         <a href="/cloudphone/">☁ Cloud Phone</a><a href={`${CLOUDFLARE_SITE}/chat/`}>✦ Nish Chat</a><a href={`${CLOUDFLARE_SITE}/nishaichat/`}>✧ Nish AI Chat</a>
@@ -114,7 +113,10 @@ export default function AccountMenu({ user, currentProduct = "Cloud Phone" }) {
           <label>New password <small>Leave blank to keep your current password</small><input type="password" minLength={8} maxLength={256} autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)} /></label>
           <label>Current password <small>Required to confirm changes</small><input required type="password" maxLength={256} autoComplete="current-password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} /></label>
           {error && <p className="account-menu-error" role="alert">{error}</p>}
-          <div className="account-modal-actions"><button type="button" className="account-secondary" disabled={busy} onClick={deleteAccount}>Delete account</button><span />
+          <div className="account-modal-actions">{user?.role === "admin"
+            ? <small className="account-menu-identity">Administrator account deletion is disabled.</small>
+            : <button type="button" className="account-secondary" disabled={busy} onClick={deleteAccount}>Delete account</button>}
+            <span />
             <button type="button" className="account-secondary" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
             <button type="submit" className="account-primary" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button></div>
         </form>

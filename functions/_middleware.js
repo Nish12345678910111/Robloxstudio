@@ -96,6 +96,9 @@ function isPublicIndexablePage(pathname) {
     || path === "/home"
     || path === "/nishdevtools"
     || path === "/nishdevtools/tool-documents"
+    || path === "/nishdiscordtools"
+    || path === "/discord-webhook-sender"
+    || /^\/nishdiscordtools\/[a-z0-9-]+$/.test(path)
     || /^\/nishdevtools\/[a-z0-9-]+$/.test(path)
     || /^\/nishdevtools\/tool-documents\/[a-z0-9-]+$/.test(path)
     || path === "/nishaichat/free_ai/web"

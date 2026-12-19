@@ -1,4 +1,5 @@
 import { getUser } from "../_lib/auth.js";
+import { adminOnlyResponse } from "../_lib/admin-access.js";
 import { ensureSchema, findUserByNumericId, getChatMessages, sendChatMessage, editChatMessage, deleteChatMessage, markChatSeen, getFriendship, getMessageRequest, createMessageRequest } from "../_lib/db.js";
 import { notifyFriendMessage } from "../_lib/web-push.js";
 import { json, sameOrigin } from "../_lib/http.js";
@@ -11,7 +12,8 @@ const messageView = (row, me) => ({ id: row.id, senderId: row.sender_id, recipie
 async function guard(request, env, mutate = false) {
   if (mutate && !sameOrigin(request)) return { response: json({ error: "Request blocked." }, 403) };
   const user = await getUser(request, env);
-  if (!user) return { response: json({ error: "unauthorized" }, 401) };
+  const accessDenied = adminOnlyResponse(user);
+  if (accessDenied) return { response: accessDenied };
   await ensureSchema(env);
   return { user };
 }

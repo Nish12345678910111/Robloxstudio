@@ -62,7 +62,7 @@ test("/chat renders the same Nish Chat component as Cloud Phone Users, with the 
   assert.doesNotMatch(cloudflareRoutes, /RealtimeChat/);
   assert.match(dashboard, /<UsersChat user=\{user\} initialUserId=\{initialUserId\}/);
   assert.match(page, /fetch\("\/api\/me"/);
-  assert.match(page, /location\.replace\("\/chat\/login\?next=/);
+  assert.match(page, /location\.replace\("\/home\/account\/login\?next=/);
   assert.match(page, /<UsersChat user=\{account\} initialUserId=\{initialUserId\} routeBase="\/chat"/);
   assert.doesNotMatch(page, /\/api\/(?:phones|keys)/);
   assert.match(chatPage, /UsersChatPage/);
@@ -76,8 +76,8 @@ test("/chat renders the same Nish Chat component as Cloud Phone Users, with the 
     assert.match(authPage, /redirect\(next\)/);
     assert.match(authPage, /next=\{next\}/);
   }
-  assert.match(loginComponent, /const nextQuery = next \? `\?next=/);
-  assert.match(loginComponent, /location\.reload\(\)/);
+  assert.match(loginComponent, /const nextQuery = next && next !== "\/home" \? `\?next=/);
+  assert.match(loginComponent, /location\.replace\(next \|\| "\/home"\)/);
   assert.match(usersChat, /Message requests/);
   assert.match(usersChat, /Incoming friend requests/);
   assert.match(usersChat, /async function friendAction/);
