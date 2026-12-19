@@ -1,5 +1,5 @@
 import { getUser } from "../_lib/auth.js";
-import { ensureSchema } from "../_lib/db.js";
+import { consumeDatabaseRateLimits, dbConfigured, ensureSchema } from "../_lib/db.js";
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import { MAX_VISION_DESCRIPTION_CHARS, MAX_VISION_IMAGE_BYTES, MAX_VISION_REQUEST_BYTES, VisionInputError, clipVisionDescription, validateVideoFrames, validateVisionInput } from "../_lib/vision-image.js";
 import { formatByteLimit } from "../_lib/file-limits.js";
@@ -8,6 +8,7 @@ const VISION_RESPONSE_MAX_BYTES = 256 * 1024;
 const VISION_PROVIDER_TIMEOUT_MS = 22_000;
 const VISION_TOTAL_TIMEOUT_MS = 75_000;
 const VISION_REQUESTS_PER_MINUTE = 6;
+const VISION_IP_REQUESTS_PER_MINUTE = 24;
 const VISION_WINDOW_MS = 60_000;
 const VISION_PROMPT = [
   "Describe the visible contents of this image accurately and concretely for another assistant that will answer the user's question.",
@@ -18,58 +19,36 @@ const VISION_PROMPT = [
 
 const VISION_PROVIDER_SPECS = Object.freeze([
   {
-    name: "openrouter",
-    key: "OPENROUTER_API_KEY",
-    modelKey: "OPENROUTER_VISION_MODEL",
-    backupModelsKey: "OPENROUTER_VISION_BACKUP_MODELS",
-    defaultModel: "nvidia/nemotron-3.5-super-vl:free",
-    modelPool: [
-      "google/gemma-4-31b-it:free",
-      "google/gemma-4-26b-a4b-it:free",
-      "meta/muse-ember-1.1:free",
-      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-    ],
-    type: "openai-compatible",
-    url: "https://openrouter.ai/api/v1/chat/completions",
+    name: "groq",
+    key: "GROQ_API_KEY",
+    modelKey: "GROQ_VISION_MODEL",
+    backupModelsKey: "GROQ_VISION_BACKUP_MODELS",
+    defaultModel: "qwen/qwen3.8-27b",
+    url: "https://api.groq.com/openai/v1/chat/completions",
   },
   {
-    name: "gemini",
-    key: "GEMINI_API_KEY",
-    modelKey: "GEMINI_VISION_MODEL",
-    backupModelsKey: "GEMINI_VISION_BACKUP_MODELS",
-    defaultModel: "gemini-3.8-flash",
-    type: "gemini",
+    name: "cloudflare_workers_ai",
+    key: "CLOUDFLARE_WORKERS_AI_API_KEY",
+    accountIdKey: "CLOUDFLARE_ACCOUNT_ID",
+    modelKey: "CLOUDFLARE_WORKERS_AI_VISION_MODEL",
+    backupModelsKey: "CLOUDFLARE_WORKERS_AI_VISION_BACKUP_MODELS",
+    defaultModel: "@cf/google/gemma-4-26b-a4b-it",
+    urlTemplate: "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1/chat/completions",
   },
   {
-    name: "openai",
-    key: "OPENAI_API_KEY",
-    modelKey: "OPENAI_VISION_MODEL",
-    backupModelsKey: "OPENAI_VISION_BACKUP_MODELS",
-    defaultModel: "gpt-4o-mini",
-    type: "openai-compatible",
-    url: "https://api.openai.com/v1/chat/completions",
-  },
-  {
-    name: "kilo",
-    key: "KILO_AI_GATEWAY_API_KEY",
-    anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED",
-    modelKey: "KILO_AI_GATEWAY_VISION_MODEL",
-    backupModelsKey: "KILO_AI_GATEWAY_VISION_BACKUP_MODELS",
-    defaultModel: "nvidia/nemotron-3.5-super-vl:free",
-    type: "openai-compatible",
-    url: "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+    name: "bazaarlink",
+    key: "BAZAARLINK_API_KEY",
+    modelKey: "BAZAARLINK_VISION_MODEL",
+    backupModelsKey: "BAZAARLINK_VISION_BACKUP_MODELS",
+    defaultModel: "auto:free",
+    url: "https://bazaarlink.ai/api/v1/chat/completions",
   },
 ]);
 const VISION_DEFAULT_TEMPERATURE = 0.2;
 const visionRateBuckets = new Map();
 
 function supportsVisionTemperature(providerName, model) {
-  const modelId = String(model || "").toLowerCase();
-  if (providerName === "openrouter" && (
-    modelId === "meta/muse-ember-1.1:free"
-    || /(?:reasoning|reasoner)(?::free)?$/.test(modelId)
-  )) return false;
-  return true;
+  return !(providerName === "bazaarlink" && String(model || "").toLowerCase() === "auto:free");
 }
 
 function configuredVisionModels(env, spec) {
@@ -87,11 +66,13 @@ function configuredVisionModels(env, spec) {
 export function configuredVisionProviders(env = {}) {
   return VISION_PROVIDER_SPECS.flatMap(spec => {
     const apiKey = String(env?.[spec.key] || "").trim();
-    const anonymousEnabled = Boolean(spec.anonymousEnabledKey)
-      && String(env?.[spec.anonymousEnabledKey] || "").trim().toLowerCase() === "true";
-    if (!apiKey && !anonymousEnabled) return [];
+    const accountId = spec.accountIdKey ? String(env?.[spec.accountIdKey] || "").trim() : "";
+    if (!apiKey || (spec.accountIdKey && !/^[a-f0-9]{32}$/i.test(accountId))) return [];
+    const url = spec.urlTemplate ? spec.urlTemplate.replace("{accountId}", accountId) : String(spec.url || "");
+    if (!url) return [];
     return configuredVisionModels(env, spec).map((model, modelIndex) => ({
       ...spec,
+      url,
       apiKey,
       model,
       modelIndex,
@@ -125,33 +106,12 @@ function providerSignal(requestSignal, deadlineAt = Date.now() + VISION_TOTAL_TI
 }
 
 function visionProviderRequest(provider, image, signal, prompt = VISION_PROMPT) {
-  if (provider.type === "gemini") {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent`;
-    return {
-      url: endpoint,
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        "x-goog-api-key": provider.apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [
-          { text: prompt },
-          { inlineData: { mimeType: image.mediaType, data: image.imageBase64 } },
-        ] }],
-        generationConfig: { ...(Number.isFinite(provider.temperature) ? { temperature: provider.temperature } : {}), maxOutputTokens: 3_072 },
-      }),
-      signal,
-    };
-  }
-
   return {
     url: provider.url,
     headers: {
-      ...(provider.apiKey ? { authorization: `Bearer ${provider.apiKey}` } : {}),
+      authorization: `Bearer ${provider.apiKey}`,
       "content-type": "application/json",
       accept: "application/json",
-      ...(provider.name === "openrouter" ? { "http-referer": "https://nishproductions.pages.dev", "x-title": "Nish AI" } : {}),
     },
     body: JSON.stringify({
       model: provider.model,
@@ -180,20 +140,6 @@ function videoVisionPrompt(frames, question, videoName) {
 
 function videoVisionProviderRequest(provider, frames, { question, videoName }, signal) {
   const prompt = videoVisionPrompt(frames, question, videoName);
-  if (provider.type === "gemini") {
-    const parts = [{ text: prompt }];
-    for (const [index, frame] of frames.entries()) {
-      parts.push({ text: `Frame ${index + 1} · ${frame.timestamp.toFixed(2)} seconds` });
-      parts.push({ inlineData: { mimeType: frame.mediaType, data: frame.imageBase64 } });
-    }
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent`;
-    return {
-      url: endpoint,
-      headers: { "content-type": "application/json", accept: "application/json", "x-goog-api-key": provider.apiKey },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { ...(Number.isFinite(provider.temperature) ? { temperature: provider.temperature } : {}), maxOutputTokens: 3_072 } }),
-      signal,
-    };
-  }
   const content = [{ type: "text", text: prompt }];
   for (const [index, frame] of frames.entries()) {
     content.push({ type: "text", text: `Frame ${index + 1} · ${frame.timestamp.toFixed(2)} seconds` });
@@ -202,10 +148,9 @@ function videoVisionProviderRequest(provider, frames, { question, videoName }, s
   return {
     url: provider.url,
     headers: {
-      ...(provider.apiKey ? { authorization: `Bearer ${provider.apiKey}` } : {}),
+      authorization: `Bearer ${provider.apiKey}`,
       "content-type": "application/json",
       accept: "application/json",
-      ...(provider.name === "openrouter" ? { "http-referer": "https://nishproductions.pages.dev", "x-title": "Nish AI" } : {}),
     },
     body: JSON.stringify({
       model: provider.model,
@@ -218,10 +163,7 @@ function videoVisionProviderRequest(provider, frames, { question, videoName }, s
   };
 }
 
-function providerDescription(payload, provider) {
-  if (provider.type === "gemini") {
-    return payload?.candidates?.[0]?.content?.parts?.map(part => typeof part?.text === "string" ? part.text : "").filter(Boolean).join("\n");
-  }
+function providerDescription(payload) {
   const content = payload?.choices?.[0]?.message?.content;
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return content.map(part => typeof part?.text === "string" ? part.text : "").filter(Boolean).join("\n");
@@ -246,7 +188,7 @@ async function requestProviderDescription(provider, image, { fetchImpl, requestS
     const raw = await readLimitedBody(response, VISION_RESPONSE_MAX_BYTES);
     let payload;
     try { payload = JSON.parse(raw); } catch { return ""; }
-    return clipVisionDescription(providerDescription(payload, provider));
+    return clipVisionDescription(providerDescription(payload));
   } catch (error) {
     if (requestSignal?.aborted) throw error;
     return "";
@@ -311,7 +253,7 @@ async function requestProviderVideoDescription(provider, frames, options) {
     const raw = await readLimitedBody(response, VISION_RESPONSE_MAX_BYTES);
     let payload;
     try { payload = JSON.parse(raw); } catch { return ""; }
-    return clipVisionDescription(providerDescription(payload, provider));
+    return clipVisionDescription(providerDescription(payload));
   } catch (error) {
     if (options.requestSignal?.aborted) throw error;
     return "";
@@ -353,6 +295,7 @@ export function createVisionHandlers({
   ensureSchemaImpl = ensureSchema,
   fetchImpl = fetch,
   rateLimitImpl = consumeVisionRateLimit,
+  durableRateLimitImpl = consumeDatabaseRateLimits,
 } = {}) {
   async function post({ request, env = {}, trustedTempAIChat = false }) {
     if (!sameOrigin(request)) return visionError("Request blocked.", 403, "VISION_REQUEST_BLOCKED");
@@ -383,7 +326,20 @@ export function createVisionHandlers({
       return visionError("Invalid image request.", 400, "VISION_IMAGE_INVALID");
     }
 
-    const rate = rateLimitImpl(user.id, clientIp(request));
+    let rate;
+    const ip = clientIp(request);
+    if (!trustedTempAIChat && dbConfigured(env)) {
+      try {
+        rate = await durableRateLimitImpl([
+          { key: JSON.stringify(["nish-ai", "vision", "user", user.id]), limit: VISION_REQUESTS_PER_MINUTE, windowMs: VISION_WINDOW_MS },
+          { key: JSON.stringify(["nish-ai", "vision", "ip", ip]), limit: VISION_IP_REQUESTS_PER_MINUTE, windowMs: VISION_WINDOW_MS },
+        ], env);
+      } catch {
+        return visionError("Image understanding is temporarily unavailable. Please try again.", 503, "VISION_UNAVAILABLE");
+      }
+    } else {
+      rate = await rateLimitImpl(user.id, ip);
+    }
     if (rate.limited) return visionError("Image understanding is being requested too often. Please try again shortly.", 429, "VISION_RATE_LIMIT", { "retry-after": String(rate.retryAfterSeconds) });
 
     const providers = configuredVisionProviders(env);

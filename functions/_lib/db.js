@@ -216,6 +216,11 @@ const DDL = [
       attempt_times TIMESTAMPTZ[] NOT NULL DEFAULT ARRAY[]::TIMESTAMPTZ[],
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   `CREATE INDEX IF NOT EXISTS nish_cloudphone_auth_attempts_updated_idx ON nish_cloudphone_auth_attempts(updated_at)`,
+  `CREATE TABLE IF NOT EXISTS nish_ai_chat_rate_limit_attempts (
+      rate_key_hash TEXT PRIMARY KEY CHECK (rate_key_hash ~ '^[a-f0-9]{64}$'),
+      attempt_times TIMESTAMPTZ[] NOT NULL DEFAULT ARRAY[]::TIMESTAMPTZ[],
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE INDEX IF NOT EXISTS nish_ai_chat_rate_limit_attempts_updated_idx ON nish_ai_chat_rate_limit_attempts(updated_at)`,
 ];
 
 export async function dbHealth(env) {
@@ -314,6 +319,105 @@ export async function recordAuthRateLimitAttempt(key, limit, env, now = Date.now
       allowed,
       attemptCount: attempts.length,
       retryAfterSeconds: allowed ? 0 : Math.max(1, Math.ceil((unlockAt - nowMs) / 1_000)),
+    };
+  } catch (error) {
+    if (isConnectionError(error)) releaseError = error;
+    if (inTransaction) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
+const AI_CHAT_RATE_LIMIT_RETENTION_MS = 2 * 60 * 60_000;
+
+/**
+ * Atomically consume one or more durable rolling-window rate-limit buckets.
+ * Bucket keys are hashed before storage or advisory-lock use; only timestamps,
+ * digests, and update times are persisted. Blocked retries are not counted.
+ */
+export async function consumeDatabaseRateLimits(buckets, env, now = Date.now()) {
+  if (!Array.isArray(buckets) || buckets.length < 1 || buckets.length > 8) {
+    throw new RangeError("The database rate-limit buckets are invalid.");
+  }
+  if (!dbConfigured(env)) throw new Error("Database is not configured");
+  const nowMs = Number(now);
+  const nowDate = new Date(nowMs);
+  if (!Number.isFinite(nowMs) || !Number.isFinite(nowDate.getTime())) throw new RangeError("The database rate-limit time is invalid.");
+
+  const normalized = buckets.map(bucket => {
+    const key = String(bucket?.key || "").trim();
+    const limit = Number(bucket?.limit);
+    const windowMs = Number(bucket?.windowMs);
+    if (!key || key.length > 512 || !Number.isSafeInteger(limit) || limit < 1 || limit > 10_000
+      || !Number.isSafeInteger(windowMs) || windowMs < 1_000 || windowMs > 24 * 60 * 60_000) {
+      throw new RangeError("A database rate-limit bucket is invalid.");
+    }
+    return {
+      rateKeyHash: createHash("sha256").update(key, "utf8").digest("hex"),
+      limit,
+      windowMs,
+      recent: [],
+      storedCount: 0,
+    };
+  }).sort((a, b) => a.rateKeyHash.localeCompare(b.rateKeyHash));
+  if (new Set(normalized.map(bucket => bucket.rateKeyHash)).size !== normalized.length) {
+    throw new RangeError("Database rate-limit bucket keys must be unique.");
+  }
+
+  const client = await pool(env).connect();
+  let inTransaction = false;
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    inTransaction = true;
+    for (const bucket of normalized) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`ncp-ai-rate:${bucket.rateKeyHash}`]);
+    }
+
+    for (const bucket of normalized) {
+      const { rows } = await client.query(
+        "SELECT attempt_times FROM public.nish_ai_chat_rate_limit_attempts WHERE rate_key_hash=$1 FOR UPDATE",
+        [bucket.rateKeyHash],
+      );
+      const stored = Array.isArray(rows[0]?.attempt_times) ? rows[0].attempt_times : [];
+      bucket.storedCount = stored.length;
+      bucket.recent = stored.flatMap(value => {
+        const attemptedAt = value instanceof Date ? value.getTime() : new Date(value).getTime();
+        return Number.isFinite(attemptedAt) && nowMs - attemptedAt < bucket.windowMs ? [new Date(attemptedAt)] : [];
+      }).sort((a, b) => a.getTime() - b.getTime());
+    }
+
+    const limitedBuckets = normalized.filter(bucket => bucket.recent.length >= bucket.limit);
+    const limited = limitedBuckets.length > 0;
+    const unlockAt = limited
+      ? Math.max(...limitedBuckets.map(bucket => bucket.recent[bucket.recent.length - bucket.limit].getTime() + bucket.windowMs))
+      : nowMs;
+
+    for (const bucket of normalized) {
+      const attempts = limited ? bucket.recent : [...bucket.recent, nowDate];
+      if (!limited || attempts.length !== bucket.storedCount) {
+        if (attempts.length) {
+          const updatedAt = limited ? attempts.at(-1) : nowDate;
+          await client.query(`INSERT INTO public.nish_ai_chat_rate_limit_attempts(rate_key_hash,attempt_times,updated_at)
+            VALUES($1,$2::timestamptz[],$3)
+            ON CONFLICT(rate_key_hash) DO UPDATE SET attempt_times=EXCLUDED.attempt_times,updated_at=EXCLUDED.updated_at`,
+          [bucket.rateKeyHash, attempts, updatedAt]);
+        } else if (bucket.storedCount) {
+          await client.query("DELETE FROM public.nish_ai_chat_rate_limit_attempts WHERE rate_key_hash=$1", [bucket.rateKeyHash]);
+        }
+      }
+    }
+
+    await client.query(`DELETE FROM public.nish_ai_chat_rate_limit_attempts
+      WHERE rate_key_hash IN (
+        SELECT rate_key_hash FROM public.nish_ai_chat_rate_limit_attempts
+        WHERE updated_at<$1 ORDER BY updated_at LIMIT 100
+      )`, [new Date(nowMs - AI_CHAT_RATE_LIMIT_RETENTION_MS)]);
+    await client.query("COMMIT");
+    inTransaction = false;
+
+    return {
+      limited,
+      retryAfterSeconds: limited ? Math.max(1, Math.ceil((unlockAt - nowMs) / 1_000)) : 0,
     };
   } catch (error) {
     if (isConnectionError(error)) releaseError = error;

@@ -18,7 +18,7 @@ const FALLBACK_AUTH_DISTRIBUTED_FAILURE_LIMIT = 25;
 const FALLBACK_AUTH_BUCKET_LIMIT = 4_000;
 const PRODUCTION_ORIGIN = "https://nishproductions.pages.dev";
 const encoder = new TextEncoder();
-const SAFE_PROVIDER_NAMES = new Set(["openrouter", "groq", "gemini", "cloudflare_workers_ai", "openai", "deepseek", "bazaarlink"]);
+const SAFE_PROVIDER_NAMES = new Set(["groq", "cloudflare_workers_ai", "bazaarlink"]);
 const SAFE_PROVIDER_STATES = new Set(["not_checked", "healthy", "degraded", "cooldown"]);
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
@@ -352,26 +352,29 @@ function safeProviderRateLimit(value) {
 function sanitizeProviderStatuses(value) {
   if (!Array.isArray(value)) return [];
   const seen = new Set();
-  return value.slice(0, SAFE_PROVIDER_NAMES.size).flatMap(provider => {
-    if (!provider || typeof provider !== "object" || Array.isArray(provider) || !SAFE_PROVIDER_NAMES.has(provider.name) || seen.has(provider.name)) return [];
-    seen.add(provider.name);
-    const models = Array.isArray(provider.models) ? [...new Set(provider.models
-      .filter(model => typeof model === "string" && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model)))].slice(0, 8) : [];
-    const lastChecked = typeof provider.lastCheckedAt === "string" && provider.lastCheckedAt.length <= 40 ? Date.parse(provider.lastCheckedAt) : NaN;
-    return [{
-      name: provider.name,
-      models,
-      status: SAFE_PROVIDER_STATES.has(provider.status) ? provider.status : "not_checked",
-      eligibleNow: provider.eligibleNow === true,
-      cooldownSeconds: safeProviderCount(provider.cooldownSeconds, 31_536_000) ?? 0,
-      lastHttpStatus: Number.isSafeInteger(provider.lastHttpStatus) && provider.lastHttpStatus >= 100 && provider.lastHttpStatus <= 599 ? provider.lastHttpStatus : null,
-      lastCheckedAt: Number.isFinite(lastChecked) ? new Date(lastChecked).toISOString() : null,
-      successfulRequests: safeProviderCount(provider.successfulRequests, 1_000) ?? 0,
-      recentFailures: safeProviderCount(provider.recentFailures, 12) ?? 0,
-      firstByteLatencyMs: safeProviderCount(provider.firstByteLatencyMs, 120_000),
-      rateLimit: safeProviderRateLimit(provider.rateLimit),
-    }];
-  });
+  return value
+    .filter(provider => provider && typeof provider === "object" && !Array.isArray(provider) && SAFE_PROVIDER_NAMES.has(provider.name))
+    .slice(0, SAFE_PROVIDER_NAMES.size)
+    .flatMap(provider => {
+      if (seen.has(provider.name)) return [];
+      seen.add(provider.name);
+      const models = Array.isArray(provider.models) ? [...new Set(provider.models
+        .filter(model => typeof model === "string" && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model)))].slice(0, 8) : [];
+      const lastChecked = typeof provider.lastCheckedAt === "string" && provider.lastCheckedAt.length <= 40 ? Date.parse(provider.lastCheckedAt) : NaN;
+      return [{
+        name: provider.name,
+        models,
+        status: SAFE_PROVIDER_STATES.has(provider.status) ? provider.status : "not_checked",
+        eligibleNow: provider.eligibleNow === true,
+        cooldownSeconds: safeProviderCount(provider.cooldownSeconds, 31_536_000) ?? 0,
+        lastHttpStatus: Number.isSafeInteger(provider.lastHttpStatus) && provider.lastHttpStatus >= 100 && provider.lastHttpStatus <= 599 ? provider.lastHttpStatus : null,
+        lastCheckedAt: Number.isFinite(lastChecked) ? new Date(lastChecked).toISOString() : null,
+        successfulRequests: safeProviderCount(provider.successfulRequests, 1_000) ?? 0,
+        recentFailures: safeProviderCount(provider.recentFailures, 12) ?? 0,
+        firstByteLatencyMs: safeProviderCount(provider.firstByteLatencyMs, 120_000),
+        rateLimit: safeProviderRateLimit(provider.rateLimit),
+      }];
+    });
 }
 
 async function fetchVercelProviderHealth(env, fetchImpl) {
