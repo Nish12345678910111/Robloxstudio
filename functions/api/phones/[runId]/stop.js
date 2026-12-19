@@ -1,4 +1,5 @@
 import { getUser } from "../../../_lib/auth.js";
+import { adminOnlyResponse } from "../../../_lib/admin-access.js";
 import { getPhoneByRun, getPhoneRowById } from "../../../_lib/db.js";
 import { cancelRun, cloudPhoneWorkflowEnv, findRunIdsByPhoneId, getRunStatus, listPhones } from "../../../_lib/github.js";
 import { json, sameOrigin } from "../../../_lib/http.js";
@@ -9,7 +10,8 @@ export async function onRequestPost({ request, env, params }) {
   const workflowEnv = cloudPhoneWorkflowEnv(env);
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   const user = await getUser(request, env);
-  if (!user) return json({ error: "unauthorized" }, 401);
+  const accessDenied = adminOnlyResponse(user);
+  if (accessDenied) return accessDenied;
   const runId = String(params.runId || "");
   try {
     let phone = await getPhoneByRun(Number(runId), env).catch(() => null);

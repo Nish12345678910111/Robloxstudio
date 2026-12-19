@@ -1628,3 +1628,19 @@ code{background:#0a1122;border:1px solid var(--line);padding:2px 8px;border-radi
   .np-project-card-meta { flex: 1 1 0; }
   .np-project-featured-label { max-width: 190px; line-height: 1.5; }
 }
+
+/* Protected productions share one clear, responsive access-denied state. */
+.production-access-wrap{display:grid;min-height:100vh;place-items:center;padding:clamp(18px,4vw,48px)}
+.production-access-card{position:relative;width:min(100%,620px);overflow:hidden;padding:clamp(24px,5vw,48px);border:1px solid rgba(168,184,230,.2);border-radius:26px;background:radial-gradient(ellipse at 100% 0,rgba(120,104,230,.19),transparent 45%),linear-gradient(145deg,rgba(20,29,52,.96),rgba(8,13,25,.98));box-shadow:0 28px 85px rgba(0,0,0,.43);animation:account-portal-enter .45s ease-out both}
+.production-access-mark{display:grid;width:52px;height:52px;place-items:center;margin-bottom:22px;border:1px solid rgba(252,190,113,.27);border-radius:17px;background:rgba(137,82,31,.18);color:#ffd7a6;font-size:28px}
+.production-access-kicker{margin:0 0 9px;color:#ffc983;font-size:9px;font-weight:850;letter-spacing:.17em}
+.production-access-card h1{margin:0;color:#f3f5ff;font-size:clamp(25px,5vw,38px);letter-spacing:-.045em}
+.production-access-card>p:not(.production-access-kicker){color:#bac5dc;font-size:13px;line-height:1.75}
+.production-access-card>p.muted{color:#8f9cb7}
+.production-access-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:24px 0 17px}
+.production-access-actions .primary,.production-access-actions .btnLink{min-height:44px;padding:12px 16px;font-size:11px}
+.production-access-card>small{color:#7786a4;font-size:10px;line-height:1.65}
+html.motion-limited *,html.motion-limited *::before,html.motion-limited *::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.12s!important}
+html.motion-reduced *,html.motion-reduced *::before,html.motion-reduced *::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}}
+@media(max-width:560px){.production-access-wrap{padding:14px}.production-access-card{border-radius:20px}.production-access-actions>*{flex:1 1 100%;text-align:center}}

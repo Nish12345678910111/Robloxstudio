@@ -1,10 +1,12 @@
 import { getUser } from "../_lib/auth.js";
+import { adminOnlyResponse } from "../_lib/admin-access.js";
 import { ensureSchema, listUsers, touchPresence } from "../_lib/db.js";
 import { json, sameOrigin } from "../_lib/http.js";
 
 export async function onRequestGet({ request, env }) {
   const user = await getUser(request, env);
-  if (!user) return json({ error: "unauthorized" }, 401);
+  const accessDenied = adminOnlyResponse(user);
+  if (accessDenied) return accessDenied;
   try {
     await ensureSchema(env);
     await touchPresence(user.id, env);
@@ -18,7 +20,8 @@ export async function onRequestGet({ request, env }) {
 export async function onRequestPost({ request, env }) {
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   const user = await getUser(request, env);
-  if (!user) return json({ error: "unauthorized" }, 401);
+  const accessDenied = adminOnlyResponse(user);
+  if (accessDenied) return accessDenied;
   try { await ensureSchema(env); await touchPresence(user.id, env); return json({ ok: true }); }
   catch { return json({ error: "Presence update failed." }, 503); }
 }

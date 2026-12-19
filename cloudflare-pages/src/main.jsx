@@ -11,12 +11,17 @@ import UsersChatPage from "./shared/UsersChatPage.jsx";
 import TempAIChatPage from "./shared/TempAIChatPage.jsx";
 import AIDatabaseManagerPage from "./shared/AIDatabaseManagerPage.jsx";
 import AIPDFStudioPage from "./shared/AIPDFStudioPage.jsx";
+import ProductionAccessDenied from "./shared/ProductionAccessDenied.jsx";
+import { configureMotionPreference } from "./shared/motion-preferences.js";
 const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
 const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
 const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 const NishDevToolsDocumentsPage = lazy(() => import("./shared/NishDevToolsDocumentsPage.jsx"));
+const NishDiscordToolsPage = lazy(() => import("./shared/NishDiscordToolsPage.jsx"));
+const DiscordWebhookStudio = lazy(() => import("./shared/DiscordWebhookStudio.jsx"));
 import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-routes.js";
+import { getNishDiscordToolPath, NISH_DISCORD_TOOL_BY_SLUG, NISH_DISCORD_TOOLS_ROOT, resolveNishDiscordToolSlug } from "./shared/nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
 import "./shared/globals.css";
 
@@ -34,34 +39,49 @@ function RouteRedirect({ to, text = "Opening the requested page…" }) {
 function Problem({ text = BUSY, action = "Try again", onAction = () => location.reload() }) {
   return <main className="wrap"><div className="notFound"><div className="nfIcon">📱</div><h1>Cloud phone</h1>
     <p className="muted">{text}</p><button className="primary" onClick={onAction}>{action}</button>
-    <p><a href="/cloudphone/login">Back to login</a> · <a href="/home">Nish Productions</a></p></div></main>;
+    <p><a href="/home/account/login?next=%2Fcloudphone">Back to account portal</a> · <a href="/home">Nish Productions</a></p></div></main>;
 }
 
-function safeNextPath(value) {
+function safeNextPath(value, fallback = "/home") {
   const candidate = String(value || "");
-  if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\")) return "/cloudphone";
+  if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\")) return fallback;
   try {
     const url = new URL(candidate, location.origin);
-    return url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : "/cloudphone";
-  } catch { return "/cloudphone"; }
+    return url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : fallback;
+  } catch { return fallback; }
 }
 
-function LoginRoute({ initialMode = "login", productTitle = "NishCloudPhone", defaultNext = "/cloudphone" }) {
+function safeAccountNextPath(value, fallback = "/home") {
+  const next = safeNextPath(value, fallback);
+  return /^\/home\/account(?:\/|$)/i.test(next) ? fallback : next;
+}
+
+function AccountPortalRedirect({ mode = "login", defaultNext = "/home" }) {
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const next = safeAccountNextPath(params.get("next") || defaultNext);
+    const query = next === "/home" ? "" : `?next=${encodeURIComponent(next)}`;
+    location.replace(`/home/account/${mode}${query}`);
+  }, [mode, defaultNext]);
+  return <Loading text={mode === "signup" ? "Opening the shared account creator…" : "Opening the shared sign-in portal…"} />;
+}
+
+function AccountPortalRoute({ initialMode = "login" }) {
   const [result, setResult] = useState(null);
   useEffect(() => {
     let live = true;
     const params = new URLSearchParams(location.search);
-    const next = safeNextPath(params.get("next") || defaultNext);
-    fetch("/api/me", { cache: "no-store" }).then(async r => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
-      .then(({ ok, data }) => {
+    const next = safeAccountNextPath(params.get("next") || "/home");
+    fetch("/api/me", { cache: "no-store" }).then(async response => ({ response, data: await response.json().catch(() => ({})) }))
+      .then(({ response, data }) => {
         if (!live) return;
-        if (ok && data.user) { location.replace(next); return; }
+        if (response.ok && data.user) { location.replace(next); return; }
         setResult({ configured: data.configured !== false, error: data.error || "", next });
       }).catch(() => { if (live) setResult({ configured: true, error: "", next }); });
     return () => { live = false; };
   }, []);
-  if (!result) return <Loading text={initialMode === "register" ? "Preparing your free account…" : "Preparing secure login…"} />;
-  return <Login configured={result.configured} initialMode={initialMode} next={result.next} productTitle={productTitle} adSlot={<HilltopAd />} />;
+  if (!result) return <Loading text={initialMode === "register" ? "Preparing your account…" : "Preparing secure sign-in…"} />;
+  return <Login configured={result.configured} initialMode={initialMode} next={result.next} productTitle="Nish Productions" authBase="/home/account" adSlot={<HilltopAd />} />;
 }
 
 function DashboardRoute({ initialUserId = null }) {
@@ -71,32 +91,56 @@ function DashboardRoute({ initialUserId = null }) {
     fetch("/api/me", { cache: "no-store" }).then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }))
       .then(({ status, data }) => {
         if (!live) return;
-        if (status === 401) { location.replace("/cloudphone/login"); return; }
+        if (status === 401) { location.replace(`/home/account/login?next=${encodeURIComponent(location.pathname + location.search)}`); return; }
         if (!data.user) { setState({ error: true }); return; }
+        if (data.user.role !== "admin") { setState({ denied: true }); return; }
         setState({ user: data.user, tokenReady: Boolean(data.tokenReady) });
       }).catch(() => { if (live) setState({ error: true }); });
     return () => { live = false; };
   }, []);
   if (state.loading) return <Loading />;
+  if (state.denied) return <ProductionAccessDenied product="Cloud Phone" />;
   if (state.error) return <Problem />;
   return <Dashboard user={state.user} tokenReady={state.tokenReady} adSlot={<HilltopAd />} initialUserId={initialUserId} />;
 }
 
 function App() {
   const presence = useLivePresence();
+  useEffect(() => configureMotionPreference(), []);
   const path = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
   const lowerPath = path.toLowerCase();
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
-  if (path === "/login") return <RouteRedirect to="/cloudphone/login" text="Moving login into Cloud Phone…" />;
+  if (path === "/login") return <AccountPortalRedirect mode="login" defaultNext="/home" />;
   if (path === "/home") return <PublicHome presence={presence} />;
+  if (path === "/home/account" || path === "/home/account/login") return <AccountPortalRoute initialMode="login" />;
+  if (path === "/home/account/signup" || path === "/home/account/register") return <AccountPortalRoute initialMode="register" />;
+  if (path === "/discord-webhook-sender") return <Suspense fallback={<Loading text="Loading Discord Webhook Studio…" />}><DiscordWebhookStudio /></Suspense>;
+  if (path === NISH_DISCORD_TOOLS_ROOT || path.startsWith(`${NISH_DISCORD_TOOLS_ROOT}/`)) {
+    let discordSlug = "";
+    try { discordSlug = decodeURIComponent(path.slice(NISH_DISCORD_TOOLS_ROOT.length).replace(/^\/+/, "")); } catch {}
+    const resolvedSlug = resolveNishDiscordToolSlug(discordSlug);
+    const discordTool = NISH_DISCORD_TOOL_BY_SLUG.get(resolvedSlug);
+    if (discordSlug && !discordTool) return <RouteRedirect to={`${NISH_DISCORD_TOOLS_ROOT}${window.location.search}`} text="Opening Nish Discord Tools…" />;
+    if (discordTool) {
+      const canonicalPath = getNishDiscordToolPath(resolvedSlug);
+      if (path !== canonicalPath) return <RouteRedirect to={`${canonicalPath}${window.location.search}`} text="Opening the canonical Discord tool…" />;
+      if (resolvedSlug === "webhook-sender") return <Suspense fallback={<Loading text="Loading Discord Webhook Studio…" />}><DiscordWebhookStudio /></Suspense>;
+    }
+    return <Suspense fallback={<Loading text="Loading Nish Discord Tools…" />}><NishDiscordToolsPage slug={resolvedSlug} /></Suspense>;
+  }
+  if (path === "/devtools/tool-documents" || path.startsWith("/devtools/tool-documents/")) {
+    const canonicalDocsPath = path.replace(/^\/devtools(?=\/|$)/, "/nishdevtools");
+    return <RouteRedirect to={`${canonicalDocsPath}${window.location.search}`} text="Opening DevTools guides…" />;
+  }
+  if (path === "/devtools" || path.startsWith("/devtools/")) return <Suspense fallback={<Loading text="Loading DevTools…" />}><NishDevToolsPage routeBase="/devtools" /></Suspense>;
   if (path === "/nishdevtools" || path.startsWith("/nishdevtools/")) {
     const documentRoute = parseNishToolDocumentRoute(path);
     return <Suspense fallback={<Loading text="Loading Nish DevTools…" />}>
       {documentRoute ? <NishDevToolsDocumentsPage route={documentRoute} /> : <NishDevToolsPage />}
     </Suspense>;
   }
-  if (path === "/chat/login") return <LoginRoute productTitle="Nish Chat" defaultNext="/chat" />;
-  if (path === "/chat/signup") return <LoginRoute initialMode="register" productTitle="Nish Chat" defaultNext="/chat" />;
+  if (path === "/chat/login") return <AccountPortalRedirect mode="login" defaultNext="/chat" />;
+  if (path === "/chat/signup") return <AccountPortalRedirect mode="signup" defaultNext="/chat" />;
   if (path === "/chat") return <UsersChatPage />;
   if (path === "/tempaichat" || path.startsWith("/tempaichat/")) {
     const canonicalPath = path.replace(/^\/tempaichat(?=\/|$)/, "/nishaichat");
@@ -114,8 +158,8 @@ function App() {
   if (path === "/nishaichat/api/web") return <AIDatabaseManagerPage />;
   if (path === "/nishaichat/pdf-studio") return <AIPDFStudioPage />;
   if (path === "/nishaichat") return <TempAIChatPage />;
-  if (path === "/nishaichat/login") return <LoginRoute productTitle="Nish AI Chat" defaultNext="/nishaichat" />;
-  if (path === "/nishaichat/signup") return <LoginRoute initialMode="register" productTitle="Nish AI Chat" defaultNext="/nishaichat" />;
+  if (path === "/nishaichat/login") return <AccountPortalRedirect mode="login" defaultNext="/nishaichat" />;
+  if (path === "/nishaichat/signup") return <AccountPortalRedirect mode="signup" defaultNext="/nishaichat" />;
   const chatProfile = path.match(/^\/chat\/users\/(\d+)$/);
   if (chatProfile) return <UsersChatPage initialUserId={chatProfile[1]} />;
   if (path === "/terms") return <LegalRoute />;
@@ -123,8 +167,8 @@ function App() {
   if (path === "/cloudphone") return <DashboardRoute />;
   const userChatMatch = path.match(/^\/user\/(\d+)\/chat$/);
   if (userChatMatch) return <DashboardRoute initialUserId={userChatMatch[1]} />;
-  if (path === "/cloudphone/login") return <LoginRoute initialMode="login" />;
-  if (path === "/cloudphone/signup") return <LoginRoute initialMode="register" />;
+  if (path === "/cloudphone/login") return <AccountPortalRedirect mode="login" defaultNext="/cloudphone" />;
+  if (path === "/cloudphone/signup") return <AccountPortalRedirect mode="signup" defaultNext="/cloudphone" />;
   if (path.startsWith("/cloudphone/")) {
     let id = "";
     try { id = decodeURIComponent(path.slice("/cloudphone/".length)); } catch {}

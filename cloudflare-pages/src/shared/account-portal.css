@@ -1,0 +1,46 @@
+.account-portal-shell{position:relative;isolation:isolate;min-height:100dvh;overflow:hidden;padding:clamp(20px,5vw,64px);background:radial-gradient(ellipse at 13% 14%,rgba(89,111,232,.19),transparent 39%),radial-gradient(ellipse at 88% 86%,rgba(91,204,190,.14),transparent 34%),#070b15;color:#f1f4ff}
+.account-portal-shell::before,.account-portal-shell::after{position:absolute;z-index:-1;content:"";width:min(42vw,540px);aspect-ratio:1;border:1px solid rgba(159,177,255,.1);border-radius:50%;pointer-events:none}
+.account-portal-shell::before{top:-31%;left:-17%;box-shadow:0 0 0 35px rgba(143,161,255,.025),0 0 0 80px rgba(143,161,255,.018)}
+.account-portal-shell::after{right:-18%;bottom:-45%;border-color:rgba(134,224,209,.11);box-shadow:0 0 0 40px rgba(134,224,209,.025),0 0 0 90px rgba(134,224,209,.016)}
+.account-portal-layout{position:relative;display:grid;grid-template-columns:minmax(0,1.08fr) minmax(340px,.92fr);width:min(100%,1050px);min-height:620px;margin:auto;overflow:hidden;border:1px solid rgba(171,189,234,.18);border-radius:30px;background:linear-gradient(145deg,rgba(17,25,45,.96),rgba(9,14,27,.98));box-shadow:0 36px 100px rgba(0,0,0,.5),0 0 70px rgba(104,112,225,.1);animation:account-portal-enter .64s cubic-bezier(.18,.8,.24,1) both}
+.account-portal-intro{position:relative;display:flex;flex-direction:column;justify-content:space-between;min-width:0;padding:clamp(28px,5vw,58px);overflow:hidden;border-right:1px solid rgba(171,189,234,.13);background:radial-gradient(ellipse at 82% 8%,rgba(128,121,255,.2),transparent 44%),linear-gradient(150deg,rgba(22,34,62,.8),rgba(13,22,41,.72))}
+.account-portal-brand{display:inline-flex;align-items:center;gap:10px;width:max-content;color:#f4f5ff;text-decoration:none;font-size:14px;font-weight:850;letter-spacing:.01em}
+.account-portal-brand-mark{display:grid;width:38px;height:38px;place-items:center;border:1px solid rgba(196,190,255,.42);border-radius:13px;background:linear-gradient(135deg,#96e7d5,#a99bff);color:#13182a;font-size:22px;font-weight:950;box-shadow:0 8px 26px rgba(125,134,240,.23)}
+.account-portal-copy{position:relative;z-index:1;max-width:510px;margin:54px 0}
+.account-portal-kicker{margin:0 0 14px;color:#97ead8;font-size:9px;font-weight:850;letter-spacing:.18em}
+.account-portal-copy h2{margin:0;color:#f2f4ff;font-size:clamp(35px,5.4vw,61px);line-height:.98;letter-spacing:-.065em}
+.account-portal-copy h2 em{color:transparent;background:linear-gradient(100deg,#d7d5ff,#b1a0ff 49%,#8fe4d4);background-clip:text;-webkit-background-clip:text;font-style:normal}
+.account-portal-copy>p{max-width:410px;margin:18px 0 0;color:#a7b3ce;font-size:13px;line-height:1.8}
+.account-portal-apps{display:grid;gap:9px;margin:25px 0 0;padding:0;list-style:none}
+.account-portal-apps li{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid rgba(169,185,224,.11);border-radius:12px;background:rgba(6,11,22,.3);color:#cbd5ee;font-size:11px}
+.account-portal-apps i{display:grid;width:27px;height:27px;place-items:center;border-radius:9px;background:rgba(144,155,255,.13);color:#c7c5ff;font-style:normal}
+.account-portal-apps small{margin-left:auto;color:#7f8eac;font-size:8px;font-weight:800;letter-spacing:.08em}
+.account-portal-privacy{margin:0;color:#8795b2;font-size:10px;line-height:1.7}
+.account-portal-form-wrap{display:flex;align-items:center;justify-content:center;min-width:0;padding:clamp(20px,4vw,44px)}
+.account-portal-shell .loginCard{width:100%;max-width:410px;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;text-align:left;backdrop-filter:none}
+.account-portal-heading{margin-bottom:24px}
+.account-portal-heading .logo{display:grid;width:48px;height:48px;place-items:center;margin:0 0 20px;border:1px solid rgba(161,180,236,.2);border-radius:16px;background:linear-gradient(135deg,rgba(90,119,222,.28),rgba(134,87,194,.2));color:#dce1ff;font-size:23px}
+.account-portal-heading .account-portal-kicker{margin-bottom:8px;color:#a8a0ff}
+.account-portal-heading h1{margin:0;color:#f3f5ff;font-size:clamp(27px,3vw,36px);letter-spacing:-.055em}
+.account-portal-heading>p:last-child{margin:8px 0 0;color:#9ca9c4;font-size:12px;line-height:1.65}
+.account-portal-shell .loginCard form,.account-portal-shell .loginCard>form{display:flex;flex-direction:column;gap:12px;text-align:left}
+.account-portal-field{display:grid;gap:6px;color:#c5cee3;font-size:10px;font-weight:750;letter-spacing:.02em}
+.account-portal-shell .loginCard input:not([type="checkbox"]){min-height:46px;margin:0;padding:12px 13px;border:1px solid rgba(157,178,229,.2);border-radius:11px;background:rgba(5,10,20,.76);color:#f1f4ff;font-size:13px;transition:border-color .18s ease,box-shadow .18s ease,background .18s ease}
+.account-portal-shell .loginCard input:not([type="checkbox"]):focus{border-color:#9b91ff;background:#080e1b;box-shadow:0 0 0 3px rgba(144,132,255,.13)}
+.account-portal-shell .loginCard .agree{margin:2px 0 0;font-size:10px;line-height:1.6}
+.account-portal-security-note{margin:0;padding:10px 11px;border:1px solid rgba(126,220,190,.16);border-radius:10px;background:rgba(30,99,77,.1);color:#a8c9bb;font-size:9px;line-height:1.6}
+.account-portal-shell .loginCard .account-portal-submit{min-height:48px;margin:5px 0 0;border:0;border-radius:12px;background:linear-gradient(112deg,#7e83f8,#9a73e8 49%,#68cbb9);background-size:180% 100%;box-shadow:0 12px 30px rgba(99,93,217,.23);font-size:12px;font-weight:850;transition:transform .2s ease,box-shadow .2s ease,background-position .5s ease}
+.account-portal-shell .loginCard .account-portal-submit:hover{transform:translateY(-2px);background-position:100% 0;box-shadow:0 16px 36px rgba(99,93,217,.32)}
+.account-portal-shell .loginCard .switch{margin:5px 0 0;color:#9aa8c3;font-size:11px;text-align:center}
+.account-portal-shell .loginCard .switch a{color:#a9a1ff;font-weight:800;text-decoration:none}
+.account-portal-shell .loginCard .switch a:hover{color:#d7d3ff;text-decoration:underline}
+.account-portal-shell .loginCard .tiny{margin:0;color:#7f8da9;font-size:9px;line-height:1.65;text-align:center}
+.account-portal-shell .loginCard .tiny a{color:#aab7d2}
+.account-portal-shell .loginCard .tiny:last-child{margin-top:2px}
+.account-portal-shell .loginStack{display:grid;gap:16px;width:100%;max-width:410px}
+.account-portal-shell .loginStack .loginCard{max-width:100%}
+.account-portal-shell .loginCard .warn,.account-portal-shell .loginCard .err{margin:0;font-size:11px}
+@keyframes account-portal-enter{from{opacity:0;transform:translateY(16px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media(max-width:760px){.account-portal-shell{padding:14px}.account-portal-layout{grid-template-columns:1fr;min-height:0;border-radius:22px}.account-portal-intro{gap:20px;padding:20px 22px;border-right:0;border-bottom:1px solid rgba(171,189,234,.13)}.account-portal-copy{margin:22px 0 0}.account-portal-copy h2{font-size:clamp(31px,8vw,48px)}.account-portal-copy>p{margin-top:10px;font-size:11px}.account-portal-apps{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:14px}.account-portal-apps li{align-items:flex-start;flex-direction:column;gap:5px;padding:8px;font-size:9px}.account-portal-apps small{margin:0;font-size:7px}.account-portal-privacy{font-size:9px}.account-portal-form-wrap{padding:25px 22px 28px}.account-portal-shell .loginCard{max-width:520px}}
+@media(max-width:480px){.account-portal-shell{padding:8px}.account-portal-layout{border-radius:17px}.account-portal-intro{padding:16px}.account-portal-copy{margin-top:17px}.account-portal-apps li{font-size:8px}.account-portal-form-wrap{padding:20px 16px 23px}.account-portal-shell .loginCard input:not([type="checkbox"]){min-height:44px}}
+@media(prefers-reduced-motion:reduce){.account-portal-layout,.account-portal-shell .loginCard input,.account-portal-shell .loginCard .account-portal-submit{animation:none;transition:none}}

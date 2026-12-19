@@ -1,6 +1,8 @@
 / /home 301
-/login /cloudphone/login 301
-/login/ /cloudphone/login 301
+/nishdiscordtools/webhook-sender /discord-webhook-sender 301
+/nishdiscordtools/webhook-sender/ /discord-webhook-sender 301
+/nishdiscordtools/discord-webhook-sender /discord-webhook-sender 301
+/nishdiscordtools/discord-webhook-sender/ /discord-webhook-sender 301
 /tempaichat /nishaichat 301
 /tempaichat/ /nishaichat/ 301
 /tempaichat/login /nishaichat/login 301

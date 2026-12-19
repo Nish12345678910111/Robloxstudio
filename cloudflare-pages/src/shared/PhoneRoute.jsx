@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import AccountMenu from "./AccountMenu.jsx";
+import ProductionAccessDenied from "./ProductionAccessDenied.jsx";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
 
@@ -11,7 +12,7 @@ function Loading({ text = "Loading your cloud phone…" }) {
 function Problem({ text = BUSY, action = "Try again", onAction = () => location.reload() }) {
   return <main className="wrap"><div className="notFound"><div className="nfIcon">📱</div><h1>Cloud phone</h1>
     <p className="muted">{text}</p><button className="primary" onClick={onAction}>{action}</button>
-    <p><a href="/cloudphone/login">Back to login</a></p></div></main>;
+    <p><a href="/home/account/login?next=%2Fcloudphone">Back to shared account portal</a></p></div></main>;
 }
 
 export default function PhoneRoute({ phoneId }) {
@@ -22,8 +23,9 @@ export default function PhoneRoute({ phoneId }) {
     fetch("/api/me", { cache: "no-store" }).then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }))
       .then(async ({ status, data }) => {
         if (!live) return;
-        if (status === 401) { location.replace("/cloudphone/login?next=" + encodeURIComponent(location.pathname + location.search)); return; }
+        if (status === 401) { location.replace("/home/account/login?next=" + encodeURIComponent(location.pathname + location.search)); return; }
         if (!data.user) { setState({ error: true }); return; }
+        if (data.user.role !== "admin") { setState({ user: data.user, denied: true }); return; }
         const r = await fetch("/api/phones/" + encodeURIComponent(phoneId), { cache: "no-store" });
         const phoneData = await r.json().catch(() => ({}));
         if (!live) return;
@@ -42,6 +44,7 @@ export default function PhoneRoute({ phoneId }) {
     return () => { live = false; };
   }, [state.phone?.phone_password]);
   if (state.loading) return <Loading />;
+  if (state.denied) return <ProductionAccessDenied product="Cloud Phone" />;
   if (state.error) return <Problem />;
   if (state.missing) return <main className="wrap"><div className="notFound"><div className="nfIcon">📱🔍</div><h1>Cloud phone not found</h1>
     <p className="muted">This phone is not in your account. It may have been deleted, or it belongs to someone else.</p><a className="btnLink" href="/cloudphone">← My cloud phones</a></div></main>;

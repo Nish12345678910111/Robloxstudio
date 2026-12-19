@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "./nish-devtools-catalog.js";
 import { NISH_DEVTOOL_DOCUMENT_BY_SLUG } from "./nish-devtools-documents.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
-import { getNishDevToolSeo } from "./nish-devtools-seo.js";
+import { getNishDevToolSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
+import GuidedTour from "./GuidedTour.jsx";
 import { getNishDevToolSample } from "./nish-devtools-samples.js";
 import IsolatedSandboxFrame from "./IsolatedSandboxFrame.jsx";
 import { usePageMeta } from "./usePageMeta.js";
@@ -32,10 +33,11 @@ function matchesToolFilter(item, filter) {
   return !filter || filter === "All" || item.category === filter;
 }
 
-function currentSlug() {
+function currentSlug(routeBase = ROOT_PATH) {
+  const base = String(routeBase || ROOT_PATH).replace(/\/+$/, "") || ROOT_PATH;
   const pathname = String(window.location.pathname || "").replace(/\/+$/, "");
-  if (!pathname.startsWith(`${ROOT_PATH}/`)) return "";
-  try { return decodeURIComponent(pathname.slice(ROOT_PATH.length + 1)); }
+  if (!pathname.startsWith(`${base}/`)) return "";
+  try { return decodeURIComponent(pathname.slice(base.length + 1)); }
   catch { return ""; }
 }
 
@@ -45,8 +47,9 @@ function makeOptions(tool) {
   return options;
 }
 
-function toolHref(slug) {
-  return slug ? `${ROOT_PATH}/${encodeURIComponent(slug)}` : `${ROOT_PATH}/`;
+function toolHref(slug, routeBase = ROOT_PATH) {
+  const base = String(routeBase || ROOT_PATH).replace(/\/+$/, "") || ROOT_PATH;
+  return slug ? `${base}/${encodeURIComponent(slug)}` : `${base}/`;
 }
 
 function documentHref(slug) {
@@ -508,8 +511,8 @@ function ResultPanel({ tool, result, previewUrl, sizeComparison, currentOutputBy
   return <section className="nd-panel nd-output-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 2</span><h2>{title}</h2></div>{result && <span className="nd-size">{formatBytes(currentOutputBytes)}</span>}</div><p className="nd-size-comparison">{sizeComparison}</p><div className="nd-preview-wrap"><OutputPreview result={result} previewUrl={previewUrl} onCopy={onCopy} /></div><div className="nd-output-actions"><button type="button" onClick={onCopy} disabled={!result?.text}>Copy Result</button><button type="button" onClick={onDownload} disabled={!result?.blob}>Download</button>{allowSwap && <button type="button" onClick={onSwap} disabled={!result}>Swap</button>}<button type="button" onClick={onClear}>Clear</button></div><ToolOutputRouter currentTool={tool} result={result} onRoute={onRouteOutput} disabled={disabled} /></section>;
 }
 
-export default function NishDevToolsPage() {
-  const [slug, setSlug] = useState(currentSlug);
+export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
+  const [slug, setSlug] = useState(() => currentSlug(routeBase));
   const [input, setInput] = useState("");
   const [files, setFiles] = useState([]);
   const [options, setOptions] = useState({});
@@ -542,10 +545,10 @@ export default function NishDevToolsPage() {
   }), [category, search]);
 
   useEffect(() => {
-    const onPopState = () => { setSlug(currentSlug()); setDrawerOpen(false); };
+    const onPopState = () => { setSlug(currentSlug(routeBase)); setDrawerOpen(false); };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [routeBase]);
 
   useEffect(() => {
     if (!drawerOpen) return undefined;
@@ -559,7 +562,17 @@ export default function NishDevToolsPage() {
     };
   }, [drawerOpen]);
 
-  const pageMetadata = useMemo(() => ({ ...getNishDevToolSeo(tool), siteName: "Nish DevTools" }), [tool]);
+  const pageMetadata = useMemo(() => {
+    const metadata = { ...getNishDevToolSeo(tool), siteName: "Nish DevTools" };
+    if (routeBase !== ROOT_PATH) {
+      metadata.canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${tool ? `${routeBase}/${encodeURIComponent(tool.slug)}` : routeBase}`;
+      const graph = metadata.jsonLd?.["@graph"] || [];
+      metadata.jsonLd = { ...metadata.jsonLd, "@graph": graph.map(node => node["@type"] === "WebApplication"
+        ? { ...node, url: metadata.canonical }
+        : node["@type"] === "CollectionPage" ? { ...node, url: metadata.canonical } : node) };
+    }
+    return metadata;
+  }, [routeBase, tool]);
   usePageMeta(pageMetadata);
 
   useEffect(() => {
@@ -653,12 +666,12 @@ export default function NishDevToolsPage() {
   }, [recording, tool?.capture]);
 
   const navigate = useCallback(nextSlug => {
-    const destination = toolHref(nextSlug);
+    const destination = toolHref(nextSlug, routeBase);
     if (window.location.pathname !== destination) window.history.pushState({}, "", destination);
     setSlug(nextSlug || "");
     setDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+  }, [routeBase]);
 
   const routeOutputToTool = useCallback((destinationSlug, output) => {
     const destination = NISH_DEVTOOL_BY_SLUG.get(String(destinationSlug || ""));
@@ -891,6 +904,18 @@ export default function NishDevToolsPage() {
   const isDocumentTool = tool && DOCUMENT_TOOL_SLUGS.has(tool.slug);
   const isMediaTool = tool && MEDIA_TOOL_SLUGS.has(tool.slug);
   const isWidgetTool = tool && (Boolean(tool.interactive) || WIDGET_TOOL_SLUGS.has(tool.slug));
+  const tourSteps = useMemo(() => tool ? [
+    { title: `Start with ${tool.title}`, body: tool.description, selector: ".nd-tool-description" },
+    { title: "Quick guide and sample", body: "Open the step-by-step instructions or load a safe sample. Samples are generated locally and stay in this browser.", selector: ".ndx-tool-guide" },
+    { title: tool.filesRequired ? "Choose local input" : "Enter your input", body: tool.filesRequired ? "Select a file from this device. It is processed in this browser and is not uploaded." : "Paste or type the value you want to process, then adjust any available settings.", selector: ".nd-input-panel" },
+    { title: "Run the tool", body: "Use the action button to validate and process your input. Errors appear here with a clear message; nothing is sent to a server.", selector: ".nd-action-row" },
+    { title: "Review and copy the result", body: "Inspect the output, then copy, download, or route it to another browser tool when those actions are available.", selector: ".nd-output-panel" },
+  ] : [
+    { title: "Welcome to Nish DevTools", body: "Browse browser-based developer, media, text, design, and everyday utilities. The current directory includes the full local tool catalog.", selector: ".nd-directory-heading" },
+    { title: "Find a tool", body: "Search by tool name, task, or keyword. Your search runs locally and does not require an account.", selector: ".nd-directory-search" },
+    { title: "Filter by category", body: "Use category chips to narrow the directory. Filters combine with your search phrase.", selector: ".nd-directory .nd-category-pills" },
+    { title: "Open a workspace", body: "Choose a tool card to open its dedicated route, sample, usage guide, validation, and output actions.", selector: ".nd-tool-cards" },
+  ], [tool?.slug, tool?.title, tool?.description, tool?.filesRequired]);
 
   return <div className="nish-devtools">
     <button className={`nd-scrim${drawerOpen ? " is-open" : ""}`} type="button" aria-label="Close tool list" onClick={() => setDrawerOpen(false)} />
@@ -900,7 +925,7 @@ export default function NishDevToolsPage() {
       <label className="nd-search"><span aria-hidden="true">⌕</span><input aria-label="Search all tools" placeholder="Search tools…" value={search} onChange={event => setSearch(event.target.value)} /></label>
       <div className="nd-category-pills nd-drawer-categories" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
       <nav className="nd-tool-nav" aria-label="All browser tools">
-        {visibleTools.map(item => <a className={`nd-tool-nav-item${item.slug === slug ? " is-active" : ""}`} key={item.slug} href={toolHref(item.slug)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
+        {visibleTools.map(item => <a className={`nd-tool-nav-item${item.slug === slug ? " is-active" : ""}`} key={item.slug} href={toolHref(item.slug, routeBase)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
           <ToolIcon slug={item.slug} /><span><b>{item.title}</b><small>{item.description}</small></span>
         </a>)}
         {!visibleTools.length && <p className="nd-no-results">No tools match that search. Try a shorter word.</p>}
@@ -922,6 +947,7 @@ export default function NishDevToolsPage() {
           <a className="nd-brand" href="/home"><span className="nd-brand-mark">N</span><b>Nish DevTools</b></a>
           <div className="nd-breadcrumb"><b>All {NISH_DEVTOOLS.length} tools</b></div>
         </>}
+        <GuidedTour tourId={`devtools-${tool?.slug || "directory"}`} steps={tourSteps} />
       </header>
 
       {!tool ? <section className="nd-directory">
@@ -929,7 +955,7 @@ export default function NishDevToolsPage() {
         <label className="nd-directory-search"><span aria-hidden="true">⌕</span><input aria-label={`Search ${NISH_DEVTOOLS.length} tools`} placeholder={TOOL_SEARCH_PLACEHOLDER} value={search} onChange={event => setSearch(event.target.value)} /></label>
         <div className="nd-category-pills" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
         <div className="nd-directory-summary"><span>{visibleTools.length} {visibleTools.length === 1 ? "tool" : "tools"}</span><span className="nd-browser-note"><i /> Runs in your browser</span></div>
-        <div className="nd-tool-cards">{visibleTools.map(item => <a className="nd-tool-card" key={item.slug} href={toolHref(item.slug)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
+        <div className="nd-tool-cards">{visibleTools.map(item => <a className="nd-tool-card" key={item.slug} href={toolHref(item.slug, routeBase)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
           <div className="nd-tool-card-top"><ToolIcon slug={item.slug} /><span className="nd-tool-category">{item.category}</span></div><h2>{item.title}</h2><p>{item.description}</p><span className="nd-card-open">Open tool <ArrowIcon /></span>
         </a>)}</div>
         {!visibleTools.length && <p className="nd-empty-search">No tools match your search. Try “Base64”, “video”, or “PDF”.</p>}

@@ -1,4 +1,5 @@
 import { getUser } from "../../../_lib/auth.js";
+import { adminOnlyResponse } from "../../../_lib/admin-access.js";
 import { deletePhoneRow, getPhoneByRun, getPhoneRowById, markPhoneDeletedByRun, setPhoneStatus } from "../../../_lib/db.js";
 import { cancelRun, cloudPhoneWorkflowEnv, deleteRun, findRunIdsByPhoneId, getRunStatus, listPhones } from "../../../_lib/github.js";
 import { json, sameOrigin } from "../../../_lib/http.js";
@@ -9,7 +10,8 @@ export async function onRequestDelete({ request, env, params }) {
   const workflowEnv = cloudPhoneWorkflowEnv(env);
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   const user = await getUser(request, env);
-  if (!user) return json({ error: "unauthorized" }, 401);
+  const accessDenied = adminOnlyResponse(user);
+  if (accessDenied) return accessDenied;
   const param = String(params.runId || "");
   try {
     let row = /^\d+$/.test(param) ? await getPhoneByRun(Number(param), env).catch(() => null) : null;

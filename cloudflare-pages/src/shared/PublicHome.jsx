@@ -51,19 +51,33 @@ function getFeaturedProjects(deployment) {
       service: "aichat",
       footLabel: "SAVED LOCALLY · PRIVATE CHAT",
     },
-    ...(deployment !== "vercel" ? [{
-      name: "Nish DevTools",
-      category: `Captions · Video · Fonts · ${NISH_DEVTOOLS_TOOL_COUNT}+ Tools`,
-      description: `Create captions, edit video, style text, format code, and use ${NISH_DEVTOOLS_TOOL_COUNT}+ browser-based tools with files kept on your device.`,
-      href: cloudflareHref("/nishdevtools/", deployment),
-      action: "Open Nish DevTools",
-      mark: "⌘",
-      tone: "blue",
-      status: "PUBLISHED",
-      featured: false,
-      service: "devtools",
-      footLabel: "100% BROWSER-ONLY · ZERO SERVER",
-    }] : []),
+    ...(deployment !== "vercel" ? [
+      {
+        name: "Nish DevTools",
+        category: `Captions · Video · Fonts · ${NISH_DEVTOOLS_TOOL_COUNT}+ Tools`,
+        description: `Create captions, edit video, style text, format code, and use ${NISH_DEVTOOLS_TOOL_COUNT}+ browser-based tools with files kept on your device.`,
+        href: cloudflareHref("/nishdevtools/", deployment),
+        action: "Open Nish DevTools",
+        mark: "⌘",
+        tone: "blue",
+        status: "PUBLISHED",
+        featured: false,
+        service: "devtools",
+        footLabel: "100% BROWSER-ONLY · ZERO SERVER",
+      },
+      {
+        name: "Nish Discord Tools",
+        category: "Discord · Webhooks · Community",
+        description: "Build polls, webhook embeds, timestamps, bot invites, and server plans with nine browser-first Discord utilities.",
+        href: cloudflareHref("/nishdiscordtools/", deployment),
+        action: "Explore Discord Tools",
+        mark: "◈",
+        tone: "blue",
+        status: "PUBLISHED",
+        featured: false,
+        footLabel: "NINE TOOLS · LOCAL-FIRST",
+      },
+    ] : []),
   ];
 }
 
@@ -110,7 +124,8 @@ function CloudPhonePreview({ projectCount = 3 }) {
 }
 
 function ProjectCard({ project, index, presence }) {
-  const liveCount = presence?.available === true && Number.isSafeInteger(presence.services?.[project.service])
+  const tracksPresence = typeof project.service === "string" && project.service.length > 0;
+  const liveCount = tracksPresence && presence?.available === true && Number.isSafeInteger(presence.services?.[project.service])
     ? presence.services[project.service]
     : null;
   return (
@@ -125,7 +140,7 @@ function ProjectCard({ project, index, presence }) {
       <div className="np-project-bottom">
         <div className="np-project-card-meta">
           <span className="np-project-featured-label">{project.footLabel || "BROWSER APP · ANDROID"}</span>
-          {presence && <span className={`np-project-live-count${liveCount === null ? " is-pending" : ""}`} aria-label={liveCount === null ? `${project.name} live count unavailable` : `${liveCount} live on ${project.name}`}><i />{liveCount === null ? "LIVE —" : `${liveCount} LIVE`}</span>}
+          {presence && tracksPresence && <span className={`np-project-live-count${liveCount === null ? " is-pending" : ""}`} aria-label={liveCount === null ? `${project.name} live count unavailable` : `${liveCount} live on ${project.name}`}><i />{liveCount === null ? "LIVE —" : `${liveCount} LIVE`}</span>}
         </div>
         <a className="np-project-link" href={project.href}>{project.action}<ArrowIcon /></a>
       </div>
@@ -217,6 +232,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <a href="#deployments" onClick={closeMenu}><span>02</span> Projects <b>↗</b></a>
           <a href={cloudflareHref("/chat/", deployment)} onClick={closeMenu}><span>03</span> Nish Chat <b>↗</b></a>
           <a href={cloudflareHref("/nishaichat/", deployment)} onClick={closeMenu}><span>04</span> Nish AI Chat <b>↗</b></a>
+          <a href={cloudflareHref("/nishdiscordtools/", deployment)} onClick={closeMenu}><span>05</span> Discord Tools <b>↗</b></a>
           <a className="np-drawer-start" href={cloudflareHref("/nishaichat/", deployment)} onClick={closeMenu}>Open Nish AI Chat <ArrowIcon /></a>
         </nav>
         <div className="np-drawer-divider" />
@@ -237,6 +253,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <a href="#deployments">Projects</a>
           <a href={cloudflareHref("/chat/", deployment)}>Nish Chat</a>
           <a href={cloudflareHref("/nishaichat/", deployment)}>AI Chat</a>
+          <a href={cloudflareHref("/nishdiscordtools/", deployment)}>Discord Tools</a>
           <a href={cloudflareHref("/cloudphone/", deployment)}>Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href={cloudflareHref("/cloudphone/", deployment)} aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
@@ -251,7 +268,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <div className="np-hero-copy">
             <p className="np-eyebrow"><span className="np-eyebrow-dot" /> NISH PRODUCTIONS <i /> PROJECTS</p>
             <h1 id="np-hero-title">Your projects.<br /><em>One click away.</em></h1>
-            <p className="np-hero-lede">Explore projects, start a cloud Android session, chat with the community, or open Nish AI Chat.</p>
+            <p className="np-hero-lede">Explore projects, start a cloud Android session, chat with the community, or try browser-first Discord and DevTools utilities.</p>
             <div className="np-hero-actions">
               <a className="np-button-primary" href="#deployments">Explore projects <ArrowIcon /></a>
               <a className="np-button-secondary" href={cloudflareHref("/chat/", deployment)}>Open Nish Chat <b>↗</b></a>

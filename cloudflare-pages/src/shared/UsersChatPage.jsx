@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import UsersChat from "./UsersChat.jsx";
 import AccountMenu from "./AccountMenu.jsx";
+import ProductionAccessDenied from "./ProductionAccessDenied.jsx";
 import "./users-chat-page.css";
 
 export default function UsersChatPage({ initialUserId = null }) {
@@ -20,7 +21,7 @@ export default function UsersChatPage({ initialUserId = null }) {
         if (!active) return;
         if (response.status === 401) {
           const next = location.pathname + location.search;
-          location.replace("/chat/login?next=" + encodeURIComponent(next));
+          location.replace("/home/account/login?next=" + encodeURIComponent(next));
           return;
         }
         if (!response.ok || !data.user) throw new Error(data.error || "Could not load your account.");
@@ -42,10 +43,11 @@ export default function UsersChatPage({ initialUserId = null }) {
   }, []);
 
   if (loading) return <main className="users-chat-route-loading"><span className="users-chat-spinner" />Opening your Nish Chat…</main>;
+  if (account && account.role !== "admin") return <ProductionAccessDenied product="Nish Chat" />;
   if (!account) return <main className="users-chat-route-loading users-chat-route-error">
     <section><b>Could not open your chat.</b><p>{loadError || "Please try again."}</p>
       <button className="primary" onClick={() => location.reload()}>Try again</button>
-      <a href="/chat/login?next=%2Fchat">Sign in to your Nish Productions account</a>
+      <a href="/home/account/login?next=%2Fchat">Sign in to your Nish Productions account</a>
     </section>
   </main>;
 

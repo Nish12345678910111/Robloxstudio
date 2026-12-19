@@ -7,6 +7,7 @@ import { NISH_DEVTOOLS_EXPANDED, EXPANDED_NISH_DEVTOOL_BY_SLUG } from "../cloudf
 import { EXTRA_NISH_DEVTOOLS } from "../cloudflare-pages/src/shared/nish-devtools-extra-catalog.js";
 import { EXTRA_NISH_DEVTOOL_SLUGS, NISH_FANCY_FONT_STYLES, runExtraNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-extra.js";
 import { getNishDevToolSeo, getNishDevToolDocumentSeo, NISH_DEVTOOLS_SITE_ORIGIN, NISH_DEVTOOLS_TOOL_COUNT } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
+import { NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT, getNishDiscordToolPath } from "../cloudflare-pages/src/shared/nish-discord-tools-seo.js";
 import { CLOUDFLARE_HOME_SEO } from "../cloudflare-pages/src/shared/public-home-seo.js";
 import { NISH_DEVTOOL_DOCUMENTS, NISH_DEVTOOL_DOCUMENT_BY_SLUG, getNishDevToolDocument, groupNishDevToolDocuments } from "../cloudflare-pages/src/shared/nish-devtools-documents.js";
 import { parseNishToolDocumentRoute } from "../cloudflare-pages/src/shared/nish-devtools-document-routes.js";
@@ -146,7 +147,7 @@ test("documentation routes accept hyphenated and URL-encoded tool documents path
   assert.equal(parseNishToolDocumentRoute("/nishdevtools/tool%20documents/%E0%A4%A"), null);
 });
 
-test("sitemap and SEO metadata cover eight canonical public pages, all 800 tools, and all 800 tool documents", () => {
+test("sitemap and SEO metadata cover canonical public pages, all DevTools routes, all Discord tools, and all tool documents", () => {
   const sitemap = read("../cloudflare-pages/public/sitemap.xml");
   const urls = sitemap.split("<loc>").slice(1).map(entry => entry.split("</loc>")[0]);
   const robots = read("../cloudflare-pages/public/robots.txt");
@@ -161,13 +162,14 @@ test("sitemap and SEO metadata cover eight canonical public pages, all 800 tools
   const freeAIModelsPage = read("../cloudflare-pages/src/shared/FreeAIModelsPage.jsx");
   const freeAIModels = read("../cloudflare-pages/src/shared/free-ai-models.js");
 
-  const publicUrls = ["/home", "/nishdevtools", "/nishdevtools/tool-documents", FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
-  assert.equal(urls.length, 1_608);
-  assert.equal(new Set(urls).size, 1_608);
+  const publicUrls = ["/home", "/nishdevtools", NISH_DISCORD_TOOLS_ROOT, "/nishdevtools/tool-documents", FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
+  assert.equal(urls.length, 1_618);
+  assert.equal(new Set(urls).size, 1_618);
   assert.deepEqual(urls.slice(0, publicUrls.length), publicUrls);
   assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`);
   assert.deepEqual(urls.slice(publicUrls.length, publicUrls.length + NISH_DEVTOOLS.length), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
-  assert.deepEqual(urls.slice(publicUrls.length + NISH_DEVTOOLS.length), NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${document.slug}`));
+  assert.deepEqual(urls.slice(publicUrls.length + NISH_DEVTOOLS.length, publicUrls.length + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length), NISH_DISCORD_TOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}${getNishDiscordToolPath(tool.slug)}`));
+  assert.deepEqual(urls.slice(publicUrls.length + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length), NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${document.slug}`));
   assert.equal(getNishDevToolDocumentSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents`);
   assert.equal(sitemap, renderNishSitemapXml());
   assert.ok(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
@@ -196,9 +198,11 @@ test("sitemap and SEO metadata cover eight canonical public pages, all 800 tools
   assert.doesNotMatch(`${freeAIPage}${freeAIModelsPage}`, /Groq|OpenRouter|Cloudflare|BazaarLink|AI Horde|Kilo|Gemini|Providers &amp; capabilities/);
   assert.ok(seoModule.includes("Free Online"));
   assert.ok(seoModule.includes("Base64 Encoder & Decoder"));
-  assert.equal(CLOUDFLARE_HOME_SEO.title, "Nish Productions | Cloud Phone, Chat & 800+ Free Browser Tools");
-  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("800+ free browser tools"));
-  assert.ok(homeSeoModule.includes("NISH_DEVTOOLS_TOOL_COUNT}+ Free Browser Tools"));
+  assert.equal(CLOUDFLARE_HOME_SEO.title, "Nish Productions | Cloud Phone, Chat & Discord Tools");
+  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("800+ free Nish DevTools"));
+  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("9 browser-only Discord tools"));
+  assert.ok(homeSeoModule.includes("NISH_DEVTOOLS_TOOL_COUNT}+ free Nish DevTools"));
+  assert.ok(homeSeoModule.includes("NISH_DISCORD_TOOLS.length"));
   assert.ok(homeSeoModule.includes("/home"));
   assert.ok(viteConfig.includes("CLOUDFLARE_HOME_SEO"));
   assert.ok(viteConfig.includes('"home.html"'));

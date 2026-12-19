@@ -1,36 +1,93 @@
 "use client";
 import { useState } from "react";
-export default function Login({ configured, adSlot = null, initialMode = "login", next = "", productTitle = "NishCloudPhone" }) {
+import "./account-portal.css";
+
+export default function Login({ configured, adSlot = null, initialMode = "login", next = "/home", productTitle = "Nish Productions", authBase = "/home/account" }) {
   const mode = initialMode === "register" ? "register" : "login";
-  const nextQuery = next ? `?next=${encodeURIComponent(next)}` : "";
-  const authBase = productTitle === "Nish AI Chat" ? "/nishaichat" : productTitle === "Nish Chat" ? "/chat" : "/cloudphone";
+  const nextQuery = next && next !== "/home" ? `?next=${encodeURIComponent(next)}` : "";
   const [name, setName] = useState(""), [username, setUsername] = useState(""), [pw, setPw] = useState("");
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const [agree, setAgree] = useState(false);
-  async function go(e) { e.preventDefault(); setBusy(true); setErr("");
-    const r = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(mode === "register" ? { mode, name, username, password: pw, agree } : { mode, username, password: pw }) }).catch(() => null);
-    const d = await r?.json().catch(() => ({})) || {};
-    if (r?.ok) location.reload(); else { setErr(d.error || "The service is temporarily unavailable. Please try again."); setBusy(false); } }
-  const form = (<form className="loginCard" onSubmit={go}>
-    <div className="logo">{productTitle === "Nish AI Chat" ? "✧" : productTitle === "Nish Chat" ? "✦" : "☁️📱"}</div><h1>{productTitle}</h1>
-    <p className="muted">{productTitle === "Nish AI Chat"
-      ? mode === "register" ? "Create one account for all Nish Productions apps" : "Sign in with your Nish Productions account"
-      : mode === "register" ? "Create your free account" : "Welcome back — login to your cloud phones"}</p>
-    {!configured && <p className="warn">Service setup is in progress — please try again shortly.</p>}
-    {mode === "register" && <input value={name} onChange={e => setName(e.target.value)} placeholder="Your name" autoComplete="name" />}
-    <input value={username} onChange={e => setUsername(e.target.value)} placeholder="Username" autoComplete="username" autoFocus={mode === "login"} />
-    <input type="password" value={pw} onChange={e => setPw(e.target.value)} placeholder="Password (min 8 characters)" autoComplete={mode === "register" ? "new-password" : "current-password"} />
-    {mode === "register" && <label className="agree"><input type="checkbox" checked={agree} onChange={e => setAgree(e.target.checked)} />
+  const isAccountPortal = productTitle === "Nish Productions";
+  const logo = isAccountPortal ? "n" : productTitle === "Nish AI Chat" ? "✧" : productTitle === "Nish Chat" ? "✦" : "☁️📱";
+
+  async function go(event) {
+    event.preventDefault();
+    if (!configured || busy) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const response = await fetch("/api/auth", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(mode === "register" ? { mode, name, username, password: pw, agree } : { mode, username, password: pw }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        location.replace(next || "/home");
+        return;
+      }
+      setErr(data.error || "The service is temporarily unavailable. Please try again.");
+    } catch {
+      setErr("Could not reach the account service. Please try again.");
+    }
+    setBusy(false);
+  }
+
+  const form = <form className={`loginCard account-portal-form account-portal-form-${mode}`} onSubmit={go}>
+    <header className="account-portal-heading">
+      <div className="logo" aria-hidden="true">{logo}</div>
+      <p className="account-portal-kicker">{mode === "register" ? "CREATE YOUR ACCOUNT" : "ACCOUNT ACCESS"}</p>
+      <h1>{mode === "register" ? "Create your account" : "Welcome back"}</h1>
+      <p>{mode === "register" ? "One shared Nish Productions account for the services your account is allowed to use." : "Sign in to continue to your requested Nish Productions page."}</p>
+    </header>
+    {!configured && <p className="warn" role="status">Service setup is in progress — please try again shortly.</p>}
+    {mode === "register" && <label className="account-portal-field" htmlFor="account-display-name">Display name
+      <input id="account-display-name" required minLength={2} maxLength={60} value={name} onChange={event => setName(event.target.value)} placeholder="Your name" autoComplete="name" />
+    </label>}
+    <label className="account-portal-field" htmlFor="account-username">Username
+      <input id="account-username" required minLength={3} maxLength={32} pattern="[A-Za-z0-9_.-]{3,32}" value={username} onChange={event => setUsername(event.target.value)} placeholder="3–32 letters, numbers, . _ or -" autoComplete="username" autoFocus={mode === "login"} />
+    </label>
+    <label className="account-portal-field" htmlFor="account-password">Password
+      <input id="account-password" required type="password" minLength={mode === "register" ? 8 : undefined} maxLength={256} value={pw} onChange={event => setPw(event.target.value)} placeholder={mode === "register" ? "At least 8 characters" : "Your password"} autoComplete={mode === "register" ? "new-password" : "current-password"} />
+    </label>
+    {mode === "register" && <label className="agree"><input type="checkbox" checked={agree} onChange={event => setAgree(event.target.checked)} />
       <span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a> and <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a></span></label>}
-    {err && <p className="err">{err}</p>}
-    <button className="primary" disabled={busy || (mode === "register" && !agree)}>{busy ? "Please wait…" : mode === "register" ? "Create account →" : "Login →"}</button>
+    {mode === "register" && <p className="account-portal-security-note">New accounts use the standard member role. Cloud Phone and Nish Chat are administrator-only; Nish AI Chat remains available to signed-in accounts.</p>}
+    {err && <p className="err" role="alert">{err}</p>}
+    <button className="primary account-portal-submit" disabled={!configured || busy || (mode === "register" && !agree)}>
+      {busy ? "Please wait…" : mode === "register" ? "Create account" : "Sign in"}
+    </button>
     <p className="switch">{mode === "register"
-      ? <>Already have an account? <a href={`${authBase}/login${nextQuery}`}>Login</a></>
-      : <>New here? <a href={`${authBase}/signup${nextQuery}`}>Create account</a></>}</p>
-    <p className="tiny">🔒 {productTitle === "Nish AI Chat" ? "One account works across Nish Productions. Passwords are stored as secure hashes." : "Passwords are stored only as secure hashes. Max 5 free cloud phones per account."}</p>
-    <p className="tiny"><a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Policy</a><br />Created by <b>nishgamerr</b></p>
-    <p className="tiny"><a href="/home">← Nish Productions</a></p>
-  </form>);
-  return (<main className="loginWrap">{adSlot ? <div className="loginStack">{form}{adSlot}</div> : form}</main>);
+      ? <>Already have an account? <a href={`${authBase}/login${nextQuery}`}>Sign in</a></>
+      : <>New to Nish Productions? <a href={`${authBase}/signup${nextQuery}`}>Create account</a></>}</p>
+    <p className="tiny">🔒 Sessions use HttpOnly cookies and protected services verify your role on the server. Use a unique, strong administrator password and never share it.</p>
+    <p className="tiny"><a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Policy</a></p>
+    <p className="tiny"><a href="/home">← Nish Productions home</a></p>
+  </form>;
+
+  if (!isAccountPortal) return <main className="loginWrap">{adSlot ? <div className="loginStack">{form}{adSlot}</div> : form}</main>;
+
+  return <main className="loginWrap account-portal-shell">
+    <div className="account-portal-layout">
+      <aside className="account-portal-intro">
+        <a className="account-portal-brand" href="/home"><span className="account-portal-brand-mark">n</span><span>Nish Productions</span></a>
+        <div className="account-portal-copy">
+          <p className="account-portal-kicker">ONE SHARED ACCOUNT PORTAL</p>
+          <h2>Your account.<br /><em>Your destination.</em></h2>
+          <p>Sign in or create an account here, then continue to the internal page you requested.</p>
+          <ul className="account-portal-apps" aria-label="Nish Productions apps">
+            <li><i>☁</i>Cloud Phone<small>ADMIN ONLY</small></li>
+            <li><i>✦</i>Nish Chat<small>ADMIN ONLY</small></li>
+            <li><i>✧</i>Nish AI Chat<small>MEMBER ACCESS</small></li>
+          </ul>
+        </div>
+        <p className="account-portal-privacy">Your sign-in stays on this site. Redirect destinations are restricted to safe same-origin paths.</p>
+      </aside>
+      <section className="account-portal-form-wrap" aria-label={mode === "register" ? "Create account" : "Sign in"}>
+        {adSlot ? <div className="loginStack">{form}{adSlot}</div> : form}
+      </section>
+    </div>
+  </main>;
 }

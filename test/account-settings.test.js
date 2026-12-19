@@ -50,7 +50,8 @@ test("account menu is available across all authenticated production areas", () =
   assert.match(chat, /href="\/cloudphone\/"/);
   assert.match(ai, /CLOUDFLARE_CHAT = "https:\/\/nishproductions\.pages\.dev\/chat\/"/);
   assert.match(ai, /href=\{CLOUDFLARE_CHAT\}/);
-  assert.match(login, /productTitle === "Nish AI Chat" \? "\/nishaichat"/);
+  assert.match(login, /productTitle === "Nish AI Chat" \? "✧"/);
+  assert.match(login, /productTitle === "Nish Chat" \? "✦"/);
   assert.match(login, /href=\{`\$\{authBase\}\/login\$\{nextQuery\}`\}/);
   assert.match(login, /href=\{`\$\{authBase\}\/signup\$\{nextQuery\}`\}/);
 });
