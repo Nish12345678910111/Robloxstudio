@@ -19,6 +19,70 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const env = process.env;
+const MAX_ACTIVE_FREE_AI_REQUESTS = 4;
+const FREE_AI_CAPACITY_RETRY_SECONDS = 3;
+let activeFreeAIRequests = 0;
+
+function capacityLimitedResponse() {
+  return new Response(JSON.stringify({
+    ok: false,
+    error: "The free AI service is busy. Please retry shortly.",
+    code: "FREE_AI_CAPACITY_LIMIT",
+  }), {
+    status: 503,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
+      "access-control-allow-headers": "Content-Type",
+      "access-control-expose-headers": "Retry-After, X-Request-Id",
+      "cache-control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+      "retry-after": String(FREE_AI_CAPACITY_RETRY_SECONDS),
+      "x-request-id": crypto.randomUUID(),
+      "x-content-type-options": "nosniff",
+      vary: "Origin",
+    },
+  });
+}
+
+function holdCapacityUntilResponseEnds(response, release) {
+  if (!response.body) {
+    release();
+    return response;
+  }
+
+  let reader;
+  try { reader = response.body.getReader(); }
+  catch {
+    release();
+    return response;
+  }
+
+  const body = new ReadableStream({
+    async pull(controller) {
+      try {
+        const { value, done } = await reader.read();
+        if (done) {
+          release();
+          controller.close();
+        } else controller.enqueue(value);
+      } catch (error) {
+        release();
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      release();
+      return reader.cancel(reason);
+    },
+  });
+
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
 
 export async function GET(request) {
   return onRequestFreeGet({ request, env });
@@ -34,5 +98,21 @@ export async function OPTIONS(request) {
 }
 
 export async function POST(request) {
-  return onRequestFreePost({ request, env, browserImpl: browsePublicPage, publicJsonImpl: fetchPublicJson });
+  if (activeFreeAIRequests >= MAX_ACTIVE_FREE_AI_REQUESTS) return capacityLimitedResponse();
+
+  activeFreeAIRequests++;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    activeFreeAIRequests = Math.max(0, activeFreeAIRequests - 1);
+  };
+
+  try {
+    const response = await onRequestFreePost({ request, env, browserImpl: browsePublicPage, publicJsonImpl: fetchPublicJson });
+    return holdCapacityUntilResponseEnds(response, release);
+  } catch (error) {
+    release();
+    throw error;
+  }
 }

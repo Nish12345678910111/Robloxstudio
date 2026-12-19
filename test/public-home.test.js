@@ -108,18 +108,23 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
   assert.match(viteConfig, /CLOUDFLARE_HOME_SEO/);
   assert.match(viteConfig, /"home\.html"/);
   assert.ok(sitemap.includes("https://nishproductions.pages.dev/home"));
-  assert.ok(sitemap.includes("https://nishproductions.pages.dev/</loc>"));
+  assert.ok(sitemap.includes("https://nishproductions.pages.dev/home</loc>"));
   assert.match(cloudflareRedirects, /^\/ \/home 301/m);
 });
 
-test("the password-free AI page documents a stateless API and consumes dynamic provider capabilities", () => {
-  assert.match(cloudflareRedirects, /^\/free_ai\/? \/free_ai\/web 301$/m);
-  assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/web\/? \/free_ai\/web 301$/m);
-  assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/? \/free_ai\/web 301$/m);
-  assert.ok(cloudflareRoutes.includes('if (path === "/nishaichat/free_ai" || path === "/nishaichat/free_ai/web")'));
-  assert.ok(cloudflareRoutes.includes('if (path === "/free_ai/web") return <Suspense fallback={<Loading text="Loading Free AI…" />}><FreeAIPage /></Suspense>;'));
+test("the password-free AI page documents model selection without provider disclosures", () => {
+  assert.match(cloudflareRedirects, /^\/free_ai\/? \/nishaichat\/free_ai\/web 301$/m);
+  assert.match(cloudflareRedirects, /^\/free_ai\/web\/? \/nishaichat\/free_ai\/web 301$/m);
+  assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/web\/? \/nishaichat\/free_ai\/web 301$/m);
+  assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/web\/documents\/models\/ \/nishaichat\/free_ai\/web\/documents\/models 301$/m);
+  assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/? \/nishaichat\/free_ai\/web 301$/m);
+  assert.ok(cloudflareRoutes.includes('if (lowerPath === FREE_AI_PAGE_PATH.toLowerCase())'));
+  assert.ok(cloudflareRoutes.includes('if (["/free_ai", "/free_ai/web", "/nishaichat/free_ai"].includes(lowerPath))'));
+  assert.ok(cloudflareRoutes.includes('return <Suspense fallback={<Loading text="Loading Free AI…" />}><FreeAIPage /></Suspense>;'));
   assert.ok(cloudflareRoutes.includes('const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));'));
-  assert.match(freeAIPage, /title: "Free AI Chat & API \| Nish Productions"/);
+  assert.match(freeAIPage, /FREE_AI_PAGE_META/);
+  assert.ok(read("../cloudflare-pages/src/shared/free-ai-models.js").includes('FREE_AI_PAGE_PATH = "/nishaichat/free_ai/web"'));
+  assert.ok(read("../cloudflare-pages/src/shared/FreeAIModelsPage.jsx").includes('href={FREE_AI_PAGE_PATH}'));
   assert.match(freeAIPage, /NO ACCOUNT REQUIRED/);
   assert.match(freeAIPage, /No password or phone number required/);
   assert.match(freeAIPage, /credentials: "omit"/);
@@ -131,18 +136,17 @@ test("the password-free AI page documents a stateless API and consumes dynamic p
   assert.match(freeAIPage, /80,000 characters of conversation context/);
   assert.match(freeAIPage, /60 per hour/);
   assert.match(freeAIPage, /Requests are processed by external AI services/);
-  assert.match(freeAIPage, /CONFIGURATION SNAPSHOT/);
-  assert.match(freeAIPage, /providerStatusLoading \? "Loading…"/);
-  assert.match(freeAIPage, /: "Unavailable"/);
-  assert.match(freeAIPage, /method: "GET"/);
-  assert.match(freeAIPage, /payload\.providerStatus/);
-  assert.match(freeAIPage, /providerStatus\.providers\.map/);
-  assert.match(freeAIPage, /functionCallingLabel\(provider\.functionCalling\)/);
-  assert.match(freeAIPage, /modelAvailabilityLabel\(provider\.modelAvailability\)/);
-  assert.match(freeAIPage, /this configuration snapshot does not query live/);
-  assert.match(freeAIPage, /Groq, OpenRouter, Cloudflare, and BazaarLink candidates may be used when configured/);
-  assert.doesNotMatch(freeAIPage, /Groq is not included/);
-  assert.doesNotMatch(freeAIPage, /"openrouter\/free"|"kilo-auto\/free"|"openai\/gpt-oss-120b"/);
+  assert.match(freeAIPage, /FREE_AI_RANDOM_MODEL/);
+  assert.match(freeAIPage, /FREE_AI_MODEL_DOCUMENT_PATH/);
+  assert.match(freeAIPage, /random:free/);
+  assert.match(freeAIPage, /up to four ordered choices in <code>models<\/code>/);
+  assert.doesNotMatch(freeAIPage, /CONFIGURATION SNAPSHOT|providerStatus|functionCallingLabel/);
+  assert.doesNotMatch(freeAIPage, /Groq|OpenRouter|Cloudflare|BazaarLink|AI Horde|Kilo|Gemini|Providers &amp; capabilities/);
+  assert.match(cloudflareRoutes, /FreeAIModelsPage/);
+  assert.match(cloudflareRoutes, /FREE_AI_MODEL_DOCUMENT_PATH/);
+  assert.match(freeAIVercelRoute, /MAX_ACTIVE_FREE_AI_REQUESTS = 4/);
+  assert.match(freeAIVercelRoute, /FREE_AI_CAPACITY_LIMIT/);
+  assert.match(freeAIVercelRoute, /Retry-After/);
   assert.match(freeAIPagesRelay, /const VERCEL_FREE_AI_URL = "https:\/\/nishcloudphone\.vercel\.app\/api\/free-ai"/);
   assert.match(freeAIPagesRelay, /headers\.delete\("set-cookie"\)/);
   assert.doesNotMatch(freeAIPagesRelay, /DATABASE_CONNECTION_KEY|x-database-connection-key|x-ncp-api-proxy|request\.headers\.get\("cookie"\)/);
@@ -335,12 +339,21 @@ test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone a
   assert.match(phoneRoute, /href="\/cloudphone">← My cloud phones/);
 });
 
-test("public home is indexable while Cloud Phone pages stay out of search results", () => {
+test("canonical public pages are indexable while private app areas stay out of search results", () => {
   assert.match(cloudflareShell, /<meta name="robots" content="index, follow"/);
-  assert.match(cloudflareMiddleware, /pathname === "\/home"[\s\S]*headers\.delete\("X-Robots-Tag"\)/);
+  assert.match(cloudflareMiddleware, /function isPublicIndexablePage\(pathname\)/);
+  assert.match(cloudflareMiddleware, /path === "\/nishaichat\/free_ai\/web"/);
+  assert.match(cloudflareMiddleware, /path === "\/nishaichat\/free_ai\/web\/documents\/models"/);
+  assert.match(cloudflareMiddleware, /path === "\/nishaichat\/free_ai\/web"[\s\S]*?path === "\/nishaichat\/free_ai\/web\/documents\/models"/);
+  assert.ok(read("../cloudflare-pages/public/robots.txt").includes("Allow: \/nishaichat\/free_ai\/web"));
+  assert.ok(read("../cloudflare-pages/public/robots.txt").includes("Disallow: \/nishaichat\/free_ai\/web\/api"));
+  assert.match(cloudflareMiddleware, /isPublicIndexablePage\(pathname\)[\s\S]*headers\.delete\("X-Robots-Tag"\)/);
   assert.match(cloudflareMiddleware, /headers\.set\("X-Robots-Tag", "noindex, nofollow, noarchive"\)/);
-  assert.match(rootLayout, /robots: \{ index: true, follow: true \}/);
+  assert.match(rootLayout, /robots: \{ index: false, follow: false \}/);
   assert.match(cloudphoneLayout, /index: false, follow: false/);
+  assert.match(vercelRobots, /allow: \["\/", "\/home"\]/);
+  assert.doesNotMatch(vercelRobots, /sitemap/i);
+  assert.equal(CLOUDFLARE_HOME_SEO.canonical, "https://nishproductions.pages.dev/home");
   assert.match(vercelRobots, /disallow: \["\/api", "\/cloudphone"/);
 });
 

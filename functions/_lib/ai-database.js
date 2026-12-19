@@ -12,6 +12,7 @@ export const AI_DATABASE_MAX_MEMORY_NOTES = 20;
 export const AI_DATABASE_MAX_MEMORY_CHARS = 10_000;
 export const AI_DATABASE_MAX_MEMORY_NOTE_CHARS = 500;
 export const AI_API_AUTH_FAILURE_LIMIT = 5;
+export const AI_API_AUTH_DISTRIBUTED_FAILURE_LIMIT = 25;
 export const AI_API_AUTH_WINDOW_MS = 60 * 60 * 1000;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -1233,6 +1234,14 @@ const API_AUTH_DDL = `CREATE TABLE IF NOT EXISTS nish_ai_api_auth_attempts (
   locked_until TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`;
+const API_AUTH_DISTRIBUTED_DDL = `CREATE TABLE IF NOT EXISTS nish_ai_api_auth_distributed_attempts (
+  bucket_hash TEXT PRIMARY KEY,
+  window_started_at TIMESTAMPTZ NOT NULL,
+  failure_count INTEGER NOT NULL CHECK (failure_count BETWEEN 0 AND ${AI_API_AUTH_DISTRIBUTED_FAILURE_LIMIT}),
+  locked_until TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+const API_AUTH_DISTRIBUTED_BUCKET_HASH = createHash("sha256").update("nish-ai-api-auth:distributed:v1", "utf8").digest("hex");
 
 function primaryDatabaseUrl(env = {}) {
   const primary = safePostgresUrl(env?.AIVEN_DATABASE_URL || env?.DATABASE_URL || "");
@@ -1254,12 +1263,16 @@ export async function recordAIApiAuthenticationAttempt(address, valid, env = {},
   let inTransaction = false;
   try {
     await client.query(API_AUTH_DDL);
+    await client.query(API_AUTH_DISTRIBUTED_DDL);
     await client.query("BEGIN");
     inTransaction = true;
+    // Take per-address then shared locks in the same order for every attempt.
+    // This keeps individual IP lockouts and the cross-IP budget race-safe.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-api-auth:${addressHash}`]);
     const { rows } = await client.query("SELECT window_started_at,failure_count,locked_until FROM nish_ai_api_auth_attempts WHERE address_hash=$1 FOR UPDATE", [addressHash]);
     const existing = rows[0];
-    const nowMs = Number(now) || Date.now();
+    const nowValue = Number(now);
+    const nowMs = Number.isFinite(nowValue) ? nowValue : Date.now();
     const nowDate = new Date(nowMs);
     const currentLock = existing?.locked_until ? new Date(existing.locked_until).getTime() : 0;
     if (currentLock > nowMs) {
@@ -1267,29 +1280,63 @@ export async function recordAIApiAuthenticationAttempt(address, valid, env = {},
       inTransaction = false;
       return { allowed: false, locked: true, retryAfterSeconds: Math.max(1, Math.ceil((currentLock - nowMs) / 1_000)), failures: AI_API_AUTH_FAILURE_LIMIT };
     }
+
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["nish-ai-api-auth:distributed"]);
+    const { rows: distributedRows } = await client.query(
+      "SELECT window_started_at,failure_count,locked_until FROM nish_ai_api_auth_distributed_attempts WHERE bucket_hash=$1 FOR UPDATE",
+      [API_AUTH_DISTRIBUTED_BUCKET_HASH],
+    );
+    const distributed = distributedRows[0];
+    const distributedLock = distributed?.locked_until ? new Date(distributed.locked_until).getTime() : 0;
+
     if (valid === true) {
+      // A correct password is always allowed through the distributed lock, and
+      // clears stale failure state only after the token has already matched.
       await client.query("DELETE FROM nish_ai_api_auth_attempts WHERE address_hash=$1", [addressHash]);
+      await client.query("DELETE FROM nish_ai_api_auth_distributed_attempts WHERE bucket_hash=$1", [API_AUTH_DISTRIBUTED_BUCKET_HASH]);
       await client.query("COMMIT");
       inTransaction = false;
       return { allowed: true, locked: false, retryAfterSeconds: 0, failures: 0 };
     }
+
+    if (distributedLock > nowMs) {
+      await client.query("COMMIT");
+      inTransaction = false;
+      return { allowed: false, locked: true, retryAfterSeconds: Math.max(1, Math.ceil((distributedLock - nowMs) / 1_000)), failures: AI_API_AUTH_FAILURE_LIMIT };
+    }
+
     const existingStart = existing?.window_started_at ? new Date(existing.window_started_at).getTime() : 0;
-    const inWindow = existingStart > 0 && nowMs - existingStart < AI_API_AUTH_WINDOW_MS;
-    const windowStart = inWindow ? new Date(existingStart) : nowDate;
-    const failures = (inWindow ? Number(existing?.failure_count) || 0 : 0) + 1;
-    const lockUntil = failures >= AI_API_AUTH_FAILURE_LIMIT ? new Date(nowMs + AI_API_AUTH_WINDOW_MS) : null;
+    const inAddressWindow = existingStart > 0 && nowMs - existingStart < AI_API_AUTH_WINDOW_MS;
+    const addressWindowStart = inAddressWindow ? new Date(existingStart) : nowDate;
+    const addressFailures = (inAddressWindow ? Number(existing?.failure_count) || 0 : 0) + 1;
+    const addressLockUntil = addressFailures >= AI_API_AUTH_FAILURE_LIMIT ? new Date(nowMs + AI_API_AUTH_WINDOW_MS) : null;
     await client.query(`INSERT INTO nish_ai_api_auth_attempts(address_hash,window_started_at,failure_count,locked_until,updated_at)
       VALUES($1,$2,$3,$4,$5)
       ON CONFLICT(address_hash) DO UPDATE SET window_started_at=EXCLUDED.window_started_at,
         failure_count=EXCLUDED.failure_count,locked_until=EXCLUDED.locked_until,updated_at=EXCLUDED.updated_at`,
-    [addressHash, windowStart, Math.min(failures, AI_API_AUTH_FAILURE_LIMIT), lockUntil, nowDate]);
+    [addressHash, addressWindowStart, Math.min(addressFailures, AI_API_AUTH_FAILURE_LIMIT), addressLockUntil, nowDate]);
+
+    const distributedStart = distributed?.window_started_at ? new Date(distributed.window_started_at).getTime() : 0;
+    const inDistributedWindow = distributedStart > 0 && nowMs - distributedStart < AI_API_AUTH_WINDOW_MS;
+    const distributedWindowStart = inDistributedWindow ? new Date(distributedStart) : nowDate;
+    const distributedFailures = (inDistributedWindow ? Number(distributed?.failure_count) || 0 : 0) + 1;
+    const distributedLockUntil = distributedFailures >= AI_API_AUTH_DISTRIBUTED_FAILURE_LIMIT ? new Date(nowMs + AI_API_AUTH_WINDOW_MS) : null;
+    await client.query(`INSERT INTO nish_ai_api_auth_distributed_attempts(bucket_hash,window_started_at,failure_count,locked_until,updated_at)
+      VALUES($1,$2,$3,$4,$5)
+      ON CONFLICT(bucket_hash) DO UPDATE SET window_started_at=EXCLUDED.window_started_at,
+        failure_count=EXCLUDED.failure_count,locked_until=EXCLUDED.locked_until,updated_at=EXCLUDED.updated_at`,
+    [API_AUTH_DISTRIBUTED_BUCKET_HASH, distributedWindowStart, Math.min(distributedFailures, AI_API_AUTH_DISTRIBUTED_FAILURE_LIMIT), distributedLockUntil, nowDate]);
+
     await client.query("COMMIT");
     inTransaction = false;
+    const locked = Boolean(addressLockUntil || distributedLockUntil);
+    const addressRetry = addressLockUntil ? Math.ceil((addressLockUntil.getTime() - nowMs) / 1_000) : 0;
+    const distributedRetry = distributedLockUntil ? Math.ceil((distributedLockUntil.getTime() - nowMs) / 1_000) : 0;
     return {
-      allowed: !lockUntil,
-      locked: Boolean(lockUntil),
-      retryAfterSeconds: lockUntil ? AI_API_AUTH_WINDOW_MS / 1_000 : 0,
-      failures: Math.min(failures, AI_API_AUTH_FAILURE_LIMIT),
+      allowed: !locked,
+      locked,
+      retryAfterSeconds: locked ? Math.max(1, addressRetry, distributedRetry) : 0,
+      failures: Math.min(addressFailures, AI_API_AUTH_FAILURE_LIMIT),
     };
   } catch (error) {
     if (inTransaction) await client.query("ROLLBACK").catch(() => {});

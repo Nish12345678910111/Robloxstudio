@@ -25,6 +25,7 @@ import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOLS, AI_CLIENT_TOOL_NAMES as BASE_A
 import { AUTONOMOUS_AGENT_TOOL_IDS, EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { createToolMarkupStreamParser } from "../../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
 import { CURRENT_HISTORY_INDEX_MAX_BYTES, DEFAULT_MEMORY_LIMIT, SAVED_CHATS_INDEX_MAX_BYTES, sanitizeCurrentHistoryIndex, sanitizeSavedChatsIndex, utf8ByteLength } from "../../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
+import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL } from "../../cloudflare-pages/src/shared/free-ai-models.js";
 
 export const AI_MODEL = "auto:free";
 export const MAX_HISTORY_MESSAGES = 64;
@@ -38,6 +39,9 @@ const OPENROUTER_FALLBACK_MODELS = Object.freeze([
 const OPENROUTER_FREE_MODELS = Object.freeze(["openrouter/free", ...OPENROUTER_FALLBACK_MODELS]);
 const GROQ_CHAT_MODELS = Object.freeze(["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
 const DEFAULT_AI_HORDE_MODEL = "koboldcpp/Meta-Llama-3.1-8B-Instruct";
+const FREE_AI_DEFAULT_COMPLETION_TOKENS = 4_096;
+const FREE_AI_COMPLETION_TOKENS_HARD_LIMIT = 8_192;
+const MAX_FREE_AI_PROVIDER_ATTEMPTS = FREE_AI_MAX_MODEL_CHOICES;
 const AI_PROVIDERS = [
   { key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_MODEL", backupModelsKey: "OPENROUTER_BACKUP_MODELS", url: "https://openrouter.ai/api/v1/chat/completions", model: "openrouter/free", modelPool: OPENROUTER_FREE_MODELS, freeModelPool: OPENROUTER_FREE_MODELS, modelAvailability: "dynamic_router", priority: 0 },
   { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: GROQ_CHAT_MODELS[0], modelPool: GROQ_CHAT_MODELS, freeModelPool: GROQ_CHAT_MODELS, priority: 1 },
@@ -1546,6 +1550,13 @@ function configuredAICompletionTokenLimit(value) {
   return Math.min(AI_MAX_COMPLETION_TOKENS_HARD_LIMIT, Math.floor(parsed));
 }
 
+function configuredFreeAICompletionTokenLimit(value) {
+  if (value === undefined || value === null || !String(value).trim()) return FREE_AI_DEFAULT_COMPLETION_TOKENS;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 256) return FREE_AI_DEFAULT_COMPLETION_TOKENS;
+  return Math.min(FREE_AI_COMPLETION_TOKENS_HARD_LIMIT, Math.floor(parsed));
+}
+
 function supportsProviderTemperature(provider, model) {
   const modelId = String(model || "").toLowerCase();
   if (provider.key === "DEEPSEEK_API_KEY" && /deepseek-(?:reasoner|r1)/i.test(modelId)) return false;
@@ -1576,12 +1587,15 @@ function configuredProviderModels(env, provider, randomImpl = Math.random) {
   const freeProviderOrder = Array.isArray(env?.__FREE_AI_PROVIDER_ORDER) ? env.__FREE_AI_PROVIDER_ORDER : [];
   const useFreeModelPool = freeProviderOrder.includes(provider.key) && Array.isArray(provider.freeModelPool);
   if (useFreeModelPool) {
-    const freeModels = [...new Set(provider.freeModelPool.filter(isValidModel))];
+    const explicitFreeAllowlist = env?.__FREE_AI_MODEL_ALLOWLISTS?.[provider.key];
+    const freeModels = [...new Set(provider.freeModelPool
+      .filter(isValidModel)
+      .filter(model => !Array.isArray(explicitFreeAllowlist) || explicitFreeAllowlist.includes(model)))];
     if (!freeModels.length) return [];
     const first = freeModels.includes(primary) ? primary : freeModels[0];
     const orderedFreeModels = [first, ...freeModels.filter(model => model !== first)];
-    // Public free candidates are drawn only from the verified free pool. Runtime
-    // backup-model overrides are deliberately ignored on this isolated route.
+    // Public free candidates are drawn only from the route's explicit, low-usage
+    // allowlist. Runtime backup-model overrides are deliberately ignored.
     return rotateModelCandidates(orderedFreeModels, randomImpl).slice(0, 8);
   }
 
@@ -1653,6 +1667,20 @@ export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now
     return aHealth.cooldownUntil - bHealth.cooldownUntil || a.priority - b.priority || a.modelIndex - b.modelIndex || providerScore(a, b, healthStore);
   });
   return [...healthy, ...cooling];
+}
+
+function selectFreeAIProviderCandidates(providers, modelSelection, randomImpl = Math.random) {
+  const candidatesByPublicModel = new Map();
+  for (const publicModel of FREE_AI_MODEL_IDS) {
+    const target = FREE_AI_PUBLIC_MODEL_TARGETS[publicModel];
+    if (!target) continue;
+    const candidate = providers.find(provider => provider.key === target.providerKey && provider.model === target.upstreamModel);
+    if (candidate) candidatesByPublicModel.set(publicModel, candidate);
+  }
+  const selectedModels = modelSelection?.mode === "explicit"
+    ? modelSelection.models.filter(model => candidatesByPublicModel.has(model))
+    : rotateModelCandidates(FREE_AI_MODEL_IDS.filter(model => candidatesByPublicModel.has(model)), randomImpl);
+  return selectedModels.map(model => candidatesByPublicModel.get(model)).filter(Boolean).slice(0, MAX_FREE_AI_PROVIDER_ATTEMPTS);
 }
 
 export function getAIProviderHealthSnapshot(healthStore = AI_PROVIDER_HEALTH) {
@@ -5986,12 +6014,12 @@ function notifyProviderDiagnostic(logger, { event, requestId, provider, model, a
   try { logger(record); } catch {}
 }
 
-async function requestProviderCompletion({ providers, messages, controller, signal, fetchImpl, toolChoice, requireSelectedTool = false, tools = AI_PROVIDER_TOOLS, strictToolAllowlist = false, healthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS, providerDiagnosticLogger = null, requestId = "" }) {
+async function requestProviderCompletion({ providers, messages, controller, signal, fetchImpl, toolChoice, requireSelectedTool = false, preserveProviderOrder = false, tools = AI_PROVIDER_TOOLS, strictToolAllowlist = false, healthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS, providerDiagnosticLogger = null, requestId = "" }) {
   // Keep every configured provider and model candidate in the attempt list. A
   // circuit opened by one failed model must not hide another backup for this turn.
-  // Forced tools prefer models documented to support function calling; dynamic
-  // routers and community workers remain fallbacks when no stronger candidate works.
-  const attemptProviders = requireSelectedTool
+  // Unordered requests with forced tools prefer documented function-calling
+  // candidates; explicit public model lists must retain the caller's order.
+  const attemptProviders = requireSelectedTool && !preserveProviderOrder
     ? [...providers.filter(provider => provider.functionCalling === "supported"), ...providers.filter(provider => provider.functionCalling !== "supported")]
     : providers;
   const providerFailures = [];
@@ -6122,7 +6150,7 @@ async function requestProviderCompletion({ providers, messages, controller, sign
   throw error;
 }
 
-export async function createAIStreamResponse({ messages, currentUserRequest: currentUserRequestInput, resumeTaskRequest: resumeTaskRequestInput, continuation = [], clientToolResults = [], continuationMessages, memorySummary = "", memoryNotes = [], databaseMemoryNotes = [], databasePinnedFiles = [], pinnedFiles = [], workspaceFiles = [], attachments = [], visionDescription = "", visionImage = undefined, videoFrames = undefined, videoName = "", workspaceAttachments = [], clientAddress = "", memoryLimit = DEFAULT_MEMORY_LIMIT, currentHistoryIndex = [], savedChatsIndex = [], generateTitle = false, debugProviderFailures = false, directApiClient = false, strictToolAllowlist = false, providerToolsOverride = null, systemPromptOverride = "", selectedDatabaseId = "", allowAIDatabaseTools = false, browserImpl, publicJsonImpl, databaseSearchImpl = searchAIDatabaseFiles, databaseReadImpl = readAIDatabaseFileForAI, databasePinImpl = setAIDatabaseFilePinned, databaseTargetImpl = getAIDatabaseTarget, registerPdfArtifactImpl = null, deletePdfArtifactImpl = null, artifactRequestKey = "", env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb, providerHealthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS, providerModelRandom = Math.random, providerDiagnosticLogger = null, requestId: requestIdInput = "", requestStartedAt: requestStartedAtInput = 0 }) {
+export async function createAIStreamResponse({ messages, currentUserRequest: currentUserRequestInput, resumeTaskRequest: resumeTaskRequestInput, continuation = [], clientToolResults = [], continuationMessages, memorySummary = "", memoryNotes = [], databaseMemoryNotes = [], databasePinnedFiles = [], pinnedFiles = [], workspaceFiles = [], attachments = [], visionDescription = "", visionImage = undefined, videoFrames = undefined, videoName = "", workspaceAttachments = [], clientAddress = "", memoryLimit = DEFAULT_MEMORY_LIMIT, currentHistoryIndex = [], savedChatsIndex = [], generateTitle = false, debugProviderFailures = false, directApiClient = false, strictToolAllowlist = false, providerToolsOverride = null, systemPromptOverride = "", selectedDatabaseId = "", allowAIDatabaseTools = false, browserImpl, publicJsonImpl, databaseSearchImpl = searchAIDatabaseFiles, databaseReadImpl = readAIDatabaseFileForAI, databasePinImpl = setAIDatabaseFilePinned, databaseTargetImpl = getAIDatabaseTarget, registerPdfArtifactImpl = null, deletePdfArtifactImpl = null, artifactRequestKey = "", env, userId, requestSignal, fetchImpl = fetch, searchImpl = searchPublicWeb, providerHealthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS, providerModelRandom = Math.random, freeAIModelSelection = null, providerDiagnosticLogger = null, requestId: requestIdInput = "", requestStartedAt: requestStartedAtInput = 0 }) {
   const currentIntent = validateCurrentUserIntent(messages, currentUserRequestInput, resumeTaskRequestInput);
   const currentUserRequest = currentIntent.currentUserRequest;
   const resumeTaskRequest = currentIntent.resumeTaskRequest;
@@ -6160,8 +6188,14 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
     ...safeWorkspaceFiles,
     ...safeAttachments.map(({ filename, content }) => ({ filename, content })),
   ], "Virtual workspace and uploaded files", MAX_WORKSPACE_CONTEXT_CHARS);
-  const providers = configuredAIProviders(env, providerHealthStore, Date.now(), providerModelRandom);
-  if (!providers.length) return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
+  const configuredProviders = configuredAIProviders(env, providerHealthStore, Date.now(), providerModelRandom);
+  const providers = freeAIModelSelection
+    ? selectFreeAIProviderCandidates(configuredProviders, freeAIModelSelection, providerModelRandom)
+    : configuredProviders;
+  if (!providers.length) {
+    if (freeAIModelSelection) return json({ error: "The selected model is currently unavailable. Try random:free or choose another model ID.", code: "FREE_AI_MODEL_UNAVAILABLE" }, 503);
+    return json({ error: AI_CONFIG_ERROR, code: AI_CONFIG_ERROR_CODE }, 503);
+  }
 
   const calledToolSignatures = new Set();
   for (const item of toolContext) {
@@ -6249,7 +6283,9 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
           || (requiredPdfToolPending && !requiredPdfToolRetriesExhausted && selectedToolName === requiredPdfToolName)
         );
         return requestProviderCompletion({
-          providers, messages: contextMessages, controller, signal: abort.signal, fetchImpl, toolChoice, requireSelectedTool, tools, strictToolAllowlist, healthStore: providerHealthStore, providerFirstByteTimeoutMs, providerIdleTimeoutMs, providerDiagnosticLogger, requestId,
+          providers, messages: contextMessages, controller, signal: abort.signal, fetchImpl, toolChoice, requireSelectedTool,
+          preserveProviderOrder: freeAIModelSelection?.mode === "explicit", tools, strictToolAllowlist, healthStore: providerHealthStore,
+          providerFirstByteTimeoutMs, providerIdleTimeoutMs, providerDiagnosticLogger, requestId,
         });
       };
       const requestCompletionWithRecovery = async (contextMessages, toolChoice, continuationToolChoice = toolChoice, allowFinalSynthesisRetry = false) => {
@@ -6610,23 +6646,33 @@ export function onRequestFreeOptions({ request }) {
   return withFreeAICors(request, new Response(null, { status: 204 }));
 }
 
-const FREE_AI_DEFAULT_VISION_MODEL = "nvidia/nemotron-3.5-super-vl:free";
-const FREE_AI_VISION_MODELS = Object.freeze([
-  FREE_AI_DEFAULT_VISION_MODEL,
-  "google/gemma-4-31b-it:free",
-  "google/gemma-4-26b-a4b-it:free",
-  "meta/muse-ember-1.1:free",
-  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-]);
-const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["cloudflare", "openrouter", "groq", "bazaarlink", "kilo", "aihorde"]);
-const FREE_AI_PROVIDER_CONFIG = Object.freeze({
-  cloudflare: { key: "CLOUDFLARE_WORKERS_AI_API_KEY", accountIdKey: "CLOUDFLARE_ACCOUNT_ID", modelKey: "CLOUDFLARE_WORKERS_AI_MODEL", modelOverrideKey: "FREE_AI_CLOUDFLARE_MODEL", defaultModel: "@cf/openai/gpt-oss-20b", backupPrefix: "CLOUDFLARE_WORKERS_AI", modelAllowlist: ["@cf/openai/gpt-oss-20b"] },
-  openrouter: { key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_MODEL", modelOverrideKey: "FREE_AI_OPENROUTER_MODEL", defaultModel: "openrouter/free", backupPrefix: "OPENROUTER", modelAllowlist: OPENROUTER_FREE_MODELS },
-  groq: { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", modelOverrideKey: "FREE_AI_GROQ_MODEL", defaultModel: GROQ_CHAT_MODELS[0], backupPrefix: "GROQ", modelAllowlist: GROQ_CHAT_MODELS },
-  bazaarlink: { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", modelOverrideKey: "FREE_AI_BAZAARLINK_MODEL", defaultModel: "auto:free", backupPrefix: "BAZAARLINK", modelAllowlist: ["auto:free"] },
-  gemini: { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", modelOverrideKey: "FREE_AI_GEMINI_MODEL", defaultModel: "gemini-3.8-flash", backupPrefix: "GEMINI", modelAllowlist: ["gemini-3.8-flash"] },
+const FREE_AI_PUBLIC_MODEL_TARGETS = Object.freeze({
+  "auto:free": Object.freeze({ providerKey: "BAZAARLINK_API_KEY", upstreamModel: "auto:free" }),
+  "gpt-oss-20b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-20b" }),
 });
-const FREE_AI_PROVIDER_IDS = new Set([...Object.keys(FREE_AI_PROVIDER_CONFIG), "kilo", "aihorde"]);
+const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["groq", "bazaarlink"]);
+const FREE_AI_PROVIDER_CONFIG = Object.freeze({
+  groq: {
+    key: "GROQ_API_KEY",
+    modelKey: "GROQ_MODEL",
+    modelOverrideKey: "FREE_AI_GROQ_MODEL",
+    defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel,
+    backupPrefix: "GROQ",
+    modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel]),
+  },
+  bazaarlink: {
+    key: "BAZAARLINK_API_KEY",
+    modelKey: "BAZAARLINK_MODEL",
+    modelOverrideKey: "FREE_AI_BAZAARLINK_MODEL",
+    defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["auto:free"].upstreamModel,
+    backupPrefix: "BAZAARLINK",
+    modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["auto:free"].upstreamModel]),
+  },
+});
+const FREE_AI_PROVIDER_IDS = new Set(Object.keys(FREE_AI_PROVIDER_CONFIG));
+const FREE_AI_MODEL_ALLOWLISTS = Object.freeze(Object.fromEntries(
+  Object.values(FREE_AI_PROVIDER_CONFIG).map(config => [config.key, config.modelAllowlist]),
+));
 const FREE_AI_PROVIDER_ID_BY_KEY = Object.freeze({
   GROQ_API_KEY: "groq",
   OPENROUTER_API_KEY: "openrouter",
@@ -6636,16 +6682,6 @@ const FREE_AI_PROVIDER_ID_BY_KEY = Object.freeze({
   KILO_AI_GATEWAY_API_KEY: "kilo",
   AI_HORDE_API_KEY: "aihorde",
 });
-const FREE_AI_PROVIDER_LABELS = Object.freeze({
-  groq: "Groq",
-  openrouter: "OpenRouter",
-  gemini: "Gemini",
-  cloudflare: "Cloudflare Workers AI",
-  bazaarlink: "BazaarLink",
-  kilo: "Kilo",
-  aihorde: "AI Horde",
-});
-
 function selectedFreeAIProviderOrder(value) {
   const raw = value === undefined || value === null || !String(value).trim()
     ? DEFAULT_FREE_AI_PROVIDER_ORDER
@@ -6658,24 +6694,9 @@ function safeFreeModel(value, fallback) {
   return model && model.length <= 160 && /^[A-Za-z0-9@._/:+-]+$/.test(model) ? model : fallback;
 }
 
-function safeAIHordeModel(value, fallback = DEFAULT_AI_HORDE_MODEL) {
-  const model = String(value || "").trim();
-  return model && model.length <= 160 && /^[A-Za-z0-9@._/-]+$/.test(model) ? model : fallback;
-}
-
-function freeModelId(value, fallback) {
-  const model = safeFreeModel(value, fallback);
-  return model === "kilo-auto/free" ? model : fallback;
-}
-
 function safeAllowedFreeModel(value, fallback, allowedModels) {
   const model = safeFreeModel(value, fallback);
   return allowedModels.includes(model) ? model : fallback;
-}
-
-function safeFreeVisionModel(value, fallback = FREE_AI_DEFAULT_VISION_MODEL) {
-  const model = safeFreeModel(value, fallback);
-  return FREE_AI_VISION_MODELS.includes(model) ? model : fallback;
 }
 
 function clearProviderBackups(target, prefix) {
@@ -6688,43 +6709,18 @@ function clearProviderBackups(target, prefix) {
 export function createFreeAIEnvironment(env = {}) {
   const requestedOrder = selectedFreeAIProviderOrder(env.FREE_AI_PROVIDER_ORDER);
   const freeEnv = {
-    OPENROUTER_VISION_MODEL: FREE_AI_DEFAULT_VISION_MODEL,
     AI_TEMPERATURE: String(configuredAITemperature(env.FREE_AI_TEMPERATURE ?? env.AI_TEMPERATURE)),
-    AI_MAX_COMPLETION_TOKENS: String(configuredAICompletionTokenLimit(env.FREE_AI_MAX_COMPLETION_TOKENS ?? env.AI_MAX_COMPLETION_TOKENS)),
+    AI_MAX_COMPLETION_TOKENS: String(configuredFreeAICompletionTokenLimit(env.FREE_AI_MAX_COMPLETION_TOKENS)),
     __FREE_AI_PROVIDER_ORDER: [],
+    __FREE_AI_MODEL_ALLOWLISTS: FREE_AI_MODEL_ALLOWLISTS,
   };
 
   for (const provider of requestedOrder) {
-    if (provider === "kilo") {
-      freeEnv.KILO_AI_GATEWAY_ENABLED = "true";
-      freeEnv.KILO_AI_GATEWAY_MODEL = freeModelId(env.FREE_AI_KILO_MODEL || env.KILO_AI_GATEWAY_MODEL, "kilo-auto/free");
-      freeEnv.KILO_AI_GATEWAY_VISION_MODEL = safeFreeVisionModel(env.FREE_AI_KILO_VISION_MODEL || env.KILO_AI_GATEWAY_VISION_MODEL);
-      freeEnv.__FREE_AI_PROVIDER_ORDER.push("KILO_AI_GATEWAY_API_KEY");
-      continue;
-    }
-    if (provider === "aihorde") {
-      const apiKey = String(env.AI_HORDE_API_KEY || "").trim();
-      if (apiKey) freeEnv.AI_HORDE_API_KEY = apiKey;
-      else freeEnv.AI_HORDE_ANONYMOUS_ENABLED = "true";
-      freeEnv.AI_HORDE_MODEL = safeAIHordeModel(env.FREE_AI_HORDE_MODEL || env.AI_HORDE_MODEL);
-      clearProviderBackups(freeEnv, "AI_HORDE");
-      freeEnv.__FREE_AI_PROVIDER_ORDER.push("AI_HORDE_API_KEY");
-      continue;
-    }
-
     const config = FREE_AI_PROVIDER_CONFIG[provider];
     const apiKey = String(env?.[config.key] || "").trim();
-    if (!apiKey && !config.anonymousEnabledKey) continue;
-    if (config.accountIdKey) {
-      const accountId = String(env?.[config.accountIdKey] || "").trim();
-      if (!/^[a-f0-9]{32}$/i.test(accountId)) continue;
-      freeEnv[config.accountIdKey] = accountId;
-    }
-
-    const requestedModel = env?.[config.modelOverrideKey];
-    if (apiKey) freeEnv[config.key] = apiKey;
-    else freeEnv[config.anonymousEnabledKey] = "true";
-    freeEnv[config.modelKey] = safeAllowedFreeModel(requestedModel, config.defaultModel, config.modelAllowlist);
+    if (!apiKey) continue;
+    freeEnv[config.key] = apiKey;
+    freeEnv[config.modelKey] = safeAllowedFreeModel(env?.[config.modelOverrideKey], config.defaultModel, config.modelAllowlist);
     clearProviderBackups(freeEnv, config.backupPrefix);
     freeEnv.__FREE_AI_PROVIDER_ORDER.push(config.key);
   }
@@ -6736,61 +6732,12 @@ function freeAIStatusProviderId(key) {
   return FREE_AI_PROVIDER_ID_BY_KEY[key] || String(key || "").replace(/_API_KEY$/, "").toLowerCase();
 }
 
-/** A credential-free, configuration-only status snapshot for the public GET endpoint. */
-export function getFreeAIStatusSnapshot(env = {}, now = Date.now()) {
-  const freeEnv = createFreeAIEnvironment(env);
-  const candidates = configuredAIProviders(freeEnv, new Map(), now, () => 0);
-  const groups = new Map();
-  for (const candidate of candidates) {
-    const id = freeAIStatusProviderId(candidate.key);
-    let provider = groups.get(id);
-    if (!provider) {
-      provider = {
-        id,
-        name: FREE_AI_PROVIDER_LABELS[id] || id,
-        models: [],
-        functionCalling: candidate.functionCalling || "provider_dependent",
-        modelAvailability: candidate.modelAvailability || "configured_candidates",
-      };
-      groups.set(id, provider);
-    }
-    if (!provider.models.includes(candidate.model)) provider.models.push(candidate.model);
-  }
-  const providers = [...groups.values()];
-  const visionGroups = new Map();
-  for (const candidate of configuredVisionProviders(freeEnv)) {
-    const id = String(candidate.name || "").toLowerCase();
-    let provider = visionGroups.get(id);
-    if (!provider) {
-      provider = { id, name: FREE_AI_PROVIDER_LABELS[id] || id, models: [] };
-      visionGroups.set(id, provider);
-    }
-    if (!provider.models.includes(candidate.model)) provider.models.push(candidate.model);
-  }
-  const visionProviders = [...visionGroups.values()];
-  const reliableToolProviders = providers.filter(provider => provider.functionCalling === "supported").map(provider => provider.name);
-  const conditionalToolProviders = providers.filter(provider => provider.functionCalling !== "supported").map(provider => provider.name);
+/** Model-selection documentation data; this catalog contains no deployment status. */
+export function getFreeAIModelSelectionSnapshot() {
   return {
-    providerOrder: freeEnv.__FREE_AI_PROVIDER_ORDER.map(freeAIStatusProviderId),
-    providers,
-    capabilities: {
-      text: providers.length > 0,
-      serverTools: {
-        available: providers.length > 0 && FREE_API_PROVIDER_TOOLS.length > 0,
-        count: providers.length > 0 ? FREE_API_PROVIDER_TOOLS.length : 0,
-      },
-      functionCalling: {
-        reliable: reliableToolProviders.length > 0,
-        reliableProviders: reliableToolProviders,
-        conditionalProviders: conditionalToolProviders,
-      },
-      vision: {
-        available: visionProviders.length > 0,
-        sampledVideo: visionProviders.length > 0,
-        providers: visionProviders,
-      },
-    },
-    note: "Configuration snapshot only; it does not probe upstream health, quota, or billing.",
+    models: [...FREE_AI_MODEL_IDS],
+    randomModel: FREE_AI_RANDOM_MODEL,
+    maxModelChoices: FREE_AI_MAX_MODEL_CHOICES,
   };
 }
 
@@ -6798,12 +6745,12 @@ export function onRequestFreeGet({ request, env = {}, now = Date.now() }) {
   return freeAIJson(request, {
     ok: true,
     name: "Nish AI Free API",
-    endpoint: "/free_ai/web/api",
+    endpoint: FREE_AI_API_PATH,
     methods: ["GET", "HEAD", "POST", "OPTIONS"],
     chatMethod: "POST",
     authenticationRequired: false,
     requestFormat: "JSON conversation request; streamed Server-Sent Events response",
-    providerStatus: getFreeAIStatusSnapshot(env, now),
+    modelSelection: { field: "model", multipleField: "models", random: FREE_AI_RANDOM_MODEL, maxChoices: FREE_AI_MAX_MODEL_CHOICES },
   });
 }
 
@@ -6820,9 +6767,32 @@ const FREE_API_DATABASE_FIELDS = Object.freeze(["selectedAIDatabase", "databaseM
 const FREE_API_MEMORY_FIELDS = Object.freeze(["memorySummary", "memoryNotes", "memoryLimit", "currentHistoryIndex", "savedChatsIndex"]);
 const FREE_API_HANDOFF_FIELDS = Object.freeze(["continuation", "continuationMessages", "clientToolResults", "resumeTaskRequest"]);
 const FREE_API_REQUEST_FIELDS = new Set([
-  "action", "messages", "currentUserRequest", "pinnedFiles", "workspaceFiles", "attachments",
+  "action", "messages", "currentUserRequest", "model", "models", "pinnedFiles", "workspaceFiles", "attachments",
   "visionDescription", "visionImage", "videoFrames", "videoName", "workspaceAttachments",
 ]);
+
+function parseFreeAIModelSelection(body) {
+  const hasSingle = Object.hasOwn(body, "model");
+  const hasMultiple = Object.hasOwn(body, "models");
+  if (hasSingle && hasMultiple) throw new Error("Choose either model or models, not both.");
+  if (!hasSingle && !hasMultiple) return { mode: "random", models: [] };
+
+  const rawChoices = hasMultiple ? body.models : [body.model];
+  if (!Array.isArray(rawChoices) || rawChoices.length < 1 || rawChoices.length > FREE_AI_MAX_MODEL_CHOICES) {
+    throw new Error(`Provide one to ${FREE_AI_MAX_MODEL_CHOICES} model IDs.`);
+  }
+  if (rawChoices.some(model => typeof model !== "string")) throw new Error("Model IDs must be strings.");
+  const choices = [...new Set(rawChoices.map(model => model.trim()))];
+  if (choices.length !== rawChoices.length || choices.some(model => !model)) throw new Error("Model IDs must be non-empty and unique.");
+  if (choices.includes(FREE_AI_RANDOM_MODEL)) {
+    if (choices.length !== 1) throw new Error(`${FREE_AI_RANDOM_MODEL} must be used by itself.`);
+    return { mode: "random", models: [] };
+  }
+  if (choices.some(model => !FREE_AI_MODEL_IDS.includes(model))) {
+    throw new Error("Choose a model ID from the model documentation or use random:free.");
+  }
+  return { mode: "explicit", models: choices };
+}
 
 export async function onRequestFreePost({ request, env = {}, browserImpl, publicJsonImpl, fetchImpl = fetch, searchImpl = searchPublicWeb, createAIStreamResponseImpl = createAIStreamResponse, providerHealthStore = FREE_AI_PROVIDER_HEALTH, rateLimitImpl = consumeFreeAIRateLimit, providerModelRandom = Math.random, providerDiagnosticLogger = logFreeAIProviderDiagnostic, now = Date.now() }) {
   const requestTime = typeof now === "function" ? now() : Number(now) || Date.now();
@@ -6872,6 +6842,12 @@ export async function onRequestFreePost({ request, env = {}, browserImpl, public
   }
   if (Object.keys(body).some(key => !FREE_API_REQUEST_FIELDS.has(key))) {
     return freeAIJson(request, { ok: false, error: "This endpoint accepts chat messages and supported request context only.", code: "AI_REQUEST_INVALID" }, 400);
+  }
+
+  let modelSelection;
+  try { modelSelection = parseFreeAIModelSelection(body); }
+  catch (error) {
+    return freeAIJson(request, { ok: false, error: String(error?.message || "Invalid model selection."), code: "FREE_AI_MODEL_SELECTION_INVALID" }, 400);
   }
 
   const requestId = crypto.randomUUID();
@@ -6957,6 +6933,7 @@ export async function onRequestFreePost({ request, env = {}, browserImpl, public
       searchImpl,
       providerHealthStore,
       providerModelRandom,
+      freeAIModelSelection: modelSelection,
       providerDiagnosticLogger,
     });
     return withFreeAICors(request, response);

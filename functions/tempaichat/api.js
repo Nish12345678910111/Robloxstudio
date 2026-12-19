@@ -14,6 +14,7 @@ const API_REQUESTS_PER_MINUTE = 48;
 const SUMMARY_REQUESTS_PER_MINUTE = 8;
 const AUTH_FAILURE_LIMIT = 5;
 const AUTH_LOCKOUT_WINDOW_MS = 60 * 60 * 1_000;
+const FALLBACK_AUTH_DISTRIBUTED_FAILURE_LIMIT = 25;
 const FALLBACK_AUTH_BUCKET_LIMIT = 4_000;
 const PRODUCTION_ORIGIN = "https://nishproductions.pages.dev";
 const encoder = new TextEncoder();
@@ -22,6 +23,7 @@ const SAFE_PROVIDER_STATES = new Set(["not_checked", "healthy", "degraded", "coo
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
 const fallbackAuthBuckets = new Map();
+let fallbackDistributedAuth = { failures: [], lockedUntil: 0 };
 
 function isPrivateOrLocalHost(hostname) {
   const host = String(hostname || "").toLowerCase().replace(/\.$/, "");
@@ -64,12 +66,12 @@ function fallbackAuthAddress(address) {
   return String(address || "unknown").trim().slice(0, 128) || "unknown";
 }
 
-function getFallbackAuthLock(address, now = Date.now()) {
+function getFallbackAddressLock(address, now = Date.now()) {
   const key = fallbackAuthAddress(address);
   const record = fallbackAuthBuckets.get(key);
   if (!record) return { locked: false, retryAfterSeconds: 0 };
   if (record.lockedUntil > now) {
-    return { locked: true, retryAfterSeconds: Math.max(1, Math.ceil((record.lockedUntil - now) / 1_000)) };
+    return { locked: true, retryAfterSeconds: Math.max(1, Math.ceil((record.lockedUntil - now) / 1000)) };
   }
   const failures = record.failures.filter(timestamp => now - timestamp < AUTH_LOCKOUT_WINDOW_MS);
   if (!failures.length) fallbackAuthBuckets.delete(key);
@@ -77,21 +79,45 @@ function getFallbackAuthLock(address, now = Date.now()) {
   return { locked: false, retryAfterSeconds: 0 };
 }
 
+function getFallbackDistributedAuthLock(now = Date.now()) {
+  if (fallbackDistributedAuth.lockedUntil > now) {
+    return { locked: true, retryAfterSeconds: Math.max(1, Math.ceil((fallbackDistributedAuth.lockedUntil - now) / 1_000)) };
+  }
+  const failures = fallbackDistributedAuth.failures.filter(timestamp => now - timestamp < AUTH_LOCKOUT_WINDOW_MS);
+  fallbackDistributedAuth = { failures, lockedUntil: 0 };
+  return { locked: false, retryAfterSeconds: 0 };
+}
+
+function getFallbackAuthLock(address, now = Date.now(), valid = false) {
+  const addressLock = getFallbackAddressLock(address, now);
+  if (addressLock.locked) return addressLock;
+  return valid ? { locked: false, retryAfterSeconds: 0 } : getFallbackDistributedAuthLock(now);
+}
+
 function recordFallbackAuthAttempt(address, valid, now = Date.now()) {
   const key = fallbackAuthAddress(address);
-  const activeLock = getFallbackAuthLock(key, now);
-  if (activeLock.locked) return activeLock;
+  const addressLock = getFallbackAddressLock(key, now);
+  if (addressLock.locked) return addressLock;
   if (valid) {
     fallbackAuthBuckets.delete(key);
+    fallbackDistributedAuth = { failures: [], lockedUntil: 0 };
     return { locked: false, retryAfterSeconds: 0 };
   }
+
+  const distributedLock = getFallbackDistributedAuthLock(now);
+  if (distributedLock.locked) return distributedLock;
 
   const current = fallbackAuthBuckets.get(key);
   const failures = (current?.failures || []).filter(timestamp => now - timestamp < AUTH_LOCKOUT_WINDOW_MS);
   failures.push(now);
-  const locked = failures.length >= AUTH_FAILURE_LIMIT;
-  const lockedUntil = locked ? now + AUTH_LOCKOUT_WINDOW_MS : 0;
-  fallbackAuthBuckets.set(key, { failures, lockedUntil });
+  const addressLocked = failures.length >= AUTH_FAILURE_LIMIT;
+  const addressLockedUntil = addressLocked ? now + AUTH_LOCKOUT_WINDOW_MS : 0;
+  fallbackAuthBuckets.set(key, { failures, lockedUntil: addressLockedUntil });
+
+  const distributedFailures = [...fallbackDistributedAuth.failures, now];
+  const distributedLocked = distributedFailures.length >= FALLBACK_AUTH_DISTRIBUTED_FAILURE_LIMIT;
+  const distributedLockedUntil = distributedLocked ? now + AUTH_LOCKOUT_WINDOW_MS : 0;
+  fallbackDistributedAuth = { failures: distributedFailures, lockedUntil: distributedLockedUntil };
 
   if (fallbackAuthBuckets.size > FALLBACK_AUTH_BUCKET_LIMIT) {
     for (const [bucket, record] of fallbackAuthBuckets) {
@@ -103,9 +129,12 @@ function recordFallbackAuthAttempt(address, valid, now = Date.now()) {
       fallbackAuthBuckets.delete(fallbackAuthBuckets.keys().next().value);
     }
   }
+  const locked = addressLocked || distributedLocked;
+  const addressRetry = addressLocked ? Math.ceil((addressLockedUntil - now) / 1_000) : 0;
+  const distributedRetry = distributedLocked ? Math.ceil((distributedLockedUntil - now) / 1_000) : 0;
   return {
     locked,
-    retryAfterSeconds: locked ? Math.max(1, Math.ceil((lockedUntil - now) / 1_000)) : 0,
+    retryAfterSeconds: locked ? Math.max(1, addressRetry, distributedRetry) : 0,
   };
 }
 
@@ -472,7 +501,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
   const tokenMatches = matchesBearerToken(suppliedBearerToken(request), expectedToken);
   const authNow = typeof now === "function" ? now() : Number(now) || Date.now();
   const trustedClientIp = verifySignedClientIp(request, env, authNow) || clientIp(request);
-  const fallbackLock = getFallbackAuthLock(trustedClientIp, authNow);
+  const fallbackLock = getFallbackAuthLock(trustedClientIp, authNow, tokenMatches);
   if (fallbackLock.locked) {
     return rateLimitedResponse(request, fallbackLock.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
   }
@@ -496,6 +525,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
     if (authAttempt.locked) return rateLimitedResponse(request, authAttempt.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
     if (!tokenMatches) return apiJson(request, { ok: false, error: "Unauthorized" }, 401);
     fallbackAuthBuckets.delete(fallbackAuthAddress(trustedClientIp));
+    fallbackDistributedAuth = { failures: [], lockedUntil: 0 };
   }
   if (webPasswordCheck) return apiJson(request, { ok: true, purpose: "web-login" });
   if (method === "GET") {
