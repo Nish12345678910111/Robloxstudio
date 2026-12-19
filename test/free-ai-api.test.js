@@ -18,6 +18,9 @@ const EXPECTED_PUBLIC_GEMINI_MODEL_TARGETS = Object.freeze([
 ]);
 const EXPECTED_PUBLIC_GROQ_MODELS = Object.freeze(EXPECTED_PUBLIC_GROQ_MODEL_TARGETS.map(([, upstream]) => upstream));
 const EXPECTED_PUBLIC_GEMINI_MODELS = Object.freeze(EXPECTED_PUBLIC_GEMINI_MODEL_TARGETS.map(([, upstream]) => upstream));
+const SUNSET_IMAGE_REQUEST = "Create a detailed sunset-over-the-sea illustration with a glowing sun at the horizon, a colorful cloud-filled sky, reflected light across layered water, and a rocky foreground shoreline.";
+const SPARSE_SUNSET_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520" viewBox="0 0 800 520"><rect width="800" height="520" fill="#ffffff"/><path d="M0 440Q400 390 800 440L800 520H0Z" fill="#172e3c"/></svg>';
+const SUNSET_IMAGE_SVG = readFileSync(new URL("./fixtures/sunset-over-sea.svg", import.meta.url), "utf8").trim();
 
 function userMessageRequest({ body, headers = {} } = {}) {
   return new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api", {
@@ -30,6 +33,13 @@ function userMessageRequest({ body, headers = {} } = {}) {
 function upstreamSse(events) {
   return new Response([...events.map(event => `data: ${JSON.stringify(event)}\n\n`), "data: [DONE]\n\n"].join(""), {
     headers: { "content-type": "text/event-stream; charset=utf-8" },
+  });
+}
+
+function serverEvents(output) {
+  return output.split(/\r?\n\r?\n/).flatMap(block => {
+    const data = block.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+    try { return [JSON.parse(data)]; } catch { return []; }
   });
 }
 
@@ -201,6 +211,93 @@ test("published Free AI model IDs are provider-neutral aliases, not upstream mod
   assert.equal(FREE_AI_MODEL_IDS.some(model => EXPECTED_PUBLIC_GEMINI_MODELS.includes(model)), false);
   assert.ok(FREE_AI_MODEL_CATALOG.filter(model => model.random).every(model => EXPECTED_RANDOM_MODEL_IDS.includes(model.id)));
 });
+test("public Free AI retains image-quality guidance and emits a complete, on-topic sunset SVG", async () => {
+  const providerRequests = [];
+  const response = await onRequestFreePost({
+    request: userMessageRequest({ body: {
+      messages: [{ role: "user", content: SUNSET_IMAGE_REQUEST }],
+      currentUserRequest: SUNSET_IMAGE_REQUEST,
+    } }),
+    env: { FREE_AI_PROVIDER_ORDER: "groq", GROQ_API_KEY: "free-sunset-test-key" },
+    rateLimitImpl: () => ({ limited: false, retryAfterSeconds: 0 }),
+    providerHealthStore: new Map(),
+    providerModelRandom: () => 0,
+    fetchImpl: async (_url, init) => {
+      const request = JSON.parse(init.body);
+      providerRequests.push(request);
+      if (providerRequests.length === 1) {
+        const imageTool = request.tools.find(tool => tool.function.name === "create_svg_image");
+        assert.ok(imageTool, "the public API exposes the shared SVG image tool");
+        assert.match(imageTool.function.description, /complete, detailed, subject-faithful/);
+        assert.match(request.messages[0].content, /Image-generation quality: create finished, original artwork that unmistakably depicts the user's exact requested subject/);
+        assert.match(request.messages[0].content, /For a sunset over water, show a bright sun meeting a defined horizon/);
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant",
+          tool_calls: [{ id: "free-sunset-create", type: "function", function: {
+            name: "create_svg_image",
+            arguments: JSON.stringify({ filename: "sunset-over-sea", svg: SPARSE_SUNSET_SVG }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      if (providerRequests.length === 2) {
+        const rejectedImage = request.messages.filter(message => message.role === "tool").map(message => {
+          try { return JSON.parse(message.content); } catch { return null; }
+        }).find(result => result?.error);
+        assert.match(rejectedImage?.error || "", /too sparse/i, "the mostly empty one-wave SVG is rejected with a corrective diagnostic");
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant",
+          tool_calls: [{ id: "free-sunset-redraw", type: "function", function: {
+            name: "create_svg_image",
+            arguments: JSON.stringify({ filename: "sunset-over-sea", svg: SUNSET_IMAGE_SVG }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      if (providerRequests.length === 3) {
+        const imageResult = request.messages.filter(message => message.role === "tool").map(message => {
+          try { return JSON.parse(message.content); } catch { return null; }
+        }).find(result => result?.artifactId);
+        assert.ok(imageResult?.artifactId, "the complete SVG is registered as a request-scoped image artifact");
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant",
+          tool_calls: [{ id: "free-sunset-pin", type: "function", function: {
+            name: "pin_file_for_delivery", arguments: JSON.stringify({ artifact_ids: [imageResult.artifactId] }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      const pinResult = request.messages.filter(message => message.role === "tool").map(message => {
+        try { return JSON.parse(message.content); } catch { return null; }
+      }).find(result => result?.artifactIds);
+      assert.equal(pinResult?.artifactIds?.length, 1);
+      return upstreamSse([
+        { choices: [{ delta: { content: "The sunset illustration is ready." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+
+  assert.equal(response.status, 200);
+  const events = serverEvents(await response.text());
+  assert.equal(providerRequests.length, 4);
+  assert.ok(events.some(event => event.type === "tool" && event.name === "create_svg_image" && event.state === "failed"));
+  assert.equal(events.filter(event => event.type === "artifact").length, 1, "the sparse attempt is never emitted as an artifact");
+  const artifactIndex = events.findIndex(event => event.type === "artifact");
+  const pinIndex = events.findIndex(event => event.type === "pinned_files");
+  assert.ok(artifactIndex >= 0 && pinIndex > artifactIndex, "the public API confirms the image artifact before delivery");
+  const artifact = events[artifactIndex].artifact;
+  assert.equal(artifact.filename, "sunset-over-sea.svg");
+  assert.equal(artifact.mediaType, "image/svg+xml");
+  assert.match(artifact.content, /viewBox="0 0 800 520"/);
+  assert.match(artifact.content, /<circle[^>]+fill="#ffe390"/);
+  assert.match(artifact.content, /<line[^>]+y1="310"[^>]+y2="310"/);
+  assert.match(artifact.content, /M378 312L422 312/);
+  assert.match(artifact.content, /M0 457L59 444/);
+  const visibleShapes = artifact.content.match(/<(?:path|rect|circle|ellipse|line|polygon|polyline)\b/g) || [];
+  assert.ok(visibleShapes.length >= 25, `the sunset composition contains layered visible shapes (found ${visibleShapes.length})`);
+  assert.doesNotMatch(artifact.content, /<script\b|<image\b|<use\b|(?:href|xlink:href)\s*=/i, "the delivered artwork remains self-contained and safe");
+  assert.equal(events[pinIndex].files[0].filename, artifact.filename);
+  assert.equal(events.at(-1).type, "done");
+});
+
 test("public Free AI can use the allowlisted Groq GPT-OSS model without leaking its key", async () => {
   let captured;
   const response = await onRequestFreePost({
