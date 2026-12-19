@@ -50,7 +50,8 @@ test("assistant timelines append chronologically and group plain answers with co
 test("PDF artifacts open in the universal file viewer and retain styled preview metadata", () => {
   const page = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
   const viewer = read("../cloudflare-pages/src/shared/WorkspaceFileViewerModal.jsx");
-  assert.match(page, /if \(event\.artifact\.mediaType === "application\/pdf"\) setPreviewArtifact\(event\.artifact\)/);
+  assert.match(page, /if \(confirmedPdf\) setPreviewArtifact\(confirmedPdf\)/);
+  assert.doesNotMatch(page, /if \(event\.artifact\.mediaType === "application\/pdf"\) setPreviewArtifact\(event\.artifact\)/);
   assert.match(page, /<WorkspaceFileViewerModal artifact=\{previewArtifact\}/);
   assert.match(viewer, /\["designed-pdf", "vector-pdf", "nish-pdf-design", "nish-pdf-svg"\]\.includes\(previewSpec\?\.kind\)/);
   assert.match(viewer, /Page \{page\} of \{pageCount\}/);

@@ -112,7 +112,7 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
   assert.match(cloudflareRedirects, /^\/ \/home 301/m);
 });
 
-test("the password-free AI page documents a stateless API without signup or provider branding", () => {
+test("the password-free AI page documents a stateless API and consumes dynamic provider capabilities", () => {
   assert.match(cloudflareRedirects, /^\/free_ai\/? \/free_ai\/web 301$/m);
   assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/web\/? \/free_ai\/web 301$/m);
   assert.match(cloudflareRedirects, /^\/nishaichat\/free_ai\/? \/free_ai\/web 301$/m);
@@ -131,11 +131,22 @@ test("the password-free AI page documents a stateless API without signup or prov
   assert.match(freeAIPage, /80,000 characters of conversation context/);
   assert.match(freeAIPage, /60 per hour/);
   assert.match(freeAIPage, /Requests are processed by external AI services/);
-  assert.doesNotMatch(freeAIPage, /Kilo|OpenRouter|Gemini|Groq|OpenAI|DeepSeek|Bazaarlink|AI Horde/i);
+  assert.match(freeAIPage, /CONFIGURATION SNAPSHOT/);
+  assert.match(freeAIPage, /providerStatusLoading \? "Loading…"/);
+  assert.match(freeAIPage, /: "Unavailable"/);
+  assert.match(freeAIPage, /method: "GET"/);
+  assert.match(freeAIPage, /payload\.providerStatus/);
+  assert.match(freeAIPage, /providerStatus\.providers\.map/);
+  assert.match(freeAIPage, /functionCallingLabel\(provider\.functionCalling\)/);
+  assert.match(freeAIPage, /modelAvailabilityLabel\(provider\.modelAvailability\)/);
+  assert.match(freeAIPage, /this configuration snapshot does not query live/);
+  assert.match(freeAIPage, /Groq, OpenRouter, Cloudflare, and BazaarLink candidates may be used when configured/);
+  assert.doesNotMatch(freeAIPage, /Groq is not included/);
+  assert.doesNotMatch(freeAIPage, /"openrouter\/free"|"kilo-auto\/free"|"openai\/gpt-oss-120b"/);
   assert.match(freeAIPagesRelay, /const VERCEL_FREE_AI_URL = "https:\/\/nishcloudphone\.vercel\.app\/api\/free-ai"/);
   assert.match(freeAIPagesRelay, /headers\.delete\("set-cookie"\)/);
   assert.doesNotMatch(freeAIPagesRelay, /DATABASE_CONNECTION_KEY|x-database-connection-key|x-ncp-api-proxy|request\.headers\.get\("cookie"\)/);
-  assert.match(freeAIVercelRoute, /onRequestFreePost\(\{ request, env, browserImpl: browsePublicPage \}\)/);
+  assert.match(freeAIVercelRoute, /onRequestFreePost\(\{ request, env, browserImpl: browsePublicPage, publicJsonImpl: fetchPublicJson \}\)/);
   assert.match(freeAIStyles, /\.free-ai-hero/);
   assert.match(freeAIStyles, /@media\(max-width:620px\)/);
   assert.match(read("../README.md"), /### Password-free Free AI page and API/);

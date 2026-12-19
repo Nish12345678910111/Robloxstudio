@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PDFDocument } from "pdf-lib";
-import { createAIStreamResponse } from "../functions/api/ai-chat.js";
+import { createAIStreamResponse, onRequestPost } from "../functions/api/ai-chat.js";
+import { createAIChatArtifactHandlers } from "../functions/api/ai-artifacts.js";
+import { fetchVerifiedServerPdf } from "../cloudflare-pages/src/shared/nish-ai-chat-artifacts.js";
 
 function parseEvents(output) {
   return output.split(/\r?\n\r?\n/).flatMap(block => {
@@ -259,6 +261,131 @@ test("the three-message trees handoff preserves the original five-page brief and
   assert.equal(pdf.getPageCount(), 5);
   assert.equal(artifact.previewSpec.pageCount, pdf.getPageCount());
   assert.equal(result.events.at(-1).type, "done");
+});
+
+test("five-page PDF survives the site API, owner-scoped download, browser verification, and an idempotent retry", async () => {
+  const owner = crypto.randomUUID();
+  const requestKey = crypto.randomUUID();
+  const origin = "https://nish.test";
+  const requestText = "Create a polished five-page PDF about trees with substantive written content on every page.";
+  const pdfArgs = {
+    filename: "trees-field-guide",
+    title: "Trees: A Field Guide",
+    pages: treeArticlePages.map(treeArticleSvg),
+  };
+  const recordsByRequest = new Map();
+  const recordsById = new Map();
+  let insertCount = 0;
+  let providerCallCount = 0;
+
+  const registerPdfArtifactImpl = async (userId, key, input) => {
+    assert.equal(userId, owner, "registration uses the authenticated account, not model-supplied data");
+    const existing = recordsByRequest.get(`${userId}:${key}`);
+    if (existing) return { ...existing, created: false };
+    insertCount++;
+    const record = {
+      id: crypto.randomUUID(), filename: input.filename, mediaType: input.mediaType,
+      size: input.bytes.byteLength, sha256: input.sha256, pageCount: input.pageCount,
+      previewSpec: structuredClone(input.previewSpec),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      bytes: new Uint8Array(input.bytes),
+    };
+    recordsByRequest.set(`${userId}:${key}`, record);
+    recordsById.set(record.id, { ...record, userId });
+    return { ...record, created: true };
+  };
+  const deletePdfArtifactImpl = async (userId, id) => {
+    const record = recordsById.get(id);
+    if (record?.userId !== userId) return false;
+    recordsById.delete(id);
+    recordsByRequest.delete(`${userId}:${requestKey}`);
+    return true;
+  };
+  const artifactHandlers = createAIChatArtifactHandlers({
+    getUserImpl: async request => ({ id: request.headers.get("x-test-user") || "" }),
+    ensureSchemaImpl: async () => {},
+    repository: {
+      async get(userId, id) {
+        const record = recordsById.get(id);
+        return record?.userId === userId ? { ...record, bytes: new Uint8Array(record.bytes) } : null;
+      },
+    },
+  });
+
+  async function submitRequest() {
+    let providerCallsThisRequest = 0;
+    const response = await onRequestPost({
+      request: new Request(`${origin}/api/ai-chat`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json", "x-test-user": owner },
+        body: JSON.stringify({ messages: [{ role: "user", content: requestText }], artifactRequestId: requestKey }),
+      }),
+      env: { BAZAARLINK_API_KEY: "pdf-e2e-test-key" },
+      getUserImpl: async request => ({ id: request.headers.get("x-test-user") || "" }),
+      ensureSchemaImpl: async () => {},
+      listAIMemoryNotesImpl: async () => [],
+      registerPdfArtifactImpl,
+      deletePdfArtifactImpl,
+      createAIStreamResponseImpl: options => createAIStreamResponse({
+        ...options,
+        fetchImpl: async () => {
+          providerCallCount++;
+          providerCallsThisRequest++;
+          if (providerCallsThisRequest === 1) {
+            return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+              role: "assistant",
+              tool_calls: [{ id: `tree-pdf-${providerCallCount}`, type: "function", function: {
+                name: "create_pdf_file", arguments: JSON.stringify(pdfArgs),
+              } }],
+            } }] }), { headers: { "content-type": "application/json" } });
+          }
+          return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: {
+            role: "assistant", content: "The five-page tree guide is ready to download.",
+          } }] }), { headers: { "content-type": "application/json" } });
+        },
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") || "", /text\/event-stream/i);
+    const events = parseEvents(await response.text());
+    assert.equal(providerCallsThisRequest, 2);
+    return events;
+  }
+
+  const firstEvents = await submitRequest();
+  const firstArtifact = firstEvents.find(event => event.type === "artifact" && event.artifact?.mediaType === "application/pdf")?.artifact;
+  assert.ok(firstArtifact);
+  assert.equal(firstArtifact.serverStored, true);
+  assert.equal(firstArtifact.content, undefined, "the website SSE stream contains a protected reference, not base64 PDF bytes");
+  assert.equal(firstArtifact.pageCount, 5);
+  assert.equal(firstArtifact.previewSpec.pageCount, 5);
+  assert.equal(firstArtifact.previewSpec.pages.length, 5);
+  assert.equal(firstEvents.at(-1).type, "done");
+  assert.equal(insertCount, 1);
+
+  const savedRecord = recordsById.get(firstArtifact.id);
+  const parsedPdf = await PDFDocument.load(savedRecord.bytes);
+  assert.equal(parsedPdf.getPageCount(), 5);
+  const browserBlob = await fetchVerifiedServerPdf(firstArtifact, {
+    fetchImpl: async (url, options) => {
+      const headers = new Headers(options.headers);
+      headers.set("origin", origin);
+      headers.set("x-test-user", owner);
+      return artifactHandlers.download(new Request(new URL(url, origin), { method: options.method, headers }), {}, { id: firstArtifact.id });
+    },
+  });
+  assert.equal(browserBlob.type, "application/pdf");
+  const downloadedBytes = new Uint8Array(await browserBlob.arrayBuffer());
+  assert.deepEqual(downloadedBytes, savedRecord.bytes);
+  assert.equal((await PDFDocument.load(downloadedBytes)).getPageCount(), 5);
+
+  const retryEvents = await submitRequest();
+  const retryArtifact = retryEvents.find(event => event.type === "artifact" && event.artifact?.mediaType === "application/pdf")?.artifact;
+  assert.equal(retryArtifact.id, firstArtifact.id, "a retried request returns the existing owner-scoped artifact");
+  assert.equal(retryArtifact.sha256, firstArtifact.sha256);
+  assert.equal(insertCount, 1, "idempotent retry does not write a duplicate PDF");
+  assert.equal(recordsById.size, 1);
+  assert.equal(retryEvents.at(-1).type, "done");
 });
 
 test("authenticated website PDF handoff stores verified bytes and reuses one owner-scoped artifact on retry", async () => {

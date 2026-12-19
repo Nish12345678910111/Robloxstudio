@@ -16,7 +16,7 @@ import { createAIChatArtifactHandlers, onRequestGet as pagesArtifactGet, onReque
 import { onRequestGet as idRouteGet, onRequestHead as idRouteHead } from "../functions/api/ai-artifacts/[id].js";
 import { GET as vercelCatchallGet, HEAD as vercelCatchallHead } from "../app/api/[[...path]]/route.js";
 import { fetchVerifiedServerPdf, isServerStoredPdfArtifact, normalizeServerStoredPdfArtifact } from "../cloudflare-pages/src/shared/nish-ai-chat-artifacts.js";
-import { filterPinnedChatArtifacts, resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
+import { filterPinnedChatArtifacts, normalizePinnedArtifactFiles, resolveSavedChatFile } from "../cloudflare-pages/src/shared/nish-ai-chat-files.js";
 import { restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 
 const ORIGIN = "https://nish.test";
@@ -303,8 +303,13 @@ test("browser-side PDF downloads verify server response headers and payload hash
     previewSpec: artifact.previewSpec,
   });
   const ref = normalizeServerStoredPdfArtifact(artifact);
-  assert.deepEqual(filterPinnedChatArtifacts([ref]), [ref], "server-backed generated PDFs are visible as download cards without a separate pin action");
-  assert.equal(resolveSavedChatFile(artifact.filename, { messages: [{ id: "answer", artifacts: [ref] }] }).downloadUrl, artifact.downloadUrl);
+  assert.deepEqual(filterPinnedChatArtifacts([ref]), [], "a secure stored PDF is hidden until the server confirms it in pinned_files");
+  const pinnedEvent = [{ id: PDF_ID, filename: artifact.filename, mediaType: "application/pdf", byteLength: artifact.size, downloadUrl: artifact.downloadUrl }];
+  const pinnedReferences = normalizePinnedArtifactFiles(pinnedEvent, [ref]);
+  assert.deepEqual(pinnedReferences, pinnedEvent);
+  assert.deepEqual(filterPinnedChatArtifacts([ref], pinnedReferences), [ref]);
+  assert.equal(resolveSavedChatFile(artifact.filename, { messages: [{ id: "answer", artifacts: [ref], pinnedArtifacts: pinnedReferences }] }).downloadUrl, artifact.downloadUrl);
+  assert.throws(() => resolveSavedChatFile(artifact.filename, { messages: [{ id: "answer", artifacts: [ref] }] }), /Virtual file not found/);
   const restored = restoreTemporaryConversation(serializeTemporaryConversation([{ id: "answer", role: "assistant", content: "", artifacts: [artifact] }]));
   assert.equal(restored[0].artifacts[0].serverStored, true);
   assert.equal(restored[0].artifacts[0].content, undefined, "browser history stores only the protected reference, not the server PDF bytes");

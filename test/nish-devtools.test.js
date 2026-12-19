@@ -144,7 +144,7 @@ test("documentation routes accept hyphenated and URL-encoded tool documents path
   assert.equal(parseNishToolDocumentRoute("/nishdevtools/tool%20documents/%E0%A4%A"), null);
 });
 
-test("sitemap and SEO metadata cover eight public pages, all 800 tools, and all 800 tool documents", () => {
+test("sitemap and SEO metadata cover nine public pages, all 800 tools, and all 800 tool documents", () => {
   const sitemap = read("../cloudflare-pages/public/sitemap.xml");
   const urls = sitemap.split("<loc>").slice(1).map(entry => entry.split("</loc>")[0]);
   const robots = read("../cloudflare-pages/public/robots.txt");
@@ -156,13 +156,13 @@ test("sitemap and SEO metadata cover eight public pages, all 800 tools, and all 
   const viteConfig = read("../cloudflare-pages/vite.config.mjs");
   const shell = read("../cloudflare-pages/index.html");
 
-  const publicUrls = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/chat", "/nishaichat", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
-  assert.equal(urls.length, 1_608);
-  assert.equal(new Set(urls).size, 1_608);
-  assert.deepEqual(urls.slice(0, 8), publicUrls);
+  const publicUrls = ["/", "/home", "/nishdevtools", "/nishdevtools/tool-documents", "/chat", "/nishaichat", "/free_ai/web", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
+  assert.equal(urls.length, 1_609);
+  assert.equal(new Set(urls).size, 1_609);
+  assert.deepEqual(urls.slice(0, 9), publicUrls);
   assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`);
-  assert.deepEqual(urls.slice(8, 8 + NISH_DEVTOOLS.length), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
-  assert.deepEqual(urls.slice(8 + NISH_DEVTOOLS.length), NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${document.slug}`));
+  assert.deepEqual(urls.slice(9, 9 + NISH_DEVTOOLS.length), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
+  assert.deepEqual(urls.slice(9 + NISH_DEVTOOLS.length), NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${document.slug}`));
   assert.equal(getNishDevToolDocumentSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents`);
   assert.equal(sitemap, renderNishSitemapXml());
   assert.ok(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));

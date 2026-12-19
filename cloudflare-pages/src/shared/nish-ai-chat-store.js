@@ -158,6 +158,30 @@ function safePinnedFileRefs(value) {
   });
 }
 
+const PINNED_ARTIFACT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function safePinnedArtifactRefs(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const output = [];
+  let totalBytes = 0;
+  for (const file of value.slice(-20)) {
+    const id = typeof file?.id === "string" ? file.id : "";
+    const filename = safeFilePath(file?.filename);
+    const mediaType = cleanText(file?.mediaType, 120).trim();
+    const byteLength = Number(file?.byteLength);
+    if (!PINNED_ARTIFACT_ID_RE.test(id) || seen.has(id) || !filename
+      || !/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;charset=[A-Za-z0-9_-]+)?$/i.test(mediaType)
+      || !Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > 10 * 1024 * 1024
+      || totalBytes + byteLength > 10 * 1024 * 1024) continue;
+    const stored = { id, filename, mediaType, byteLength };
+    if (mediaType === "application/pdf" && file.downloadUrl === `/api/ai-artifacts/${id}`) stored.downloadUrl = file.downloadUrl;
+    output.push(stored);
+    seen.add(id);
+    totalBytes += byteLength;
+  }
+  return output;
+}
+
 function safeArtifacts(value) {
   if (!Array.isArray(value)) return [];
   return value.flatMap((artifact, index) => {
@@ -270,11 +294,13 @@ export function sanitizeStoredMessage(message, index = 0, { includeVersions = tr
   const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
   const timeline = safeTimeline(message.timeline);
   const pinnedFiles = safePinnedFileRefs(message.pinnedFiles);
+  const pinnedArtifacts = message.role === "assistant" ? safePinnedArtifactRefs(message.pinnedArtifacts) : [];
   if (toolUsage.length) stored.toolUsage = toolUsage;
   if (artifacts.length) stored.artifacts = artifacts;
   if (databaseFileCards.length) stored.databaseFileCards = databaseFileCards;
   if (timeline.length) stored.timeline = timeline;
   if (pinnedFiles.length) stored.pinnedFiles = pinnedFiles;
+  if (pinnedArtifacts.length) stored.pinnedArtifacts = pinnedArtifacts;
 
   if (includeVersions && message.role === "user" && Array.isArray(message.versions)) {
     const versions = message.versions.slice(0, MAX_STORED_TURN_VERSIONS).flatMap((version, versionIndex) => {
