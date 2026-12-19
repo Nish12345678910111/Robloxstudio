@@ -30,6 +30,9 @@ import { FREE_AI_PAGE_PATH } from "../cloudflare-pages/src/shared/free-ai-models
 import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } from "../cloudflare-pages/src/shared/nish-ai-chat-versions.js";
 
 const testTempAIChatToken = purpose => `test-tempaichat-${purpose}-0123456789abcdef0123456789abcdef`;
+const SUNSET_IMAGE_REQUEST = "Create a detailed sunset-over-the-sea illustration with a glowing sun at the horizon, a colorful cloud-filled sky, reflected light across layered water, and a rocky foreground shoreline.";
+const SPARSE_SUNSET_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520" viewBox="0 0 800 520"><rect width="800" height="520" fill="#ffffff"/><path d="M0 440Q400 390 800 440L800 520H0Z" fill="#172e3c"/></svg>';
+const SUNSET_IMAGE_SVG = readFileSync(new URL("./fixtures/sunset-over-sea.svg", import.meta.url), "utf8").trim();
 const testTempAIAuthenticationAttempt = async ({ valid }) => ({ ok: true, allowed: valid === true, locked: false, failures: 0 });
 const DIRECT_API_TEMPORARY_TOOL_NAMES = DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name)
   .filter(name => !["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image"].includes(name));
@@ -372,6 +375,11 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /Automatically call recall_chat_memory whenever the user references past conversations, earlier messages in this chat, or asks what they said or what you talked about before/);
   assert.match(AI_SYSTEM_PROMPT, /full current-chat history and compact saved-chat index arrive from the browser for this request only/);
   assert.match(AI_SYSTEM_PROMPT, /create_svg_image to create and emit one original, self-contained SVG artifact/);
+  assert.match(AI_SYSTEM_PROMPT, /Image-generation quality: create finished, original artwork that unmistakably depicts the user's exact requested subject/);
+  assert.match(AI_SYSTEM_PROMPT, /avoid vast empty areas, placeholder art, a single line, swoosh, or wave/);
+  assert.match(AI_SYSTEM_PROMPT, /For a sunset over water, show a bright sun meeting a defined horizon.*broken vertical sunlight reflection/);
+  assert.match(AI_PROVIDER_TOOLS.find(tool => tool.function.name === "create_svg_image").function.description, /complete, detailed, subject-faithful/);
+  assert.match(DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "create_svg_image").function.description, /avoid blank canvases, generic placeholders, and single-line or single-wave output/);
   assert.match(AI_SYSTEM_PROMPT, /user requests any PDF deliverable.*MUST call create_pdf_file/);
   assert.match(AI_SYSTEM_PROMPT, /a bespoke SVG page in svg \(one page\) or ordered pages/);
   assert.match(AI_SYSTEM_PROMPT, /never use the server's fixed text-document renderer or any canned page template/);
@@ -3484,6 +3492,106 @@ test("real-time lookups reject malformed payloads and report empty earthquake fe
   assert.equal(invalidIss.toolResult.ok, false);
   assert.equal(invalidIss.toolResult.latitude, undefined);
   assert.match(invalidIss.toolResult.error, /no verifiable position/);
+});
+
+test("authenticated primary Nish API uses quality-guided SVG generation and delivers a complete sunset illustration", async () => {
+  const originalFetch = globalThis.fetch;
+  const providerRequests = [];
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body);
+    providerRequests.push(request);
+    if (providerRequests.length === 1) {
+      const imageTool = request.tools.find(tool => tool.function.name === "create_svg_image");
+      assert.ok(imageTool, "the primary API offers model-generated SVG artwork");
+      assert.match(imageTool.function.description, /complete, detailed, subject-faithful/);
+      assert.match(request.messages[0].content, /Image-generation quality: create finished, original artwork that unmistakably depicts the user's exact requested subject/);
+      assert.match(request.messages[0].content, /For a sunset over water, show a bright sun meeting a defined horizon/);
+      return jsonApiResponse({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "sunset-create", type: "function", function: {
+          name: "create_svg_image",
+          arguments: JSON.stringify({ filename: "sunset-over-sea", svg: SPARSE_SUNSET_SVG }),
+        } }],
+      } }] });
+    }
+    if (providerRequests.length === 2) {
+      const rejectedImage = request.messages.filter(message => message.role === "tool").map(message => {
+        try { return JSON.parse(message.content); } catch { return null; }
+      }).find(result => result?.error);
+      assert.match(rejectedImage?.error || "", /too sparse/i, "the mostly empty one-wave SVG is rejected with a corrective diagnostic");
+      return jsonApiResponse({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "sunset-redraw", type: "function", function: {
+          name: "create_svg_image",
+          arguments: JSON.stringify({ filename: "sunset-over-sea", svg: SUNSET_IMAGE_SVG }),
+        } }],
+      } }] });
+    }
+    if (providerRequests.length === 3) {
+      const imageResult = request.messages.filter(message => message.role === "tool").map(message => {
+        try { return JSON.parse(message.content); } catch { return null; }
+      }).find(result => result?.artifactId);
+      assert.ok(imageResult?.artifactId, "the complete SVG is registered as a request-scoped image artifact");
+      return jsonApiResponse({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "sunset-pin", type: "function", function: {
+          name: "pin_file_for_delivery", arguments: JSON.stringify({ artifact_ids: [imageResult.artifactId] }),
+        } }],
+      } }] });
+    }
+    const pinResult = request.messages.filter(message => message.role === "tool").map(message => {
+      try { return JSON.parse(message.content); } catch { return null; }
+    }).find(result => result?.artifactIds);
+    assert.deepEqual(pinResult?.artifactIds?.length, 1);
+    return upstreamSse([
+      { choices: [{ delta: { content: "The sunset illustration is ready." }, finish_reason: null }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }] },
+    ]);
+  };
+
+  try {
+    const response = await aiChat({
+      request: new Request("https://nishcloudphone.test/api/ai-chat", {
+        method: "POST",
+        headers: {
+          origin: "https://nishcloudphone.test",
+          "cf-connecting-ip": "203.0.113.246",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          messages: [{ role: "user", content: SUNSET_IMAGE_REQUEST }],
+          currentUserRequest: SUNSET_IMAGE_REQUEST,
+        }),
+      }),
+      env: { BAZAARLINK_API_KEY: "sunset-primary-test-key" },
+      trustedTempAIChat: true,
+      getUserImpl: async () => null,
+      consumeAIRateLimitImpl: async () => ({ limited: false, retryAfterSeconds: 0 }),
+    });
+    assert.equal(response.status, 200);
+    const events = serverEvents(await response.text());
+    assert.equal(providerRequests.length, 4);
+    assert.ok(events.some(event => event.type === "tool" && event.name === "create_svg_image" && event.state === "failed"));
+    assert.equal(events.filter(event => event.type === "artifact").length, 1, "the sparse attempt is never emitted as an artifact");
+    const artifactIndex = events.findIndex(event => event.type === "artifact");
+    const pinIndex = events.findIndex(event => event.type === "pinned_files");
+    assert.ok(artifactIndex >= 0 && pinIndex > artifactIndex, "the API streams the image before its matching delivery confirmation");
+    const artifact = events[artifactIndex].artifact;
+    assert.equal(artifact.filename, "sunset-over-sea.svg");
+    assert.equal(artifact.mediaType, "image/svg+xml");
+    assert.match(artifact.content, /viewBox="0 0 800 520"/);
+    assert.match(artifact.content, /<circle[^>]+fill="#ffe390"/);
+    assert.match(artifact.content, /<line[^>]+y1="310"[^>]+y2="310"/);
+    assert.match(artifact.content, /M378 312L422 312/);
+    assert.match(artifact.content, /M0 457L59 444/);
+    const visibleShapes = artifact.content.match(/<(?:path|rect|circle|ellipse|line|polygon|polyline)\b/g) || [];
+    assert.ok(visibleShapes.length >= 25, `the sunset composition contains layered visible shapes (found ${visibleShapes.length})`);
+    assert.doesNotMatch(artifact.content, /<script\b|<image\b|<use\b|(?:href|xlink:href)\s*=/i, "the delivered artwork remains self-contained and safe");
+    assert.equal(events[pinIndex].files[0].filename, artifact.filename);
+    assert.equal(events.at(-1).type, "done");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("all server tools execute successfully and return usable results or artifacts", async () => {

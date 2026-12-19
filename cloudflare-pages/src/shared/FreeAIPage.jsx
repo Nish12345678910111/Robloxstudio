@@ -9,6 +9,18 @@ const API_PATH = FREE_AI_API_PATH;
 const MAX_MESSAGES = 64;
 const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 80_000;
+const FREE_AI_MODEL_OPTIONS = Object.freeze([
+  Object.freeze({
+    id: FREE_AI_RANDOM_MODEL,
+    label: "Random · model pool",
+    description: "Tries the listed compact models and the automatic free route, then falls back to the next available choice.",
+  }),
+  ...FREE_AI_MODEL_CATALOG,
+]);
+
+function modelOptionDomId(modelId) {
+  return `free-ai-model-option-${String(modelId).replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+}
 
 const EXAMPLE_REQUEST = JSON.stringify({
   model: FREE_AI_RANDOM_MODEL,
@@ -71,35 +83,107 @@ export default function FreeAIPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
+  const [activeModelIndex, setActiveModelIndex] = useState(0);
+  const [retryPrompt, setRetryPrompt] = useState("");
   const abortRef = useRef(null);
+  const modelPickerRef = useRef(null);
+  const modelSearchRef = useRef(null);
   const endpoint = `${window.location.origin}${API_PATH}`;
   const curlExample = `curl --no-buffer --silent --show-error \\\n  -H "Content-Type: application/json" \\\n  --data '${EXAMPLE_REQUEST.replaceAll("'", "'\\''")}' \\\n  "${endpoint}"`;
-  const history = turns.map(({ role, content }) => ({ role, content }));
-  const historyCharacters = history.reduce((total, message) => total + message.content.length, 0);
-  const remainingMessages = MAX_MESSAGES - history.length;
+  const selectedModelOption = FREE_AI_MODEL_OPTIONS.find(option => option.id === selectedModel) || FREE_AI_MODEL_OPTIONS[0];
+  const searchTerm = modelSearch.trim().toLocaleLowerCase();
+  const filteredModelOptions = FREE_AI_MODEL_OPTIONS.filter(option =>
+    `${option.label} ${option.id} ${option.description}`.toLocaleLowerCase().includes(searchTerm));
+  const remainingMessages = MAX_MESSAGES - turns.length;
+  const openModelPicker = () => {
+    const selectedIndex = FREE_AI_MODEL_OPTIONS.findIndex(option => option.id === selectedModel);
+    setModelSearch("");
+    setActiveModelIndex(Math.max(0, selectedIndex));
+    setModelPickerOpen(true);
+  };
+  const selectModel = modelId => {
+    setSelectedModel(modelId);
+    setModelSearch("");
+    setModelPickerOpen(false);
+    modelSearchRef.current?.blur();
+  };
+  const handleModelSearchKeyDown = event => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!modelPickerOpen) {
+        openModelPicker();
+        return;
+      }
+      setActiveModelIndex(current => filteredModelOptions.length ? Math.min(filteredModelOptions.length - 1, Math.max(0, current + 1)) : -1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!modelPickerOpen) {
+        openModelPicker();
+        return;
+      }
+      setActiveModelIndex(current => filteredModelOptions.length ? Math.max(0, Math.min(filteredModelOptions.length - 1, current - 1)) : -1);
+    } else if (event.key === "Home" && modelPickerOpen && filteredModelOptions.length) {
+      event.preventDefault();
+      setActiveModelIndex(0);
+    } else if (event.key === "End" && modelPickerOpen && filteredModelOptions.length) {
+      event.preventDefault();
+      setActiveModelIndex(filteredModelOptions.length - 1);
+    } else if (event.key === "Enter" && modelPickerOpen) {
+      event.preventDefault();
+      const option = filteredModelOptions[activeModelIndex];
+      if (option) selectModel(option.id);
+    } else if (event.key === "Escape" && modelPickerOpen) {
+      event.preventDefault();
+      setModelPickerOpen(false);
+      setModelSearch("");
+    }
+  };
   useEffect(() => () => {
     const current = abortRef.current;
     abortRef.current = null;
     current?.abort();
   }, []);
-  const send = async event => {
+  useEffect(() => {
+    if (!modelPickerOpen) return undefined;
+    const closeOnOutsidePointer = event => {
+      if (!modelPickerRef.current?.contains(event.target)) {
+        setModelPickerOpen(false);
+        setModelSearch("");
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
+  }, [modelPickerOpen]);
+  const send = async (event, options = {}) => {
     event?.preventDefault();
-    const prompt = draft.trim();
+    const { promptOverride = "", modelOverride = selectedModel, retryFailed = false } = options;
+    const prompt = String(promptOverride || draft).trim();
     if (!prompt || busy) return;
+    const baseTurns = retryFailed ? turns.slice(0, Math.max(0, turns.length - 2)) : turns;
+    const baseHistory = baseTurns.map(({ role, content }) => ({ role, content }));
+    const baseCharacters = baseHistory.reduce((total, message) => total + message.content.length, 0);
+    const baseRemainingMessages = MAX_MESSAGES - baseHistory.length;
     if (prompt.length > MAX_MESSAGE_CHARS) {
       setError(`A single message is limited to ${MAX_MESSAGE_CHARS.toLocaleString()} characters.`);
       return;
     }
-    if (remainingMessages < 2 || historyCharacters + prompt.length > MAX_CONTEXT_CHARS) {
+    if (baseRemainingMessages < 2 || baseCharacters + prompt.length > MAX_CONTEXT_CHARS) {
       setError("This temporary conversation has reached its context limit. Start a new chat to continue.");
       return;
     }
 
-    const nextHistory = [...history, { role: "user", content: prompt }];
-    const assistantIndex = turns.length + 1;
-    setTurns([...turns, { role: "user", content: prompt }, { role: "assistant", content: "", artifacts: [], tools: [] }]);
-    setDraft("");
+    const modelForRequest = modelOverride;
+    const nextHistory = [...baseHistory, { role: "user", content: prompt }];
+    const assistantIndex = baseTurns.length + 1;
+    setTurns([...baseTurns, { role: "user", content: prompt }, { role: "assistant", content: "", artifacts: [], tools: [] }]);
+    if (retryFailed) setSelectedModel(modelForRequest);
+    if (!retryFailed) setDraft("");
     setError("");
+    setRetryPrompt("");
+    setModelPickerOpen(false);
+    setModelSearch("");
     setBusy(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -117,7 +201,7 @@ export default function FreeAIPage() {
         credentials: "omit",
         signal: controller.signal,
         headers: { "content-type": "application/json", accept: "text/event-stream, application/json" },
-        body: JSON.stringify({ model: selectedModel, messages: nextHistory, currentUserRequest: prompt }),
+        body: JSON.stringify({ model: modelForRequest, messages: nextHistory, currentUserRequest: prompt }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
@@ -203,7 +287,8 @@ export default function FreeAIPage() {
       if (reason?.name !== "AbortError") {
         const message = String(reason?.message || "The request failed. Please try again.");
         setError(message);
-        updateAssistant(current => current.content ? current : { ...current, content: "I couldn't complete that request. See the message above and try again." });
+        setRetryPrompt(prompt);
+        updateAssistant(current => current.content ? current : { ...current, content: "I couldn't complete that request. Check the notice below and try again." });
       } else {
         updateAssistant(current => current.content ? current : { ...current, content: "Request cancelled." });
       }
@@ -221,6 +306,9 @@ export default function FreeAIPage() {
     setTurns([]);
     setDraft("");
     setError("");
+    setRetryPrompt("");
+    setModelPickerOpen(false);
+    setModelSearch("");
     setBusy(false);
   };
 
@@ -265,17 +353,68 @@ export default function FreeAIPage() {
             {turn.artifacts?.length > 0 && <div className="free-ai-artifacts"><strong>Created files</strong>{turn.artifacts.map((artifact, artifactIndex) => <button type="button" key={`${artifact.filename}-${artifactIndex}`} onClick={() => downloadArtifact(artifact)}><span aria-hidden="true">⇩</span>{artifact.filename || "Download file"}<small>{artifact.mediaType || "file"}</small></button>)}</div>}
           </article>)}
         </div>
-        {error && <div className="free-ai-error" role="alert">{error}</div>}
+        {error && <div className="free-ai-error" role="alert"><p>{error}</p>{retryPrompt && !busy && <button type="button" onClick={() => { void send(undefined, { promptOverride: retryPrompt, modelOverride: FREE_AI_RANDOM_MODEL, retryFailed: true }); }}>Retry with automatic free models</button>}</div>}
         <form className="free-ai-composer" onSubmit={send}>
           <div className="free-ai-model-picker">
-            <label htmlFor="free-ai-model">Model</label>
-            <select id="free-ai-model" value={selectedModel} onChange={event => setSelectedModel(event.target.value)} disabled={busy} aria-describedby="free-ai-model-note">
-              <option value={FREE_AI_RANDOM_MODEL}>Random free pool · {FREE_AI_RANDOM_MODEL}</option>
-              {FREE_AI_MODEL_CATALOG.map(model => <option key={model.id} value={model.id}>{model.label} · {model.id}</option>)}
-            </select>
+            <label htmlFor="free-ai-model-search">Model</label>
+            <div className="free-ai-model-control" ref={modelPickerRef}>
+              <input
+                ref={modelSearchRef}
+                id="free-ai-model-search"
+                type="search"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-haspopup="listbox"
+                aria-expanded={modelPickerOpen}
+                aria-controls="free-ai-model-options"
+                aria-activedescendant={modelPickerOpen && filteredModelOptions[activeModelIndex] ? modelOptionDomId(filteredModelOptions[activeModelIndex].id) : undefined}
+                aria-describedby="free-ai-model-note"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck="false"
+                placeholder="Search models"
+                value={modelPickerOpen ? modelSearch : selectedModelOption.label}
+                onFocus={() => { if (!modelPickerOpen) openModelPicker(); }}
+                onChange={event => {
+                  const value = event.target.value;
+                  const query = value.trim().toLocaleLowerCase();
+                  const matches = FREE_AI_MODEL_OPTIONS.filter(option => `${option.label} ${option.id} ${option.description}`.toLocaleLowerCase().includes(query));
+                  setModelSearch(value);
+                  setActiveModelIndex(matches.length ? 0 : -1);
+                  setModelPickerOpen(true);
+                }}
+                onKeyDown={handleModelSearchKeyDown}
+                onBlur={event => {
+                  if (!modelPickerRef.current?.contains(event.relatedTarget)) {
+                    setModelPickerOpen(false);
+                    setModelSearch("");
+                  }
+                }}
+                disabled={busy}
+              />
+              {modelPickerOpen && <div className="free-ai-model-menu">
+                {filteredModelOptions.length > 0 ? <div className="free-ai-model-options" id="free-ai-model-options" role="listbox" aria-label="Available models">
+                  {filteredModelOptions.map((option, index) => <div
+                    key={option.id}
+                    id={modelOptionDomId(option.id)}
+                    role="option"
+                    aria-label={`${option.label}. ${option.description}`}
+                    aria-selected={selectedModel === option.id}
+                    className={`free-ai-model-option${activeModelIndex === index ? " is-active" : ""}`}
+                    onMouseEnter={() => setActiveModelIndex(index)}
+                    onPointerDown={event => { if (event.pointerType !== "mouse") { event.preventDefault(); selectModel(option.id); } }}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => selectModel(option.id)}
+                  >
+                    <span>{option.label}{selectedModel === option.id && <b aria-hidden="true">✓</b>}</span>
+                    <small>{option.description}</small>
+                  </div>)}
+                </div> : <p className="free-ai-model-empty" role="status">No matching models. Try a shorter search.</p>}
+              </div>}
+            </div>
             <a href={FREE_AI_MODEL_DOCUMENT_PATH}>Details</a>
           </div>
-          <p className="free-ai-model-picker-note" id="free-ai-model-note">Explicit models have separate availability and limits; some may affect upstream usage costs.</p>
+          <p className="free-ai-model-picker-note" id="free-ai-model-note">Search and choose a model. Random tries the compact listed models and automatic free route; access and quotas vary.</p>
           <label className="free-ai-sr-only" htmlFor="free-ai-prompt">Your message</label>
           <textarea id="free-ai-prompt" value={draft} onChange={event => setDraft(event.target.value)} maxLength={MAX_MESSAGE_CHARS} placeholder="Ask a question, request a draft, or describe a file…" rows={3} disabled={busy} />
           <div className="free-ai-composer-footer"><span>{draft.length.toLocaleString()} / {MAX_MESSAGE_CHARS.toLocaleString()} · {Math.max(0, remainingMessages)} messages left in this context</span><div>{busy && <button type="button" className="free-ai-cancel" onClick={() => abortRef.current?.abort()}>Stop</button>}<button type="submit" className="free-ai-send" disabled={busy || !draft.trim()}>Send <span aria-hidden="true">↗</span></button></div></div>
@@ -287,7 +426,7 @@ export default function FreeAIPage() {
     <section className="free-ai-api-section" id="api">
       <div className="free-ai-section-heading"><div><span className="free-ai-kicker">FOR DEVELOPERS</span><h2>A simple streaming API</h2></div><div className="free-ai-api-heading-actions"><a className="free-ai-button" href={FREE_AI_MODEL_DOCUMENT_PATH}>Open model documentation <span aria-hidden="true">↗</span></a><span className="free-ai-method">POST · SSE</span></div></div>
       <div className="free-ai-api-grid">
-        <article className="free-ai-api-card free-ai-endpoint-card"><span className="free-ai-kicker">ENDPOINT</span><div className="free-ai-endpoint"><code>{endpoint}</code><button type="button" onClick={() => copy("endpoint", endpoint)}>{copied === "endpoint" ? "Copied" : "Copy"}</button></div><p>Send JSON with a conversation history; no Authorization header or API key is required. The response is a Server-Sent Events stream; read each <code>data:</code> line as JSON.</p><div className="free-ai-api-limit"><b>Request bounds</b><span>4 MiB total · 64 messages · 8,000 characters per message</span><span>80,000 characters of conversation context</span><span>4,096 output-token default</span></div><p className="free-ai-model-guidance"><b>Choose a model:</b> set <code>model</code> to one model ID, or pass up to four ordered choices in <code>models</code>; the API tries those choices in order. If omitted, or set to <code>random:free</code>, the API randomly chooses from its configured free-model pool; upstream availability can change. <a href={FREE_AI_MODEL_DOCUMENT_PATH}>Browse model IDs <span aria-hidden="true">↗</span></a></p></article>
+        <article className="free-ai-api-card free-ai-endpoint-card"><span className="free-ai-kicker">ENDPOINT</span><div className="free-ai-endpoint"><code>{endpoint}</code><button type="button" onClick={() => copy("endpoint", endpoint)}>{copied === "endpoint" ? "Copied" : "Copy"}</button></div><p>Send JSON with a conversation history; no Authorization header or API key is required. The response is a Server-Sent Events stream; read each <code>data:</code> line as JSON.</p><div className="free-ai-api-limit"><b>Request bounds</b><span>4 MiB total · 64 messages · 8,000 characters per message</span><span>80,000 characters of conversation context</span><span>2,048 output-token default · 4,096 hard cap</span></div><p className="free-ai-model-guidance"><b>Choose a model:</b> set <code>model</code> to one model ID, or pass up to four ordered choices in <code>models</code>; the API tries those choices in order. If omitted, or set to <code>random:free</code>, the API rotates through its compact free-model pool and tries the next available choice after an upstream failure. <a href={FREE_AI_MODEL_DOCUMENT_PATH}>Browse model IDs <span aria-hidden="true">↗</span></a></p></article>
         <article className="free-ai-api-card free-ai-code-card"><div className="free-ai-code-head"><span>REQUEST BODY</span><button type="button" onClick={() => copy("request", EXAMPLE_REQUEST)}>{copied === "request" ? "Copied" : "Copy JSON"}</button></div><pre><code>{EXAMPLE_REQUEST}</code></pre></article>
       </div>
       <article className="free-ai-api-card free-ai-curl-card"><div className="free-ai-code-head"><span>STREAM WITH CURL</span><button type="button" onClick={() => copy("curl", curlExample)}>{copied === "curl" ? "Copied" : "Copy command"}</button></div><pre><code>{curlExample}</code></pre></article>
