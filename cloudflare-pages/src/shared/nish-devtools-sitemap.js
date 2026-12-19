@@ -1,6 +1,6 @@
 import { NISH_DEVTOOLS } from "./nish-devtools-catalog.js";
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
-import { FREE_AI_MODEL_DOCUMENT_PATH } from "./free-ai-models.js";
+import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "./free-ai-models.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-seo.js";
 
 // Only canonical, public page URLs belong here. The Vercel deployment is the
@@ -10,6 +10,7 @@ const PUBLIC_PAGES = Object.freeze([
   ["/nishdevtools", "0.9"],
   ["/nishdevtools/tool-documents", "0.8"],
   [FREE_AI_PAGE_PATH, "0.8"],
+  [FREE_AI_DOCUMENTS_PATH, "0.75"],
   [FREE_AI_MODEL_DOCUMENT_PATH, "0.75"],
   ["/terms", "0.3"],
   ["/privacy", "0.3"],

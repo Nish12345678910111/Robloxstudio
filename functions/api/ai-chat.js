@@ -27,7 +27,7 @@ import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOLS, AI_CLIENT_TOOL_NAMES as BASE_A
 import { AUTONOMOUS_AGENT_TOOL_IDS, EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { createToolMarkupStreamParser } from "../../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
 import { CURRENT_HISTORY_INDEX_MAX_BYTES, DEFAULT_MEMORY_LIMIT, SAVED_CHATS_INDEX_MAX_BYTES, sanitizeCurrentHistoryIndex, sanitizeSavedChatsIndex, utf8ByteLength } from "../../cloudflare-pages/src/shared/nish-ai-chat-memory.js";
-import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL } from "../../cloudflare-pages/src/shared/free-ai-models.js";
+import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL, FREE_AI_RANDOM_MODEL_IDS } from "../../cloudflare-pages/src/shared/free-ai-models.js";
 
 export const AI_MODEL = "auto:free";
 export const MAX_HISTORY_MESSAGES = 64;
@@ -1586,6 +1586,7 @@ function configuredFreeAICompletionTokenLimit(value) {
 function supportsProviderTemperature(provider, model) {
   const modelId = String(model || "").toLowerCase();
   if (provider.key === "DEEPSEEK_API_KEY" && /deepseek-(?:reasoner|r1)/i.test(modelId)) return false;
+  if (provider.key === "GROQ_API_KEY" && /(?:llama-guard-4-12b|llama-prompt-guard-2-(?:22|86)m)$/i.test(modelId)) return false;
   if (provider.key === "OPENROUTER_API_KEY" && (
     modelId === "openrouter/free"
     || modelId === "z-ai/glm-5.3:free"
@@ -1614,7 +1615,8 @@ function configuredProviderModels(env, provider, randomImpl = Math.random) {
   const useFreeModelPool = freeProviderOrder.includes(provider.key) && Array.isArray(provider.freeModelPool);
   if (useFreeModelPool) {
     const explicitFreeAllowlist = env?.__FREE_AI_MODEL_ALLOWLISTS?.[provider.key];
-    const freeModels = [...new Set(provider.freeModelPool
+    const configuredFreeModelPool = Array.isArray(explicitFreeAllowlist) ? explicitFreeAllowlist : provider.freeModelPool;
+    const freeModels = [...new Set(configuredFreeModelPool
       .filter(isValidModel)
       .filter(model => !Array.isArray(explicitFreeAllowlist) || explicitFreeAllowlist.includes(model)))];
     if (!freeModels.length) return [];
@@ -1622,7 +1624,7 @@ function configuredProviderModels(env, provider, randomImpl = Math.random) {
     const orderedFreeModels = [first, ...freeModels.filter(model => model !== first)];
     // Public free candidates are drawn only from the route's explicit, low-usage
     // allowlist. Runtime backup-model overrides are deliberately ignored.
-    return rotateModelCandidates(orderedFreeModels, randomImpl).slice(0, 8);
+    return rotateModelCandidates(orderedFreeModels, randomImpl);
   }
 
   const providerPrefix = provider.key.replace(/_API_KEY$/, "");
@@ -1671,9 +1673,13 @@ export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now
       const maxCompletionTokens = Number.isSafeInteger(modelTokenCap) && modelTokenCap > 0
         ? Math.min(outputTokenLimit, modelTokenCap)
         : outputTokenLimit;
+      const freeModelTarget = configuredOrder >= 0 ? FREE_AI_PUBLIC_MODEL_TARGETS_BY_UPSTREAM[`${provider.key}:${model}`] : null;
+      const functionCalling = freeModelTarget?.functionCalling === false
+        ? "unsupported"
+        : FREE_AI_FUNCTION_CALLING_BY_PROVIDER[provider.key] || "provider_dependent";
       return {
         ...provider,
-        ...(configuredOrder >= 0 ? { functionCalling: FREE_AI_FUNCTION_CALLING_BY_PROVIDER[provider.key] || "provider_dependent" } : {}),
+        ...(configuredOrder >= 0 ? { functionCalling } : {}),
         priority,
         url,
         model,
@@ -1705,7 +1711,7 @@ function selectFreeAIProviderCandidates(providers, modelSelection, randomImpl = 
   }
   const selectedModels = modelSelection?.mode === "explicit"
     ? modelSelection.models.filter(model => candidatesByPublicModel.has(model))
-    : rotateModelCandidates(FREE_AI_MODEL_IDS.filter(model => candidatesByPublicModel.has(model)), randomImpl);
+    : rotateModelCandidates(FREE_AI_RANDOM_MODEL_IDS.filter(model => candidatesByPublicModel.has(model)), randomImpl);
   return selectedModels.map(model => candidatesByPublicModel.get(model)).filter(Boolean).slice(0, MAX_FREE_AI_PROVIDER_ATTEMPTS);
 }
 
@@ -5887,10 +5893,9 @@ function sanitizeProviderMessages(messages, { providerKey = "", minimal = false,
 
 async function providerRequest(provider, messages, signal, fetchImpl, toolChoice, tools = AI_PROVIDER_TOOLS, minimal = false, omitRepetitionPenalties = false) {
   const providerTools = sanitizeProviderTools(tools);
-  const allowedToolNames = new Set([
-    ...AI_PROVIDER_TOOL_NAMES,
-    ...providerTools.map(tool => tool.function.name),
-  ]);
+  const allowedToolNames = provider.functionCalling === "unsupported"
+    ? new Set()
+    : new Set([...AI_PROVIDER_TOOL_NAMES, ...providerTools.map(tool => tool.function.name)]);
   const body = {
     model: provider.model,
     messages: sanitizeProviderMessages(messages, { providerKey: provider.key, minimal, allowedToolNames }),
@@ -5899,7 +5904,7 @@ async function providerRequest(provider, messages, signal, fetchImpl, toolChoice
   if (!minimal) {
     body.max_tokens = Math.min(AI_MAX_COMPLETION_TOKENS_HARD_LIMIT, Number(provider.maxCompletionTokens) || AI_MAX_COMPLETION_TOKENS);
     if (Number.isFinite(provider.temperature)) body.temperature = provider.temperature;
-    if (!omitRepetitionPenalties && provider.key !== "AI_HORDE_API_KEY") {
+    if (!omitRepetitionPenalties && provider.key !== "AI_HORDE_API_KEY" && provider.functionCalling !== "unsupported") {
       body.frequency_penalty = 0.45;
       body.presence_penalty = 0.25;
     }
@@ -5909,7 +5914,7 @@ async function providerRequest(provider, messages, signal, fetchImpl, toolChoice
       if (Number.isFinite(provider.temperature)) fallbacks = fallbacks.filter(model => supportsProviderTemperature(provider, model));
       if (fallbacks.length) body.models = fallbacks;
     }
-    const availableTools = toolChoice === "none" ? [] : providerTools;
+    const availableTools = toolChoice === "none" || provider.functionCalling === "unsupported" ? [] : providerTools;
     const availableNames = new Set(availableTools.map(tool => tool.function.name));
     const normalizedChoice = safeProviderToolChoice(toolChoice, availableNames);
     if (availableTools.length && normalizedChoice && normalizedChoice !== "none") {
@@ -6054,11 +6059,12 @@ async function requestProviderCompletion({ providers, messages, controller, sign
     : providers;
   const providerFailures = [];
   const offeredTools = sanitizeProviderTools(tools);
-  const allowedToolNames = strictToolAllowlist
-    ? new Set(offeredTools.map(tool => tool.function.name))
-    : new Set([...AI_PROVIDER_TOOL_NAMES, ...offeredTools.map(tool => tool.function.name)]);
   let attemptIndex = 0;
   for (const provider of attemptProviders) {
+    const providerTools = provider.functionCalling === "unsupported" ? [] : offeredTools;
+    const allowedToolNames = strictToolAllowlist
+      ? new Set(providerTools.map(tool => tool.function.name))
+      : new Set([...AI_PROVIDER_TOOL_NAMES, ...providerTools.map(tool => tool.function.name)]);
     attemptIndex++;
     if (signal.aborted) throw signal.reason || new Error("Request was cancelled.");
     const attemptStartedAt = Date.now();
@@ -6095,7 +6101,7 @@ async function requestProviderCompletion({ providers, messages, controller, sign
     };
     let response;
     try {
-      response = await requestWithQuotaObservation(provider, messages, providerAbort.signal, fetchImpl, toolChoice, tools);
+      response = await requestWithQuotaObservation(provider, messages, providerAbort.signal, fetchImpl, toolChoice, providerTools);
       if (!response.ok) clearTimeout(timeout);
       if (response.status === 400) {
         // Error bodies are untrusted and not needed for recovery. Cancel rather
@@ -6103,7 +6109,7 @@ async function requestProviderCompletion({ providers, messages, controller, sign
         cancelReadableQuietly(response.body);
         if (signal.aborted) throw signal.reason || new Error("Request was cancelled.");
         armProviderTimeout(providerFirstByteTimeoutMs, "AI provider did not send a first token in time.");
-        response = await requestWithQuotaObservation(provider, messages, providerAbort.signal, fetchImpl, toolChoice, tools, false, true);
+        response = await requestWithQuotaObservation(provider, messages, providerAbort.signal, fetchImpl, toolChoice, providerTools, false, true);
         if (!response.ok) {
           clearTimeout(timeout);
           failedStatus = response.status;
@@ -6117,7 +6123,7 @@ async function requestProviderCompletion({ providers, messages, controller, sign
         // The retry omits tools, tool choice, token limits, reasoning extensions,
         // and provider metadata; a forced tool request cannot be satisfied by its text-only result.
         armProviderTimeout(providerFirstByteTimeoutMs, "AI provider did not send a first token in time.");
-        response = await requestWithQuotaObservation(provider, messages, providerAbort.signal, fetchImpl, toolChoice, tools, true);
+        response = await requestWithQuotaObservation(provider, messages, providerAbort.signal, fetchImpl, toolChoice, providerTools, true);
         usedMinimalRetry = true;
         if (!response.ok) {
           clearTimeout(timeout);
@@ -6678,10 +6684,24 @@ export function onRequestFreeOptions({ request }) {
   return withFreeAICors(request, new Response(null, { status: 204 }));
 }
 
+// Keep this server-side map in sync with the provider-neutral public catalog.
+// Only documented Groq chat/classification models and BazaarLink's auto:free router are allowed.
 const FREE_AI_PUBLIC_MODEL_TARGETS = Object.freeze({
   "auto:free": Object.freeze({ providerKey: "BAZAARLINK_API_KEY", upstreamModel: "auto:free" }),
   "gpt-oss-20b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-20b" }),
+  "gpt-oss-120b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-120b" }),
+  "qwen-3.8-27b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "qwen/qwen3.8-27b" }),
+  "kimi-k2-instruct-0905": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "moonshotai/kimi-k2-instruct-0905" }),
+  "kimi-k2-instruct": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "moonshotai/kimi-k2-instruct" }),
+  "llama-4-maverick": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "meta-llama/llama-4-maverick-17b-128e-instruct" }),
+  "gpt-oss-safeguard-20b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-safeguard-20b" }),
+  "llama-guard-4-12b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "meta-llama/Llama-Guard-4-12B", functionCalling: false }),
+  "llama-prompt-guard-2-22m": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "meta-llama/llama-prompt-guard-2-22m", functionCalling: false }),
+  "llama-prompt-guard-2-86m": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "meta-llama/llama-prompt-guard-2-86m", functionCalling: false }),
 });
+const FREE_AI_PUBLIC_MODEL_TARGETS_BY_UPSTREAM = Object.freeze(Object.fromEntries(
+  Object.values(FREE_AI_PUBLIC_MODEL_TARGETS).map(target => [`${target.providerKey}:${target.upstreamModel}`, target]),
+));
 const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["groq", "bazaarlink"]);
 const FREE_AI_PROVIDER_CONFIG = Object.freeze({
   groq: {
@@ -6690,7 +6710,18 @@ const FREE_AI_PROVIDER_CONFIG = Object.freeze({
     modelOverrideKey: "FREE_AI_GROQ_MODEL",
     defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel,
     backupPrefix: "GROQ",
-    modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel]),
+    modelAllowlist: Object.freeze([
+      FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-120b"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["qwen-3.8-27b"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["kimi-k2-instruct-0905"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["kimi-k2-instruct"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["llama-4-maverick"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-safeguard-20b"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["llama-guard-4-12b"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["llama-prompt-guard-2-22m"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["llama-prompt-guard-2-86m"].upstreamModel,
+    ]),
   },
   bazaarlink: {
     key: "BAZAARLINK_API_KEY",
