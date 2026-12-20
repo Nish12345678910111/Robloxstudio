@@ -6,12 +6,11 @@ import { getNishDiscordToolPath, NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT } f
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "./free-ai-models.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-seo.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS } from "./productionsRegistry.ts";
-import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "./productionsExpansionCatalog.js";
+import { PRODUCTIONS_MORE_ROUTE_PATHS } from "./productionsExpansionCatalog.js";
 
 const STATIC_PAGES = Object.freeze([
   ["/home", "1.0"],
   [HOME_PRODUCTIONS_PATH, "0.95"],
-  [PRODUCTIONS_MORE_HUB_PATH, "0.8"],
   ["/nishdevtools", "0.95"],
   ["/nishdevtools/tool-documents", "0.8"],
   [NISH_DISCORD_TOOLS_ROOT, "0.8"],

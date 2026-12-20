@@ -135,8 +135,8 @@ export function getBrowserToolSeo(itemOrPath) {
     : `${item.title} | Nish Productions`;
   const description = item.description.length <= 160 ? item.description : `${item.description.slice(0, 156).replace(/\s+\S*$/, "")}…`;
   const keywords = [...new Set(item.keywords)].slice(0, 14);
-  const parentPath = item.family === "nishdiscordtools" ? "/nishdiscordtools" : item.family === "devtools" ? "/nishdevtools" : "/home/productions/more/all";
-  const parentName = item.family === "nishdiscordtools" ? "Discord Tools" : item.family === "devtools" ? "DevTools" : "Browser Tools";
+  const parentPath = item.family === "nishdiscordtools" ? "/nishdiscordtools" : item.family === "devtools" ? "/nishdevtools" : "/home/productions";
+  const parentName = item.family === "nishdiscordtools" ? "Discord Tools" : item.family === "devtools" ? "DevTools" : "All Productions";
   const jsonLd = {
     "@context": "https://schema.org",
     "@graph": [

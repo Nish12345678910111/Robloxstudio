@@ -27,10 +27,10 @@ test("one shared Terms and Privacy policy covers every Nish Productions product"
   assert.doesNotMatch(legalPage, /\b(?:database|PostgreSQL|HilltopAds|Wikimedia|Open-Meteo|Coinbase|mcsrvstat\.us|r\.jina\.ai|Groq|OpenRouter)\b/i);
 });
 
-test("the home page removes the extra catalog below More Productions and retains its legal links", () => {
+test("the home page keeps All Productions and removes the More Productions route and button", () => {
   assert.doesNotMatch(home, /BrowserToolsCatalog|browser-tools-catalog/);
-  assert.match(home, /np-more-productions-link/);
-  assert.match(home, /More Productions[\s\S]*href=\{cloudflareHref\("\/home\/productions\/more\/all", deployment\)\}/);
+  assert.doesNotMatch(home, /More Productions|np-more-productions-link|\/home\/productions\/more/);
+  assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
   assert.doesNotMatch(home, /#browser-tools/);
   assert.match(home, /Footer policies[\s\S]*href="\/terms"[\s\S]*Terms of Service[\s\S]*href="\/privacy"[\s\S]*Privacy Policy/);
 });
@@ -40,7 +40,6 @@ test("all production and tool workspaces link to both shared policies", () => {
     "ProductionsDirectoryPage.jsx",
     "ProductionSuitePage.jsx",
     "ProductionToolWorkspace.jsx",
-    "ProductionsExpansionCatalog.jsx",
     "ProductionsExpansionTool.jsx",
     "NishDiscordToolsPage.jsx",
     "DiscordWebhookStudio.jsx",

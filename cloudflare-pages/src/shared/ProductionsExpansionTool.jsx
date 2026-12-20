@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getProductionsMoreSeo, getProductionsMoreToolByPath, PRODUCTIONS_MORE_HUB_PATH } from "./productionsExpansionCatalog.js";
+import { HOME_PRODUCTIONS_PATH } from "./productionsRegistry.ts";
+import { getProductionsMoreSeo, getProductionsMoreToolByPath } from "./productionsExpansionCatalog.js";
 import { usePageMeta } from "./usePageMeta.js";
 import "./production-workspaces.css";
 import "./productions-expansion.css";
@@ -1236,18 +1237,18 @@ export default function ProductionsExpansionTool({ pathname }) {
   const tool = getProductionsMoreToolByPath(pathname);
   const metadata = useMemo(() => getProductionsMoreSeo(tool?.path || pathname), [pathname, tool]);
   usePageMeta(metadata);
-  if (!tool) return <main className="production-not-found"><h1>Production tool not found</h1><p>That route is not registered in the browser-only tools catalog.</p><a href={PRODUCTIONS_MORE_HUB_PATH}>Browse More Productions</a></main>;
+  if (!tool) return <main className="production-not-found"><h1>Production tool not found</h1><p>That route is not registered in the browser-only tools catalog.</p><a href={HOME_PRODUCTIONS_PATH}>Browse All Productions</a></main>;
   return <div className="production-page productions-expansion-page">
     <header className="production-topbar">
       <a className="production-brand" href="/home"><span aria-hidden="true">n</span><b>Nish Productions</b></a>
-      <nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><a href="/home/productions">Productions</a><i>/</i><a href={PRODUCTIONS_MORE_HUB_PATH}>More Productions</a><i>/</i><span>{tool.shortTitle}</span></nav>
-      <a className="production-home-link" href={PRODUCTIONS_MORE_HUB_PATH}>More Productions ↗</a>
+      <nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><a href={HOME_PRODUCTIONS_PATH}>All Productions</a><i>/</i><span>{tool.shortTitle}</span></nav>
+      <a className="production-home-link" href={HOME_PRODUCTIONS_PATH}>All Productions ↗</a>
     </header>
     <main className="production-main production-tool-main">
       <section className="production-tool-intro" aria-labelledby="expansion-tool-heading"><p className="production-eyebrow">{tool.category.toUpperCase()} · 100% CLIENT-SIDE</p><h1 id="expansion-tool-heading">{tool.title}</h1><p>{tool.description}</p><div className="production-proof-pills"><span>No Nish API</span><span>No backend proxy</span><span>Local processing</span></div></section>
       <ToolContent tool={tool} />
       <section className="production-howto" aria-labelledby="expansion-tool-howto"><p className="production-eyebrow">QUICK GUIDE</p><h2 id="expansion-tool-howto">How to use {tool.shortTitle}</h2><ol>{tool.guide.map(step => <li key={step}>{step}</li>)}</ol><h3>Frequently asked questions</h3><div className="production-faq-grid">{tool.faqs.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}</div></section>
     </main>
-    <footer className="production-footer"><a href={PRODUCTIONS_MORE_HUB_PATH}>← More Productions</a><span>Browser-only · no data upload</span><LegalPolicyLinks /></footer>
+    <footer className="production-footer"><a href={HOME_PRODUCTIONS_PATH}>← All Productions</a><span>Browser-only · no data upload</span><LegalPolicyLinks /></footer>
   </div>;
 }

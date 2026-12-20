@@ -18,7 +18,6 @@ const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
 const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
 const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
 const ProductionsDirectoryPage = lazy(() => import("./shared/ProductionsDirectoryPage.jsx"));
-const ProductionsExpansionCatalog = lazy(() => import("./shared/ProductionsExpansionCatalog.jsx"));
 const ProductionsExpansionTool = lazy(() => import("./shared/ProductionsExpansionTool.jsx"));
 const ProductionSuitePage = lazy(() => import("./shared/ProductionSuitePage.jsx"));
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
@@ -130,8 +129,9 @@ function RouteContent() {
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <AccountPortalRedirect mode="login" defaultNext="/home" />;
   if (path === "/home") return <PublicHome presence={presence} />;
-  if (lowerPath === PRODUCTIONS_MORE_BASE_PATH.toLowerCase()) return <RouteRedirect to={`${PRODUCTIONS_MORE_HUB_PATH}${window.location.search}${window.location.hash}`} text="Opening More Productions…" />;
-  if (lowerPath === PRODUCTIONS_MORE_HUB_PATH.toLowerCase()) return <BrowserToolErrorBoundary key={PRODUCTIONS_MORE_HUB_PATH} title="More Productions"><Suspense fallback={<Loading text="Loading More Productions…" />}><ProductionsExpansionCatalog /></Suspense></BrowserToolErrorBoundary>;
+  if (lowerPath === PRODUCTIONS_MORE_BASE_PATH.toLowerCase() || lowerPath === PRODUCTIONS_MORE_HUB_PATH.toLowerCase()) {
+    return <RouteRedirect to={`${HOME_PRODUCTIONS_PATH}${window.location.search}${window.location.hash}`} text="Opening All Productions…" />;
+  }
   const productionsMoreTool = getProductionsMoreToolByPath(path);
   if (productionsMoreTool) return <BrowserToolErrorBoundary key={productionsMoreTool.path} title={productionsMoreTool.title}><Suspense fallback={<Loading text={`Loading ${productionsMoreTool.shortTitle}…`} />}><ProductionsExpansionTool pathname={productionsMoreTool.path} /></Suspense></BrowserToolErrorBoundary>;
   if (path === HOME_PRODUCTIONS_PATH) return <Suspense fallback={<Loading text="Loading all Productions…" />}><ProductionsDirectoryPage /></Suspense>;

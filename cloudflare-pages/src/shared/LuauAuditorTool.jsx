@@ -82,7 +82,7 @@ function LuauAuditorTool({ route }) {
   };
 
   return <div className="luau-auditor-page">
-    <header className="luau-auditor-topbar"><a href="/home">← Nish Productions</a><span>ROBLOX STUDIO · BROWSER-ONLY</span><a href="/home/productions/more/all">More Productions ↗</a></header>
+    <header className="luau-auditor-topbar"><a href="/home">← Nish Productions</a><span>ROBLOX STUDIO · BROWSER-ONLY</span><a href="/home/productions">All Productions ↗</a></header>
     <main className="luau-auditor-main">
       <section className="luau-auditor-hero">
         <p className="browser-tools-eyebrow">ROBLOX · STATIC REVIEW</p>
@@ -118,7 +118,7 @@ function LuauAuditorTool({ route }) {
         </div>
       </section>
       <BrowserToolGuidance route={route} />
-      <footer className="luau-auditor-footer"><a href="/home/productions/more/all">← More Productions</a><span>Local processing · No Nish API · No database</span><LegalPolicyLinks /></footer>
+      <footer className="luau-auditor-footer"><a href="/home/productions">← All Productions</a><span>Local processing · No Nish API · No database</span><LegalPolicyLinks /></footer>
     </main>
   </div>;
 }

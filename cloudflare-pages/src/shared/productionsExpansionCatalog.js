@@ -1,18 +1,7 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
-import { BROWSER_TOOL_ROUTES } from "./browser-tools-catalog.js";
-import { getProductionPath, PRODUCTION_SUITES } from "./productionsRegistry.ts";
 
 export const PRODUCTIONS_MORE_BASE_PATH = "/home/productions/more";
 export const PRODUCTIONS_MORE_HUB_PATH = `${PRODUCTIONS_MORE_BASE_PATH}/all`;
-export const PRODUCTIONS_MORE_CATEGORIES = Object.freeze([
-  "All",
-  "PDF & Files",
-  "Media & Design",
-  "Developer",
-  "Productivity",
-  "Roblox & Discord",
-]);
-
 const makeExpansionTool = (slug, title, category, description, keywords, guide, faqs) => Object.freeze({
   slug,
   path: `/${slug}`,
@@ -133,124 +122,40 @@ export function getProductionsMoreToolByPath(pathname) {
   return PRODUCTIONS_MORE_TOOL_BY_PATH.get(normalized) || null;
 }
 
-export function getProductionsMoreSeo(pathname = PRODUCTIONS_MORE_HUB_PATH) {
+export function getProductionsMoreSeo(pathname) {
   const tool = getProductionsMoreToolByPath(pathname);
-  const canonicalPath = tool?.path || PRODUCTIONS_MORE_HUB_PATH;
-  const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${canonicalPath}`;
-  const title = tool ? `${tool.title} | Nish Productions` : "More Productions | Browser Tools & Studios | Nish Productions";
-  const description = tool?.description || "Search production suites and browser utilities plus 12 new client-side tools for PDFs, media, design, developers, productivity, Roblox, and Discord.";
-  const keywords = tool?.keywords || ["More Productions", "browser tools", "browser-only utilities", "Nish Productions", "client-side tools"];
-  const faqItems = tool?.faqs || [
-    ["What is More Productions?", "A searchable, browser-only catalog of Nish production suites and a new collection of local utilities for documents, media, design, productivity, and developer workflows."],
-    ["Do the new tools upload files or text?", "No. The new utilities process selected files and text in this browser. They do not use a Nish API, backend proxy, or database."],
-  ];
-  const howToSteps = tool?.guide || [
-    "Search the catalog or choose one of the six categories to narrow the list.",
-    "Sort results alphabetically, by newest additions, or by category.",
-    "Open a production suite, existing utility, or new browser-only tool from its card.",
-  ];
+  if (!tool) return null;
+  const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${tool.path}`;
   const breadcrumb = {
     "@type": "BreadcrumbList",
     itemListElement: [
       { "@type": "ListItem", position: 1, name: "Nish Productions", item: `${NISH_DEVTOOLS_SITE_ORIGIN}/home` },
       { "@type": "ListItem", position: 2, name: "All Productions", item: `${NISH_DEVTOOLS_SITE_ORIGIN}/home/productions` },
-      { "@type": "ListItem", position: 3, name: "More Productions", item: `${NISH_DEVTOOLS_SITE_ORIGIN}${PRODUCTIONS_MORE_HUB_PATH}` },
-      ...(tool ? [{ "@type": "ListItem", position: 4, name: tool.shortTitle, item: canonical }] : []),
+      { "@type": "ListItem", position: 3, name: tool.shortTitle, item: canonical },
     ],
   };
-  const application = tool
-    ? { "@type": "SoftwareApplication", name: tool.title, description, url: canonical, applicationCategory: "UtilitiesApplication", operatingSystem: "Any modern web browser", browserRequirements: "JavaScript enabled", isAccessibleForFree: true, offers: { "@type": "Offer", price: "0", priceCurrency: "USD" } }
-    : { "@type": "CollectionPage", name: title, description, url: canonical, mainEntity: { "@type": "ItemList", numberOfItems: PRODUCTIONS_MORE_CATALOG_ITEMS.length } };
-  const howTo = { "@type": "HowTo", name: tool ? `How to use ${tool.shortTitle}` : "How to browse More Productions", step: howToSteps.map((text, index) => ({ "@type": "HowToStep", position: index + 1, text })) };
-  const faq = { "@type": "FAQPage", mainEntity: faqItems.map(([question, answer]) => ({ "@type": "Question", name: question, acceptedAnswer: { "@type": "Answer", text: answer } })) };
+  const application = {
+    "@type": "SoftwareApplication",
+    name: tool.title,
+    description: tool.description,
+    url: canonical,
+    applicationCategory: "UtilitiesApplication",
+    operatingSystem: "Any modern web browser",
+    browserRequirements: "JavaScript enabled",
+    isAccessibleForFree: true,
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  };
+  const howTo = { "@type": "HowTo", name: `How to use ${tool.shortTitle}`, step: tool.guide.map((text, index) => ({ "@type": "HowToStep", position: index + 1, text })) };
+  const faq = { "@type": "FAQPage", mainEntity: tool.faqs.map(([question, answer]) => ({ "@type": "Question", name: question, acceptedAnswer: { "@type": "Answer", text: answer } })) };
   return Object.freeze({
-    title,
-    description,
+    title: `${tool.title} | Nish Productions`,
+    description: tool.description,
     canonical,
     siteName: "Nish Productions",
-    keywords,
+    keywords: tool.keywords,
     jsonLd: { "@context": "https://schema.org", "@graph": [application, breadcrumb, howTo, faq] },
     tool,
-    faqs: faqItems,
-    guide: howToSteps,
+    faqs: tool.faqs,
+    guide: tool.guide,
   });
 }
-
-const SUITE_CATEGORIES = Object.freeze({
-  bloxforge: "Roblox & Discord",
-  "minecraft-tools": "Roblox & Discord",
-  "ai-prompts": "Productivity",
-  "creator-tools": "Media & Design",
-  "security-tools": "Developer",
-  "webcraft-tools": "Developer",
-  "studylab-tools": "Productivity",
-});
-
-const suiteItems = PRODUCTION_SUITES.map(suite => Object.freeze({
-  key: `suite:${suite.slug}`,
-  path: getProductionPath(suite.slug),
-  title: suite.title,
-  shortTitle: suite.shortTitle,
-  description: suite.description,
-  category: SUITE_CATEGORIES[suite.slug] || "Productivity",
-  icon: suite.icon,
-  kind: "Production suite",
-  keywords: Object.freeze([suite.category, suite.shortTitle, suite.slug, "existing production", ...suite.tools.map(tool => tool.shortTitle)]),
-  isNew: false,
-  newestRank: 0,
-}));
-
-const existingToolItems = PRODUCTION_SUITES.flatMap(suite => suite.tools.map(tool => Object.freeze({
-  key: `production:${suite.slug}/${tool.slug}`,
-  path: getProductionPath(suite.slug, tool.slug),
-  title: tool.title,
-  shortTitle: tool.shortTitle,
-  description: tool.description,
-  category: SUITE_CATEGORIES[suite.slug] || "Productivity",
-  icon: suite.icon,
-  kind: `${suite.shortTitle} tool`,
-  keywords: Object.freeze([...tool.keywords, suite.shortTitle, suite.category]),
-  isNew: false,
-  newestRank: 0,
-})));
-
-const ROBLOX_AND_DISCORD_BROWSER_TOOLS = new Set(["luau-auditor", "easing-studio", "mc-gradient", "roblox-colors"]);
-
-function browserToolCategory(route) {
-  if (route.family === "nishdiscordtools") return "Roblox & Discord";
-  if (route.category === "Developer Tools") return "Developer";
-  if (route.category === "Roblox & Creator") return ROBLOX_AND_DISCORD_BROWSER_TOOLS.has(route.slug) ? "Roblox & Discord" : "Media & Design";
-  return "Productivity";
-}
-
-const existingBrowserToolItems = BROWSER_TOOL_ROUTES
-  .filter(route => route.source.type !== "production")
-  .map(route => Object.freeze({
-    key: `browser:${route.path}`,
-    path: route.path,
-    title: route.title,
-    shortTitle: route.shortTitle,
-    description: route.description,
-    category: browserToolCategory(route),
-    icon: route.icon,
-    kind: "Browser utility",
-    keywords: Object.freeze([...route.keywords, route.family, route.category]),
-    isNew: false,
-    newestRank: 0,
-  }));
-
-const expansionItems = PRODUCTIONS_MORE_TOOLS.map((tool, index) => Object.freeze({
-  key: `new:${tool.slug}`,
-  path: tool.path,
-  title: tool.title,
-  shortTitle: tool.shortTitle,
-  description: tool.description,
-  category: tool.category,
-  icon: "✦",
-  kind: "New browser tool",
-  keywords: tool.keywords,
-  isNew: true,
-  newestRank: PRODUCTIONS_MORE_TOOLS.length - index,
-}));
-
-export const PRODUCTIONS_MORE_CATALOG_ITEMS = Object.freeze([...suiteItems, ...existingToolItems, ...existingBrowserToolItems, ...expansionItems]);
