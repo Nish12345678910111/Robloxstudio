@@ -6,11 +6,13 @@ import {
   AUTO_PINGER_MIN_INTERVAL_SECONDS,
   createAutoPingerStore,
 } from "../../workers/suga/storage.js";
-import { validateTargetUrl } from "../../workers/suga/security.js";
+import { parsePublicHttpUrl, probeAutoPingerHealth, validateIcmpTarget, validateTargetUrl } from "../../workers/suga/security.js";
 import { getAutoPingerRegions, normalizeAutoPingerRegion } from "../../workers/suga/regions.js";
 
 const MAX_REQUEST_BYTES = 8_192;
 const METHODS = new Set(["GET", "HEAD"]);
+const MONITOR_TYPES = new Set(["http", "keyword", "icmp"]);
+const MAX_KEYWORD_CHARS = 200;
 const DEFAULT_INTERVAL_SECONDS = 60;
 const defaultStore = createAutoPingerStore();
 
@@ -45,6 +47,21 @@ function normalizeMethod(value, fallback = "GET") {
   return METHODS.has(method) ? method : "";
 }
 
+function normalizeMonitorType(value, fallback = "http") {
+  const type = String(value ?? fallback).trim().toLowerCase();
+  return MONITOR_TYPES.has(type) ? type : "";
+}
+
+function normalizeKeyword(value) {
+  if (typeof value !== "string") return "";
+  const keyword = value.trim();
+  if (!keyword || keyword.length > MAX_KEYWORD_CHARS || [...keyword].some(char => {
+    const code = char.charCodeAt(0);
+    return code < 32 || code === 127;
+  })) return "";
+  return keyword;
+}
+
 function normalizeInterval(value, fallback = DEFAULT_INTERVAL_SECONDS) {
   const interval = Number(value ?? fallback);
   return Number.isInteger(interval) && interval >= AUTO_PINGER_MIN_INTERVAL_SECONDS && interval <= AUTO_PINGER_MAX_INTERVAL_SECONDS
@@ -56,6 +73,45 @@ function allowedServerRegion(value, env = {}) {
   const regions = getAutoPingerRegions(env);
   const region = normalizeAutoPingerRegion(value ?? regions[0]?.id ?? "");
   return regions.some(item => item.id === region) ? region : "";
+}
+
+const MAX_HEALTH_URLS_CONFIG_CHARS = 8_192;
+
+/** Parse operator-owned Vercel health URLs without returning any URL to the browser. */
+export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRegions(env)) {
+  const targets = new Map(servers.map(server => [server.id, { status: "not_configured" }]));
+  const raw = String(env.AUTO_PINGER_HEALTH_URLS || "").trim();
+  if (!raw) return targets;
+  if (raw.length > MAX_HEALTH_URLS_CONFIG_CHARS) {
+    for (const server of servers) targets.set(server.id, { status: "misconfigured" });
+    return targets;
+  }
+
+  let configured;
+  try { configured = JSON.parse(raw); }
+  catch {
+    for (const server of servers) targets.set(server.id, { status: "misconfigured" });
+    return targets;
+  }
+  if (!plainObject(configured)) {
+    for (const server of servers) targets.set(server.id, { status: "misconfigured" });
+    return targets;
+  }
+
+  for (const server of servers) {
+    if (!Object.hasOwn(configured, server.id)) continue;
+    const value = configured[server.id];
+    try {
+      if (typeof value !== "string" || value.length > 2_048) throw new Error();
+      const rawUrl = new URL(value);
+      if (rawUrl.protocol !== "https:" || rawUrl.pathname !== "/health/autopinger" || rawUrl.search || rawUrl.hash || rawUrl.port) throw new Error();
+      const url = parsePublicHttpUrl(value);
+      targets.set(server.id, { status: "configured", url: url.href });
+    } catch {
+      targets.set(server.id, { status: "misconfigured" });
+    }
+  }
+  return targets;
 }
 
 function safeServerLog(logger, error) {
@@ -78,9 +134,10 @@ function serverError(error, logger) {
 
 function userSafeTargetError(error) {
   const code = String(error?.code || "");
-  if (!code.startsWith("AUTOPINGER_TARGET_") && code !== "AUTOPINGER_INVALID_TARGET" && code !== "AUTOPINGER_DNS_LOOKUP") return null;
+  if (!code.startsWith("AUTOPINGER_TARGET_") && code !== "AUTOPINGER_INVALID_TARGET" && code !== "AUTOPINGER_INVALID_ICMP_TARGET" && code !== "AUTOPINGER_DNS_LOOKUP") return null;
   const safeMessages = {
     AUTOPINGER_INVALID_TARGET: "Enter a valid HTTP or HTTPS URL.",
+    AUTOPINGER_INVALID_ICMP_TARGET: "Enter a public hostname or IP address without a URL, path, or port.",
     AUTOPINGER_TARGET_BLOCKED: "Only public network targets can be monitored.",
     AUTOPINGER_TARGET_CREDENTIALS: "URLs containing credentials are not supported.",
     AUTOPINGER_TARGET_SECRET_QUERY: "Remove credential-like query parameters before saving this URL.",
@@ -93,6 +150,8 @@ export function createAutoPingerHandlers({
   getUserImpl = getUser,
   store = defaultStore,
   validateTargetImpl = validateTargetUrl,
+  validateIcmpTargetImpl = validateIcmpTarget,
+  probeHealthImpl = probeAutoPingerHealth,
   logger = console,
 } = {}) {
   async function dispatch(request, env = {}, path = [], method = request.method) {
@@ -104,6 +163,30 @@ export function createAutoPingerHandlers({
     try { user = await getUserImpl(request, env); }
     catch (error) { return serverError(error, logger); }
     if (!user?.id) return json({ error: "Sign in to use Auto Pinger." }, 401);
+
+    if (parts.length === 2 && parts[0] === "servers" && parts[1] === "latency" && verb === "GET") {
+      const servers = getAutoPingerRegions(env);
+      const healthTargets = parseAutoPingerHealthTargets(env, servers);
+      const checks = await Promise.all(servers.map(async server => {
+        const target = healthTargets.get(server.id);
+        if (!target || target.status !== "configured") {
+          return { id: server.id, status: target?.status || "not_configured", latencyMs: null, checkedAt: null };
+        }
+        try {
+          const probe = await probeHealthImpl(target.url, server.id, { timeoutMs: 1_800, signal: request.signal });
+          const healthy = probe?.status === "healthy" && Number.isFinite(probe.latencyMs) && probe.latencyMs >= 0 && probe.latencyMs <= 300_000;
+          return {
+            id: server.id,
+            status: healthy ? "healthy" : "unavailable",
+            latencyMs: healthy ? Math.round(probe.latencyMs) : null,
+            checkedAt: typeof probe?.checkedAt === "string" && Number.isFinite(Date.parse(probe.checkedAt)) ? probe.checkedAt : null,
+          };
+        } catch {
+          return { id: server.id, status: "unavailable", latencyMs: null, checkedAt: new Date().toISOString() };
+        }
+      }));
+      return json({ servers: checks });
+    }
 
     if (parts.length === 1 && parts[0] === "monitors" && verb === "GET") {
       try {
@@ -117,26 +200,38 @@ export function createAutoPingerHandlers({
       const parsed = await parseBody(request);
       if (parsed.response) return parsed.response;
       const { body } = parsed;
-      if (!allowedProperties(body, new Set(["targetUrl", "method", "intervalSeconds", "serverRegion"]))) {
-        return badRequest("Use a public target URL, HTTP method, interval, and available ping server. Custom credentials are not supported.");
+      if (!allowedProperties(body, new Set(["targetUrl", "method", "monitorType", "keyword", "intervalSeconds", "serverRegion"]))) {
+        return badRequest("Use only a target, HTTP method, monitor type, keyword, interval, and available ping server. Custom credentials are not supported.");
       }
       const target = String(body.targetUrl || "").trim();
+      const monitorType = normalizeMonitorType(body.monitorType);
       const methodValue = normalizeMethod(body.method);
       const intervalSeconds = normalizeInterval(body.intervalSeconds);
       const serverRegion = allowedServerRegion(body.serverRegion, env);
-      if (!target || target.length > 2_048) return badRequest("Enter a target URL up to 2,048 characters.");
-      if (!methodValue) return badRequest("Choose GET or HEAD as the request method.");
+      const keyword = monitorType === "keyword" ? normalizeKeyword(body.keyword) : "";
+      if (!monitorType) return badRequest("Choose HTTP, keyword, or ICMP ping monitoring.");
+      if (!target || target.length > 2_048) return badRequest("Enter a target URL or hostname up to 2,048 characters.");
+      if (!methodValue) return badRequest("Choose GET or HEAD as the HTTP method.");
+      if (monitorType === "keyword" && methodValue !== "GET") return badRequest("Keyword checks use GET so the response text can be inspected.");
+      if (monitorType === "icmp" && methodValue !== "GET") return badRequest("ICMP ping does not use an HTTP method. Select GET before choosing ICMP.");
+      if (monitorType === "keyword" && !keyword) return badRequest(`Enter a keyword to look for (1–${MAX_KEYWORD_CHARS} characters).`);
+      if (monitorType !== "keyword" && body.keyword != null && String(body.keyword).trim()) return badRequest("Only keyword monitors accept expected response text.");
       if (intervalSeconds == null) return badRequest(`Choose an interval from ${AUTO_PINGER_MIN_INTERVAL_SECONDS} seconds to ${AUTO_PINGER_MAX_INTERVAL_SECONDS} seconds.`);
       if (!serverRegion) return badRequest("Choose one of the available ping servers.");
       let targetUrl;
-      try { targetUrl = await validateTargetImpl(target); }
+      try { targetUrl = monitorType === "icmp" ? await validateIcmpTargetImpl(target) : await validateTargetImpl(target); }
       catch (error) {
         const message = userSafeTargetError(error);
         if (message) return badRequest(message);
         return serverError(error, logger);
       }
+      const input = { targetUrl, method: methodValue, intervalSeconds, serverRegion };
+      if (monitorType !== "http") {
+        input.monitorType = monitorType;
+        if (monitorType === "keyword") input.keyword = keyword;
+      }
       try {
-        const monitor = await store.createMonitor(user.id, { targetUrl, method: methodValue, intervalSeconds, serverRegion }, env);
+        const monitor = await store.createMonitor(user.id, input, env);
         return json({ monitor }, 201);
       } catch (error) { return serverError(error, logger); }
     }
@@ -145,24 +240,44 @@ export function createAutoPingerHandlers({
       const parsed = await parseBody(request);
       if (parsed.response) return parsed.response;
       const { body } = parsed;
-      if (!allowedProperties(body, new Set(["targetUrl", "method", "intervalSeconds", "enabled", "serverRegion"]))) {
-        return badRequest("Use only a target URL, HTTP method, interval, pause setting, or available ping server. Custom credentials are not supported.");
+      if (!allowedProperties(body, new Set(["targetUrl", "method", "monitorType", "keyword", "intervalSeconds", "enabled", "serverRegion"]))) {
+        return badRequest("Use only a target, HTTP method, monitor type, keyword, interval, pause setting, or available ping server. Custom credentials are not supported.");
       }
       if (!Object.keys(body).length) return badRequest();
+      const hasType = Object.hasOwn(body, "monitorType");
+      const hasKeyword = Object.hasOwn(body, "keyword");
+      const monitorType = hasType ? normalizeMonitorType(body.monitorType, "") : null;
+      if (hasType && !monitorType) return badRequest("Choose HTTP, keyword, or ICMP ping monitoring.");
+      if (hasType && !Object.hasOwn(body, "targetUrl")) return badRequest("Include the target when changing the monitor type.");
+      if (hasKeyword && !hasType) return badRequest("Include the monitor type when changing its expected keyword.");
+      const keyword = monitorType === "keyword" ? normalizeKeyword(body.keyword) : "";
+      if (monitorType === "keyword" && !keyword) return badRequest(`Enter a keyword to look for (1–${MAX_KEYWORD_CHARS} characters).`);
+      if (hasType && monitorType !== "keyword" && body.keyword != null && String(body.keyword).trim()) return badRequest("Only keyword monitors accept expected response text.");
+
       const update = {};
       if (Object.hasOwn(body, "targetUrl")) {
         const target = String(body.targetUrl || "").trim();
-        if (!target || target.length > 2_048) return badRequest("Enter a target URL up to 2,048 characters.");
-        try { update.targetUrl = await validateTargetImpl(target); }
-        catch (error) {
+        if (!target || target.length > 2_048) return badRequest("Enter a target URL or hostname up to 2,048 characters.");
+        try {
+          update.targetUrl = (monitorType || "http") === "icmp"
+            ? await validateIcmpTargetImpl(target)
+            : await validateTargetImpl(target);
+        } catch (error) {
           const message = userSafeTargetError(error);
           if (message) return badRequest(message);
           return serverError(error, logger);
         }
       }
       if (Object.hasOwn(body, "method")) {
-        update.method = normalizeMethod(body.method, "");
-        if (!update.method) return badRequest("Choose GET or HEAD as the request method.");
+        const method = normalizeMethod(body.method, "");
+        if (!method) return badRequest("Choose GET or HEAD as the HTTP method.");
+        if (hasType && monitorType !== "http" && method !== "GET") return badRequest("Keyword checks use GET; ICMP ping does not use an HTTP method.");
+        update.method = method;
+      }
+      if (hasType) {
+        update.monitorType = monitorType;
+        update.keyword = monitorType === "keyword" ? keyword : null;
+        if (monitorType !== "http") update.method = "GET";
       }
       if (Object.hasOwn(body, "intervalSeconds")) {
         update.intervalSeconds = normalizeInterval(body.intervalSeconds, null);

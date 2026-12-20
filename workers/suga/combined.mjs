@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeAutoPingerRegion } from "./regions.js";
 
 const WORKER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const TELEGRAM_DIRECTORY = resolve(WORKER_DIRECTORY, "telegram-bot");
@@ -47,6 +48,8 @@ function forwardChildOutput(child, service, stdout, stderr) {
 export function combinedServiceEnvironments(source = process.env) {
   const entries = Object.entries(source || {}).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)]);
   const telegram = Object.fromEntries(entries.filter(([key]) => key !== "AIVEN_DATABASE_URL" && !key.startsWith("AUTO_PINGER_")));
+  const region = normalizeAutoPingerRegion(source?.AUTO_PINGER_REGION);
+  if (region) telegram.AUTO_PINGER_REGION = region;
   const worker = Object.fromEntries(entries.filter(([key]) => WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || key.startsWith("AUTO_PINGER_")));
   return Object.freeze({ telegram: Object.freeze(telegram), worker: Object.freeze(worker) });
 }

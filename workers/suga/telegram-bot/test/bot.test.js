@@ -69,12 +69,22 @@ it('health works without a database and webhooks require a secret', async () => 
   const url = `http://127.0.0.1:${address.port}`;
   try {
     assert.equal((await (await fetch(`${url}/health`)).json()).storage, 'memory-only');
+    assert.equal((await fetch(`${url}/health/autopinger`)).status, 404);
     assert.equal((await fetch(`${url}/telegram/webhook`, { method: 'POST', body: '{}' })).status, 401);
     assert.equal((await fetch(`${url}/telegram/webhook`, { method: 'POST', headers: { 'x-telegram-bot-api-secret-token': 'test' }, body: '{}' })).status, 200);
     assert.equal(handled, 1);
   } finally { await app.close(); }
 });
 
+it('publishes a region-specific Auto Pinger health identity only when configured', async () => {
+  const app = createAppServer({ config: { host: '127.0.0.1', port: 0, telegramMode: 'api', autoPingerRegion: 'eu' } });
+  const address = await app.listen();
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/health/autopinger`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, service: 'suga-auto-pinger', region: 'eu' });
+  } finally { await app.close(); }
+});
 it('keeps uploaded contents for a follow-up, isolates other users and clears on shutdown', async () => {
   const h = harness();
   await h.update('', { document: { file_id:'fake', file_name:'data.csv' } });
@@ -297,6 +307,23 @@ it('resource pressure defers AI tasks while start and cancellation remain availa
   await h.update('/start');assert.equal(h.sent.at(-1),'Hi! How can I help you today!');
   await h.update('/cancel');assert.match(h.sent.at(-1),/Cancelled/);
   allowed=true;await h.update('Explain trees');assert.equal(h.calls.length,1);
+ }finally{h.bot.close();}
+});
+it('the exact Delhi-and-Laos typo request performs two verified current-weather lookups',async()=>{
+ const places=[];
+ const h=harness(async()=>{throw new Error('AI should not be needed for a recognized current-weather request');},{},{weatherLookup:async place=>{
+  places.push(place);
+  const delhi=place==='Delhi';
+  return {place:delhi?'Delhi, India':'Laos',temperature:delhi?31:29,feelsLike:delhi?33:30,observedAt:'2026-12-12T12:00:00.000Z',source:'https://weather.example/fixture'};
+ }});
+ try{
+  await h.update('Tell temperatureewwwwe of dehli and laos weather');
+  assert.deepEqual(places.sort(),['Delhi','laos']);
+  assert.equal(h.calls.length,0);
+  assert.equal(h.sent.length,1);
+  assert.match(h.sent[0],/Delhi, India: 31 °C/);
+  assert.match(h.sent[0],/Laos: 29 °C/);
+  assert.doesNotMatch(h.sent[0],/weather\.example|Source:/);
  }finally{h.bot.close();}
 });
 it('weather transient failures get one safe retry and a plain truthful error without API diagnostics',async()=>{

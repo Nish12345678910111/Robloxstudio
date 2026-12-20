@@ -65,6 +65,12 @@ export function createAppServer({
       await statelessApi.handle(req,res); return;
     }
 
+    if (method === "GET" && pathname === "/health/autopinger") {
+      if (!config.autoPingerRegion) { sendJson(res, 404, { ok: false, error: "Not found" }); return; }
+      sendJson(res, 200, { ok: true, service: "suga-auto-pinger", region: config.autoPingerRegion });
+      return;
+    }
+
     if (method === "GET" && (pathname === "/" || pathname === "/health" || pathname === "/healthz")) {
       sendJson(res, 200, { ok: true, service: "nish-ai-telegramme", mode: config.telegramMode, storage: config.storageStatus?config.storageStatus():(config.businessStorage ? "bounded-sqlite-and-memory" : "memory-only") });
       return;
