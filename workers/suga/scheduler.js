@@ -1,5 +1,6 @@
 import { createAutoPingerStore } from "./storage.js";
 import { pingTarget } from "./security.js";
+import { getAutoPingerWorkerRegion } from "./regions.js";
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number(value);
@@ -9,11 +10,12 @@ function boundedInteger(value, fallback, minimum, maximum) {
 export function sugaConfig(env = {}) {
   const jitterPercent = Number(env.SUGA_JITTER_PERCENT);
   return Object.freeze({
-    pollIntervalMs: boundedInteger(env.SUGA_POLL_INTERVAL_MS, 5_000, 1_000, 60_000),
-    maxConcurrentPings: boundedInteger(env.SUGA_MAX_CONCURRENT_PINGS, 5, 1, 20),
-    maxBufferedMonitors: boundedInteger(env.SUGA_MAX_BUFFERED_MONITORS, 50, 1, 200),
-    requestTimeoutMs: boundedInteger(env.SUGA_REQUEST_TIMEOUT_MS, 8_000, 250, 30_000),
+    pollIntervalMs: boundedInteger(env.SUGA_POLL_INTERVAL_MS, 10_000, 1_000, 60_000),
+    maxConcurrentPings: boundedInteger(env.SUGA_MAX_CONCURRENT_PINGS, 2, 1, 20),
+    maxBufferedMonitors: boundedInteger(env.SUGA_MAX_BUFFERED_MONITORS, 25, 1, 200),
+    requestTimeoutMs: boundedInteger(env.SUGA_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
     jitterFraction: Number.isFinite(jitterPercent) && jitterPercent >= 0 && jitterPercent <= 50 ? jitterPercent / 100 : 0.1,
+    region: getAutoPingerWorkerRegion(env),
   });
 }
 
@@ -89,6 +91,7 @@ export function createSugaScheduler({
             now: clock(),
             jitterFraction: config.jitterFraction,
             random,
+            region: config.region,
           });
           for (const monitor of rows || []) due.push({ monitor, shard });
         } catch (error) {
@@ -121,6 +124,7 @@ export function createSugaScheduler({
   async function run({ signal } = {}) {
     safeLog(logger, "info", {
       event: "worker-started",
+      pingRegion: config.region,
       pollIntervalMs: config.pollIntervalMs,
       maxConcurrentPings: config.maxConcurrentPings,
       maxBufferedMonitors: config.maxBufferedMonitors,

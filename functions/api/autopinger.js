@@ -7,6 +7,7 @@ import {
   createAutoPingerStore,
 } from "../../workers/suga/storage.js";
 import { validateTargetUrl } from "../../workers/suga/security.js";
+import { getAutoPingerRegions, normalizeAutoPingerRegion } from "../../workers/suga/regions.js";
 
 const MAX_REQUEST_BYTES = 8_192;
 const METHODS = new Set(["GET", "HEAD"]);
@@ -49,6 +50,12 @@ function normalizeInterval(value, fallback = DEFAULT_INTERVAL_SECONDS) {
   return Number.isInteger(interval) && interval >= AUTO_PINGER_MIN_INTERVAL_SECONDS && interval <= AUTO_PINGER_MAX_INTERVAL_SECONDS
     ? interval
     : null;
+}
+
+function allowedServerRegion(value, env = {}) {
+  const regions = getAutoPingerRegions(env);
+  const region = normalizeAutoPingerRegion(value ?? regions[0]?.id ?? "");
+  return regions.some(item => item.id === region) ? region : "";
 }
 
 function safeServerLog(logger, error) {
@@ -101,7 +108,8 @@ export function createAutoPingerHandlers({
     if (parts.length === 1 && parts[0] === "monitors" && verb === "GET") {
       try {
         const monitors = await store.listMonitors(user.id, env);
-        return json({ monitors, limit: AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT });
+        const servers = getAutoPingerRegions(env);
+        return json({ monitors, limit: AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT, servers, defaultServerRegion: servers[0]?.id || "" });
       } catch (error) { return serverError(error, logger); }
     }
 
@@ -109,15 +117,17 @@ export function createAutoPingerHandlers({
       const parsed = await parseBody(request);
       if (parsed.response) return parsed.response;
       const { body } = parsed;
-      if (!allowedProperties(body, new Set(["targetUrl", "method", "intervalSeconds"]))) {
-        return badRequest("Use a public target URL, HTTP method, and interval. Custom credentials are not supported.");
+      if (!allowedProperties(body, new Set(["targetUrl", "method", "intervalSeconds", "serverRegion"]))) {
+        return badRequest("Use a public target URL, HTTP method, interval, and available ping server. Custom credentials are not supported.");
       }
       const target = String(body.targetUrl || "").trim();
       const methodValue = normalizeMethod(body.method);
       const intervalSeconds = normalizeInterval(body.intervalSeconds);
+      const serverRegion = allowedServerRegion(body.serverRegion, env);
       if (!target || target.length > 2_048) return badRequest("Enter a target URL up to 2,048 characters.");
       if (!methodValue) return badRequest("Choose GET or HEAD as the request method.");
       if (intervalSeconds == null) return badRequest(`Choose an interval from ${AUTO_PINGER_MIN_INTERVAL_SECONDS} seconds to ${AUTO_PINGER_MAX_INTERVAL_SECONDS} seconds.`);
+      if (!serverRegion) return badRequest("Choose one of the available ping servers.");
       let targetUrl;
       try { targetUrl = await validateTargetImpl(target); }
       catch (error) {
@@ -126,7 +136,7 @@ export function createAutoPingerHandlers({
         return serverError(error, logger);
       }
       try {
-        const monitor = await store.createMonitor(user.id, { targetUrl, method: methodValue, intervalSeconds }, env);
+        const monitor = await store.createMonitor(user.id, { targetUrl, method: methodValue, intervalSeconds, serverRegion }, env);
         return json({ monitor }, 201);
       } catch (error) { return serverError(error, logger); }
     }
@@ -135,8 +145,8 @@ export function createAutoPingerHandlers({
       const parsed = await parseBody(request);
       if (parsed.response) return parsed.response;
       const { body } = parsed;
-      if (!allowedProperties(body, new Set(["targetUrl", "method", "intervalSeconds", "enabled"]))) {
-        return badRequest("Use only a target URL, HTTP method, interval, or pause setting. Custom credentials are not supported.");
+      if (!allowedProperties(body, new Set(["targetUrl", "method", "intervalSeconds", "enabled", "serverRegion"]))) {
+        return badRequest("Use only a target URL, HTTP method, interval, pause setting, or available ping server. Custom credentials are not supported.");
       }
       if (!Object.keys(body).length) return badRequest();
       const update = {};
@@ -157,6 +167,10 @@ export function createAutoPingerHandlers({
       if (Object.hasOwn(body, "intervalSeconds")) {
         update.intervalSeconds = normalizeInterval(body.intervalSeconds, null);
         if (update.intervalSeconds == null) return badRequest(`Choose an interval from ${AUTO_PINGER_MIN_INTERVAL_SECONDS} seconds to ${AUTO_PINGER_MAX_INTERVAL_SECONDS} seconds.`);
+      }
+      if (Object.hasOwn(body, "serverRegion")) {
+        update.serverRegion = allowedServerRegion(body.serverRegion, env);
+        if (!update.serverRegion) return badRequest("Choose one of the available ping servers.");
       }
       if (Object.hasOwn(body, "enabled")) {
         if (typeof body.enabled !== "boolean") return badRequest("The pause setting must be true or false.");

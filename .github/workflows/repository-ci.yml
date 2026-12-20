@@ -1,0 +1,59 @@
+name: Repository CI
+
+on:
+  push:
+    branches: ["main", "arena/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  website-and-auto-pinger:
+    name: Website and Auto Pinger
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+          cache: npm
+
+      - name: Install repository dependencies
+        run: npm ci
+
+      - name: Run repository tests
+        run: npm test
+
+      - name: Build Cloudflare Pages site
+        run: npm run build
+
+  telegram-bot:
+    name: Telegram bot
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/nish-ai-telegramme
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: services/nish-ai-telegramme/package-lock.json
+
+      - name: Install bot dependencies
+        run: npm ci
+
+      - name: Lint bot sources
+        run: npm run lint
+
+      - name: Build bot package
+        run: npm run build
+
+      - name: Run bot tests serially
+        run: npm test

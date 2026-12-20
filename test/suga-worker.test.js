@@ -11,6 +11,7 @@ import {
   validateTargetUrl,
 } from "../workers/suga/security.js";
 import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
+import { createAutoPingerStore } from "../workers/suga/storage.js";
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
 
@@ -23,6 +24,11 @@ function fakeRequest({ onEnd } = {}) {
   };
   return request;
 }
+
+test("Auto Pinger accepts public Render endpoints alongside other HTTP(S) hosts", async () => {
+  const target = await validateTargetUrl("https://nish-status-demo.onrender.com/health", { lookupAll: PUBLIC_DNS });
+  assert.equal(target, "https://nish-status-demo.onrender.com/health");
+});
 
 test("Auto Pinger accepts only HTTP(S) public hosts and rejects credentials and credential-like query data", () => {
   for (const address of ["127.0.0.1", "10.1.2.3", "172.16.0.4", "192.168.1.1", "169.254.169.254", "100.64.0.1", "192.0.2.10", "224.0.0.1", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1"]) {
@@ -137,6 +143,7 @@ test("Suga scans past an unreachable shard and respects bounded buffers and ping
   const ownerIds = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
   const monitorIds = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
   const scanOrder = [];
+  const claimedRegions = [];
   const records = [];
   const logs = [];
   const store = {
@@ -145,17 +152,20 @@ test("Suga scans past an unreachable shard and respects bounded buffers and ping
       scanOrder.push(shard.key);
       if (shard.key === "first") throw Object.assign(new Error("postgres://private-secret@offline.example"), { code: "ETIMEDOUT" });
     },
-    claimDueMonitors: async (shard, limit) => shard.key === "second" ? [
-      { id: monitorIds[0], targetUrl: "https://one.example/health", method: "GET" },
-      { id: monitorIds[1], targetUrl: "https://two.example/health", method: "HEAD" },
-      { id: "55555555-5555-4555-8555-555555555555", targetUrl: "https://extra.example/health", method: "GET" },
-    ].slice(0, limit) : [],
+    claimDueMonitors: async (shard, limit, options) => {
+      claimedRegions.push(options.region);
+      return shard.key === "second" ? [
+        { id: monitorIds[0], targetUrl: "https://one.example/health", method: "GET" },
+        { id: monitorIds[1], targetUrl: "https://two.example/health", method: "HEAD" },
+        { id: "55555555-5555-4555-8555-555555555555", targetUrl: "https://extra.example/health", method: "GET" },
+      ].slice(0, limit) : [];
+    },
     recordPingResult: async (shard, id, result) => { records.push({ shard: shard.key, id, result }); },
   };
   let active = 0;
   let maxActive = 0;
   const scheduler = createSugaScheduler({
-    env: { SUGA_MAX_BUFFERED_MONITORS: "2", SUGA_MAX_CONCURRENT_PINGS: "2", SUGA_REQUEST_TIMEOUT_MS: "500" },
+    env: { SUGA_PINGER_REGION: "us-west", SUGA_MAX_BUFFERED_MONITORS: "2", SUGA_MAX_CONCURRENT_PINGS: "2", SUGA_REQUEST_TIMEOUT_MS: "500" },
     store,
     logger: { warn: (...args) => logs.push(args), info: (...args) => logs.push(args) },
     ping: async monitor => {
@@ -171,11 +181,44 @@ test("Suga scans past an unreachable shard and respects bounded buffers and ping
   assert.equal(result.completed, 2);
   assert.equal(result.scannedShards, 2);
   assert.deepEqual(scanOrder, ["first", "second"]);
+  assert.deepEqual(claimedRegions, ["us-west"]);
   assert.ok(maxActive <= 2);
   assert.equal(records.length, 2);
   assert.ok(records.every(item => item.shard === "second" && item.result.statusCode === 204));
   assert.doesNotMatch(JSON.stringify(logs), /offline\.example|private-secret|one\.example|two\.example/);
   assert.doesNotMatch(JSON.stringify(records), /targetUrl|one\.example/);
+});
+
+test("regional worker claims only monitors assigned to its configured ping server", async () => {
+  const statements = [];
+  const poolFactory = options => ({
+    on() {},
+    async query(sql) { statements.push(String(sql)); return { rows: [] }; },
+    async connect() {
+      return {
+        async query(sqlValue, params = []) {
+          const sql = String(sqlValue);
+          statements.push({ sql, params: [...params] });
+          if (sql.includes("SELECT id,user_id,target_url,method,interval_seconds,enabled")) return { rows: [] };
+          return { rows: [] };
+        },
+        release() {},
+      };
+    },
+    async end() {},
+  });
+  const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+  const shard = {
+    key: "NEON_DATABASE_PINGER_1",
+    index: 1,
+    connectionString: "postgres://monitor:secret@pinger-one.neon.tech/pings?sslmode=require",
+  };
+  await store.claimDueMonitors(shard, 7, { region: "us-west", now: Date.UTC(2026, 0, 1) });
+  const claim = statements.find(item => typeof item === "object" && item.sql.includes("SELECT id,user_id,target_url,method,interval_seconds,enabled"));
+  assert.match(claim.sql, /WHERE ping_region=\$1 AND next_ping_at/);
+  assert.deepEqual(claim.params, ["us-west", new Date(Date.UTC(2026, 0, 1)), 7]);
+  assert.ok(statements.some(item => typeof item === "string" && item.includes("ADD COLUMN IF NOT EXISTS ping_region")));
+  await store.close();
 });
 
 test("worker scheduler configuration is bounded even when environment values are invalid", () => {
@@ -186,10 +229,11 @@ test("worker scheduler configuration is bounded even when environment values are
     SUGA_REQUEST_TIMEOUT_MS: "-4",
     SUGA_JITTER_PERCENT: "90",
   }), {
-    pollIntervalMs: 5_000,
-    maxConcurrentPings: 5,
-    maxBufferedMonitors: 50,
-    requestTimeoutMs: 8_000,
+    pollIntervalMs: 10_000,
+    maxConcurrentPings: 2,
+    maxBufferedMonitors: 25,
+    requestTimeoutMs: 30_000,
     jitterFraction: 0.1,
+    region: "us",
   });
 });
