@@ -1,24 +1,31 @@
 import { pathToFileURL } from "node:url";
 import { createAutoPingerStore } from "./storage.js";
 import { createSugaScheduler } from "./scheduler.js";
+import { createAutoPingerHealthServer } from "./health.mjs";
 
 export { createSugaScheduler, sugaConfig } from "./scheduler.js";
 export { createAutoPingerStore, discoverAutoPingerDatabase } from "./storage.js";
+export { AUTO_PINGER_HEALTH_PATHS, createAutoPingerHealthServer } from "./health.mjs";
 export { AutoPingerTargetError, parsePublicHttpUrl, parsePublicIcmpHost, pingIcmpTarget, pingTarget, probeAutoPingerHealth, resolvePublicHost, validateIcmpTarget, validateTargetUrl } from "./security.js";
 export { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, normalizeAutoPingerRegion } from "./regions.js";
 
 export async function runSugaWorker({ env = process.env, logger = console } = {}) {
-  const store = createAutoPingerStore({ logger });
-  const scheduler = createSugaScheduler({ env, store, logger });
   const stop = new AbortController();
   const handleStop = () => stop.abort();
   process.once("SIGINT", handleStop);
   process.once("SIGTERM", handleStop);
-  try { return await scheduler.run({ signal: stop.signal }); }
-  finally {
+  let healthServer;
+  let store;
+  try {
+    healthServer = createAutoPingerHealthServer({ env, logger });
+    if (healthServer) await healthServer.listen();
+    store = createAutoPingerStore({ logger });
+    const scheduler = createSugaScheduler({ env, store, logger });
+    return await scheduler.run({ signal: stop.signal });
+  } finally {
     process.removeListener("SIGINT", handleStop);
     process.removeListener("SIGTERM", handleStop);
-    await store.close();
+    await Promise.allSettled([store?.close?.(), healthServer?.close?.()]);
   }
 }
 

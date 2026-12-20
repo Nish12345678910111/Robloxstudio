@@ -328,7 +328,7 @@ test("authenticated server health route returns only configured real probe readi
   const env = {
     AUTO_PINGER_REGIONS: "us,eu",
     AUTO_PINGER_HEALTH_URLS: JSON.stringify({
-      us: "https://us-health.example.test/health/autopinger",
+      us: "https://us-health.example.test/health/autopingerupstream",
       eu: "https://eu-health.example.test/health/autopinger?token=must-not-leak",
     }),
   };
@@ -346,7 +346,7 @@ test("authenticated server health route returns only configured real probe readi
   });
   const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
   assert.equal(response.status, 200);
-  assert.deepEqual(checked, [{ url: "https://us-health.example.test/health/autopinger", region: "us", timeoutMs: 1_800 }]);
+  assert.deepEqual(checked, [{ url: "https://us-health.example.test/health/autopingerupstream", region: "us", timeoutMs: 1_800 }]);
   assert.deepEqual(await response.json(), { servers: [
     { id: "us", status: "healthy", latencyMs: 24, checkedAt: "2026-12-12T00:00:00.000Z" },
     { id: "eu", status: "misconfigured", latencyMs: null, checkedAt: null },

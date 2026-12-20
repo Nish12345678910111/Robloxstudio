@@ -5,6 +5,7 @@ import { domainToASCII } from "node:url";
 import http from "node:http";
 import https from "node:https";
 import ipaddr from "ipaddr.js";
+import { AUTO_PINGER_HEALTH_PATHS } from "./health-paths.js";
 
 export const AUTO_PINGER_MAX_URL_LENGTH = 2_048;
 export const AUTO_PINGER_MAX_KEYWORD_LENGTH = 200;
@@ -434,7 +435,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
   let url;
   try {
     url = parsePublicHttpUrl(value);
-    if (url.protocol !== "https:" || url.pathname !== "/health/autopinger" || url.search || url.hash || url.port) return unavailable();
+    if (url.protocol !== "https:" || !AUTO_PINGER_HEALTH_PATHS.includes(url.pathname) || url.search || url.hash || url.port) return unavailable();
   } catch {
     return unavailable();
   }

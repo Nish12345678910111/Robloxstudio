@@ -70,6 +70,7 @@ it('health works without a database and webhooks require a secret', async () => 
   try {
     assert.equal((await (await fetch(`${url}/health`)).json()).storage, 'memory-only');
     assert.equal((await fetch(`${url}/health/autopinger`)).status, 404);
+    assert.equal((await fetch(`${url}/health/autopingerupstream`)).status, 404);
     assert.equal((await fetch(`${url}/telegram/webhook`, { method: 'POST', body: '{}' })).status, 401);
     assert.equal((await fetch(`${url}/telegram/webhook`, { method: 'POST', headers: { 'x-telegram-bot-api-secret-token': 'test' }, body: '{}' })).status, 200);
     assert.equal(handled, 1);
@@ -80,9 +81,13 @@ it('publishes a region-specific Auto Pinger health identity only when configured
   const app = createAppServer({ config: { host: '127.0.0.1', port: 0, telegramMode: 'api', autoPingerRegion: 'eu' } });
   const address = await app.listen();
   try {
-    const response = await fetch(`http://127.0.0.1:${address.port}/health/autopinger`);
+    const url = `http://127.0.0.1:${address.port}`;
+    const response = await fetch(`${url}/health/autopinger`);
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true, service: 'suga-auto-pinger', region: 'eu' });
+    const upstreamAlias = await fetch(`${url}/health/autopingerupstream`);
+    assert.equal(upstreamAlias.status, 200);
+    assert.deepEqual(await upstreamAlias.json(), { ok: true, service: 'suga-auto-pinger', region: 'eu' });
   } finally { await app.close(); }
 });
 it('keeps uploaded contents for a follow-up, isolates other users and clears on shutdown', async () => {

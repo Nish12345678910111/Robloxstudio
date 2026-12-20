@@ -15,6 +15,7 @@ import {
   validateTargetUrl,
 } from "../workers/suga/security.js";
 import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
+import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
 import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/storage.js";
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
@@ -147,9 +148,30 @@ test("HTTP response status is recorded without following redirects or buffering 
   assert.ok(result.checkedAt);
 });
 
+test("standalone Suga worker binds a minimal region health listener on PORT", async () => {
+  assert.equal(createAutoPingerHealthServer({ env: { AUTO_PINGER_REGION: "us" } }), null);
+  const health = createAutoPingerHealthServer({ env: { PORT: "0", HOST: "127.0.0.1", AUTO_PINGER_REGION: "us" }, logger: { info() {} } });
+  assert.ok(health);
+  const address = await health.listen();
+  const origin = `http://127.0.0.1:${address.port}`;
+  try {
+    for (const path of ["/health/autopinger", "/health/autopingerupstream"]) {
+      const response = await fetch(`${origin}${path}`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { ok: true, service: "suga-auto-pinger", region: "us" });
+    }
+    assert.equal((await fetch(`${origin}/health/autopingerupstream/extra`)).status, 404);
+  } finally { await health.close(); }
+
+  const noRegion = createAutoPingerHealthServer({ env: { PORT: "0", HOST: "127.0.0.1" }, logger: { info() {} } });
+  const noRegionAddress = await noRegion.listen();
+  try { assert.equal((await fetch(`http://127.0.0.1:${noRegionAddress.port}/health/autopingerupstream`)).status, 404); }
+  finally { await noRegion.close(); }
+});
+
 test("server-health latency accepts only a bounded HTTPS response for the requested region", async () => {
   let requested;
-  const healthy = await probeAutoPingerHealth("https://us-health.example/health/autopinger", "us", {
+  const healthy = await probeAutoPingerHealth("https://us-health.example/health/autopingerupstream", "us", {
     timeoutMs: 1_000,
     lookupAll: PUBLIC_DNS,
     requestImpl: (url, options, onResponse) => {
@@ -169,7 +191,7 @@ test("server-health latency accepts only a bounded HTTPS response for the reques
   assert.equal(healthy.status, "healthy");
   assert.equal(typeof healthy.latencyMs, "number");
   assert.ok(Number.isFinite(Date.parse(healthy.checkedAt)));
-  assert.equal(requested.url, "https://us-health.example/health/autopinger");
+  assert.equal(requested.url, "https://us-health.example/health/autopingerupstream");
   assert.equal(requested.options.method, "GET");
 
   const mismatched = await probeAutoPingerHealth("https://us-health.example/health/autopinger", "us", {

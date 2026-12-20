@@ -8,6 +8,7 @@ import {
 } from "../../workers/suga/storage.js";
 import { parsePublicHttpUrl, probeAutoPingerHealth, validateIcmpTarget, validateTargetUrl } from "../../workers/suga/security.js";
 import { getAutoPingerRegions, normalizeAutoPingerRegion } from "../../workers/suga/regions.js";
+import { AUTO_PINGER_HEALTH_PATHS } from "../../workers/suga/health-paths.js";
 
 const MAX_REQUEST_BYTES = 8_192;
 const METHODS = new Set(["GET", "HEAD"]);
@@ -104,7 +105,7 @@ export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRe
     try {
       if (typeof value !== "string" || value.length > 2_048) throw new Error();
       const rawUrl = new URL(value);
-      if (rawUrl.protocol !== "https:" || rawUrl.pathname !== "/health/autopinger" || rawUrl.search || rawUrl.hash || rawUrl.port) throw new Error();
+      if (rawUrl.protocol !== "https:" || !AUTO_PINGER_HEALTH_PATHS.includes(rawUrl.pathname) || rawUrl.search || rawUrl.hash || rawUrl.port) throw new Error();
       const url = parsePublicHttpUrl(value);
       targets.set(server.id, { status: "configured", url: url.href });
     } catch {
