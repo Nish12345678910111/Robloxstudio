@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
 import { NISH1_EXPERIENCES, runNish1ProductionTool } from "../cloudflare-pages/src/shared/nish1-production-processors.js";
 import { NISH1_TOOL_SAMPLES, makeNish1SampleFiles } from "../cloudflare-pages/src/shared/nish1-production-samples.js";
-import { getProductionPath, getProductionSeo, HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES, resolveProductionRoute } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
-import { DIRECTORY_ITEMS, getProductionsDirectorySeo } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
+import { getProductionPath, getProductionSeo, HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SEARCH_INTENT_KEYWORDS, PRODUCTION_SUITES, resolveProductionRoute } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
+import { DIRECTORY_ITEMS, getProductionsDirectorySeo, PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
 import { onRequest } from "../functions/_middleware.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -44,6 +44,26 @@ test("directory, suite, and global navigation can find individual tool names", (
   assert.match(directoryData, /tool\.title[\s\S]*tool\.description[\s\S]*tool\.keywords/);
   assert.ok(suitePage.includes("tool.title} ${tool.description} ${tool.keywords.join"));
   assert.match(globalSearch, /suite\.tools\.map\(tool => \(\{ title: tool\.title, href: getProductionPath\(suite\.slug, tool\.slug\)/);
+});
+
+test("500 unique search-intent keywords are distributed across relevant production metadata", () => {
+  const keywordSet = new Set(PRODUCTION_SEARCH_INTENT_KEYWORDS);
+  const allKeywords = [...PRODUCTION_SEARCH_INTENT_KEYWORDS, ...PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS];
+  assert.equal(PRODUCTION_SEARCH_INTENT_KEYWORDS.length, 119 * 4);
+  assert.equal(PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS.length, 24);
+  assert.equal(allKeywords.length, 500);
+  assert.equal(new Set(allKeywords).size, 500);
+
+  for (const suite of PRODUCTION_SUITES) {
+    for (const tool of suite.tools) {
+      const toolKeywords = tool.keywords.filter(keyword => keywordSet.has(keyword));
+      assert.equal(toolKeywords.length, 4, `${suite.slug}/${tool.slug} has four specific search phrases`);
+      const metadata = getProductionSeo(suite.slug, tool.slug);
+      assert.ok(toolKeywords.every(keyword => metadata.keywords.includes(keyword)), `${suite.slug}/${tool.slug} exposes its phrases in route metadata`);
+    }
+  }
+  const directoryMetadata = getProductionsDirectorySeo();
+  assert.ok(PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS.every(keyword => directoryMetadata.keywords.includes(keyword)));
 });
 
 test("all 44 custom experience IDs are registered exactly once and route to a processor or preserved More Productions app", () => {

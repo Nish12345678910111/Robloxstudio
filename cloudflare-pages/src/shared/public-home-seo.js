@@ -1,23 +1,19 @@
-import { NISH_DEVTOOLS_SITE_ORIGIN, NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
-import { NISH_DISCORD_TOOLS } from "./nish-discord-tools-seo.js";
-import { PRODUCTION_SUITES } from "./productionsRegistry.ts";
+import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
 
 export const CLOUDFLARE_HOME_SEO = Object.freeze({
-  title: "Nish Productions | AI, PDF, Discord, DevTools & BloxForge",
-  description: `Explore AI Chat, PDF Studio, ${NISH_DEVTOOLS_TOOL_COUNT}+ DevTools, ${NISH_DISCORD_TOOLS.length} Discord tools, and ${PRODUCTION_SUITES.length} browser-only suites for gaming, creators, security, web, and study.`,
+  title: "Nish Productions | Cloud Phone, Nish Chat & AI Chat",
+  description: "Explore Nish Cloud Phone, Nish Chat, and Nish AI Chat. Cloud Phone and Nish Chat are restricted to administrators; Nish AI Chat remains available.",
   keywords: [
     "Nish Productions",
     "Nish Cloud Phone",
-    "cloud Android in browser",
+    "administrator-only Cloud Phone",
     "Nish Chat",
+    "administrator-only Nish Chat",
     "Nish AI Chat",
-    "free browser tools",
-    "online developer tools",
-    "Nish DevTools",
-    "Nish Discord Tools",
-    "Discord webhook builder",
-    "Discord poll builder",
-    "Base64, PDF, video, and image tools",
+    "cloud Android browser app",
+    "community messaging",
+    "browser-based AI chat",
+    "Nish AI workspace",
   ],
   canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}/home`,
   siteName: "Nish Productions",

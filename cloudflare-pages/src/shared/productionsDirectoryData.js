@@ -2,13 +2,40 @@ import { NISH_DEVTOOLS_SITE_ORIGIN, NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devt
 import { NISH_DISCORD_TOOLS } from "./nish-discord-tools-seo.js";
 import { getProductionPath, HOME_PRODUCTIONS_PATH, PRODUCTION_SUITES } from "./productionsRegistry.ts";
 
+export const PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS = Object.freeze([
+  "free pdf merge and split tools online",
+  "compress PDF in browser without upload",
+  "resize and convert images online free",
+  "make animated GIFs from images online",
+  "trim audio clips in browser",
+  "trim video online without software",
+  "private notes app in browser",
+  "online to do list and task planner",
+  "free pomodoro focus and break timer",
+  "habit tracker with weekly report",
+  "free QR code generator online",
+  "JSON formatter and validator online",
+  "compare text documents online",
+  "regular expression tester online",
+  "secure password and UUID generator",
+  "WCAG contrast checker online",
+  "CSS gradient and box shadow generator",
+  "API tester with direct browser requests",
+  "HTML and CSS formatter online",
+  "CSV to JSON and JSON to CSV converter",
+  "content calendar and hashtag organizer",
+  "Roblox Luau and Color3 tools",
+  "Minecraft server command generators",
+  "browser based AI prompt tools",
+]);
+
 export const EXISTING_PRODUCTIONS = Object.freeze([
   { name: "Nish AI Chat", shortName: "AI Chat", description: "Chat, search, and create with AI in a connected workspace.", category: "AI & Creators", href: "/nishaichat", icon: "✧", count: "AI workspace", badge: "AI" },
   { name: "Nish PDF Studio", shortName: "PDF Studio", description: "Work with PDF files in a browser-first document workspace.", category: "Developer & Security", href: "/nishaichat/pdf-studio", icon: "▤", count: "PDF tools", badge: "PDF" },
   { name: "Nish Discord Tools", shortName: "Discord Tools", description: "Build and inspect Discord messages, server plans, IDs, and image assets.", category: "Developer & Security", href: "/nishdiscordtools", icon: "◈", count: `${NISH_DISCORD_TOOLS.length} tools`, badge: "Browser" },
   { name: "Nish DevTools", shortName: "DevTools", description: "A large library of utilities for code, text, media, files, and everyday tasks.", category: "Developer & Security", href: "/nishdevtools", icon: "⌘", count: `${NISH_DEVTOOLS_TOOL_COUNT}+ tools`, badge: "Browser" },
-  { name: "Nish Cloud Phone", shortName: "Cloud Phone", description: "Open and manage your browser-based Android session.", category: "Gaming", href: "/cloudphone", icon: "☁", count: "Cloud app", badge: "App" },
-  { name: "Nish Chat", shortName: "Nish Chat", description: "Connect with the Nish community and manage member conversations.", category: "AI & Creators", href: "/chat", icon: "✦", count: "Community", badge: "App" },
+  { name: "Nish Cloud Phone", shortName: "Cloud Phone", description: "The browser-based Android session is locked to administrator accounts.", category: "Gaming", href: "/cloudphone", icon: "☁", count: "Admin only", badge: "Locked", locked: true, searchTerms: "locked administrator-only access restricted" },
+  { name: "Nish Chat", shortName: "Nish Chat", description: "Community messaging is locked to administrator accounts.", category: "AI & Creators", href: "/chat", icon: "✦", count: "Admin only", badge: "Locked", locked: true, searchTerms: "locked administrator-only access restricted" },
 ]);
 
 export const DIRECTORY_ITEMS = Object.freeze([
@@ -20,8 +47,8 @@ export function getProductionsDirectorySeo() {
   const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${HOME_PRODUCTIONS_PATH}`;
   return {
     title: "All Nish Productions | Browser Tools, Gaming, AI & Creator Suites",
-    description: "Browse Nish Productions by category. Launch AI, PDF, Discord, DevTools, Roblox, Minecraft, creator, security, web, and study suites from one directory.",
-    keywords: ["Nish Productions directory", "browser tools", "Roblox developer tools", "Minecraft tools", "AI creator tools"],
+    description: "Browse every Nish Productions suite and browser tool in one directory. Nish Cloud Phone and Nish Chat require administrator access; Nish AI Chat and browser utilities remain available.",
+    keywords: ["Nish Productions directory", "browser tools", "Roblox developer tools", "Minecraft tools", "AI creator tools", ...PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS],
     canonical,
     siteName: "Nish Productions",
     jsonLd: { "@context": "https://schema.org", "@graph": [

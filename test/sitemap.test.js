@@ -24,6 +24,7 @@ function currentSitemapDate(xml) {
 test("Cloudflare sitemap lists canonical public routes exactly once", () => {
   const xml = readSitemap();
   const urls = locations(xml);
+  const sitemapPaths = urls.map(url => new URL(url).pathname);
   const publicPaths = ["/home", HOME_PRODUCTIONS_PATH, PRODUCTIONS_MORE_HUB_PATH, "/nishdevtools", "/nishdevtools/tool-documents", NISH_DISCORD_TOOLS_ROOT, FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/terms", "/privacy"];
   const freeAIPage = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIPage.jsx", import.meta.url), "utf8");
   const documentsHub = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIDocumentsPage.jsx", import.meta.url), "utf8");
@@ -45,6 +46,10 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
   assert.equal(PRODUCTION_ROUTE_PATHS.length, 146);
   assert.equal(urls.length, publicPaths.length + toolUrls.length + discordToolUrls.length + documentUrls.length + productionUrls.length + customToolUrls.length + expansionToolUrls.length);
   assert.equal(urls.length, 1_809);
+  for (const protectedAppPath of ["/cloudphone", "/chat", "/cloudphone/login", "/chat/login"]) {
+    assert.ok(!sitemapPaths.includes(protectedAppPath), `${protectedAppPath} stays outside the public sitemap`);
+  }
+  assert.equal(sitemapPaths.some(path => path.startsWith("/cloudphone/") || path.startsWith("/chat/")), false, "protected app instances and chat profiles are not submitted for indexing");
   assert.ok(freeAIPage.includes('id="api"'), "the Free AI API guide is embedded in the canonical page listed in the sitemap");
   assert.ok(freeAIPage.includes("A simple streaming API"));
   assert.ok(freeAIPage.includes("random:free"));

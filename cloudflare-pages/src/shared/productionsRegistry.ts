@@ -173,7 +173,36 @@ const STUDYLAB: ProductionSuiteDefinition = Object.freeze({
   ]),
 });
 
-export const PRODUCTION_SUITES: readonly ProductionSuiteDefinition[] = Object.freeze([BLOXFORGE, CRAFTCORE, PROMPTVAULT, CREATORKIT, SHIELD, WEBCRAFT, STUDYLAB, ...NISH1_PRODUCTION_SUITES]);
+/** Create useful route-specific search-intent phrases, not search-volume claims. */
+function normalizeSearchIntentTerm(value: string): string {
+  return String(value).replace(/&/g, " and ").replace(/[’'“”\"]+/g, "").replace(/[.,/;:()[\]{}!?]+/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function buildProductionSearchIntentKeywords(tool: ProductionToolDefinition): readonly string[] {
+  const name = normalizeSearchIntentTerm(tool.shortTitle || tool.title);
+  const slug = normalizeSearchIntentTerm(tool.slug.replaceAll("-", " "));
+  const alias = tool.keywords.find(keyword => {
+    const normalized = normalizeSearchIntentTerm(keyword);
+    return normalized && normalized !== normalizeSearchIntentTerm(tool.title) && normalized !== name && normalized !== slug;
+  });
+  const searchAlias = normalizeSearchIntentTerm(alias || tool.slug.replaceAll("-", " "));
+  return Object.freeze([
+    `free ${name} online`,
+    `${name} browser tool`,
+    `${name} online without download`,
+    `${searchAlias} tool online`,
+  ]);
+}
+
+const BASE_PRODUCTION_SUITES: readonly ProductionSuiteDefinition[] = Object.freeze([BLOXFORGE, CRAFTCORE, PROMPTVAULT, CREATORKIT, SHIELD, WEBCRAFT, STUDYLAB, ...NISH1_PRODUCTION_SUITES]);
+export const PRODUCTION_SEARCH_INTENT_KEYWORDS: readonly string[] = Object.freeze(BASE_PRODUCTION_SUITES.flatMap(suite => suite.tools.flatMap(tool => buildProductionSearchIntentKeywords(tool))));
+export const PRODUCTION_SUITES: readonly ProductionSuiteDefinition[] = Object.freeze(BASE_PRODUCTION_SUITES.map(suite => Object.freeze({
+  ...suite,
+  tools: Object.freeze(suite.tools.map(tool => Object.freeze({
+    ...tool,
+    keywords: Object.freeze([...new Set([...tool.keywords, ...buildProductionSearchIntentKeywords(tool)])]),
+  }))),
+})));
 export const PRODUCTIONS_BY_SLUG = new Map(PRODUCTION_SUITES.map(suite => [suite.slug, suite]));
 export const PRODUCTION_TOOL_BY_PATH = new Map(PRODUCTION_SUITES.flatMap(suite => suite.tools.map(tool => [`/${suite.slug}/${tool.slug}`, { suite, tool }] as const)));
 export const PRODUCTION_CATEGORIES = Object.freeze(["All", "Gaming", "AI & Creators", "Developer & Security", "Web & Design"] as const);
@@ -201,7 +230,10 @@ export function getProductionSeo(suiteSlug: string, toolSlug = "") {
   if (!suite) return null;
   const tool = suite.tools.find(item => item.slug === toolSlug) || null;
   const expansionRoute = tool ? getBrowserToolRouteBySource("production", { suiteSlug: suite.slug, toolSlug: tool.slug }) : null;
-  if (expansionRoute) return getBrowserToolSeo(expansionRoute);
+  if (expansionRoute) {
+    const browserMetadata = getBrowserToolSeo(expansionRoute);
+    return Object.freeze({ ...browserMetadata, keywords: Object.freeze([...new Set([...browserMetadata.keywords, ...(tool?.keywords || [])])]) });
+  }
   const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${tool ? getProductionPath(suite.slug, tool.slug) : getProductionPath(suite.slug)}`;
   const title = tool ? `${tool.title} | ${suite.shortTitle} | Nish Productions` : `${suite.title} | Browser-Only Tools`;
   const description = tool ? tool.description : `${suite.description} Explore ${suite.tools.length} free client-side tools in Nish ${suite.shortTitle}.`;

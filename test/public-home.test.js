@@ -2,9 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { CLOUDFLARE_HOME_SEO } from "../cloudflare-pages/src/shared/public-home-seo.js";
-import { NISH_DEVTOOLS_TOOL_COUNT } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
-import { NISH_DISCORD_TOOLS } from "../cloudflare-pages/src/shared/nish-discord-tools-seo.js";
-import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
+import { HOME_PRODUCTIONS_PATH } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
+import { DIRECTORY_ITEMS } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const home = read("../cloudflare-pages/src/shared/PublicHome.jsx");
@@ -49,14 +48,14 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(home, /href: cloudflareHref\("\/cloudphone\/", deployment\)/);
   assert.match(home, /href=\{cloudflareHref\("\/chat\/", deployment\)\}/);
   assert.match(home, /href: cloudflareHref\("\/nishaichat\/", deployment\)/);
-  assert.match(home, /name: "Nish Discord Tools"/);
-  assert.match(home, /name: "Nish BloxForge"/);
+  assert.doesNotMatch(home, /name: "Nish (?:PDF Studio|Discord Tools|DevTools|BloxForge)"/);
+  assert.match(home, /name: "Nish Chat"/);
+  assert.match(home, /name: "Nish AI Chat"/);
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
   assert.ok(home.includes(`cloudflareHref("${HOME_PRODUCTIONS_PATH}", deployment)`));
-  assert.match(home, /href: cloudflareHref\("\/nishdiscordtools\/", deployment\)/);
-  assert.match(home, /href=\{cloudflareHref\("\/nishdiscordtools\/", deployment\)\}/);
-  assert.match(home, /action: "Explore Discord Tools"/);
-  assert.match(home, /action: "Open Cloud Phone"/);
+  assert.match(home, /action: "Locked · administrator access"/);
+  assert.match(home, /status: "LOCKED"/);
+  assert.match(home, /Cloud Phone is locked to administrators/);
   assert.match(home, /getFeaturedProjects\(deployment\)/);
   assert.match(homeMetadata, /<PublicHome deployment="vercel" \/>/);
   assert.match(cloudflareRoutes, /path === "\/home"\) return <PublicHome presence=\{presence\} \/>/);
@@ -65,23 +64,24 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(home, /deployment === "cloudflare" && <LiveTelemetry presence=\{presence\} \/>/);
   assert.match(home, /np-project-live-count/);
   assert.match(home, /service: "cloudphone"/);
-  assert.match(home, /key: "chat"/);
+  assert.match(home, /service: "chat"/);
   assert.match(home, /service: "aichat"/);
-  assert.match(home, /service: "devtools"/);
+  assert.doesNotMatch(home, /service: "devtools"/);
   assert.match(wranglerConfig, /"name": "nishproductions"/);
   assert.equal((home.match(/name: "Nish Cloud Phone"/g) || []).length, 1);
   assert.equal((home.match(/featured: true/g) || []).length, 1);
   assert.match(home, /id="deployments"/);
   assert.match(home, /DEPLOYMENT DIRECTORY/);
-  assert.match(home, /<CloudPhonePreview projectCount=\{publishedProjectCount\} \/>/);
+  assert.match(home, /<CloudPhonePreview productionCount=\{featuredProjects\.length\} \/>/);
   assert.match(home, /map\(\(project, index\) => <ProjectCard key=\{project\.name\} project=\{project\} index=\{index\} presence=\{deployment === "cloudflare" \? presence : null\} \/>\)/);
   assert.match(home, /href=\{cloudflareHref\("\/chat\/", deployment\)\}/);
   assert.match(home, /href=\{cloudflareHref\("\/nishaichat\/", deployment\)\}/);
   assert.match(home, /href=\{cloudflareHref\("\/cloudphone\/", deployment\)\}/);
   assert.doesNotMatch(homeStyles, /GitHub|github|Cloudflare|cloudflare|Vercel|vercel/i);
-  assert.match(cloudflareShell, /Nish Cloud Phone — Android in your browser \| Nish Productions/);
-  assert.match(homeMetadata, /Nish Cloud Phone — Android in your browser \| Nish Productions/);
-  assert.match(homeMetadata, /description: "Launch and manage a private cloud Android session from your browser with Nish Cloud Phone\."/);
+  assert.match(cloudflareShell, /Nish Productions \| Cloud Phone, Nish Chat &amp; AI Chat/);
+  assert.match(homeMetadata, /Nish Productions \| Cloud Phone, Nish Chat & AI Chat/);
+  assert.match(homeMetadata, /description: "Explore Nish Cloud Phone, Nish Chat, and Nish AI Chat/);
+  assert.match(homeMetadata, /Cloud Phone and Nish Chat are restricted to administrators/);
   assert.doesNotMatch(homeMetadata, /on Cloudflare Pages|GitHub|pages\.dev/i);
   assert.doesNotMatch(cloudflareShell, /GitHub|Cloudflare|Vercel|pages\.dev/i);
   assert.match(readmeLead, /project directory lives at `\/home`/);
@@ -110,15 +110,17 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
 
   assert.equal(googleVerificationFile, "google-site-verification: google2cedf746eaf48156.html");
   assert.equal(googleVerificationCleanUrl, googleVerificationFile);
-  assert.equal(seo.title, "Nish Productions | AI, PDF, Discord, DevTools & BloxForge");
+  assert.equal(seo.title, "Nish Productions | Cloud Phone, Nish Chat & AI Chat");
   assert.ok(seo.title.length <= 65);
   assert.ok(seo.description.length <= 160);
-  assert.ok(seo.description.includes("AI Chat"));
-  assert.ok(seo.description.includes(`${NISH_DEVTOOLS_TOOL_COUNT}+ DevTools`));
-  assert.ok(seo.description.includes(`${NISH_DISCORD_TOOLS.length} Discord tools`));
-  assert.ok(seo.description.includes(`${PRODUCTION_SUITES.length} browser-only suites`));
-  assert.ok(seo.keywords.includes("Nish DevTools"));
-  assert.ok(seo.keywords.includes("Nish Discord Tools"));
+  assert.ok(seo.description.includes("Nish Cloud Phone"));
+  assert.ok(seo.description.includes("Nish Chat"));
+  assert.ok(seo.description.includes("Nish AI Chat"));
+  assert.ok(seo.description.includes("restricted to administrators"));
+  assert.ok(seo.keywords.includes("Nish Cloud Phone"));
+  assert.ok(seo.keywords.includes("Nish Chat"));
+  assert.ok(seo.keywords.includes("Nish AI Chat"));
+  assert.ok(!seo.keywords.includes("Nish DevTools"));
   assert.equal(seo.canonical, "https://nishproductions.pages.dev/home");
   assert.equal(seo.siteName, "Nish Productions");
   assert.match(cloudflareShell, /<meta name="google-site-verification" content="2ae4f92b461bf443bbde40c054f7126c9bc6ae8d" \/>/);
@@ -301,7 +303,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
 });
 
 test("home page uses layered motion without burdening mobile or reduced-motion users", () => {
-  assert.match(home, /<CloudPhonePreview projectCount=\{publishedProjectCount\} \/>/);
+  assert.match(home, /<CloudPhonePreview productionCount=\{featuredProjects\.length\} \/>/);
   assert.match(home, /className="np-deploy-preview" aria-hidden="true"/);
   assert.match(homeStyles, /\.np-deploy-window \{[^}]*animation: np-panel-float 6\.8s ease-in-out infinite/);
   assert.match(homeStyles, /animation: np-ring-orbit 30s linear infinite, np-ring-glow 4\.2s/);
@@ -367,6 +369,7 @@ test("Vercel root opens Cloud Phone while the public directory stays at /home", 
   assert.match(rootPage, /<CloudPhoneDashboard returnTo="\/" \/>/);
   assert.match(rootPage, /robots: \{ index: false, follow: false \}/);
   assert.match(rootCloudPhone, /redirect\(`\/cloudphone\/login\?next=\$\{encodeURIComponent\(returnTo\)\}`\)/);
+  assert.match(rootCloudPhone, /account\.role !== "admin"[\s\S]*ProductionAccessDenied product="Cloud Phone"/);
 });
 
 test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone area", () => {
@@ -403,22 +406,26 @@ test("canonical public pages are indexable while private app areas stay out of s
   assert.match(vercelRobots, /disallow: \["\/api", "\/cloudphone"/);
 });
 
-test("Cloudflare Deployment Directory lists Nish DevTools and Discord tools as published projects", () => {
-  assert.match(home, /name: "Nish DevTools"/);
-  assert.ok(home.includes("category: `Browser utilities · "));
-  assert.match(home, /<h3>\{project\.name\}<\/h3>/);
-  assert.ok(home.includes("Format code, transform files, create media, and use "));
-  assert.match(home, /footLabel: "LOCAL PROCESSING · NO SERVER"/);
-  assert.match(home, /action: "Open Nish DevTools"/);
-  assert.match(home, /href: cloudflareHref\("\/nishdevtools\/", deployment\)/);
-  assert.match(home, /name: "Nish Discord Tools"/);
-  assert.match(home, /name: "Nish BloxForge"/);
+test("home lists only three productions, labels the admin-only apps locked, and declines non-admin opens", () => {
+  const cards = home.slice(home.indexOf("function getFeaturedProjects"), home.indexOf("function ArrowIcon"));
+  const lockedDirectoryItems = DIRECTORY_ITEMS.filter(item => item.locked).map(item => [item.shortName, item.badge, item.href]);
+  const directory = read("../cloudflare-pages/src/shared/ProductionsDirectoryPage.jsx");
+  const chatPage = read("../cloudflare-pages/src/shared/UsersChatPage.jsx");
+  const accessDenied = read("../cloudflare-pages/src/shared/ProductionAccessDenied.jsx");
+
+  for (const name of ["Nish Cloud Phone", "Nish Chat", "Nish AI Chat"]) assert.match(cards, new RegExp(`name: "${name}"`));
+  assert.equal((cards.match(/name: /g) || []).length, 3);
+  assert.doesNotMatch(cards, /Nish PDF Studio|Nish Discord Tools|Nish DevTools|Nish BloxForge/);
+  assert.equal((cards.match(/status: "LOCKED"/g) || []).length, 2);
+  assert.equal((cards.match(/status: "PUBLISHED"/g) || []).length, 1);
+  assert.match(home, /np-project-status\$\{project\.status === "LOCKED" \? " is-locked"/);
+  assert.match(home, /np-deploy-state is-locked/);
+  assert.deepEqual(lockedDirectoryItems, [["Cloud Phone", "Locked", "/cloudphone"], ["Nish Chat", "Locked", "/chat"]]);
+  assert.match(directory, /item\.locked \? "Locked" : "Launch"/);
+  assert.match(directory, /administrator access required/);
+  assert.match(accessDenied, /is locked to the administrator account/);
+  assert.match(cloudflareRoutes, /if \(state\.denied\) return <ProductionAccessDenied product="Cloud Phone" \/>/);
+  assert.match(chatPage, /if \(account && account\.role !== "admin"\) return <ProductionAccessDenied product="Nish Chat" \/>/);
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
   assert.ok(home.includes(`cloudflareHref("${HOME_PRODUCTIONS_PATH}", deployment)`));
-  assert.match(home, /action: "Explore Discord Tools"/);
-  assert.match(home, /deployment !== "vercel"/);
-  assert.equal((home.match(/status: "PUBLISHED"/g) || []).length, 6);
-  assert.match(home, /featuredProjects\.filter\(project => project\.status === "PUBLISHED"\)\.length/);
-  assert.match(home, /String\(publishedProjectCount\)\.padStart\(2, "0"\)/);
-  assert.match(home, /\{publishedProjectCount\} published projects/);
 });

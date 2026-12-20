@@ -219,12 +219,11 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   assert.doesNotMatch(`${freeAIPage}${freeAIModelsPage}`, /Groq|OpenRouter|Cloudflare|BazaarLink|AI Horde|Kilo|Gemini|Providers &amp; capabilities/);
   assert.ok(seoModule.includes("Free Online"));
   assert.ok(seoModule.includes("Base64 Encoder & Decoder"));
-  assert.equal(CLOUDFLARE_HOME_SEO.title, "Nish Productions | AI, PDF, Discord, DevTools & BloxForge");
-  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("800+ DevTools"));
-  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("39 Discord tools"));
-  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("27 browser-only suites"));
-  assert.ok(homeSeoModule.includes("NISH_DEVTOOLS_TOOL_COUNT}+ DevTools"));
-  assert.ok(homeSeoModule.includes("NISH_DISCORD_TOOLS.length"));
+  assert.equal(CLOUDFLARE_HOME_SEO.title, "Nish Productions | Cloud Phone, Nish Chat & AI Chat");
+  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("Nish AI Chat"));
+  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("Cloud Phone and Nish Chat are restricted to administrators"));
+  assert.ok(homeSeoModule.includes("Nish Cloud Phone"));
+  assert.doesNotMatch(homeSeoModule, /NISH_DEVTOOLS_TOOL_COUNT|NISH_DISCORD_TOOLS/);
   assert.ok(homeSeoModule.includes("/home"));
   assert.ok(viteConfig.includes("CLOUDFLARE_HOME_SEO"));
   assert.ok(viteConfig.includes('"home.html"'));

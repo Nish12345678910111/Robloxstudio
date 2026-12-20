@@ -431,6 +431,8 @@ code{background:#0a1122;border:1px solid var(--line);padding:2px 8px;border-radi
 .np-deploy-row-copy small i { padding: 0 3px; color: #707a94; font-style: normal; }
 .np-deploy-state { display: inline-flex; align-items: center; gap: 5px; color: #91d9bd; font-size: 5px; font-weight: 850; letter-spacing: .08em; white-space: nowrap; }
 .np-deploy-state i { width: 5px; height: 5px; border-radius: 50%; background: #75dfb6; animation: np-status-pulse 2.4s ease-out infinite; }
+.np-deploy-state.is-locked { color: #ffc39f; }
+.np-deploy-state.is-locked i { background: #ffad7a; animation: none; }
 .np-deploy-row > svg { width: 13px; height: 13px; color: #9c96dc; }
 .np-deploy-footer { margin-top: 12px; padding-top: 12px; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid rgba(172,184,225,.1); color: #777f98; font-size: 6px; font-weight: 800; letter-spacing: .11em; }
 .np-deploy-footer span:first-child { display: inline-flex; align-items: center; gap: 7px; }
@@ -565,6 +567,8 @@ code{background:#0a1122;border:1px solid var(--line);padding:2px 8px;border-radi
 .np-project-mark.tone-blue { background: rgba(91,124,255,.15); color: #a8baff; }
 .np-project-status { max-width: 72%; padding: 6px 8px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid rgba(146,216,192,.15); border-radius: 99px; background: rgba(45,127,101,.09); color: #a1d9c6; font-size: 7px; font-weight: 700; white-space: nowrap; }
 .np-project-status i { width: 5px; height: 5px; flex: 0 0 auto; border-radius: 50%; background: #78d9b5; box-shadow: 0 0 8px rgba(120,217,181,.65); animation: np-status-pulse 2.2s ease-in-out infinite; }
+.np-project-status.is-locked { border-color: rgba(255,174,132,.3); background: rgba(138,67,37,.14); color: #ffc39f; }
+.np-project-status.is-locked i { background: #ffad7a; box-shadow: 0 0 8px rgba(255,173,122,.35); animation: none; }
 .np-project-type { position: relative; z-index: 1; margin: 19px 0 7px; color: #a59bed; font-size: 7px; font-weight: 850; letter-spacing: .12em; text-transform: uppercase; }
 .np-project-card h3 { position: relative; z-index: 1; margin: 0; color: #f1f2ff; font-size: 19px; line-height: 1.2; letter-spacing: -.045em; }
 .np-project-description { position: relative; z-index: 1; min-height: 55px; margin: 9px 0 14px; color: #9fa3bd; font-size: 10px; line-height: 1.7; }
