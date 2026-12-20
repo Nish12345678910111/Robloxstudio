@@ -13,7 +13,7 @@ export const EXISTING_PRODUCTIONS = Object.freeze([
 
 export const DIRECTORY_ITEMS = Object.freeze([
   ...EXISTING_PRODUCTIONS.map(item => Object.freeze({ ...item, suiteSlug: "" })),
-  ...PRODUCTION_SUITES.map(suite => Object.freeze({ name: suite.title, shortName: suite.shortTitle, description: suite.description, category: suite.category, href: getProductionPath(suite.slug), icon: suite.icon, count: `${suite.tools.length} tools`, badge: "100% Browser", suiteSlug: suite.slug })),
+  ...PRODUCTION_SUITES.map(suite => Object.freeze({ name: suite.title, shortName: suite.shortTitle, description: suite.description, category: suite.category, href: getProductionPath(suite.slug), icon: suite.icon, count: `${suite.tools.length} tools`, badge: "100% Browser", suiteSlug: suite.slug, searchTerms: suite.tools.map(tool => `${tool.title} ${tool.shortTitle} ${tool.slug} ${tool.description} ${tool.keywords.join(" ")}`).join(" ") })),
 ]);
 
 export function getProductionsDirectorySeo() {

@@ -1,0 +1,134 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
+import { NISH1_EXPERIENCES, runNish1ProductionTool } from "../cloudflare-pages/src/shared/nish1-production-processors.js";
+import { NISH1_TOOL_SAMPLES, makeNish1SampleFiles } from "../cloudflare-pages/src/shared/nish1-production-samples.js";
+import { getProductionPath, getProductionSeo, HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES, resolveProductionRoute } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
+import { DIRECTORY_ITEMS, getProductionsDirectorySeo } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
+import { onRequest } from "../functions/_middleware.js";
+
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+const FILE_EXPERIENCES = new Set([
+  "pdf-compress", "pdf-convert", "pdf-sign", "pdf-ocr", "image-resize", "image-convert", "background-remover", "screenshot-annotator",
+  "gif-maker", "audio-trimmer", "audio-convert", "video-trimmer", "video-details",
+]);
+const EXTERNAL_EXPERIENCES = new Set(["api-tester", "api-response-viewer"]);
+const EMBEDDED_EXPERIENCES = new Set(["expansion:pdf-tools", "expansion:scratchpad", "expansion:habit-tracker"]);
+
+test("the 20 new suites and their tool routes use only the /nish1/ family", () => {
+  const suites = PRODUCTION_SUITES.filter(suite => suite.slug.startsWith("nish1/"));
+  const tools = suites.flatMap(suite => suite.tools);
+  assert.equal(suites.length, 20);
+  assert.equal(tools.length, 45);
+  assert.ok(suites.every(suite => getProductionPath(suite.slug) === `/${suite.slug}`));
+  assert.ok(tools.every(tool => getProductionPath(suites.find(suite => suite.tools.includes(tool)).slug, tool.slug).startsWith("/nish1/")));
+  assert.equal(resolveProductionRoute("/nish1/document-studio")?.suite.slug, "nish1/document-studio");
+  assert.equal(resolveProductionRoute("/nish1/document-studio/pdf-workbench")?.tool.slug, "pdf-workbench");
+  assert.equal(getProductionSeo("nish1/document-studio", "pdf-workbench").canonical, "https://nishproductions.pages.dev/nish1/document-studio/pdf-workbench");
+  assert.ok(PRODUCTION_ROUTE_PATHS.includes("/bloxforge/luau-formatter"), "existing production URLs remain unchanged");
+  assert.ok(!PRODUCTION_ROUTE_PATHS.includes("/nish1/bloxforge/luau-formatter"), "legacy suites are not migrated into the new family");
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 146);
+});
+
+test("directory, suite, and global navigation can find individual tool names", () => {
+  const directory = read("../cloudflare-pages/src/shared/ProductionsDirectoryPage.jsx");
+  const directoryData = read("../cloudflare-pages/src/shared/productionsDirectoryData.js");
+  const suitePage = read("../cloudflare-pages/src/shared/ProductionSuitePage.jsx");
+  const globalSearch = read("../cloudflare-pages/src/shared/GlobalToolNavigator.jsx");
+  assert.equal(getProductionsDirectorySeo().canonical, `https://nishproductions.pages.dev${HOME_PRODUCTIONS_PATH}`);
+  const documentStudio = DIRECTORY_ITEMS.find(item => item.suiteSlug === "nish1/document-studio");
+  assert.ok(documentStudio.searchTerms.toLowerCase().includes("pdf optimizer"));
+  assert.ok(documentStudio.searchTerms.toLowerCase().includes("pdf workbench"));
+  assert.match(directory, /item\.searchTerms/);
+  assert.match(directoryData, /tool\.title[\s\S]*tool\.description[\s\S]*tool\.keywords/);
+  assert.ok(suitePage.includes("tool.title} ${tool.description} ${tool.keywords.join"));
+  assert.match(globalSearch, /suite\.tools\.map\(tool => \(\{ title: tool\.title, href: getProductionPath\(suite\.slug, tool\.slug\)/);
+});
+
+test("all 44 custom experience IDs are registered exactly once and route to a processor or preserved More Productions app", () => {
+  const tools = NISH1_PRODUCTION_SUITES.flatMap(suite => suite.tools);
+  const ids = [...new Set(tools.map(tool => tool.experience))];
+  assert.equal(ids.length, 44);
+  assert.deepEqual(ids.filter(id => !NISH1_EXPERIENCES.includes(id)), []);
+  assert.deepEqual(NISH1_EXPERIENCES.filter(id => !ids.includes(id)), []);
+  assert.equal(new Set(NISH1_EXPERIENCES).size, NISH1_EXPERIENCES.length);
+  const expansion = read("../cloudflare-pages/src/shared/ProductionsExpansionTool.jsx");
+  const workspace = read("../cloudflare-pages/src/shared/Nish1ProductionToolWorkspace.jsx");
+  assert.match(expansion, /export function ProductionsExpansionToolContent/);
+  assert.match(workspace, /ProductionsExpansionToolContent slug=\{ALIAS_SLUGS\[experience\]\}/);
+  assert.match(workspace, /runNish1ProductionTool\(experience, form, inputFile, fileList\)/);
+  assert.ok(ids.includes("expansion:pdf-tools") && ids.includes("expansion:scratchpad") && ids.includes("expansion:habit-tracker"));
+});
+
+test("safe non-file sample inputs produce results for all local text and data tools", async () => {
+  const ids = [...new Set(NISH1_PRODUCTION_SUITES.flatMap(suite => suite.tools.map(tool => tool.experience)))].filter(id => !FILE_EXPERIENCES.has(id) && !EXTERNAL_EXPERIENCES.has(id) && !EMBEDDED_EXPERIENCES.has(id));
+  const failures = [];
+  for (const id of ids) {
+    try {
+      const result = await runNish1ProductionTool(id, { ...(NISH1_TOOL_SAMPLES[id] || {}) });
+      assert.equal(typeof result.text, "string");
+      assert.ok(result.text.length > 0, "sample output is non-empty");
+      assert.ok(result.filename, "sample includes a download filename");
+    } catch (error) { failures.push(`${id}: ${error.message}`); }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("API Studio rejects insecure and private targets before any browser request", async () => {
+  for (const url of ["http://example.com", "https://localhost", "https://127.0.0.1", "https://10.1.2.3", "https://172.16.0.4", "https://[::1]"]) {
+    await assert.rejects(() => runNish1ProductionTool("api-tester", { url }), /HTTPS|Local and private-network/);
+  }
+  await assert.rejects(() => runNish1ProductionTool("api-tester", { url: "https://user:pass@example.com" }), /credentials/);
+});
+
+test("generated PDF sample exercises local signing and lossless optimization", async () => {
+  const [file] = await makeNish1SampleFiles("pdf-sign", {});
+  assert.ok(file);
+  assert.equal(file.type, "application/pdf");
+  const signed = await runNish1ProductionTool("pdf-sign", { signature: "Sample Name", page: 1 }, file);
+  assert.equal(signed.mimeType, "application/pdf");
+  assert.ok(signed.blob.size > 0);
+  assert.match(signed.text, /not a certificate-backed digital signature/);
+  const optimized = await runNish1ProductionTool("pdf-compress", {}, file);
+  assert.equal(optimized.mimeType, "application/pdf");
+  assert.ok(optimized.blob.size > 0);
+});
+
+test("all added suites render their client-side workspace with local samples, privacy copy, and responsive styling", () => {
+  const suitePage = read("../cloudflare-pages/src/shared/ProductionSuitePage.jsx");
+  const workspace = read("../cloudflare-pages/src/shared/Nish1ProductionToolWorkspace.jsx");
+  const samples = read("../cloudflare-pages/src/shared/nish1-production-samples.js");
+  const styles = read("../cloudflare-pages/src/shared/nish1-production.css");
+  const middleware = read("../functions/_middleware.js");
+  const vite = read("../cloudflare-pages/vite.config.mjs");
+  assert.match(suitePage, /Nish1ProductionToolWorkspace/);
+  assert.match(workspace, /Try sample/);
+  assert.match(workspace, /Requests go directly from your browser to the endpoint you choose/);
+  assert.match(workspace, /Direct HTTPS request · no Nish backend/);
+  assert.match(samples, /makeNish1SampleFiles/);
+  assert.match(samples, /makeSamplePdf/);
+  assert.match(samples, /makeSampleImage/);
+  assert.match(styles, /@media\(max-width:820px\)/);
+  assert.match(middleware, /PUBLIC_NISH1_PRODUCTION_PATHS/);
+  assert.match(vite, /renderProductionToolFallback\(suite, tool, toolMetadata\)/);
+});
+
+test("Nish1 suite and tool pages are runtime-indexable through security middleware", async () => {
+  const routes = NISH1_PRODUCTION_SUITES.flatMap(suite => [`/${suite.slug}`, ...suite.tools.map(tool => `/${suite.slug}/${tool.slug}`)]);
+  assert.equal(routes.length, 65);
+  for (const path of routes) {
+    const response = await onRequest({
+      request: new Request(`https://nishproductions.pages.dev${path}`),
+      next: async () => new Response("ok"),
+    });
+    assert.equal(response.headers.get("X-Robots-Tag"), null, `${path} should remain indexable`);
+    assert.match(response.headers.get("Content-Security-Policy"), /default-src 'self'/);
+    assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
+  }
+  const unknown = await onRequest({
+    request: new Request("https://nishproductions.pages.dev/nish1/not-a-production"),
+    next: async () => new Response("ok"),
+  });
+  assert.equal(unknown.headers.get("X-Robots-Tag"), "noindex, nofollow, noarchive");
+});

@@ -1233,6 +1233,11 @@ function ToolContent({ tool }) {
   }
 }
 
+export function ProductionsExpansionToolContent({ slug }) {
+  const tool = getProductionsMoreToolByPath(`/${String(slug || "").replace(/^\/+/, "")}`);
+  return tool ? <ToolContent tool={tool} /> : <div className="expansion-empty">This browser tool is not registered.</div>;
+}
+
 export default function ProductionsExpansionTool({ pathname }) {
   const tool = getProductionsMoreToolByPath(pathname);
   const metadata = useMemo(() => getProductionsMoreSeo(tool?.path || pathname), [pathname, tool]);

@@ -1,0 +1,128 @@
+const EXPANSION_PREFIX = "expansion:";
+
+function makeTool(slug, title, description, experience, keywords = []) {
+  const localProcessing = !experience.startsWith("api-");
+  const toolTitle = title.split(/[—–(]/)[0].trim();
+  const dataNote = localProcessing
+    ? "This workspace processes the input in your browser. Local files are not uploaded to a Nish server."
+    : "Requests are sent directly from your browser to the HTTPS URL you enter. They do not pass through a Nish server; the target server may receive your request and data.";
+  return Object.freeze({
+    slug,
+    title,
+    shortTitle: toolTitle,
+    description,
+    kind: "nish1-custom",
+    experience,
+    keywords: Object.freeze([...new Set([title, toolTitle, slug.replaceAll("-", " "), ...keywords])]),
+    guide: Object.freeze([
+      `Open ${toolTitle.toLowerCase()} and enter or choose the input described on the page.`,
+      "Run the operation to review the result before downloading or copying it.",
+      dataNote,
+    ]),
+    faqs: Object.freeze([
+      Object.freeze([`How do I use ${toolTitle}?`, `${description} Review the result in the workspace before saving it.`]),
+      Object.freeze(["Where is my data processed?", dataNote]),
+    ]),
+    clientOnly: true,
+  });
+}
+
+function makeSuite(slug, brand, shortTitle, description, category, icon, tools) {
+  return Object.freeze({
+    slug: `nish1/${slug}`,
+    title: `Nish ${brand} — ${shortTitle}`,
+    shortTitle,
+    description,
+    category,
+    icon,
+    tools: Object.freeze(tools.map(args => makeTool(...args))),
+  });
+}
+
+export const NISH1_PRODUCTION_SUITES = Object.freeze([
+  makeSuite("document-studio", "DocForge", "PDF & Document Studio", "A browser-first document workspace for merging, splitting, optimizing, converting, signing, and extracting text from PDFs.", "Web & Design", "▤", [
+    ["pdf-workbench", "PDF Merge & Split Workbench", "Reorder local PDF files, merge documents, and extract selected page ranges.", `${EXPANSION_PREFIX}pdf-tools`, ["merge PDF", "split PDF", "reorder pages"]],
+    ["pdf-compress", "PDF Optimizer", "Re-save a local PDF with compact object streams and compare its before-and-after size. Optimization is lossless and may not shrink every file.", "pdf-compress", ["compress PDF", "optimize PDF"]],
+    ["pdf-convert", "PDF & Image Converter", "Convert local images to PDF or render selected PDF pages to PNG images in this browser.", "pdf-convert", ["PDF to PNG", "image to PDF"]],
+    ["pdf-sign", "Visible PDF Signature Stamp", "Place a typed signature mark on a selected PDF page and download the stamped document. This is not a certificate-backed digital signature.", "pdf-sign", ["sign PDF", "signature stamp"]],
+    ["pdf-ocr", "PDF & Image Text Extractor", "Extract visible text from a local PDF or image using browser OCR support where available. No file is uploaded.", "pdf-ocr", ["OCR PDF", "image text recognition", "extract text"]],
+  ]),
+  makeSuite("image-lab", "PixelWorks", "Image Resize & Design Lab", "Resize, crop, convert, or key a simple flat-color background from local raster images.", "Web & Design", "▧", [
+    ["image-resize-crop", "Image Resizer & Cropper", "Resize or center-crop a local raster image to exact pixel dimensions and export PNG, JPEG, or WebP.", "image-resize", ["resize image", "crop photo"]],
+    ["image-format-converter", "Image Format Converter", "Convert a local raster image between PNG, JPEG, and WebP, with a quality setting for lossy formats.", "image-convert", ["PNG to JPG", "WebP converter"]],
+    ["background-remover", "Flat Background Remover", "Make pixels close to a color you select transparent. This works best on simple, evenly colored backgrounds, not as AI portrait segmentation.", "background-remover", ["remove background", "transparent PNG", "chroma key"]],
+    ["image-annotator", "Screenshot Annotator", "Draw, highlight, and add a caption to a local screenshot, then export the annotated image.", "screenshot-annotator", ["annotate screenshot", "image markup"]],
+  ]),
+  makeSuite("animation-studio", "FrameFoundry", "GIF & Frame Studio", "Create small animations from local image frames and tune the timing before downloading a GIF.", "AI & Creators", "▤", [
+    ["gif-maker", "Animated GIF Maker", "Combine local image frames into a looping GIF with a selected frame rate and output size.", "gif-maker", ["make GIF", "image sequence"]],
+    ["gif-frame-composer", "GIF Frame Composer", "Build a compact GIF from a second set of local frames with a custom delay and repeat setting.", "gif-maker", ["GIF composer", "animated image"]],
+  ]),
+  makeSuite("audio-lab", "WaveBench", "Audio Trim & Convert Studio", "Trim local audio clips and convert decoded audio to an uncompressed WAV file in your browser.", "AI & Creators", "♫", [
+    ["audio-trimmer", "Audio Clip Trimmer", "Trim a local audio file between start and end seconds and export the selected audio as WAV.", "audio-trimmer", ["trim audio", "cut audio"]],
+    ["audio-converter", "Audio to WAV Converter", "Decode a local audio file in the browser and export a PCM WAV copy.", "audio-convert", ["audio converter", "MP3 to WAV"]],
+  ]),
+  makeSuite("video-lab", "ClipCraft", "Video Trim & Inspect Studio", "Inspect local video properties and export a selected playback range as WebM when the browser supports MediaRecorder.", "AI & Creators", "▶", [
+    ["video-trimmer", "Video Clip Trimmer", "Record a chosen time range from a local video as WebM using browser media APIs. Browser codec support varies.", "video-trimmer", ["trim video", "cut video", "WebM"]],
+    ["video-details", "Video Properties Inspector", "Inspect dimensions, duration, and playback information for a local video without uploading it.", "video-details", ["video metadata", "video dimensions"]],
+  ]),
+  makeSuite("notes-writing", "NoteNest", "Notes & Writing Desk", "Capture browser-local notes and inspect word, sentence, and reading-time counts.", "Web & Design", "✎", [
+    ["local-notes", "Private Local Notes", "Create, edit, and download notes stored only in this browser profile.", `${EXPANSION_PREFIX}scratchpad`, ["notes", "scratchpad", "markdown notes"]],
+    ["word-counter", "Word & Readability Counter", "Count words, characters, sentences, paragraphs, and estimated reading time in pasted text.", "word-counter", ["word count", "character count", "reading time"]],
+  ]),
+  makeSuite("task-planner", "TaskFlow", "Task & Project Planner", "Turn a quick task list into a reusable checklist or project plan without creating an account.", "Web & Design", "☑", [
+    ["todo-list", "To-Do List Builder", "Turn one task per line into a printable Markdown checklist and a downloadable text file.", "todo-list", ["to-do list", "checklist"]],
+    ["project-checklist", "Project Checklist Planner", "Group tasks by project phase and export a small milestone checklist.", "project-checklist", ["project plan", "milestone checklist"]],
+  ]),
+  makeSuite("focus-studio", "FocusFlow", "Pomodoro & Focus Studio", "Plan focused work blocks and run an on-page timer without sending activity data to a server.", "Web & Design", "◷", [
+    ["pomodoro-timer", "Pomodoro Focus Timer", "Run configurable focus and break blocks with start, pause, and reset controls.", "pomodoro-timer", ["Pomodoro", "focus timer"]],
+    ["focus-session-planner", "Focus Session Planner", "Build a sequence of focus and rest blocks from a total time budget.", "focus-plan", ["study schedule", "focus blocks"]],
+  ]),
+  makeSuite("habit-lab", "HabitGarden", "Habit & Streak Tracker", "Track habits locally in this browser and make a simple weekly streak plan.", "Web & Design", "✦", [
+    ["habit-tracker", "Local Habit Tracker", "Create habits, check off dates, and export or restore a private local backup.", `${EXPANSION_PREFIX}habit-tracker`, ["habit tracker", "streaks"]],
+    ["habit-streak-report", "Habit Streak Planner", "Review a pasted list of habit completion dates and generate a weekly progress summary.", "habit-report", ["habit streak report", "weekly habits"]],
+  ]),
+  makeSuite("qr-link-studio", "QuickLink", "QR Code & Link Studio", "Create downloadable QR codes from text or HTTPS links and prepare multiple codes from a list.", "Developer & Security", "▦", [
+    ["qr-code-maker", "QR Code Maker", "Generate a PNG QR code from text or a validated web link, with adjustable error correction.", "qr-generator", ["QR code generator", "create QR"]],
+    ["qr-batch-maker", "Batch QR Label Sheet", "Generate a printable SVG sheet of QR codes from one label and URL per line.", "qr-batch", ["bulk QR", "QR labels"]],
+  ]),
+  makeSuite("json-studio", "DataLens", "JSON & Structured Data Studio", "Format and validate JSON, or transform JSON records into CSV for local use.", "Developer & Security", "{}", [
+    ["json-formatter", "JSON Formatter & Validator", "Parse, validate, and pretty-print JSON locally with readable error feedback.", "json-formatter", ["JSON prettifier", "JSON validator"]],
+    ["json-to-csv", "JSON Records to CSV", "Convert an array of flat JSON objects into a quoted CSV file.", "json-to-csv", ["JSON to CSV", "export JSON"]],
+  ]),
+  makeSuite("text-comparison", "DiffDesk", "Text Compare & Cleanup Studio", "Compare two text blocks and normalize whitespace or common copy-pasted text formatting.", "Developer & Security", "⇄", [
+    ["text-diff", "Text Difference Viewer", "Compare two text blocks line by line and show added, removed, and unchanged lines.", "text-diff", ["diff checker", "compare text"]],
+    ["text-cleaner", "Text Cleanup & Case Converter", "Normalize whitespace and convert text between sentence, lowercase, uppercase, and title case.", "text-cleaner", ["text formatter", "case converter"]],
+  ]),
+  makeSuite("regex-workbench", "PatternBench", "Regular Expression Workbench", "Test JavaScript regular expressions on sample text and browse safe starter patterns.", "Developer & Security", ".*", [
+    ["regex-tester", "Regular Expression Tester", "Test a JavaScript regular expression against bounded sample text and list matching ranges.", "regex-tester", ["regex tester", "regular expression"]],
+    ["regex-pattern-library", "Regex Pattern Library", "Select common email, URL, digits, and whitespace patterns and copy the expression with an explanation.", "regex-library", ["regex examples", "pattern library"]],
+  ]),
+  makeSuite("credential-studio", "Keysmith", "Password & ID Studio", "Generate random passwords and UUIDs locally with the browser cryptography API.", "Developer & Security", "⚿", [
+    ["password-generator", "Secure Password Generator", "Generate a random password using crypto.getRandomValues with configurable length and character sets.", "password-generator", ["random password", "secure password"]],
+    ["uuid-generator", "UUID Generator", "Generate RFC 4122 version 4 UUIDs locally with crypto.randomUUID or a secure random fallback.", "uuid-generator", ["UUID v4", "GUID generator"]],
+  ]),
+  makeSuite("color-studio", "PalettePilot", "Color Picker & Contrast Studio", "Choose colors, inspect HEX and RGB values, and check WCAG contrast ratios locally.", "Web & Design", "◉", [
+    ["color-picker", "Color Picker & Palette", "Pick a color and export HEX, RGB, HSL, and a small complementary color palette.", "color-picker", ["color picker", "palette maker"]],
+    ["contrast-checker", "WCAG Contrast Checker", "Check foreground and background colors against WCAG AA contrast thresholds.", "contrast-checker", ["color contrast", "WCAG contrast"]],
+  ]),
+  makeSuite("gradient-studio", "GradientWorks", "Gradient & CSS Effects Studio", "Create CSS gradients and shadows from local color and dimension settings.", "Web & Design", "◒", [
+    ["gradient-maker", "CSS Gradient Generator", "Build a linear CSS gradient from two colors, an angle, and a repeat setting.", "gradient-generator", ["CSS gradient", "background generator"]],
+    ["css-shadow-maker", "CSS Box Shadow Generator", "Create a copy-ready box-shadow declaration with blur, spread, position, and color controls.", "box-shadow-generator", ["box shadow CSS", "CSS shadow"]],
+  ]),
+  makeSuite("api-studio", "RequestLab", "API Request & Response Studio", "Send an optional direct browser request to a URL you choose and inspect status, headers, and JSON results.", "Developer & Security", "⇢", [
+    ["api-tester", "Direct Browser API Tester", "Send a CORS-permitted HTTP request directly from this browser. No proxy is used; only run requests to endpoints you trust.", "api-tester", ["REST API tester", "HTTP request tool"]],
+    ["api-response-viewer", "API JSON Response Viewer", "Fetch a CORS-permitted JSON URL directly from the browser and pretty-print the response for inspection.", "api-response-viewer", ["API response viewer", "fetch JSON"]],
+  ]),
+  makeSuite("web-layout-studio", "MarkupMate", "HTML & CSS Formatter", "Format pasted HTML or CSS snippets locally and make them easier to review.", "Developer & Security", "⌘", [
+    ["html-formatter", "HTML Formatter & Escaper", "Indent a pasted HTML fragment for review and show a safely escaped preview string.", "html-formatter", ["HTML beautifier", "format HTML"]],
+    ["css-formatter", "CSS Formatter & Checker", "Format basic CSS declarations and report unbalanced braces before you copy the output.", "css-formatter", ["CSS beautifier", "format CSS"]],
+  ]),
+  makeSuite("data-table-studio", "TableTidy", "CSV & Table Conversion Studio", "Convert CSV and JSON records locally and clean common spreadsheet delimiters.", "Developer & Security", "▤", [
+    ["csv-to-json", "CSV to JSON Converter", "Parse quoted CSV rows and convert them to a JSON array of objects.", "csv-to-json", ["CSV to JSON", "spreadsheet converter"]],
+    ["csv-cleaner", "CSV Cleaner & Formatter", "Normalize line endings and delimiters in a CSV text block while preserving quoted fields.", "csv-cleaner", ["clean CSV", "CSV formatter"]],
+  ]),
+  makeSuite("creator-planner", "CreatorBoard", "Creator Content Planner", "Prepare an offline publishing calendar and clean hashtag lists for creator workflows.", "AI & Creators", "✧", [
+    ["content-planner", "Creator Content Planner", "Turn a list of ideas into a simple dated publishing plan that can be downloaded as CSV.", "content-planner", ["content calendar", "creator planner"]],
+    ["hashtag-organizer", "Hashtag Organizer", "Normalize, deduplicate, and group hashtags from pasted captions without making external requests.", "hashtag-organizer", ["hashtag cleaner", "social media tags"]],
+  ]),
+]);
