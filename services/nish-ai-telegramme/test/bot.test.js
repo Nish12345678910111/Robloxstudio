@@ -843,6 +843,16 @@ it('specific known AI failure messages survive final Telegram error presentation
   try{await h.update('Broo give an sunset image');assert.equal(h.edits.at(-1),message);assert.equal(h.documents.length,0);assert.equal(h.calls.length,1);}finally{h.bot.close();}
  }
 });
+it('unknown chat failures log only a safe error class and never the raw message',async()=>{
+ const warnings=[];
+ const h=harness(async()=>{throw new TypeError('private URL https://user:secret@example.com/diagnostic');},{},{logger:{warn:(...args)=>warnings.push(args),info(){},error(){}}});
+ try{
+  await h.update('Explain trees');
+  const warning=warnings.find(([message])=>message==='Chat request failed safely');
+  assert.deepEqual(warning?.[1],{status:0,code:'UNKNOWN',errorName:'TypeError'});
+  assert.doesNotMatch(JSON.stringify(warnings),/private URL|secret|example\.com|diagnostic/);
+ }finally{h.bot.close();}
+});
 it('reported TXT wording accepts real schema text handoffs and uploads exact he bytes across repeated requests',async()=>{
  const {createNishAiClient}=await import('../src/nishAiClient.js');let rounds=0;
  const client=createNishAiClient({apiUrl:'https://example.test/api',apiToken:'fixture',fetchImpl:async(_url,init)=>{

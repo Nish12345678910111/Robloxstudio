@@ -27,7 +27,7 @@ function safeLog(logger, level, fields) {
       code: String(safe.error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 36) || "unknown",
     };
   }
-  logger?.[level]?.("[suga]", safe);
+  logger?.[level]?.(`[suga] ${JSON.stringify(safe)}`);
 }
 
 async function mapConcurrent(values, concurrency, operation) {
@@ -116,8 +116,9 @@ export function createSugaScheduler({
           result = failedPingResult(clock);
         }
         try {
-          await store.recordPingResult(database, monitor.id, result);
-          completed++;
+          const saved = await store.recordPingResult(database, monitor.id, result);
+          if (saved) completed++;
+          else safeLog(logger, "warn", { event: "ping-result-save-failed" });
         } catch (error) {
           safeLog(logger, "warn", { event: "ping-result-save-failed", error });
         }
