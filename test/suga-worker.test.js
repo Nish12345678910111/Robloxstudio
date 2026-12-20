@@ -11,7 +11,7 @@ import {
   validateTargetUrl,
 } from "../workers/suga/security.js";
 import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
-import { createAutoPingerStore } from "../workers/suga/storage.js";
+import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/storage.js";
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
 
@@ -293,10 +293,150 @@ test("regional worker claims only monitors assigned to its configured ping serve
   };
   await store.claimDueMonitors(database, 7, { region: "us-west", now: Date.UTC(2026, 0, 1) });
   const claim = statements.find(item => typeof item === "object" && item.sql.includes("SELECT id,user_id,target_url,method,interval_seconds,enabled"));
-  assert.match(claim.sql, /WHERE ping_region=\$1 AND next_ping_at/);
+  assert.match(claim.sql.replace(/\s+/g, " "), /WHERE ping_region=\$1 AND enabled IS TRUE AND next_ping_at IS NOT NULL AND next_ping_at <= \$2/);
   assert.deepEqual(claim.params, ["us-west", new Date(Date.UTC(2026, 0, 1)), 7]);
   assert.ok(statements.some(item => typeof item === "string" && item.includes("ADD COLUMN IF NOT EXISTS ping_region")));
   await store.close();
+});
+
+test("worker pings only enabled rows that are due in the same table and saves each latest result", async () => {
+  const nowMs = Date.UTC(2026, 5, 1, 0, 0, 0);
+  const databaseUrl = "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require";
+  const idOne = "11111111-1111-4111-8111-111111111111";
+  const idTwo = "22222222-2222-4222-8222-222222222222";
+  const idFuture = "33333333-3333-4333-8333-333333333333";
+  const idOtherRegion = "44444444-4444-4444-8444-444444444444";
+  const idDisabled = "55555555-5555-4555-8555-555555555555";
+  const row = (id, targetUrl, nextPingAt, { region = "us", enabled = true, interval = 60 } = {}) => ({
+    id,
+    user_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    target_url: targetUrl,
+    method: id === idTwo ? "HEAD" : "GET",
+    interval_seconds: interval,
+    ping_region: region,
+    enabled,
+    next_ping_at: new Date(nextPingAt),
+    last_result: null,
+    last_status_code: null,
+    last_latency_ms: null,
+    last_checked_at: null,
+  });
+  const rows = new Map([
+    [idOne, row(idOne, "https://one.example/health", nowMs - 10_000)],
+    [idTwo, row(idTwo, "https://two.example/health", nowMs - 5_000, { interval: 120 })],
+    [idFuture, row(idFuture, "https://future.example/health", nowMs + 30_000)],
+    [idOtherRegion, row(idOtherRegion, "https://eu.example/health", nowMs - 20_000, { region: "eu" })],
+    [idDisabled, row(idDisabled, "https://disabled.example/health", nowMs - 15_000, { enabled: false })],
+  ]);
+  const poolFactory = () => ({
+    on() {},
+    async query(sqlValue, params = []) {
+      const sql = String(sqlValue).replace(/\s+/g, " ").trim();
+      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+      if (sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE} SET last_result=`)) {
+        const [id, result, statusCode, latencyMs, checkedAt] = params;
+        const stored = rows.get(id);
+        if (!stored) return { rows: [] };
+        Object.assign(stored, {
+          last_result: result,
+          last_status_code: statusCode,
+          last_latency_ms: latencyMs,
+          last_checked_at: checkedAt,
+        });
+        return { rows: [{ id }] };
+      }
+      throw new Error(`Unexpected result query: ${sql}`);
+    },
+    async connect() {
+      return {
+        async query(sqlValue, params = []) {
+          const sql = String(sqlValue).replace(/\s+/g, " ").trim();
+          if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+          if (sql.startsWith("SELECT id,user_id,target_url,method,interval_seconds,enabled")) {
+            const [region, dueAt, limit] = params;
+            const dueTime = new Date(dueAt).getTime();
+            const claimed = [...rows.values()]
+              .filter(item => item.ping_region === region && item.enabled && item.next_ping_at && item.next_ping_at.getTime() <= dueTime)
+              .sort((left, right) => left.next_ping_at - right.next_ping_at || left.id.localeCompare(right.id))
+              .slice(0, limit)
+              .map(({ id, user_id, target_url, method, interval_seconds, enabled }) => ({ id, user_id, target_url, method, interval_seconds, enabled }));
+            return { rows: claimed };
+          }
+          if (sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE} SET next_ping_at=$2`)) {
+            const [id, nextPingAt] = params;
+            const stored = rows.get(id);
+            if (stored) stored.next_ping_at = nextPingAt;
+            return { rows: [] };
+          }
+          throw new Error(`Unexpected claim query: ${sql}`);
+        },
+        release() {},
+      };
+    },
+    async end() {},
+  });
+  const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+  const pingCalls = [];
+  const checkedAt = new Date(nowMs + 2_500).toISOString();
+  const scheduler = createSugaScheduler({
+    env: {
+      AIVEN_DATABASE_URL: databaseUrl,
+      AUTO_PINGER_REGION: "us",
+      AUTO_PINGER_JITTER_PERCENT: "0",
+    },
+    store,
+    logger: { info() {}, warn() {} },
+    clock: () => nowMs,
+    random: () => 0.5,
+    ping: async (monitor, options) => {
+      pingCalls.push({ ...monitor, timeoutMs: options.timeoutMs });
+      return { result: "http_response", statusCode: 204, latencyMs: 27, checkedAt };
+    },
+  });
+
+  const result = await scheduler.tick();
+  assert.deepEqual(result, { skipped: false, scannedDatabases: 1, claimed: 2, completed: 2 });
+  assert.deepEqual(pingCalls, [
+    { targetUrl: "https://one.example/health", method: "GET", timeoutMs: 30_000 },
+    { targetUrl: "https://two.example/health", method: "HEAD", timeoutMs: 30_000 },
+  ]);
+  for (const [id, expectedInterval] of [[idOne, 60], [idTwo, 120]]) {
+    const stored = rows.get(id);
+    assert.equal(stored.last_result, "http_response");
+    assert.equal(stored.last_status_code, 204);
+    assert.equal(stored.last_latency_ms, 27);
+    assert.equal(stored.last_checked_at.toISOString(), checkedAt);
+    assert.equal(stored.next_ping_at.getTime(), nowMs + expectedInterval * 1_000);
+  }
+  for (const id of [idFuture, idOtherRegion, idDisabled]) {
+    assert.equal(rows.get(id).last_result, null, `${id} must not be pinged`);
+  }
+  assert.equal(rows.get(idFuture).next_ping_at.getTime(), nowMs + 30_000);
+  await store.close();
+});
+
+test("the worker run loop continues scanning until it receives its stop signal", async () => {
+  const controller = new AbortController();
+  const database = {
+    key: "AIVEN_DATABASE_URL",
+    connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
+  };
+  let scans = 0;
+  const scheduler = createSugaScheduler({
+    env: { AUTO_PINGER_POLL_INTERVAL_MS: "1000" },
+    store: {
+      discoverDatabase: () => database,
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async () => {
+        scans++;
+        if (scans === 2) controller.abort();
+        return [];
+      },
+    },
+    logger: { info() {}, warn() {} },
+  });
+  assert.deepEqual(await scheduler.run({ signal: controller.signal }), { stopped: true });
+  assert.equal(scans, 2);
 });
 
 test("worker scheduler configuration is bounded even when environment values are invalid", () => {

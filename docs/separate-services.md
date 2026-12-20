@@ -3,25 +3,26 @@
 The combined Suga service runs the Telegram bot and Auto Pinger as **two supervised
 Node processes in one deployment**. It is not one shared application process: the
 launcher in [`workers/suga/combined.mjs`](../workers/suga/combined.mjs) starts both,
-forwards their logs to Suga, and shuts them down together. The Telegram child does
-not receive `AIVEN_DATABASE_URL` or `AUTO_PINGER_*`; the worker child receives only
-its database/region settings and basic runtime variables.
+prefixes each output line with `[telegram-bot]` or `[auto-pinger]` in the shared Suga
+log stream, and shuts them down together. It emits no routine combined-startup lines;
+errors are labeled with the affected child. The Telegram child does not receive
+`AIVEN_DATABASE_URL` or `AUTO_PINGER_*`; the worker child receives only its
+database/region settings and basic runtime variables.
 
 ## Suga deployment settings
 
 Configure the existing Suga service as follows:
 
 - **Repository/branch:** `Nish12345678910111/Robloxstudio`, `main` (or the intended release branch).
-- **Working directory:** keep the existing `workers/suga` setting. The repository
-  checkout must include the full monorepo, including `services/nish-ai-telegramme/`.
+- **Working directory:** keep the existing `workers/suga` setting. This package now
+  contains a `telegram-bot/` workspace bundle, so the deployed worker directory has
+  both applications without reaching outside the selected working directory.
 - **Runtime:** Node.js 22.19+.
-- **Install/build command:** `node ../../scripts/install-suga-combined.mjs`. The
-  installer resolves the repository root from its own location and installs both
-  packages into their own directories.
+- **Install/build command:** `npm ci --omit=dev`. The workspace lock installs the
+  worker and bundled Telegram bot dependencies together.
 - **Start command:** `node combined.mjs`. The launcher resolves both applications
-  from its file location, so it works with the existing `workers/suga` working
-  directory. Start Node directly rather than through `npm start` so Suga's normal
-  SIGTERM restarts are not reported by npm as command failures.
+  within the existing `workers/suga` directory. Use direct Node startup rather than
+  `npm start`; it avoids npm's SIGTERM wrapper errors during normal Suga restarts.
 - **Storage:** attach the persistent volume at `/data` for the bot if it uses
   `BUSINESS_DB_PATH=/data/nish-business.sqlite`. The Auto Pinger worker does not use
   that volume.
@@ -125,6 +126,20 @@ metadata addresses are rejected; DNS is checked again at connection time, redire
 are not followed, and response bodies are not buffered. Each monitor is claimed only
 by the worker whose `AUTO_PINGER_REGION` matches its saved `serverRegion`.
 
+`public."AUTO_PINGER_DATA"` is the only monitor/queue table. Each row's
+`next_ping_at` is its due time: the worker claims only rows whose time is due and whose
+region matches, then records the latest result, status, latency, and `last_checked_at`
+on that same row. It does not ping every row on every scan or create a separate
+request/history table. The scheduler scans every 10 seconds by default; each monitor
+keeps its own interval (30 seconds to 24 hours).
+
+The worker uses a single PostgreSQL pool connection and keeps it across scheduler
+scans and ping batches. The pool retires it after a maximum five-hour lifetime; an
+expired client is closed when its active query/transaction releases it, so connection
+rotation does not interrupt in-flight database work. The next database operation
+reconnects automatically; this does not restart the Suga service or alter monitor
+schedules.
+
 From the repository root, run the site/worker tests and build:
 
 ```sh
@@ -142,8 +157,10 @@ npm run build
 npm test
 ```
 
-The combined-service test verifies process startup, log forwarding settings, and
-filtering of Auto Pinger secrets away from the bot process. Passing local tests does
-not verify live Suga settings, live Aiven credentials/network permissions, the
-worker's physical region, or provider quotas. Those require deployment-dashboard
-configuration.
+The combined-service test verifies process startup, one clear log label per child,
+and filtering of Auto Pinger secrets away from the bot process. The worker tests verify
+that only enabled, region-matched rows whose `next_ping_at` is due are pinged, that the
+latest result is written back to the same table row, and that the pool is configured
+for a five-hour maximum connection lifetime. Passing local tests does not verify live
+Suga settings, live Aiven credentials/network permissions, the worker's physical
+region, or provider quotas. Those require deployment-dashboard configuration.

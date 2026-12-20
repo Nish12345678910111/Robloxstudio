@@ -3,13 +3,19 @@
 The Auto Pinger scheduler has no inbound HTTP server. For the single-service Suga
 deployment, [`combined.mjs`](./combined.mjs) runs it beside the Telegram bot as a
 separate supervised child process. Keep the existing Suga working directory at
-`workers/suga`; run `node ../../scripts/install-suga-combined.mjs` to install both
-packages and start with `node combined.mjs`.
+`workers/suga`; the `telegram-bot/` workspace bundle is included inside it. Run
+`npm ci --omit=dev` there to install both apps' production dependencies, then start
+with `node combined.mjs`. When updating the canonical bot in
+`services/nish-ai-telegramme`, run `node scripts/sync-suga-telegram-bundle.mjs` from
+the repository root; this refreshes the in-worker workspace and its lockfile, and the
+combined tests check for bundle drift.
 Each worker process uses one `AUTO_PINGER_REGION` and claims only monitors assigned
-to that region. It polls the shared Aiven database, claims at most
+to that region. In the combined Suga log stream, each line is tagged `[auto-pinger]`
+or `[telegram-bot]` so either child's output is searchable; routine supervisor startup
+lines are suppressed. The worker polls the shared Aiven database, claims at most
 `AUTO_PINGER_MAX_BUFFERED_MONITORS` due targets, and runs no more than
 `AUTO_PINGER_MAX_CONCURRENT_PINGS` requests at once. Monitor definitions and the latest
-ping result/status/latency/timestamp are stored in the single
+ping result, status, latency, and timestamp are stored in the single
 `public."AUTO_PINGER_DATA"` table.
 
 ## Configure and run
@@ -49,16 +55,22 @@ ping result/status/latency/timestamp are stored in the single
    Verify its counts before retiring the Neon databases. These source variables
    are **not** needed in Vercel, Cloudflare Pages, or Suga after import.
 6. No storage-quota environment variables are required. Preserve the existing Suga
-   working directory `workers/suga`; use Node.js 22.19+, install command
-   `node ../../scripts/install-suga-combined.mjs`, and start command `node combined.mjs`.
-   This directly launches both processes and forwards their logs; it avoids npm's
-   SIGTERM command-error wrapper. Suga dashboard variables are available through
-   `process.env`; `.env` is not needed in production. The bounded worker defaults
-   are a 10-second poll, two concurrent pings, 25 buffered monitors, and a 30-second
-   request timeout. If logs show `database-not-configured`, add the Suga
-   `AIVEN_DATABASE_URL` secret; if they show `database-scan-skipped`, check its safe
-   error code for connectivity or database permissions. The full URL and credentials
-   are never logged.
+   working directory `workers/suga`; the Telegram package is bundled at
+   `telegram-bot/` as an npm workspace, so no sibling repository paths or additional
+   service are required. Use Node.js 22.19+, install with `npm ci --omit=dev`, and
+   start directly with `node combined.mjs` rather than `npm start` to avoid npm's
+   SIGTERM wrapper error during normal Suga restarts. Suga dashboard variables are
+   available through `process.env`; `.env` is not needed in production. The bounded
+   worker defaults are a 10-second poll, two concurrent pings, 25 buffered monitors,
+   and a 30-second request timeout. If logs show `database-not-configured`, add the
+   Suga `AIVEN_DATABASE_URL` secret; if they show `database-scan-skipped`, check its
+   safe error code for connectivity or database permissions. The worker keeps one pool connection across scans and ping
+   batches, then retires it after at most five hours. An active database operation
+   finishes before the pool closes an expired connection; the next scan reconnects
+   without restarting Suga. A monitor's `next_ping_at` is its queue time; only due
+   enabled rows for the worker's region are claimed, and the latest check updates that
+   same row's `last_result`, `last_status_code`, `last_latency_ms`, and
+   `last_checked_at`. The full URL and credentials are never logged.
 
 The scheduler and concurrency settings bound workload but are not hard RAM/CPU
 limits. Configure hard limits in Suga's service controls. See the

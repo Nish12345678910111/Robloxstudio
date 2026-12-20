@@ -7,9 +7,10 @@ chat application is not modified.
 
 This upstream project is integrated inside the Nish Productions monorepo. For the
 requested one-service Suga deployment, preserve the existing working directory
-`workers/suga`, install with `node ../../scripts/install-suga-combined.mjs`, and launch
-`node combined.mjs`; that supervisor runs this bot and the Auto Pinger worker as
-separate Node processes. A bot-only Suga deployment can still use
+`workers/suga`, install both npm workspaces with `npm ci --omit=dev`, and launch
+`node combined.mjs`; the worker subtree includes a synchronized Telegram package
+bundle, and that supervisor runs the bot and Auto Pinger worker as separate Node
+processes. A bot-only Suga deployment can still use
 `services/nish-ai-telegramme` as its working directory and `node src/index.js`. See
 the monorepo's [combined Suga deployment guide](../../docs/separate-services.md).
 
@@ -36,11 +37,12 @@ Telegram or direct-API credentials. Do not paste deployment secrets into develop
 chat, repository files or logs. Mark secret settings Sensitive in Suga.
 
 Build/check from this package: `npm ci && npm run lint && npm run build && npm test`.
-For the combined Suga service, preserve working directory `workers/suga`, install with
-`node ../../scripts/install-suga-combined.mjs`, and start directly with
-**`node combined.mjs`**. For a bot-only Suga service, use this package as the working
-directory and **`node src/index.js`**. Direct Node entrypoints avoid npm reporting
-provider SIGTERM restarts as app errors; the bot handles SIGTERM gracefully.
+For the combined Suga service, preserve working directory `workers/suga`; the
+`telegram-bot/` workspace is bundled inside it, so install with **`npm ci --omit=dev`**
+and start directly with **`node combined.mjs`**. For a bot-only Suga service, use
+this package as the working directory and **`node src/index.js`**. Direct Node
+entrypoints avoid npm reporting provider SIGTERM restarts as app errors; the bot
+handles SIGTERM gracefully.
 `npm start` remains available for local use. `GET /health` reports local process health, not provider uptime.
 The bot requires a nonempty chat password. Missing/unsafe owner configuration disables owner access, not ordinary chat. Without usable storage, chat uses clearly labeled temporary memory. API-only mode
 (`npm run start:api`) instead needs only the upstream and direct-API settings.

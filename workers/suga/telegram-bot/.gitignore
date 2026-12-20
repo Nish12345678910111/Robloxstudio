@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+coverage/
+*.log
+.DS_Store
+
+# Local persistent memory must never be committed
+*.sqlite
+*.sqlite-*
+/data/
