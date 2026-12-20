@@ -27,6 +27,15 @@ const VISION_PROVIDER_SPECS = Object.freeze([
     url: "https://api.groq.com/openai/v1/chat/completions",
   },
   {
+    name: "gemini",
+    key: "GEMINI_API_KEY",
+    modelKey: "GEMINI_VISION_MODEL",
+    backupModelsKey: "GEMINI_VISION_BACKUP_MODELS",
+    defaultModel: "gemini-3.1-flash-lite",
+    modelPool: ["gemini-3.1-flash-lite"],
+    url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  },
+  {
     name: "cloudflare_workers_ai",
     key: "CLOUDFLARE_WORKERS_AI_API_KEY",
     accountIdKey: "CLOUDFLARE_ACCOUNT_ID",
@@ -105,14 +114,19 @@ function providerSignal(requestSignal, deadlineAt = Date.now() + VISION_TOTAL_TI
   };
 }
 
+function visionProviderHeaders(provider) {
+  return {
+    authorization: `Bearer ${provider.apiKey}`,
+    ...(provider.name === "gemini" ? { "x-goog-api-key": provider.apiKey } : {}),
+    "content-type": "application/json",
+    accept: "application/json",
+  };
+}
+
 function visionProviderRequest(provider, image, signal, prompt = VISION_PROMPT) {
   return {
     url: provider.url,
-    headers: {
-      authorization: `Bearer ${provider.apiKey}`,
-      "content-type": "application/json",
-      accept: "application/json",
-    },
+    headers: visionProviderHeaders(provider),
     body: JSON.stringify({
       model: provider.model,
       stream: false,
@@ -147,11 +161,7 @@ function videoVisionProviderRequest(provider, frames, { question, videoName }, s
   }
   return {
     url: provider.url,
-    headers: {
-      authorization: `Bearer ${provider.apiKey}`,
-      "content-type": "application/json",
-      accept: "application/json",
-    },
+    headers: visionProviderHeaders(provider),
     body: JSON.stringify({
       model: provider.model,
       stream: false,

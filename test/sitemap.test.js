@@ -6,6 +6,7 @@ import { NISH_DEVTOOL_DOCUMENTS } from "../cloudflare-pages/src/shared/nish-devt
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
 import { FREE_AI_API_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/free-ai-models.js";
 import { FREE_AI_PAGE_PATH } from "../cloudflare-pages/src/shared/free-ai-seo.js";
+import { AUTO_PINGER_PAGE_PATH } from "../cloudflare-pages/src/shared/autopinger-routes.js";
 import { getNishDiscordToolPath, NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT } from "../cloudflare-pages/src/shared/nish-discord-tools-seo.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
 import { BROWSER_TOOL_ROUTES, getBrowserToolRouteBySource } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
@@ -25,7 +26,7 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
   const xml = readSitemap();
   const urls = locations(xml);
   const sitemapPaths = urls.map(url => new URL(url).pathname);
-  const publicPaths = ["/home", HOME_PRODUCTIONS_PATH, PRODUCTIONS_MORE_HUB_PATH, "/nishdevtools", "/nishdevtools/tool-documents", NISH_DISCORD_TOOLS_ROOT, FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/terms", "/privacy"];
+  const publicPaths = ["/home", HOME_PRODUCTIONS_PATH, PRODUCTIONS_MORE_HUB_PATH, "/nishdevtools", "/nishdevtools/tool-documents", NISH_DISCORD_TOOLS_ROOT, FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, AUTO_PINGER_PAGE_PATH, "/terms", "/privacy"];
   const freeAIPage = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIPage.jsx", import.meta.url), "utf8");
   const documentsHub = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIDocumentsPage.jsx", import.meta.url), "utf8");
   const modelDocument = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIModelsPage.jsx", import.meta.url), "utf8");
@@ -45,7 +46,7 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
   assert.equal(PRODUCTION_SUITES.length, 27);
   assert.equal(PRODUCTION_ROUTE_PATHS.length, 146);
   assert.equal(urls.length, publicPaths.length + toolUrls.length + discordToolUrls.length + documentUrls.length + productionUrls.length + customToolUrls.length + expansionToolUrls.length);
-  assert.equal(urls.length, 1_809);
+  assert.equal(urls.length, 1_810);
   for (const protectedAppPath of ["/cloudphone", "/chat", "/cloudphone/login", "/chat/login"]) {
     assert.ok(!sitemapPaths.includes(protectedAppPath), `${protectedAppPath} stays outside the public sitemap`);
   }
@@ -102,7 +103,7 @@ test("sitemap renderer supports a scoped catalogue and rejects duplicate canonic
   const xml = renderNishSitemapXml({ tools: selectedTools, documents: selectedDocuments, origin: "https://example.test", lastmod: "2026-12-12" });
   const urls = locations(xml);
   const browserCustomCount = BROWSER_TOOL_ROUTES.filter(route => route.source.type === "custom").length;
-  assert.equal(urls.length, 11 + selectedTools.length + NISH_DISCORD_TOOLS.length + selectedDocuments.length + PRODUCTION_ROUTE_PATHS.length + browserCustomCount + PRODUCTIONS_MORE_ROUTE_PATHS.length);
+  assert.equal(urls.length, 12 + selectedTools.length + NISH_DISCORD_TOOLS.length + selectedDocuments.length + PRODUCTION_ROUTE_PATHS.length + browserCustomCount + PRODUCTIONS_MORE_ROUTE_PATHS.length);
   assert.ok(urls.includes(`https://example.test${NISH_DISCORD_TOOLS_ROOT}`));
   assert.ok(urls.includes("https://example.test/home/productions"));
   assert.ok(urls.includes(`https://example.test${PRODUCTIONS_MORE_HUB_PATH}`));

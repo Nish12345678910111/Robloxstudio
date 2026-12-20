@@ -55,6 +55,12 @@
     <priority>0.7</priority>
   </url>
   <url>
+    <loc>https://nishproductions.pages.dev/nish1/autopinger/bot</loc>
+    <lastmod>2026-12-12</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.75</priority>
+  </url>
+  <url>
     <loc>https://nishproductions.pages.dev/terms</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>

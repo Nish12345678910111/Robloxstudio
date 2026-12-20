@@ -6,12 +6,15 @@ import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_CATALOG, FRE
 import { consumeFreeAIRateLimit } from "../functions/_lib/free-ai-rate-limit.js";
 import { onRequest as pagesFreeAIRelay } from "../functions/nishaichat/free_ai/web/api.js";
 import { onRequest as legacyPagesFreeAIRelay } from "../functions/free_ai/web/api.js";
+import { configuredVisionProviders } from "../functions/api/vision.js";
 import { GET as vercelFreeAIGet, HEAD as vercelFreeAIHead, OPTIONS as vercelFreeAIOptions, POST as vercelFreeAIPost } from "../app/api/free-ai/route.js";
 
-const EXPECTED_PUBLIC_MODEL_IDS = Object.freeze(["auto:free", "gpt-oss-20b", "flash-lite"]);
-const EXPECTED_RANDOM_MODEL_IDS = Object.freeze(["auto:free", "gpt-oss-20b", "flash-lite"]);
+const EXPECTED_PUBLIC_MODEL_IDS = Object.freeze(["auto:free", "gpt-oss-20b", "gpt-oss-120b", "vision-27b", "flash-lite"]);
+const EXPECTED_RANDOM_MODEL_IDS = Object.freeze([...EXPECTED_PUBLIC_MODEL_IDS]);
 const EXPECTED_PUBLIC_GROQ_MODEL_TARGETS = Object.freeze([
   Object.freeze(["gpt-oss-20b", "openai/gpt-oss-20b"]),
+  Object.freeze(["gpt-oss-120b", "openai/gpt-oss-120b"]),
+  Object.freeze(["vision-27b", "qwen/qwen3.8-27b"]),
 ]);
 const EXPECTED_PUBLIC_GEMINI_MODEL_TARGETS = Object.freeze([
   Object.freeze(["flash-lite", "gemini-3.1-flash-lite"]),
@@ -28,6 +31,10 @@ function userMessageRequest({ body, headers = {} } = {}) {
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body || { messages: [{ role: "user", content: "Hello" }], currentUserRequest: "Hello" }),
   });
+}
+
+function jsonResponse(value, status = 200) {
+  return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 }
 
 function upstreamSse(events) {
@@ -52,7 +59,7 @@ test("Free AI browser waits for a matching pinned_files event before exposing an
   assert.match(page, /consume only file IDs listed in <code>pinned_files<\/code>/);
 });
 
-test("free AI environment allowlists only compact Groq, Gemini, and BazaarLink models", () => {
+test("free AI environment allowlists every configured free model from the approved sources", () => {
   const env = createFreeAIEnvironment({
     FREE_AI_PROVIDER_ORDER: "bazaarlink,openrouter,groq,gemini,cloudflare,openai,deepseek,kilo,aihorde",
     DATABASE_CONNECTION_KEY: "database-secret",
@@ -81,7 +88,7 @@ test("free AI environment allowlists only compact Groq, Gemini, and BazaarLink m
     BAZAARLINK_API_KEY: ["auto:free"],
   });
   assert.equal(env.GROQ_API_KEY, "groq-secret");
-  assert.equal(env.GROQ_MODEL, "openai/gpt-oss-20b", "unlisted high-usage overrides fall back to the compact public model");
+  assert.equal(env.GROQ_MODEL, "openai/gpt-oss-120b", "the larger model is included in the configured free model pool");
   assert.equal(env.GEMINI_API_KEY, "gemini-secret");
   assert.equal(env.GEMINI_MODEL, "gemini-3.1-flash-lite", "unlisted Gemini overrides fall back to the fixed Flash-Lite model");
   assert.equal(env.BAZAARLINK_API_KEY, "bazaarlink-secret");
@@ -95,7 +102,9 @@ test("free AI environment allowlists only compact Groq, Gemini, and BazaarLink m
   const candidates = configuredAIProviders(env, new Map(), Date.now(), () => 0);
   assert.deepEqual(candidates.map(({ key, model }) => [key, model]), [
     ["BAZAARLINK_API_KEY", "auto:free"],
+    ["GROQ_API_KEY", "openai/gpt-oss-120b"],
     ["GROQ_API_KEY", "openai/gpt-oss-20b"],
+    ["GROQ_API_KEY", "qwen/qwen3.8-27b"],
     ["GEMINI_API_KEY", "gemini-3.1-flash-lite"],
   ]);
   const toolNames = FREE_API_PROVIDER_TOOLS.map(tool => tool.function.name);
@@ -176,7 +185,9 @@ test("public free model candidates are exactly the allowlisted Groq, Gemini, and
   });
   const candidates = configuredAIProviders(env, new Map(), Date.now(), () => 0);
   assert.deepEqual(candidates.map(({ key, model, url }) => [key, model, url]), [
+    ["GROQ_API_KEY", "openai/gpt-oss-120b", "https://api.groq.com/openai/v1/chat/completions"],
     ["GROQ_API_KEY", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1/chat/completions"],
+    ["GROQ_API_KEY", "qwen/qwen3.8-27b", "https://api.groq.com/openai/v1/chat/completions"],
     ["GEMINI_API_KEY", "gemini-3.1-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"],
     ["BAZAARLINK_API_KEY", "auto:free", "https://bazaarlink.ai/api/v1/chat/completions"],
   ]);
@@ -187,12 +198,13 @@ test("public free model candidates are exactly the allowlisted Groq, Gemini, and
 });
 test("published Free AI model IDs are provider-neutral aliases, not upstream model names", () => {
   assert.deepEqual(FREE_AI_MODEL_IDS, EXPECTED_PUBLIC_MODEL_IDS);
-  assert.deepEqual(EXPECTED_PUBLIC_GROQ_MODEL_TARGETS.map(([id]) => id), ["gpt-oss-20b"]);
+  assert.deepEqual(EXPECTED_PUBLIC_GROQ_MODEL_TARGETS.map(([id]) => id), ["gpt-oss-20b", "gpt-oss-120b", "vision-27b"]);
   assert.deepEqual(EXPECTED_PUBLIC_GEMINI_MODEL_TARGETS.map(([id]) => id), ["flash-lite"]);
   assert.deepEqual(FREE_AI_RANDOM_MODEL_IDS, EXPECTED_RANDOM_MODEL_IDS);
   assert.deepEqual(FREE_AI_MODEL_CATALOG.map(({ id }) => id), FREE_AI_MODEL_IDS);
-  assert.deepEqual(FREE_AI_MODEL_CATALOG.map(({ label }) => label), ["Automatic free route", "GPT-OSS 20B", "Flash-Lite 3.1"]);
-  assert.doesNotMatch(FREE_AI_MODEL_CATALOG.map(({ label }) => label).join(" "), /\b(?:Gemini|Groq|BazaarLink)\b/i);
+  assert.deepEqual(FREE_AI_MODEL_CATALOG.map(({ label }) => label), ["Automatic free route", "GPT-OSS 20B", "GPT-OSS 120B", "Vision 27B", "Flash-Lite 3.1"]);
+  assert.ok(FREE_AI_MODEL_CATALOG.filter(model => model.vision).map(model => model.id).includes("vision-27b"));
+  assert.doesNotMatch(JSON.stringify(FREE_AI_MODEL_CATALOG), /\b(?:Gemini|Groq|BazaarLink)\b/i);
   assert.deepEqual(getFreeAIModelSelectionSnapshot(), {
     models: EXPECTED_PUBLIC_MODEL_IDS,
     randomModel: "random:free",
@@ -365,6 +377,9 @@ test("public Free AI maps each public alias to its configured Groq, Gemini, or B
     });
     assert.equal(response.status, 200, model.id);
     assert.deepEqual(captured, { url: model.url, model: model.upstream }, model.id);
+    const stream = await response.text();
+    assert.deepEqual(serverEvents(stream).filter(event => event.type === "model").map(event => event.modelId), [model.id]);
+    assert.doesNotMatch(stream, /groq|gemini|bazaarlink|qwen\/qwen|openai\/gpt-oss|gemini-3\.1-flash-lite/i);
   }
 });
 test("a single explicit Free AI model is not silently replaced after an upstream failure", async () => {
@@ -421,7 +436,53 @@ test("Gemini Flash-Lite uses the private server key and the bounded public token
   assert.match(stream, /Gemini completed the public request/);
   assert.doesNotMatch(stream, /gemini-private-key/);
 });
-test("random:free retries Gemini Flash-Lite after the compact Groq model fails", async () => {
+
+test("Free AI analyzes attached images through a neutral, configured vision path", async () => {
+  const imageBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]).toString("base64");
+  const calls = [];
+  const response = await onRequestFreePost({
+    request: userMessageRequest({ body: {
+      model: "flash-lite",
+      messages: [{ role: "user", content: "Describe the attached image." }],
+      currentUserRequest: "Describe the attached image.",
+      visionImage: { imageBase64, mediaType: "image/png" },
+    } }),
+    env: { FREE_AI_PROVIDER_ORDER: "gemini", GEMINI_API_KEY: "free-vision-secret" },
+    rateLimitImpl: () => ({ limited: false, retryAfterSeconds: 0 }),
+    providerHealthStore: new Map(),
+    providerModelRandom: () => 0,
+    providerDiagnosticLogger: () => {},
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      const headers = new Headers(init.headers);
+      calls.push({ url: String(url), body, headers });
+      if (body.stream === false) {
+        assert.equal(body.model, "gemini-3.1-flash-lite");
+        assert.equal(body.messages[0].content[1].image_url.url, `data:image/png;base64,${imageBase64}`);
+        assert.equal(headers.get("x-goog-api-key"), "free-vision-secret");
+        return jsonResponse({ choices: [{ message: { content: "A small red kite is flying above a park." } }] });
+      }
+      assert.ok(body.tools.some(tool => tool.function.name === "analyze_attached_image"));
+      assert.equal(headers.get("x-goog-api-key"), "free-vision-secret");
+      assert.ok(body.messages.some(message => message.role === "system" && message.content.includes("A small red kite is flying above a park.")));
+      return upstreamSse([
+        { choices: [{ delta: { content: "The image shows a small red kite flying above a park." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  assert.deepEqual(calls.map(call => [call.url, call.body.model, call.body.stream]), [
+    ["https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-3.1-flash-lite", false],
+    ["https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-3.1-flash-lite", true],
+  ]);
+  assert.match(stream, /The image shows a small red kite flying above a park/);
+  assert.doesNotMatch(stream, /free-vision-secret|gemini|bazaarlink|groq|imageBase64|iVBORw/);
+  assert.ok(serverEvents(stream).some(event => event.type === "model" && event.modelId === "flash-lite"));
+});
+
+test("random:free silently tries the full free pool after failures and keeps the random choice", async () => {
   const attempts = [];
   const response = await onRequestFreePost({
     request: userMessageRequest({ body: { model: "random:free", messages: [{ role: "user", content: "Explain one useful way to reduce household food waste." }] } }),
@@ -433,7 +494,7 @@ test("random:free retries Gemini Flash-Lite after the compact Groq model fails",
     fetchImpl: async (url, init) => {
       const model = JSON.parse(init.body).model;
       attempts.push({ url: String(url), model });
-      if (model === "openai/gpt-oss-20b") return new Response("temporary model failure", { status: 503 });
+      if (model !== "gemini-3.1-flash-lite") return new Response("temporary model failure", { status: 503 });
       return upstreamSse([
         { choices: [{ delta: { content: "A useful step is to plan meals around what you already have." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
@@ -444,9 +505,13 @@ test("random:free retries Gemini Flash-Lite after the compact Groq model fails",
   const stream = await response.text();
   assert.deepEqual(attempts, [
     { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-20b" },
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-120b" },
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "qwen/qwen3.8-27b" },
     { url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-3.1-flash-lite" },
   ]);
   assert.match(stream, /A useful step is to plan meals/);
+  assert.equal(serverEvents(stream).some(event => event.type === "model"), false, "random selection does not publish or switch to the successful alias");
+  assert.doesNotMatch(stream, /groq|gemini|bazaarlink|temporary model failure|qwen\/qwen/);
 });
 test("Free API emits a bounded pinned_files confirmation only for a matching generated artifact", async () => {
   const providerCalls = [];
@@ -518,6 +583,9 @@ test("Free AI playground keeps named choices single-model and reserves fallback 
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIPage.jsx", import.meta.url), "utf8");
   assert.match(page, /Choose a named model to use that choice alone/);
   assert.match(page, /Retry with automatic free models/);
+  assert.match(page, /const \[selectedModel, setSelectedModel\] = useState\(FREE_AI_RANDOM_MODEL\)/);
+  assert.doesNotMatch(page, /setSelectedModel\(payload\.modelId\)/, "the resolved model event never changes the user's picker choice");
+  assert.match(page, /random requests keep the choice private/);
   assert.match(page, /getFreeAIPlaygroundModelSelection\(modelForRequest\)/);
 });
 
@@ -542,6 +610,8 @@ test("public GET documents model selection without exposing provider configurati
   const body = await response.json();
   assert.equal(body.authenticationRequired, false);
   assert.equal(body.endpoint, FREE_AI_API_PATH);
+  assert.deepEqual(body.models, FREE_AI_MODEL_IDS);
+  assert.equal(body.randomModel, FREE_AI_RANDOM_MODEL);
   assert.deepEqual(body.modelSelection, {
     field: "model",
     multipleField: "models",
@@ -550,7 +620,7 @@ test("public GET documents model selection without exposing provider configurati
   });
   assert.equal("providerStatus" in body, false);
   assert.equal("providerOrder" in body, false);
-  assert.doesNotMatch(JSON.stringify(body), /providers|horde|openrouter|groq|private-key/i);
+  assert.doesNotMatch(JSON.stringify(body), /providers|horde|openrouter|groq|gemini|bazaarlink|qwen|private-key/i);
 });
 
 test("free API defaults to random:free, accepts provider-neutral model IDs, and rejects other names", async () => {
@@ -559,8 +629,10 @@ test("free API defaults to random:free, accepts provider-neutral model IDs, and 
     [{ model: "random:free" }, { mode: "random", models: [] }],
     [{ model: "auto:free" }, { mode: "explicit", models: ["auto:free"] }],
     [{ model: "gpt-oss-20b" }, { mode: "explicit", models: ["gpt-oss-20b"] }],
+    [{ model: "gpt-oss-120b" }, { mode: "explicit", models: ["gpt-oss-120b"] }],
+    [{ model: "vision-27b" }, { mode: "explicit", models: ["vision-27b"] }],
     [{ model: "flash-lite" }, { mode: "explicit", models: ["flash-lite"] }],
-    [{ models: ["gpt-oss-20b", "flash-lite", "auto:free"] }, { mode: "explicit", models: ["gpt-oss-20b", "flash-lite", "auto:free"] }],
+    [{ models: ["gpt-oss-20b", "gpt-oss-120b", "vision-27b", "flash-lite"] }, { mode: "explicit", models: ["gpt-oss-20b", "gpt-oss-120b", "vision-27b", "flash-lite"] }],
   ];
   for (const [selection, expected] of cases) {
     let captured;
@@ -636,16 +708,25 @@ test("free API limits fallback attempts to the requested provider-neutral model 
   assert.ok(attempts.every(attempt => attempt.maxTokens <= 4_096));
   assert.match(stream, /The selected fallback completed the request/);
 });
-test("Free AI does not expand its provider pool to hosted vision providers", () => {
+test("Free AI uses only Groq, Gemini, and BazaarLink model and vision pools", () => {
   const env = createFreeAIEnvironment({
     GROQ_API_KEY: "groq-secret",
+    GEMINI_API_KEY: "gemini-secret",
     BAZAARLINK_API_KEY: "bazaarlink-secret",
     OPENROUTER_API_KEY: "ignored-openrouter",
     KILO_AI_GATEWAY_API_KEY: "ignored-kilo",
+    CLOUDFLARE_WORKERS_AI_API_KEY: "ignored-cloudflare",
+    CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
   });
-  assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, ["GROQ_API_KEY", "BAZAARLINK_API_KEY"]);
+  assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, ["GROQ_API_KEY", "GEMINI_API_KEY", "BAZAARLINK_API_KEY"]);
+  assert.deepEqual(configuredVisionProviders(env).map(({ name, model }) => [name, model]), [
+    ["groq", "qwen/qwen3.8-27b"],
+    ["gemini", "gemini-3.1-flash-lite"],
+    ["bazaarlink", "auto:free"],
+  ]);
   assert.equal("OPENROUTER_API_KEY" in env, false);
   assert.equal("KILO_AI_GATEWAY_API_KEY" in env, false);
+  assert.equal("CLOUDFLARE_WORKERS_AI_API_KEY" in env, false);
 });
 test("free API advertises unauthenticated streaming and answers preflight without database configuration", async () => {
   const get = onRequestFreeGet({ request: new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api") });

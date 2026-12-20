@@ -41,13 +41,15 @@ const OPENROUTER_FALLBACK_MODELS = Object.freeze([
 ]);
 const OPENROUTER_FREE_MODELS = Object.freeze(["openrouter/free", ...OPENROUTER_FALLBACK_MODELS]);
 const GROQ_CHAT_MODELS = Object.freeze(["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+const GROQ_FREE_VISION_MODEL = "qwen/qwen3.8-27b";
+const GROQ_FREE_MODELS = Object.freeze([...GROQ_CHAT_MODELS, GROQ_FREE_VISION_MODEL]);
 const DEFAULT_AI_HORDE_MODEL = "koboldcpp/Meta-Llama-3.1-8B-Instruct";
 const FREE_AI_DEFAULT_COMPLETION_TOKENS = 2_048;
 const FREE_AI_COMPLETION_TOKENS_HARD_LIMIT = 4_096;
-const MAX_FREE_AI_PROVIDER_ATTEMPTS = FREE_AI_MAX_MODEL_CHOICES;
+const MAX_FREE_AI_PROVIDER_ATTEMPTS = Math.max(FREE_AI_MAX_MODEL_CHOICES, FREE_AI_RANDOM_MODEL_IDS.length);
 const AI_PROVIDERS = [
   { key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_MODEL", backupModelsKey: "OPENROUTER_BACKUP_MODELS", url: "https://openrouter.ai/api/v1/chat/completions", model: "openrouter/free", modelPool: OPENROUTER_FREE_MODELS, freeModelPool: OPENROUTER_FREE_MODELS, modelAvailability: "dynamic_router", priority: 0 },
-  { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: GROQ_CHAT_MODELS[0], modelPool: GROQ_CHAT_MODELS, freeModelPool: GROQ_CHAT_MODELS, priority: 1 },
+  { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: GROQ_CHAT_MODELS[0], modelPool: GROQ_CHAT_MODELS, freeModelPool: GROQ_FREE_MODELS, priority: 1 },
   { key: "GEMINI_API_KEY", modelKey: "GEMINI_MODEL", backupModelsKey: "GEMINI_BACKUP_MODELS", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-3.8-flash", modelPool: ["gemini-3.8-flash"], freeModelPool: ["gemini-3.1-flash-lite"], priority: 2 },
   { key: "CLOUDFLARE_WORKERS_AI_API_KEY", accountIdKey: "CLOUDFLARE_ACCOUNT_ID", modelKey: "CLOUDFLARE_WORKERS_AI_MODEL", backupModelsKey: "CLOUDFLARE_WORKERS_AI_BACKUP_MODELS", url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1/chat/completions", model: "@cf/openai/gpt-oss-20b", modelPool: ["@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b"], freeModelPool: ["@cf/openai/gpt-oss-20b"], priority: 3 },
   { key: "OPENAI_API_KEY", modelKey: "OPENAI_MODEL", backupModelsKey: "OPENAI_BACKUP_MODELS", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", priority: 4 },
@@ -6434,7 +6436,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
           preserveProviderOrder: freeAIModelSelection?.mode === "explicit", tools, strictToolAllowlist, healthStore: providerHealthStore,
           providerFirstByteTimeoutMs, providerIdleTimeoutMs, providerDiagnosticLogger, requestId,
         }).then(completion => {
-          const publicModelId = freeAIModelSelection
+          const publicModelId = freeAIModelSelection?.mode === "explicit"
             ? FREE_AI_PUBLIC_MODEL_ID_BY_UPSTREAM[`${completion.providerKey}:${completion.model}`]
             : "";
           if (publicModelId) emit(controller, { type: "model", modelId: publicModelId });
@@ -6826,10 +6828,13 @@ export function onRequestFreeOptions({ request }) {
 }
 
 // Keep this server-side map in sync with the provider-neutral public catalog.
-// Only the compact Groq model, Gemini Flash-Lite, and BazaarLink's free router are exposed.
+// The public API exposes only free pools from its three configured sources; the
+// dynamic route remains one stable alias instead of publishing routed model names.
 const FREE_AI_PUBLIC_MODEL_TARGETS = Object.freeze({
   "auto:free": Object.freeze({ providerKey: "BAZAARLINK_API_KEY", upstreamModel: "auto:free" }),
   "gpt-oss-20b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-20b" }),
+  "gpt-oss-120b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-120b" }),
+  "vision-27b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: GROQ_FREE_VISION_MODEL }),
   "flash-lite": Object.freeze({ providerKey: "GEMINI_API_KEY", upstreamModel: "gemini-3.1-flash-lite" }),
 });
 const FREE_AI_PUBLIC_MODEL_TARGETS_BY_UPSTREAM = Object.freeze(Object.fromEntries(
@@ -6846,7 +6851,11 @@ const FREE_AI_PROVIDER_CONFIG = Object.freeze({
     modelOverrideKey: "FREE_AI_GROQ_MODEL",
     defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel,
     backupPrefix: "GROQ",
-    modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel]),
+    modelAllowlist: Object.freeze([
+      FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-20b"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["gpt-oss-120b"].upstreamModel,
+      FREE_AI_PUBLIC_MODEL_TARGETS["vision-27b"].upstreamModel,
+    ]),
   },
   gemini: {
     key: "GEMINI_API_KEY",
@@ -6950,6 +6959,7 @@ export function onRequestFreeGet({ request, env = {}, now = Date.now() }) {
     chatMethod: "POST",
     authenticationRequired: false,
     requestFormat: "JSON conversation request; streamed Server-Sent Events response",
+    ...getFreeAIModelSelectionSnapshot(),
     modelSelection: { field: "model", multipleField: "models", random: FREE_AI_RANDOM_MODEL, maxChoices: FREE_AI_MAX_MODEL_CHOICES },
   });
 }

@@ -15,6 +15,7 @@ import ProductionAccessDenied from "./shared/ProductionAccessDenied.jsx";
 import GlobalToolNavigator from "./shared/GlobalToolNavigator.jsx";
 import { configureMotionPreference } from "./shared/motion-preferences.js";
 const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
+const AutoPingerPage = lazy(() => import("./shared/AutoPingerPage.jsx"));
 const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
 const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
 const ProductionsDirectoryPage = lazy(() => import("./shared/ProductionsDirectoryPage.jsx"));
@@ -30,6 +31,7 @@ import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-rout
 import { getNishDiscordToolPath, NISH_DISCORD_TOOL_BY_SLUG, NISH_DISCORD_TOOLS_ROOT, resolveNishDiscordToolSlug } from "./shared/nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
 import { HOME_PRODUCTIONS_PATH, resolveProductionRoute } from "./shared/productionsRegistry.ts";
+import { AUTO_PINGER_PAGE_PATH, getAutoPingerCanonicalRedirect } from "./shared/autopinger-routes.js";
 import { PRODUCTIONS_MORE_BASE_PATH, PRODUCTIONS_MORE_HUB_PATH, getProductionsMoreToolByPath } from "./shared/productionsExpansionCatalog.js";
 import { getBrowserToolRouteByPath } from "./shared/browser-tools-catalog.js";
 import "./shared/globals.css";
@@ -139,6 +141,9 @@ function RouteContent() {
   const productionsMoreTool = getProductionsMoreToolByPath(path);
   if (productionsMoreTool) return <BrowserToolErrorBoundary key={productionsMoreTool.path} title={productionsMoreTool.title}><Suspense fallback={<Loading text={`Loading ${productionsMoreTool.shortTitle}…`} />}><ProductionsExpansionTool pathname={productionsMoreTool.path} /></Suspense></BrowserToolErrorBoundary>;
   if (path === HOME_PRODUCTIONS_PATH) return <Suspense fallback={<Loading text="Loading all Productions…" />}><ProductionsDirectoryPage /></Suspense>;
+  const autoPingerRedirect = getAutoPingerCanonicalRedirect(path, window.location.search, window.location.hash);
+  if (autoPingerRedirect) return <RouteRedirect to={autoPingerRedirect} text="Opening the canonical Auto Pinger dashboard…" />;
+  if (lowerPath === AUTO_PINGER_PAGE_PATH) return <Suspense fallback={<Loading text="Loading Auto Pinger…" />}><AutoPingerPage /></Suspense>;
   const productionRoute = resolveProductionRoute(path);
   if (productionRoute) return <Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} /></Suspense>;
   const browserToolRoute = getBrowserToolRouteByPath(path);

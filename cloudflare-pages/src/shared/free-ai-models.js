@@ -1,24 +1,41 @@
-// Provider-neutral public IDs accepted by the password-free Free AI API.
-// The server maps these aliases to its isolated, server-managed provider pool.
-// The random pool stays on compact chat models and dynamic free routing.
+// Public, provider-neutral model aliases. The server maps each ID to a
+// server-managed free model target; never add provider names or credentials here.
+// Keep this list in sync with FREE_AI_PUBLIC_MODEL_TARGETS in ai-chat.js.
 export const FREE_AI_MODEL_CATALOG = Object.freeze([
   Object.freeze({
     id: "auto:free",
     label: "Automatic free route",
-    description: "An automatic free model choice. The model used can change with availability.",
+    description: "Chooses from the available free-model pool and can analyze images when a compatible model is available.",
     random: true,
+    vision: true,
   }),
   Object.freeze({
     id: "gpt-oss-20b",
     label: "GPT-OSS 20B",
-    description: "A compact general-purpose choice for quick answers and everyday tasks; included in random:free.",
+    description: "A compact general-purpose model for quick answers and everyday tasks.",
     random: true,
+    vision: false,
+  }),
+  Object.freeze({
+    id: "gpt-oss-120b",
+    label: "GPT-OSS 120B",
+    description: "A larger general-purpose model for more complex tasks.",
+    random: true,
+    vision: false,
+  }),
+  Object.freeze({
+    id: "vision-27b",
+    label: "Vision 27B",
+    description: "A vision-capable model for image understanding and visual questions.",
+    random: true,
+    vision: true,
   }),
   Object.freeze({
     id: "flash-lite",
     label: "Flash-Lite 3.1",
-    description: "A fast, lightweight model for concise answers. Access and free-tier limits may vary.",
+    description: "A fast, lightweight model that supports image input and concise answers.",
     random: true,
+    vision: true,
   }),
 ]);
 
