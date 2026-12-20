@@ -2155,8 +2155,26 @@ function decodeHtml(text) {
     .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(Math.min(parseInt(n, 16), 0x10ffff)))
     .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">");
 }
-const stripHtml = value => decodeHtml(String(value).replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ").replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ").replace(/<[^>]*>/g, " "))
-  .replace(/[\s\u00a0\u2000-\u200b\u202f\u205f\u3000]+/g, " ").trim().replace(/\s+([.,;:!?])/g, "$1");
+function stripHtml(value) {
+  let text = String(value);
+  // Decode encoded markup before stripping it. Search providers sometimes return
+  // snippets where tags are entity-escaped, while other results are cut off mid-tag.
+  for (let pass = 0; pass < 3; pass++) {
+    const decoded = decodeHtml(text);
+    if (decoded === text) break;
+    text = decoded;
+  }
+  text = text
+    .replace(/<script\b[^>]*>[\s\S]*?(?:<\/script\s*>|$)/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?(?:<\/style\s*>|$)/gi, " ")
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    // The `$` alternative removes an incomplete tag fragment at the end of a
+    // bounded provider snippet, e.g. `<font co`, instead of exposing it as text.
+    .replace(/<\/?[a-z][a-z0-9:-]*(?=[\s/>]|$)[^<>]*(?:>|$)/gi, " ")
+    .replace(/<[^>]*>/g, " ");
+  return text.replace(/[\s\u00a0\u2000-\u200b\u202f\u205f\u3000]+/g, " ")
+    .trim().replace(/\s+([.,;:!?])/g, "$1");
+}
 
 async function readLimitedText(response, maxBytes, signal, onActivity = () => {}) {
   const declared = Number(response.headers.get("content-length") || 0);
