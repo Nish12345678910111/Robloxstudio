@@ -18,6 +18,7 @@ import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versi
 import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 import { MAX_VISION_IMAGE_BYTES, MAX_VISION_SOURCE_BYTES, formatByteLimit } from "../../../functions/_lib/file-limits.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-models.js";
+import { NISH_AI_PROMPT_HANDOFF_HASH_PREFIX, buildNishPromptHandoffLoginNext, readNishPromptHandoff } from "./nish-ai-prompt-handoff.js";
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
 
@@ -30,6 +31,17 @@ const MAX_DECODED_IMAGE_PIXELS = 80_000_000;
 const MAX_PARALLEL_BROWSER_TOOLS = 3;
 const VISION_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+function getNishAIChatLoginUrl(handoff = null) {
+  let storage = null;
+  try { storage = window.localStorage; } catch {}
+  const next = buildNishPromptHandoffLoginNext(handoff, {
+    storage,
+    pathname: window.location.pathname || "/nishaichat",
+    search: window.location.search || "",
+    hash: window.location.hash || "",
+  });
+  return `/nishaichat/login?next=${encodeURIComponent(next)}`;
+}
 
 function resumableTaskRequest(task) {
   const userRequest = String(task?.userMessage?.content || "").trim();
@@ -811,6 +823,7 @@ export default function TempAIChatPage() {
   const [memoryLoaded, setMemoryLoaded] = useState(false);
   const [visibleMessageCount, setVisibleMessageCount] = useState(CHAT_MESSAGE_PAGE_SIZE);
   const [draft, setDraft] = useState("");
+  const [promptHandoff, setPromptHandoff] = useState(null);
   const [visionImage, setVisionImage] = useState(null);
   const [imageProcessing, setImageProcessing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -831,6 +844,7 @@ export default function TempAIChatPage() {
   const [speakingMessageId, setSpeakingMessageId] = useState(null);
   const [error, setError] = useState("");
   const storeRef = useRef(null);
+  const promptHandoffRef = useRef(null);
   const activeChatRef = useRef(null);
   const chatsRef = useRef([]);
   const persistTimerRef = useRef(null);
@@ -925,7 +939,7 @@ export default function TempAIChatPage() {
           body: JSON.stringify({ note }),
         });
         const data = await response.json().catch(() => ({}));
-        if (response.status === 401) { location.replace("/nishaichat/login?next=%2Fnishaichat"); throw new Error("Sign in again to save account memory."); }
+        if (response.status === 401) { location.replace(getNishAIChatLoginUrl(promptHandoffRef.current)); throw new Error("Sign in again to save account memory."); }
         if (!response.ok || !Array.isArray(data.notes)) throw new Error(data.error || "Account memory could not be saved.");
         for (const savedNote of data.notes) if (typeof savedNote === "string") saved.add(savedNote);
         persistentMemoryNotesRef.current = [...saved].slice(-20);
@@ -947,13 +961,27 @@ export default function TempAIChatPage() {
   }, []);
 
   useEffect(() => {
+    let storage = null;
+    try { storage = window.localStorage; } catch {}
+    const handoffResult = readNishPromptHandoff({ storage, hash: window.location.hash });
+    if (!handoffResult?.handoff) return;
+    promptHandoffRef.current = handoffResult.handoff;
+    setPromptHandoff(handoffResult.handoff);
+    setDraft(current => current.trim() ? current : handoffResult.handoff.userPrompt);
+    setWorkspaceNotice(`${handoffResult.handoff.title || "PromptVault prompt"} is ready to edit. It will not send until you choose Send.`);
+    if (handoffResult.source === "url" && window.location.hash.startsWith(NISH_AI_PROMPT_HANDOFF_HASH_PREFIX)) {
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}`);
+    }
+  }, []);
+
+  useEffect(() => {
     let active = true;
     fetch("/api/me", { cache: "no-store" })
       .then(async response => ({ response, data: await response.json().catch(() => ({})) }))
       .then(({ response, data }) => {
         if (!active) return;
         if (response.status === 401) {
-          location.replace("/nishaichat/login?next=%2Fnishaichat");
+          location.replace(getNishAIChatLoginUrl(promptHandoffRef.current));
           return;
         }
         if (!response.ok || !data.user) throw new Error(data.error || "Could not load your account.");
@@ -1122,6 +1150,7 @@ export default function TempAIChatPage() {
           failureText: active.failureText,
           generateTitle: active.generateTitle,
           visionDescription: active.visionDescription,
+          userPromptInstructions: active.userPromptInstructions,
           currentUserRequest: interruptedTask ? "Continue" : active.currentUserRequest,
           ...(interruptedTask ? { resumeTaskRequest: resumableTaskRequest(interruptedTask) } : {}),
           mode: "continue",
@@ -1269,6 +1298,7 @@ export default function TempAIChatPage() {
     const currentHistoryForMemory = Array.isArray(options.currentHistoryForMemory) ? options.currentHistoryForMemory : messagesRef.current;
     const currentUserRequest = String(options.currentUserRequest ?? [...currentHistoryForMemory].reverse().find(message => message?.role === "user")?.content ?? "").trim().slice(0, 8_000);
     const resumeTaskRequest = String(options.resumeTaskRequest || "").trim().slice(0, 8_000);
+    const userPromptInstructions = String(options.userPromptInstructions || "").trim().slice(0, 4_000);
     const requestChatId = String(activeChatRef.current?.id || "");
     const requestCurrentHistoryIndex = buildCurrentHistoryIndex(currentHistoryForMemory);
     const requestSavedChatsIndex = buildSavedChatsIndex(chatsRef.current, activeChatRef.current?.id);
@@ -1280,7 +1310,7 @@ export default function TempAIChatPage() {
     const abort = new AbortController();
     const attemptId = makeId();
     abortRef.current = abort;
-    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, visionDescription, attemptId, workflowState, currentUserRequest, resumeTaskRequest };
+    activeRequestRef.current = { abort, history, assistantMessage, failureText, generateTitle, visionDescription, attemptId, workflowState, currentUserRequest, resumeTaskRequest, userPromptInstructions };
     const isRequestCurrent = () => !abort.signal.aborted && activeRequestRef.current?.abort === abort;
     const throwIfRequestStale = () => {
       if (!isRequestCurrent()) throw new DOMException("Request stopped.", "AbortError");
@@ -1490,6 +1520,7 @@ export default function TempAIChatPage() {
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
             currentUserRequest,
+            ...(userPromptInstructions ? { userPromptInstructions } : {}),
             artifactRequestId: assistantMessage.id,
             ...(resumeTaskRequest ? { resumeTaskRequest } : {}),
             currentHistoryIndex: requestCurrentHistoryIndex,
@@ -1507,7 +1538,7 @@ export default function TempAIChatPage() {
         });
         resetIdleTimer();
         if (response.status === 401) {
-          location.replace("/nishaichat/login?next=%2Fnishaichat");
+          location.replace(getNishAIChatLoginUrl(promptHandoffRef.current));
           return false;
         }
         if (!response.ok) {
@@ -1821,6 +1852,7 @@ export default function TempAIChatPage() {
           failureText,
           generateTitle,
           visionDescription,
+          userPromptInstructions,
           currentUserRequest: interruptedTask ? "Continue" : currentUserRequest,
           ...(interruptedTask ? { resumeTaskRequest: resumableTaskRequest(interruptedTask) } : resumeTaskRequest ? { resumeTaskRequest } : {}),
           mode: "continue",
@@ -1892,12 +1924,15 @@ export default function TempAIChatPage() {
     }
 
     const content = typedContent || "Please describe the image I attached.";
+    const userPromptInstructions = String(promptHandoff?.systemPrompt || "");
     const previousMessages = messagesRef.current;
     const continuationTask = !selectedImage && isContinuationRequest(content)
       ? findLatestInterruptedTask(previousMessages)
       : null;
     setDraft("");
     setVisionImage(null);
+    promptHandoffRef.current = null;
+    setPromptHandoff(null);
     const userMessage = { id: makeId(), role: "user", content };
     const assistantMessage = { id: makeId(), role: "assistant", content: "", artifacts: [], ...(visionDescription ? { visionDescription } : {}) };
     const currentHistoryForMemory = [...previousMessages, userMessage];
@@ -1915,6 +1950,7 @@ export default function TempAIChatPage() {
       ...(continuationTask ? { mode: "continue" } : {}),
       ...(visionDescription ? { visionDescription } : {}),
       ...(visionImagePayload ? { visionImage: visionImagePayload } : {}),
+      ...(userPromptInstructions ? { userPromptInstructions } : {}),
     });
   }
 
@@ -2014,6 +2050,7 @@ export default function TempAIChatPage() {
     await requestAssistant(failed.history, assistantMessage, failed.failureText, {
       generateTitle: failed.generateTitle === true,
       visionDescription: failed.visionDescription,
+      ...(failed.userPromptInstructions ? { userPromptInstructions: failed.userPromptInstructions } : {}),
       currentUserRequest: failed.currentUserRequest || (String(failed.history?.at(-1)?.content || "").includes("The user's continuation message was:") ? "Continue" : [...(failed.history || [])].reverse().find(message => message?.role === "user")?.content || ""),
       ...(failed.resumeTaskRequest ? { resumeTaskRequest: failed.resumeTaskRequest } : {}),
       workflowState: failed.workflowState || assistantMessage.workflowState,
@@ -2344,7 +2381,7 @@ export default function TempAIChatPage() {
 
   if (checkingAccount) return <main className="temp-ai-check"><span className="temp-ai-spinner" />Opening Nish AI Chat…</main>;
   if (!account) return <main className="temp-ai-check temp-ai-check-error"><section><b>Sign in to use Nish AI Chat</b><p>{accountError || "Use your Nish Productions account to continue."}</p>
-    <a href="/nishaichat/login?next=%2Fnishaichat">Continue to sign in</a></section></main>;
+    <a href="/nishaichat/login?next=%2Fnishaichat" onClick={event => { event.preventDefault(); location.assign(getNishAIChatLoginUrl(promptHandoffRef.current)); }}>Continue to sign in</a></section></main>;
 
   const retrySeconds = retryWaitSeconds();
   const retryActionLabel = retryRequest?.workflowState?.clientToolResults?.length ? "Continue" : "Retry";
@@ -2436,6 +2473,11 @@ export default function TempAIChatPage() {
           <button type="button" onClick={() => { setError(""); setRetryRequest(null); setStorageError(""); setMemoryWarning(""); setWorkspaceNotice(""); }}>Dismiss</button>
         </div>}
         <form className="temp-ai-composer" onSubmit={sendMessage}>
+          {promptHandoff && <aside className="temp-ai-prompt-handoff" aria-label="PromptVault handoff">
+            <div><b>PromptVault · {promptHandoff.title || "Reusable prompt"}</b><small>{promptHandoff.systemPrompt ? "The system instruction below will apply to your next message only. Review the prompt and choose Send when ready." : "The transferred prompt is ready to edit. Nothing will run until you choose Send."}</small></div>
+            {promptHandoff.systemPrompt && <details><summary>Review system instruction</summary><pre>{promptHandoff.systemPrompt}</pre></details>}
+            <button type="button" onClick={() => { promptHandoffRef.current = null; setPromptHandoff(null); setWorkspaceNotice("PromptVault instructions removed."); }} aria-label="Remove PromptVault instructions">Remove</button>
+          </aside>}
           <input ref={visionImagePickerRef} className="temp-ai-hidden-file-input" type="file" accept="image/jpeg,image/png,image/webp" onChange={selectVisionImage} />
           {visionImage && <div className="temp-ai-image-attachment" aria-live="polite">
             <span className="temp-ai-image-attachment-icon" aria-hidden="true">▧</span>

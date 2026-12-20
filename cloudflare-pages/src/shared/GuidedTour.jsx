@@ -39,6 +39,15 @@ export default function GuidedTour({ tourId, steps = [], autoPrompt = true, clas
   }, [autoPrompt, storageKey, steps.length]);
 
   useEffect(() => {
+    const onReplay = event => {
+      if (event.detail?.id && event.detail.id !== tourId) return;
+      start();
+    };
+    window.addEventListener("nish:replay-guided-tour", onReplay);
+    return () => window.removeEventListener("nish:replay-guided-tour", onReplay);
+  }, [tourId, steps.length]);
+
+  useEffect(() => {
     if (mode !== "active") return undefined;
     const update = () => {
       setViewport({ width: window.innerWidth, height: window.innerHeight });

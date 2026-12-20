@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { CLOUDFLARE_HOME_SEO } from "../cloudflare-pages/src/shared/public-home-seo.js";
+import { NISH_DEVTOOLS_TOOL_COUNT } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
+import { NISH_DISCORD_TOOLS } from "../cloudflare-pages/src/shared/nish-discord-tools-seo.js";
+import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const home = read("../cloudflare-pages/src/shared/PublicHome.jsx");
@@ -44,9 +47,12 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(home, /className="np-header-cta" href=\{cloudflareHref\("\/cloudphone\/", deployment\)\}/);
   assert.match(home, /href="#deployments">Explore projects/);
   assert.match(home, /href: cloudflareHref\("\/cloudphone\/", deployment\)/);
-  assert.match(home, /href: cloudflareHref\("\/chat\/", deployment\)/);
+  assert.match(home, /href=\{cloudflareHref\("\/chat\/", deployment\)\}/);
   assert.match(home, /href: cloudflareHref\("\/nishaichat\/", deployment\)/);
   assert.match(home, /name: "Nish Discord Tools"/);
+  assert.match(home, /name: "Nish BloxForge"/);
+  assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
+  assert.ok(home.includes(`cloudflareHref("${HOME_PRODUCTIONS_PATH}", deployment)`));
   assert.match(home, /href: cloudflareHref\("\/nishdiscordtools\/", deployment\)/);
   assert.match(home, /href=\{cloudflareHref\("\/nishdiscordtools\/", deployment\)\}/);
   assert.match(home, /action: "Explore Discord Tools"/);
@@ -59,7 +65,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(home, /deployment === "cloudflare" && <LiveTelemetry presence=\{presence\} \/>/);
   assert.match(home, /np-project-live-count/);
   assert.match(home, /service: "cloudphone"/);
-  assert.match(home, /service: "chat"/);
+  assert.match(home, /key: "chat"/);
   assert.match(home, /service: "aichat"/);
   assert.match(home, /service: "devtools"/);
   assert.match(wranglerConfig, /"name": "nishproductions"/);
@@ -95,13 +101,13 @@ test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Goog
 
   assert.equal(googleVerificationFile, "google-site-verification: google2cedf746eaf48156.html");
   assert.equal(googleVerificationCleanUrl, googleVerificationFile);
-  assert.equal(seo.title, "Nish Productions | Cloud Phone, Chat & Discord Tools");
+  assert.equal(seo.title, "Nish Productions | AI, PDF, Discord, DevTools & BloxForge");
   assert.ok(seo.title.length <= 65);
   assert.ok(seo.description.length <= 160);
-  assert.ok(seo.description.includes("Nish Chat"));
-  assert.ok(seo.description.includes("Nish AI Chat"));
-  assert.ok(seo.description.includes("Nish DevTools"));
-  assert.ok(seo.description.includes("9 browser-only Discord tools"));
+  assert.ok(seo.description.includes("AI Chat"));
+  assert.ok(seo.description.includes(`${NISH_DEVTOOLS_TOOL_COUNT}+ DevTools`));
+  assert.ok(seo.description.includes(`${NISH_DISCORD_TOOLS.length} Discord tools`));
+  assert.ok(seo.description.includes(`${PRODUCTION_SUITES.length} browser-only suites`));
   assert.ok(seo.keywords.includes("Nish DevTools"));
   assert.ok(seo.keywords.includes("Nish Discord Tools"));
   assert.equal(seo.canonical, "https://nishproductions.pages.dev/home");
@@ -307,7 +313,7 @@ test("home page uses layered motion without burdening mobile or reduced-motion u
   assert.match(homeStyles, /\.np-project-card:hover::before/);
   assert.match(homeStyles, /\.np-header-nav a:hover::after/);
   assert.match(homeStyles, /@media \(max-width: 620px\)/);
-  assert.match(homeStyles, /\.np-project-grid \{ display: grid; grid-template-columns: minmax\(0, 560px\); justify-content: center;/);
+  assert.match(homeStyles, /\.np-project-grid \{ grid-template-columns: minmax\(0, 560px\); justify-content: center;/);
   assert.match(homeStyles, /\.np-project-grid \{ grid-template-columns: 1fr; gap: 11px;/);
   assert.match(homeStyles, /\.np-home-grid,\.np-deploy-halo,\.np-deploy-preview::before,\.np-deploy-preview::after,\.np-deploy-window,\.np-deploy-float,\.np-deploy-spark/);
   assert.match(homeStyles, /\.np-home-grid \{ opacity: \.2; animation: np-grid-breathe-mobile 26s/);
@@ -373,6 +379,7 @@ test("canonical public pages are indexable while private app areas stay out of s
   assert.match(cloudflareMiddleware, /path === "\/nishaichat\/free_ai\/web"/);
   assert.match(cloudflareMiddleware, /path === "\/nishaichat\/free_ai\/web\/documents\/models"/);
   assert.match(cloudflareMiddleware, /path === "\/nishaichat\/free_ai\/web"[\s\S]*?path === "\/nishaichat\/free_ai\/web\/documents\/models"/);
+  assert.match(cloudflareMiddleware, /path === "\/home\/productions"/);
   assert.ok(read("../cloudflare-pages/public/robots.txt").includes("Allow: \/nishaichat\/free_ai\/web"));
   assert.ok(read("../cloudflare-pages/public/robots.txt").includes("Disallow: \/nishaichat\/free_ai\/web\/api"));
   assert.match(cloudflareMiddleware, /isPublicIndexablePage\(pathname\)[\s\S]*headers\.delete\("X-Robots-Tag"\)/);
@@ -387,16 +394,19 @@ test("canonical public pages are indexable while private app areas stay out of s
 
 test("Cloudflare Deployment Directory lists Nish DevTools and Discord tools as published projects", () => {
   assert.match(home, /name: "Nish DevTools"/);
-  assert.match(home, /category: `Captions · Video · Fonts · \$\{NISH_DEVTOOLS_TOOL_COUNT\}\+ Tools`/);
+  assert.ok(home.includes("category: `Browser utilities · "));
   assert.match(home, /<h3>\{project\.name\}<\/h3>/);
-  assert.match(home, /Create captions, edit video, style text, format code, and use \$\{NISH_DEVTOOLS_TOOL_COUNT\}\+ browser-based tools with files kept on your device\./);
-  assert.match(home, /footLabel: "100% BROWSER-ONLY · ZERO SERVER"/);
+  assert.ok(home.includes("Format code, transform files, create media, and use "));
+  assert.match(home, /footLabel: "LOCAL PROCESSING · NO SERVER"/);
   assert.match(home, /action: "Open Nish DevTools"/);
   assert.match(home, /href: cloudflareHref\("\/nishdevtools\/", deployment\)/);
   assert.match(home, /name: "Nish Discord Tools"/);
+  assert.match(home, /name: "Nish BloxForge"/);
+  assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
+  assert.ok(home.includes(`cloudflareHref("${HOME_PRODUCTIONS_PATH}", deployment)`));
   assert.match(home, /action: "Explore Discord Tools"/);
   assert.match(home, /deployment !== "vercel"/);
-  assert.equal((home.match(/status: "PUBLISHED"/g) || []).length, 5);
+  assert.equal((home.match(/status: "PUBLISHED"/g) || []).length, 6);
   assert.match(home, /featuredProjects\.filter\(project => project\.status === "PUBLISHED"\)\.length/);
   assert.match(home, /String\(publishedProjectCount\)\.padStart\(2, "0"\)/);
   assert.match(home, /\{publishedProjectCount\} published projects/);

@@ -12,10 +12,13 @@ import TempAIChatPage from "./shared/TempAIChatPage.jsx";
 import AIDatabaseManagerPage from "./shared/AIDatabaseManagerPage.jsx";
 import AIPDFStudioPage from "./shared/AIPDFStudioPage.jsx";
 import ProductionAccessDenied from "./shared/ProductionAccessDenied.jsx";
+import GlobalToolNavigator from "./shared/GlobalToolNavigator.jsx";
 import { configureMotionPreference } from "./shared/motion-preferences.js";
 const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
 const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
 const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
+const ProductionsDirectoryPage = lazy(() => import("./shared/ProductionsDirectoryPage.jsx"));
+const ProductionSuitePage = lazy(() => import("./shared/ProductionSuitePage.jsx"));
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 const NishDevToolsDocumentsPage = lazy(() => import("./shared/NishDevToolsDocumentsPage.jsx"));
 const NishDiscordToolsPage = lazy(() => import("./shared/NishDiscordToolsPage.jsx"));
@@ -23,6 +26,7 @@ const DiscordWebhookStudio = lazy(() => import("./shared/DiscordWebhookStudio.js
 import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-routes.js";
 import { getNishDiscordToolPath, NISH_DISCORD_TOOL_BY_SLUG, NISH_DISCORD_TOOLS_ROOT, resolveNishDiscordToolSlug } from "./shared/nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
+import { HOME_PRODUCTIONS_PATH, resolveProductionRoute } from "./shared/productionsRegistry.ts";
 import "./shared/globals.css";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
@@ -104,7 +108,7 @@ function DashboardRoute({ initialUserId = null }) {
   return <Dashboard user={state.user} tokenReady={state.tokenReady} adSlot={<HilltopAd />} initialUserId={initialUserId} />;
 }
 
-function App() {
+function RouteContent() {
   const presence = useLivePresence();
   useEffect(() => configureMotionPreference(), []);
   const path = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
@@ -112,6 +116,9 @@ function App() {
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <AccountPortalRedirect mode="login" defaultNext="/home" />;
   if (path === "/home") return <PublicHome presence={presence} />;
+  if (path === HOME_PRODUCTIONS_PATH) return <Suspense fallback={<Loading text="Loading all Productions…" />}><ProductionsDirectoryPage /></Suspense>;
+  const productionRoute = resolveProductionRoute(path);
+  if (productionRoute) return <Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} /></Suspense>;
   if (path === "/home/account" || path === "/home/account/login") return <AccountPortalRoute initialMode="login" />;
   if (path === "/home/account/signup" || path === "/home/account/register") return <AccountPortalRoute initialMode="register" />;
   if (path === "/discord-webhook-sender") return <Suspense fallback={<Loading text="Loading Discord Webhook Studio…" />}><DiscordWebhookStudio /></Suspense>;
@@ -175,6 +182,10 @@ function App() {
     return id && !id.includes("/") ? <PhoneRoute phoneId={id} /> : <Problem text="Cloud phone not found." />;
   }
   return <main className="wrap"><div className="notFound"><div className="nfIcon">✦</div><h1>Page not found</h1><p className="muted">That link doesn’t lead to a Nish Productions development.</p><a className="btnLink" href="/home">Back to Nish Productions</a></div></main>;
+}
+
+function App() {
+  return <><RouteContent /><GlobalToolNavigator /></>;
 }
 
 createRoot(document.getElementById("root")).render(<App />);

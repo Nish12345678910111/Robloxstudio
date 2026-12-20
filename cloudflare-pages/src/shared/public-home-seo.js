@@ -1,9 +1,10 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN, NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
 import { NISH_DISCORD_TOOLS } from "./nish-discord-tools-seo.js";
+import { PRODUCTION_SUITES } from "./productionsRegistry.ts";
 
 export const CLOUDFLARE_HOME_SEO = Object.freeze({
-  title: "Nish Productions | Cloud Phone, Chat & Discord Tools",
-  description: `Nish Productions: Nish Cloud Phone, Nish Chat, Nish AI Chat, ${NISH_DEVTOOLS_TOOL_COUNT}+ free Nish DevTools, and ${NISH_DISCORD_TOOLS.length} browser-only Discord tools for polls, webhooks, and timestamps.`,
+  title: "Nish Productions | AI, PDF, Discord, DevTools & BloxForge",
+  description: `Explore AI Chat, PDF Studio, ${NISH_DEVTOOLS_TOOL_COUNT}+ DevTools, ${NISH_DISCORD_TOOLS.length} Discord tools, and ${PRODUCTION_SUITES.length} browser-only suites for gaming, creators, security, web, and study.`,
   keywords: [
     "Nish Productions",
     "Nish Cloud Phone",
