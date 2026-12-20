@@ -6,16 +6,17 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { NISH_DEVTOOLS } from "./src/shared/nish-devtools-catalog.js";
 import { NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT, getNishDiscordToolPath, getNishDiscordToolSeo } from "./src/shared/nish-discord-tools-seo.js";
 import { CLOUDFLARE_HOME_SEO } from "./src/shared/public-home-seo.js";
-import { getNishDevToolSeo, getNishDevToolDocumentSeo } from "./src/shared/nish-devtools-seo.js";
+import { getLegalSeo } from "./src/shared/legal-seo.js";
+import { getNishDevToolSeo, getNishDevToolDocumentSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "./src/shared/nish-devtools-seo.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js";
-import { renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
+import { getNishSitemapEntries, renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
 import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./src/shared/free-ai-models.js";
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
 import { getProductionPath, getProductionSeo, PRODUCTION_SUITES } from "./src/shared/productionsRegistry.ts";
 import { DIRECTORY_ITEMS, getProductionsDirectorySeo } from "./src/shared/productionsDirectoryData.js";
 import { BROWSER_TOOL_ROUTES, getBrowserToolSeo } from "./src/shared/browser-tools-catalog.js";
 import { HOME_PRODUCTIONS_PATH } from "./src/shared/productionsRegistry.ts";
-import { PRODUCTIONS_MORE_TOOLS, getProductionsMoreSeo } from "./src/shared/productionsExpansionCatalog.js";
+import { PRODUCTIONS_MORE_CATALOG_ITEMS, PRODUCTIONS_MORE_CATEGORIES, PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_TOOLS, getProductionsMoreSeo } from "./src/shared/productionsExpansionCatalog.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = path.resolve(root, "..");
@@ -50,6 +51,146 @@ function replaceJsonLd(html, data) {
   const serialized = JSON.stringify(data).replaceAll("<", `${String.fromCharCode(92)}u003c`);
   const tag = `<script id="nish-seo-jsonld" type="application/ld+json">${serialized}</script>`;
   return html.replace("</head>", `  ${tag}\n</head>`);
+}
+
+function staticHtmlCandidates(route) {
+  const value = String(route || "");
+  if (!value.startsWith("/") || value.startsWith("//") || value.includes("..")) throw new Error(`Invalid SEO route path: ${route}`);
+  const relative = value.slice(1);
+  if (!relative) throw new Error(`Invalid SEO route path: ${route}`);
+  return [path.join(outputDirectory, `${relative}.html`), path.join(outputDirectory, relative, "index.html")];
+}
+
+function expectedSeoMetadataByPath() {
+  const expected = new Map();
+  const add = metadata => {
+    if (!metadata?.canonical) throw new Error("A sitemap page is missing canonical SEO metadata.");
+    const url = new URL(metadata.canonical);
+    if (url.origin !== NISH_DEVTOOLS_SITE_ORIGIN || url.search || url.hash) throw new Error(`Invalid canonical SEO URL: ${metadata.canonical}`);
+    const previous = expected.get(url.pathname);
+    if (previous && (previous.title !== metadata.title || previous.description !== metadata.description || previous.canonical !== metadata.canonical)) {
+      throw new Error(`Conflicting SEO metadata is registered for ${url.pathname}`);
+    }
+    expected.set(url.pathname, metadata);
+  };
+
+  for (const metadata of [
+    CLOUDFLARE_HOME_SEO,
+    getProductionsDirectorySeo(),
+    getProductionsMoreSeo(PRODUCTIONS_MORE_HUB_PATH),
+    getNishDevToolSeo(),
+    getNishDevToolDocumentSeo(),
+    getNishDiscordToolSeo(),
+    FREE_AI_PAGE_META,
+    FREE_AI_DOCUMENTS_META,
+    FREE_AI_MODELS_META,
+    getLegalSeo(false),
+    getLegalSeo(true),
+  ]) add(metadata);
+  for (const tool of NISH_DEVTOOLS) add(getNishDevToolSeo(tool));
+  for (const document of NISH_DEVTOOL_DOCUMENTS) add(getNishDevToolDocumentSeo(document));
+  for (const tool of NISH_DISCORD_TOOLS) add(getNishDiscordToolSeo(tool.slug));
+  for (const suite of PRODUCTION_SUITES) {
+    add(getProductionSeo(suite.slug));
+    for (const tool of suite.tools) add(getProductionSeo(suite.slug, tool.slug));
+  }
+  for (const tool of PRODUCTIONS_MORE_TOOLS) add(getProductionsMoreSeo(tool.path));
+  for (const route of BROWSER_TOOL_ROUTES) {
+    if (route.family !== "nishdiscordtools") add(getBrowserToolSeo(route));
+  }
+  return expected;
+}
+
+function getStaticSeoToolRoutes() {
+  const paths = [
+    ...NISH_DEVTOOLS.map(tool => new URL(getNishDevToolSeo(tool).canonical).pathname),
+    ...NISH_DISCORD_TOOLS.map(tool => new URL(getNishDiscordToolSeo(tool.slug).canonical).pathname),
+    ...PRODUCTION_SUITES.flatMap(suite => suite.tools.map(tool => new URL(getProductionSeo(suite.slug, tool.slug).canonical).pathname)),
+    ...PRODUCTIONS_MORE_TOOLS.map(tool => tool.path),
+    ...BROWSER_TOOL_ROUTES.filter(route => route.family !== "nishdiscordtools").map(route => new URL(getBrowserToolSeo(route).canonical).pathname),
+  ];
+  return new Set(paths);
+}
+
+async function verifyStaticSeoRoutes() {
+  const sitemapEntries = getNishSitemapEntries();
+  const expectedMetadata = expectedSeoMetadataByPath();
+  if (expectedMetadata.size !== sitemapEntries.length) throw new Error(`SEO metadata covers ${expectedMetadata.size} routes; the sitemap has ${sitemapEntries.length}.`);
+  const sitemapXml = await readFile(path.join(outputDirectory, "sitemap.xml"), "utf8");
+  const sitemapLocations = new Set(sitemapXml.split("<loc>").slice(1).map(entry => entry.split("</loc>", 1)[0]));
+  const toolRoutes = getStaticSeoToolRoutes();
+  for (const entry of sitemapEntries) {
+    const routeUrl = new URL(entry.url);
+    const route = routeUrl.pathname;
+    const metadata = expectedMetadata.get(route);
+    if (routeUrl.origin !== NISH_DEVTOOLS_SITE_ORIGIN || !sitemapLocations.has(entry.url) || !metadata || metadata.canonical !== entry.url) {
+      throw new Error(`Sitemap is missing canonical route metadata for ${entry.url}`);
+    }
+    let html;
+    let resolvedPath = "";
+    for (const candidate of staticHtmlCandidates(route)) {
+      try { html = await readFile(candidate, "utf8"); resolvedPath = candidate; break; }
+      catch (error) { if (error?.code !== "ENOENT") throw error; }
+    }
+    if (!html) throw new Error(`Missing route-specific static HTML for ${route}`);
+
+    const canonicalPrefix = '<link rel="canonical" href="';
+    const canonicalStart = html.indexOf(canonicalPrefix);
+    const canonicalEnd = canonicalStart < 0 ? -1 : html.indexOf('"', canonicalStart + canonicalPrefix.length);
+    const canonical = canonicalEnd < 0 ? "" : html.slice(canonicalStart + canonicalPrefix.length, canonicalEnd);
+    if (canonical !== entry.url) throw new Error(`Canonical mismatch for ${route} in ${resolvedPath}: expected ${entry.url}, received ${canonical || "none"}`);
+
+    const titleStart = html.indexOf("<title>");
+    const titleEnd = titleStart < 0 ? -1 : html.indexOf("</title>", titleStart);
+    const title = titleEnd < 0 ? "" : html.slice(titleStart + "<title>".length, titleEnd);
+    const metaValue = (attribute, name) => {
+      const prefix = `<meta ${attribute}="${name}" content="`;
+      const start = html.indexOf(prefix);
+      if (start < 0) return "";
+      const end = html.indexOf('"', start + prefix.length);
+      return end < 0 ? "" : html.slice(start + prefix.length, end);
+    };
+    const description = metaValue("name", "description");
+    const robots = metaValue("name", "robots");
+    const expectedTitle = escapeHtml(metadata.title);
+    const expectedDescription = escapeHtml(metadata.description);
+    if (title !== expectedTitle || description !== expectedDescription || robots.toLowerCase().includes("noindex")) {
+      throw new Error(`Static title, description, or indexability mismatch for ${route}`);
+    }
+    if (metaValue("name", "keywords") !== escapeHtml(metadata.keywords.join(", "))
+      || metaValue("property", "og:title") !== expectedTitle || metaValue("property", "og:description") !== expectedDescription
+      || metaValue("property", "og:url") !== escapeHtml(entry.url) || metaValue("property", "og:type") !== "website"
+      || metaValue("property", "og:site_name") !== escapeHtml(metadata.siteName || "Nish DevTools")
+      || metaValue("name", "twitter:card") !== "summary" || metaValue("name", "twitter:title") !== expectedTitle
+      || metaValue("name", "twitter:description") !== expectedDescription) {
+      throw new Error(`Open Graph or Twitter metadata mismatch for ${route}`);
+    }
+
+    if (toolRoutes.has(route)) {
+      const jsonLdPrefix = '<script id="nish-seo-jsonld" type="application/ld+json">';
+      const jsonLdStart = html.indexOf(jsonLdPrefix);
+      const jsonLdEnd = jsonLdStart < 0 ? -1 : html.indexOf("</script>", jsonLdStart + jsonLdPrefix.length);
+      let graph;
+      try { graph = JSON.parse(jsonLdEnd < 0 ? "null" : html.slice(jsonLdStart + jsonLdPrefix.length, jsonLdEnd)); }
+      catch { throw new Error(`Invalid JSON-LD for tool route ${route}`); }
+      const nodes = Array.isArray(graph?.["@graph"]) ? graph["@graph"] : [graph];
+      if (!nodes.some(node => node?.["@type"] === "SoftwareApplication" || node?.["@type"] === "WebApplication" || (Array.isArray(node?.["@type"]) && node["@type"].some(type => type === "SoftwareApplication" || type === "WebApplication")))) {
+        throw new Error(`Tool route ${route} is missing SoftwareApplication/WebApplication JSON-LD`);
+      }
+    }
+  }
+  if (sitemapLocations.size !== sitemapEntries.length) throw new Error(`Sitemap contains ${sitemapLocations.size} entries; expected exactly ${sitemapEntries.length} canonical routes`);
+  const robots = await readFile(path.join(outputDirectory, "robots.txt"), "utf8");
+  const robotsRules = robots.split("\n").map(line => line.trim().toLowerCase());
+  const blocksMoreProductions = robotsRules.some(line => {
+    if (!line.startsWith("disallow:")) return false;
+    const rule = line.slice("disallow:".length).trim();
+    return rule && PRODUCTIONS_MORE_HUB_PATH.startsWith(rule.split("*")[0].replace(/\$$/, ""));
+  });
+  if (!robotsRules.includes("allow: /") || !robots.includes(`Sitemap: ${NISH_DEVTOOLS_SITE_ORIGIN}/sitemap.xml`) || blocksMoreProductions) {
+    throw new Error("robots.txt must allow public routes and reference the canonical sitemap without blocking More Productions");
+  }
+  console.info(`[static seo] Verified ${sitemapEntries.length} canonical pages and ${toolRoutes.size} SoftwareApplication/WebApplication routes.`);
 }
 
 function renderSeoHead(template, metadata, tool = null, toolDocument = null) {
@@ -130,18 +271,37 @@ function renderBrowserToolsCatalogFallback() {
     const hub = category === "Discord" ? `<li><a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a> — Search the full Discord utilities directory.</li>` : "";
     return `<section><h3>${escapeHtml(category)}</h3><ul>${hub}${links}</ul></section>`;
   }).join("");
-  return `<noscript><section aria-label="Browser tool directory"><p>Nish Productions · Browser-only utilities</p><h2>Explore 51 browser tools</h2><p>Search, filter, and open focused utilities for Discord, developer tasks, Roblox creators, media, and everyday workflows. Processing stays in this browser; optional provider requests go directly to that provider.</p>${sections}</section></noscript>`;
+  return `<noscript><section aria-label="Browser tool directory"><p>Nish Productions · Browser-only utilities</p><h2>Explore 51 browser tools</h2><p>Search, filter, and open focused utilities for Discord, developer tasks, Roblox creators, media, and everyday workflows. Processing stays in this browser; optional provider requests go directly to that provider.</p><p><a href="${PRODUCTIONS_MORE_HUB_PATH}">More Productions</a> · <a href="/home/productions">All Productions</a> · <a href="/nishdevtools">Nish DevTools</a> · <a href="${NISH_DISCORD_TOOLS_ROOT}">Nish Discord Tools</a></p>${sections}</section></noscript>`;
+}
+
+function renderMoreProductionsHubFallback() {
+  const sections = PRODUCTIONS_MORE_CATEGORIES.filter(category => category !== "All").map(category => {
+    const links = PRODUCTIONS_MORE_CATALOG_ITEMS.filter(item => item.category === category).map(item => {
+      if (!item.path.startsWith("/") || item.path.startsWith("//")) throw new Error(`More Productions item has a non-canonical internal href: ${item.path}`);
+      return `<li><a href="${escapeHtml(item.path)}">${escapeHtml(item.title)}</a> — ${escapeHtml(item.description)}</li>`;
+    }).join("");
+    return links ? `<section><h2>${escapeHtml(category)}</h2><ul>${links}</ul></section>` : "";
+  }).join("");
+  const metadata = getProductionsMoreSeo(PRODUCTIONS_MORE_HUB_PATH);
+  const questions = metadata.faqs.map(([question, answer]) => `<section><h2>${escapeHtml(question)}</h2><p>${escapeHtml(answer)}</p></section>`).join("");
+  return `<noscript><main><p>Nish Productions · Browser-only directory</p><h1>More Productions</h1><p>${escapeHtml(metadata.description)}</p><nav aria-label="Production hubs"><a href="/home">Nish Productions</a> · <a href="/home/productions">All Productions</a> · <a href="/nishdevtools">Nish DevTools</a> · <a href="${NISH_DISCORD_TOOLS_ROOT}">Nish Discord Tools</a></nav>${sections}<h2>Frequently asked questions</h2>${questions}</main></noscript>`;
+}
+
+function renderLegalFallback(privacy = false) {
+  const metadata = getLegalSeo(privacy);
+  const routeName = privacy ? "Privacy Policy" : "Terms of Service";
+  return `<noscript><main><h1>${escapeHtml(routeName)}</h1><p>${escapeHtml(metadata.description)}</p><p><a href="/home">Nish Productions</a> · <a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Policy</a></p></main></noscript>`;
 }
 
 function renderBrowserToolFallback(route) {
   const steps = route.guide.map(step => `<li>${escapeHtml(step)}</li>`).join("");
   const faqs = route.faqs.map(([question, answer]) => `<details><summary>${escapeHtml(question)}</summary><p>${escapeHtml(answer)}</p></details>`).join("");
-  return `<noscript><main><p>${escapeHtml(route.category)} · 100% Browser · No Server</p><h1>${escapeHtml(route.title)}</h1><p>${escapeHtml(route.description)}</p><p>Processing runs in your browser. No Nish server, backend proxy, or database is used. Any optional third-party request starts only when you choose it and goes directly from this browser.</p><details><summary>How to use ${escapeHtml(route.shortTitle)}</summary><ol>${steps}</ol></details><h2>Quick answers</h2>${faqs}<p><a href="/home#browser-tools">Browse all browser tools</a>${route.family === "devtools" ? ' · <a href="/nishdevtools">Nish DevTools directory</a>' : route.family === "nishdiscordtools" ? ` · <a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a>` : ""}</p></main></noscript>`;
+  return `<noscript><main><p>${escapeHtml(route.category)} · 100% Browser · No Server</p><h1>${escapeHtml(route.title)}</h1><p>${escapeHtml(route.description)}</p><p>Processing runs in your browser. No Nish server, backend proxy, or database is used. Any optional third-party request starts only when you choose it and goes directly from this browser.</p><details><summary>How to use ${escapeHtml(route.shortTitle)}</summary><ol>${steps}</ol></details><h2>Quick answers</h2>${faqs}<p><a href="${PRODUCTIONS_MORE_HUB_PATH}">Browse More Productions</a> · <a href="/home/productions">All Productions</a>${route.family === "devtools" ? ' · <a href="/nishdevtools">Nish DevTools directory</a>' : route.family === "nishdiscordtools" ? ` · <a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a>` : ""}</p></main></noscript>`;
 }
 
 function renderProductionsDirectoryFallback() {
   const cards = DIRECTORY_ITEMS.map(item => `<li><a href="${escapeHtml(item.href)}">${escapeHtml(item.name)}</a> · ${escapeHtml(item.category)} · ${escapeHtml(item.count)} — ${escapeHtml(item.description)}</li>`).join("");
-  return `<noscript><main><p>Nish Productions · Suite directory</p><h1>All Nish Productions</h1><p>Browse ${DIRECTORY_ITEMS.length} productions and apps. Choose a category or search in the interactive directory. Browser-only suites run locally without a Nish API, backend proxy, or database.</p><ul>${cards}</ul><h2>Frequently asked questions</h2><section><h3>Do browser tools require an account?</h3><p>Most listed utilities work directly in your browser. Product cards note where an account-based app is needed.</p></section><section><h2>How do I find a production?</h2><p>Use the live search field or choose a category filter, then open a suite card to launch its tools.</p></section></main></noscript>`;
+  return `<noscript><main><p>Nish Productions · Suite directory</p><h1>All Nish Productions</h1><p>Browse ${DIRECTORY_ITEMS.length} productions and apps. Choose a category or search in the interactive directory. Browser-only suites run locally without a Nish API, backend proxy, or database.</p><p><a href="/home/productions/more/all">More Productions</a> · <a href="/home">Nish Productions</a> · <a href="/nishdevtools">Nish DevTools</a> · <a href="${NISH_DISCORD_TOOLS_ROOT}">Nish Discord Tools</a></p><ul>${cards}</ul><h2>Frequently asked questions</h2><section><h3>Do browser tools require an account?</h3><p>Most listed utilities work directly in your browser. Product cards note where an account-based app is needed.</p></section><section><h2>How do I find a production?</h2><p>Use the live search field or choose a category filter, then open a suite card to launch its tools.</p></section></main></noscript>`;
 }
 
 function renderProductionSuiteFallback(suite, metadata) {
@@ -160,7 +320,7 @@ function renderMoreProductionsToolFallback(tool) {
   const metadata = getProductionsMoreSeo(tool.path);
   const steps = tool.guide.map(step => `<li>${escapeHtml(step)}</li>`).join("");
   const faqs = tool.faqs.map(([question, answer]) => `<section><h2>${escapeHtml(question)}</h2><p>${escapeHtml(answer)}</p></section>`).join("");
-  return `<noscript><main><p>${escapeHtml(tool.category)} · 100% browser</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><p>This tool runs locally in your browser and does not use a Nish server, backend proxy, or database.</p><h2>How to use ${escapeHtml(tool.shortTitle)}</h2><ol>${steps}</ol><h2>Frequently asked questions</h2>${faqs}<p><a href="${HOME_PRODUCTIONS_PATH}">All Productions</a></p></main></noscript>`;
+  return `<noscript><main><p>${escapeHtml(tool.category)} · 100% browser</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><p>This tool runs locally in your browser and does not use a Nish server, backend proxy, or database.</p><h2>How to use ${escapeHtml(tool.shortTitle)}</h2><ol>${steps}</ol><h2>Frequently asked questions</h2>${faqs}<p><a href="${PRODUCTIONS_MORE_HUB_PATH}">More Productions</a> · <a href="${HOME_PRODUCTIONS_PATH}">All Productions</a> · <a href="/home">Nish Productions</a></p></main></noscript>`;
 }
 
 function staticToolSeoPages() {
@@ -176,6 +336,10 @@ function staticToolSeoPages() {
       await mkdir(path.dirname(productionsDirectoryPath), { recursive: true });
       const productionsDirectoryHtml = renderSeoHead(template, getProductionsDirectorySeo());
       await writeFile(productionsDirectoryPath, productionsDirectoryHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderProductionsDirectoryFallback()}`), "utf8");
+      const moreProductionsPath = path.join(outputDirectory, `${PRODUCTIONS_MORE_HUB_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(moreProductionsPath), { recursive: true });
+      const moreProductionsHtml = renderSeoHead(template, getProductionsMoreSeo(PRODUCTIONS_MORE_HUB_PATH));
+      await writeFile(moreProductionsPath, moreProductionsHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderMoreProductionsHubFallback()}`), "utf8");
       for (const tool of PRODUCTIONS_MORE_TOOLS) {
         const toolPath = path.join(outputDirectory, `${tool.path.slice(1)}.html`);
         await mkdir(path.dirname(toolPath), { recursive: true });
@@ -183,6 +347,12 @@ function staticToolSeoPages() {
         await writeFile(toolPath, toolHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderMoreProductionsToolFallback(tool)}`), "utf8");
       }
       await writeFile(path.join(outputDirectory, "sitemap.xml"), renderNishSitemapXml({ lastmod: process.env.SITEMAP_LASTMOD || new Date() }), "utf8");
+      for (const privacy of [false, true]) {
+        const route = privacy ? "/privacy" : "/terms";
+        const legalPath = path.join(outputDirectory, `${route.slice(1)}.html`);
+        const legalHtml = renderSeoHead(template, getLegalSeo(privacy));
+        await writeFile(legalPath, legalHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderLegalFallback(privacy)}`), "utf8");
+      }
       const freeAIPath = path.join(outputDirectory, `${FREE_AI_PAGE_PATH.slice(1)}.html`);
       await mkdir(path.dirname(freeAIPath), { recursive: true });
       const freeAIHtml = renderSeoHead(template, FREE_AI_PAGE_META)
@@ -248,6 +418,7 @@ function staticToolSeoPages() {
         const pageHtml = renderSeoHead(template, getBrowserToolSeo(route));
         await writeFile(pagePath, pageHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderBrowserToolFallback(route)}`), "utf8");
       }
+      await verifyStaticSeoRoutes();
     },
   };
 }

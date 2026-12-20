@@ -27,11 +27,11 @@ test("one shared Terms and Privacy policy covers every Nish Productions product"
   assert.doesNotMatch(legalPage, /\b(?:database|PostgreSQL|HilltopAds|Wikimedia|Open-Meteo|Coinbase|mcsrvstat\.us|r\.jina\.ai|Groq|OpenRouter)\b/i);
 });
 
-test("the home page keeps All Productions and removes the More Productions route and button", () => {
+test("the home page keeps its productions directory and adds one More Productions anchor", () => {
   assert.doesNotMatch(home, /BrowserToolsCatalog|browser-tools-catalog/);
-  assert.doesNotMatch(home, /More Productions|np-more-productions-link|\/home\/productions\/more/);
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
-  assert.doesNotMatch(home, /#browser-tools/);
+  assert.match(home, /className="np-more-productions-link" href=\{cloudflareHref\("\/home\/productions\/more\/all", deployment\)\}>/);
+  assert.equal([...home.matchAll(/More Productions/g)].length, 1);
   assert.match(home, /Footer policies[\s\S]*href="\/terms"[\s\S]*Terms of Service[\s\S]*href="\/privacy"[\s\S]*Privacy Policy/);
 });
 

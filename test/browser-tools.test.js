@@ -161,8 +161,9 @@ test("the catalog and individual workspaces are lazy, progressive, responsive, a
   const luauCss = read("../cloudflare-pages/src/shared/luau-auditor.css");
   const shell = read("../cloudflare-pages/index.html");
 
-  assert.doesNotMatch(home, /BrowserToolsCatalog|browser-tools-catalog|<Suspense|More Productions|np-more-productions-link/, "the home page links only to the canonical All Productions directory");
+  assert.doesNotMatch(home, /BrowserToolsCatalog|browser-tools-catalog|<Suspense/, "the home page keeps its production cards free of the tools catalog");
   assert.match(home, /np-view-all-productions/);
+  assert.match(home, /np-more-productions-link.*\/home\/productions\/more\/all/s);
   assert.match(catalog, /BATCH_SIZE = 12/);
   assert.match(catalog, /role="progressbar"/);
   assert.match(catalog, /Search browser tools/);

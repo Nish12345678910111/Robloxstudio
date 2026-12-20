@@ -1,7 +1,7 @@
 import { json, readLimitedBody, sameOrigin } from "./_lib/http.js";
 import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
-import { PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
+import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
 import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
@@ -103,6 +103,7 @@ function isPublicIndexablePage(pathname) {
     || path === "/nishdevtools/tool-documents"
     || path === "/nishdiscordtools"
     || path === "/home/productions"
+    || path === PRODUCTIONS_MORE_HUB_PATH
     || PUBLIC_BROWSER_TOOL_PATHS.has(path)
     || PUBLIC_PRODUCTIONS_MORE_PATHS.has(path)
     || /^\/(?:bloxforge|minecraft-tools|ai-prompts|creator-tools|security-tools|webcraft-tools|studylab-tools)(?:\/[a-z0-9-]+)?$/.test(path)

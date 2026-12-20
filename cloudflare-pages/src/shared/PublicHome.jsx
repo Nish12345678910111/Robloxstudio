@@ -273,6 +273,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           </div>
           <div className="np-project-grid" id="featured-project-cards">{featuredProjects.map((project, index) => <ProjectCard key={project.name} project={project} index={index} presence={deployment === "cloudflare" ? presence : null} />)}</div>
           <a className="np-view-all-productions" href={cloudflareHref("/home/productions", deployment)}><span>View All Productions</span><b aria-hidden="true">→</b></a>
+          <a className="np-more-productions-link" href={cloudflareHref("/home/productions/more/all", deployment)}><span>More Productions</span><b aria-hidden="true">↗</b></a>
         </section>
 
       </main>
