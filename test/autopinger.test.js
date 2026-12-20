@@ -11,6 +11,7 @@ import {
 import { discoverLegacyAutoPingerSources, migrateLegacyAutoPingerData } from "../scripts/migrate-autopinger-to-aiven.mjs";
 import { AUTO_PINGER_PAGE_PATH, getAutoPingerCanonicalRedirect } from "../cloudflare-pages/src/shared/autopinger-routes.js";
 import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegions } from "../workers/suga/regions.js";
+import { filterPingServers } from "../cloudflare-pages/src/shared/autoPingerServerPicker.js";
 import { AUTO_PINGER_PAGE_META } from "../cloudflare-pages/src/shared/autopinger-seo.js";
 import { getNishSitemapEntries } from "../cloudflare-pages/src/shared/nish-devtools-sitemap.js";
 import { DIRECTORY_ITEMS } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
@@ -111,6 +112,28 @@ test("ping-server options use configured regions and default to a US worker", ()
   assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "constructor" }), [
     { id: "constructor", label: "CONSTRUCTOR server" },
   ]);
+});
+
+test("the custom Auto Pinger server picker searches every configured server and supports mobile and keyboard selection", () => {
+  const servers = getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us,eu,asia" });
+  assert.deepEqual(filterPingServers(servers, "us united"), [servers[0]]);
+  assert.deepEqual(filterPingServers(servers, "eu europe"), [servers[1]]);
+  assert.deepEqual(filterPingServers(servers, "asia"), [servers[2]]);
+  assert.deepEqual(filterPingServers(servers, "not configured"), []);
+
+  const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
+  const picker = read("../cloudflare-pages/src/shared/SearchableServerPicker.jsx");
+  const styles = read("../cloudflare-pages/src/shared/auto-pinger-server-picker.css");
+  assert.match(page, /SearchableServerPicker/);
+  assert.match(page, /id="auto-pinger-server"/);
+  assert.match(page, /id={`edit-server-\$\{monitor\.id\}`}/);
+  assert.doesNotMatch(page, /<select id="auto-pinger-server"/);
+  assert.match(picker, /role="listbox"/);
+  assert.match(picker, /aria-activedescendant/);
+  assert.match(picker, /ArrowDown/);
+  assert.match(picker, /filterPingServers\(servers, query\)/);
+  assert.match(styles, /@media\(max-width:760px\)/);
+  assert.match(styles, /\.auto-pinger-controls>\.auto-pinger-server-field\{grid-column:1\/-1\}/);
 });
 
 test("the canonical dashboard has route-specific SEO, JSON-LD, sitemap, directory, and indexability wiring", async () => {

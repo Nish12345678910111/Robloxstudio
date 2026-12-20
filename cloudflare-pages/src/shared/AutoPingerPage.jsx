@@ -4,6 +4,7 @@ import { AUTO_PINGER_PAGE_PATH } from "./autopinger-routes.js";
 import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel } from "../../../workers/suga/regions.js";
 import { usePageMeta } from "./usePageMeta.js";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+import SearchableServerPicker from "./SearchableServerPicker.jsx";
 import "./auto-pinger.css";
 
 const MONITORS_API = "/api/autopinger/monitors";
@@ -367,7 +368,15 @@ export default function AutoPingerPage() {
           <form onSubmit={createMonitor} className="auto-pinger-form">
             <label className="auto-pinger-field auto-pinger-url-field" htmlFor="auto-pinger-target"><span>Target URL</span><input id="auto-pinger-target" type="url" value={targetUrl} onChange={event => setTargetUrl(event.target.value)} placeholder="https://status.example.com/health" maxLength={2_048} required autoComplete="url" /></label>
             <div className="auto-pinger-controls">
-              <label className="auto-pinger-field" htmlFor="auto-pinger-server"><span>Ping server</span><select id="auto-pinger-server" value={serverRegion} onChange={event => setServerRegion(event.target.value)}>{servers.length ? servers.map(server => <option key={server.id} value={server.id}>{server.label}</option>) : <option value="" disabled>{serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}</option>}</select></label>
+              <SearchableServerPicker
+                id="auto-pinger-server"
+                label="Ping server"
+                servers={servers}
+                value={serverRegion}
+                onChange={setServerRegion}
+                disabled={serverConfigStatus !== "ready" || !servers.length}
+                emptyText={serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}
+              />
               <label className="auto-pinger-field" htmlFor="auto-pinger-method"><span>Method</span><select id="auto-pinger-method" value={method} onChange={event => setMethod(event.target.value)}><option value="GET">GET · response check</option><option value="HEAD">HEAD · headers only</option></select></label>
               <label className="auto-pinger-field" htmlFor="auto-pinger-interval"><span>Interval</span><select id="auto-pinger-interval" value={intervalSeconds} onChange={event => setIntervalSeconds(Number(event.target.value))}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></label>
               <button type="submit" className="auto-pinger-primary auto-pinger-save" disabled={busyKey === "create" || monitors.length >= limit || serverConfigStatus !== "ready" || !servers.length || !serverRegion}>{busyKey === "create" ? "Saving…" : "Save monitor"}<span aria-hidden="true">↗</span></button>
@@ -390,7 +399,16 @@ export default function AutoPingerPage() {
               {editingId === monitor.id && <form className="auto-pinger-edit-form" onSubmit={event => saveMonitorEdit(event, monitor.id)}>
                 <label className="auto-pinger-field" htmlFor={`edit-target-${monitor.id}`}><span>Target URL</span><input id={`edit-target-${monitor.id}`} type="url" value={editDraft.targetUrl} onChange={event => setEditDraft(current => ({ ...current, targetUrl: event.target.value }))} maxLength={2_048} required /></label>
                 <div className="auto-pinger-controls">
-                  <label className="auto-pinger-field" htmlFor={`edit-server-${monitor.id}`}><span>Ping server</span><select id={`edit-server-${monitor.id}`} value={editDraft.serverRegion} onChange={event => setEditDraft(current => ({ ...current, serverRegion: event.target.value }))}>{!editDraft.serverRegion && <option value="" disabled>{servers.length ? "Select a server" : serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}</option>}{servers.map(server => <option key={server.id} value={server.id}>{server.label}</option>)}</select></label>
+                  <SearchableServerPicker
+                    id={`edit-server-${monitor.id}`}
+                    label="Ping server"
+                    servers={servers}
+                    value={editDraft.serverRegion}
+                    onChange={serverRegion => setEditDraft(current => ({ ...current, serverRegion }))}
+                    disabled={serverConfigStatus !== "ready" || !servers.length || busyKey === monitor.id}
+                    emptyText={serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}
+                    placeholder="Select a ping server"
+                  />
                   <label className="auto-pinger-field" htmlFor={`edit-method-${monitor.id}`}><span>Method</span><select id={`edit-method-${monitor.id}`} value={editDraft.method} onChange={event => setEditDraft(current => ({ ...current, method: event.target.value }))}><option value="GET">GET</option><option value="HEAD">HEAD</option></select></label>
                   <label className="auto-pinger-field" htmlFor={`edit-interval-${monitor.id}`}><span>Interval</span><select id={`edit-interval-${monitor.id}`} value={editDraft.intervalSeconds} onChange={event => setEditDraft(current => ({ ...current, intervalSeconds: Number(event.target.value) }))}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></label>
                 </div>
