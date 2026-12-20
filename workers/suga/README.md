@@ -25,11 +25,12 @@ together in the single `public."AUTO_PINGER_DATA"` table.
    additional dropdown option, deploy another worker in that location with its
    matching `SUGA_PINGER_REGION`, then add its ID to `SUGA_PINGER_REGIONS`. Do not
    advertise a region without a live worker; otherwise those monitors stay queued.
-4. If the database role cannot create or alter tables/indexes, apply
-   [`schema.sql`](./schema.sql) to the Aiven database with an administrator first,
-   then grant the Cloudflare and Suga role permission to read, insert, update, and
-   delete rows in `public."AUTO_PINGER_DATA"` (and use the same connection role in
-   both runtimes).
+4. The runtime applies the idempotent table/index schema automatically. Use the
+   same Aiven role in Cloudflare and Suga, with permission to create/alter the
+   schema and read, insert, update, and delete rows in `public."AUTO_PINGER_DATA"`.
+   [`schema.sql`](./schema.sql) is available for administrators who want to
+   pre-create the table, but the runtime role still needs the schema permissions
+   for its bootstrap/upgrade checks. Do not use a read-only or DML-only role.
 5. For existing monitor data still in legacy Neon shards, pause the old Suga
    worker and stop old-API writes at cutover. Run the one-time
    [`npm run migrate:autopinger-to-aiven`](../../package.json) importer from the
@@ -42,7 +43,10 @@ together in the single `public."AUTO_PINGER_DATA"` table.
 6. No storage-quota environment variables are required. Set `SUGA_PINGER_REGION`,
    then install/run this service from `workers/suga` with `npm ci` and `npm start`
    (Node.js 22.19+). The bounded worker defaults are a 10-second poll, two
-   concurrent pings, 25 buffered monitors, and a 30-second request timeout.
+   concurrent pings, 25 buffered monitors, and a 30-second request timeout. The
+   startup message `.env not found` is expected on hosted Suga when values are set
+   in its dashboard. If logs show `database-not-configured`, check the Suga
+   `AIVEN_DATABASE_URL` secret.
 
 The scheduler and concurrency settings bound workload but are not hard RAM/CPU
 limits. Configure hard limits in Suga's service controls. See the

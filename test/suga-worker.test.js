@@ -206,6 +206,27 @@ test("Suga will not treat legacy Neon shard bindings as a runtime storage fallba
   await store.close();
 });
 
+test("Suga reports a missing Aiven URL once instead of repeating legacy shard warnings", async () => {
+  const controller = new AbortController();
+  const logs = [];
+  const scheduler = createSugaScheduler({
+    env: {},
+    store: { discoverDatabase: () => null },
+    logger: {
+      info: (...args) => logs.push(args),
+      warn: (...args) => {
+        logs.push(args);
+        if (args[1]?.event === "database-not-configured") controller.abort();
+      },
+    },
+  });
+  const result = await scheduler.run({ signal: controller.signal });
+  const warnings = logs.filter(args => args[1]?.event === "database-not-configured");
+  assert.deepEqual(result, { stopped: true });
+  assert.deepEqual(warnings.map(args => args[1]), [{ event: "database-not-configured", requiredVariable: "AIVEN_DATABASE_URL" }]);
+  assert.doesNotMatch(JSON.stringify(logs), /no-available-shards|NEON_DATABASE_PINGER/);
+});
+
 test("regional worker claims only monitors assigned to its configured ping server", async () => {
   const statements = [];
   const poolFactory = options => ({
