@@ -49,9 +49,12 @@ test("combined Suga deployment preserves the worker directory and identifies the
   const apiRoute = read("../app/api/[[...path]]/route.js");
   const pagesMiddlewareSource = read("../functions/_middleware.js");
   assert.ok(deployment.includes("**Working directory:** keep the existing `workers/suga` setting"));
-  assert.match(deployment, /node \.\.\/\.\.\/scripts\/install-suga-combined\.mjs/);
+  assert.match(deployment, /npm ci --omit=dev/);
   assert.match(deployment, /node combined\.mjs/);
+  assert.match(deployment, /bundled Telegram bot dependencies/);
   assert.match(deployment, /Vercel API Production/);
+  assert.match(deployment, /prefixes each output line with `\[telegram-bot\]` or `\[auto-pinger\]`/);
+  assert.match(deployment, /maximum five-hour lifetime/);
   assert.match(workerReadme, /Vercel Production API/);
   assert.match(botReadme, /node combined\.mjs/);
   assert.match(page, /AUTO_PINGER_REGIONS/);
@@ -437,6 +440,10 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
   assert.equal("shardKey" in monitor, false);
   assert.deepEqual(insertedHosts, ["account-db.aivencloud.com"]);
   assert.deepEqual(poolOptionsSeen.map(options => new URL(options.connectionString).hostname), ["account-db.aivencloud.com"]);
+  assert.equal(poolOptionsSeen[0].max, 1);
+  assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 0);
+  assert.equal(poolOptionsSeen[0].maxLifetimeSeconds, 5 * 60 * 60);
+  assert.equal(poolOptionsSeen[0].options, undefined);
   assert.ok(queries.every(call => call.hostname === "account-db.aivencloud.com"));
   assert.ok(queries.some(call => call.sql.includes(`public.${AUTO_PINGER_DATA_TABLE}`)));
   assert.ok(queries.every(call => !/nish_auto_pinger_account_shards/i.test(call.sql)));

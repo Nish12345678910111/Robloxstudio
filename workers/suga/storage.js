@@ -125,10 +125,12 @@ function poolOptions(connectionString, applicationName) {
     connectionString: normalized,
     ...(ssl === false ? { ssl: false } : ssl ? { ssl } : {}),
     max: 1,
-    idleTimeoutMillis: 5_000,
+    // Keep the sole client across scans and ping batches; expire it at five hours.
+    // pg-pool retires expired clients after active work releases them.
+    idleTimeoutMillis: 0,
+    maxLifetimeSeconds: 5 * 60 * 60,
     connectionTimeoutMillis: 5_000,
     query_timeout: 8_000,
-    options: "-c idle_session_timeout=30s",
     application_name: applicationName,
     allowExitOnIdle: true,
   };
@@ -353,7 +355,8 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
       const { rows } = await client.query(
         `SELECT id,user_id,target_url,method,interval_seconds,enabled
          FROM public.${AUTO_PINGER_DATA_TABLE}
-         WHERE ping_region=$1 AND next_ping_at IS NOT NULL AND next_ping_at <= $2
+         WHERE ping_region=$1 AND enabled IS TRUE
+           AND next_ping_at IS NOT NULL AND next_ping_at <= $2
          ORDER BY next_ping_at,id LIMIT $3 FOR UPDATE SKIP LOCKED`, [pingRegion, nowDate, batchLimit]);
       const claimed = [];
       for (const row of rows) {

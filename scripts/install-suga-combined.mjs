@@ -4,8 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const repositoryDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const installs = [
-  { label: "Auto Pinger worker", args: ["ci", "--prefix", "workers/suga"] },
-  { label: "Telegram bot", args: ["ci", "--omit=dev", "--prefix", "services/nish-ai-telegramme"] },
+  { label: "combined Auto Pinger and Telegram workspace", args: ["ci", "--omit=dev", "--prefix", "workers/suga"] },
 ];
 
 for (const install of installs) {

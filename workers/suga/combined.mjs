@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const WORKER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
-const REPOSITORY_DIRECTORY = resolve(WORKER_DIRECTORY, "../..");
-const TELEGRAM_DIRECTORY = resolve(REPOSITORY_DIRECTORY, "services/nish-ai-telegramme");
+const TELEGRAM_DIRECTORY = resolve(WORKER_DIRECTORY, "telegram-bot");
 const WORKER_BASE_ENV = new Set([
   "PATH",
   "HOME",
@@ -25,8 +25,23 @@ function safeToken(value, fallback = "unknown", maximum = 48) {
   return String(value || fallback).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, maximum) || fallback;
 }
 
-function safeLog(logger, level, fields) {
-  try { logger?.[level]?.("[suga combined]", fields); } catch { /* Logging must not stop child shutdown. */ }
+function safeLog(logger, level, service, fields) {
+  try { logger?.[level]?.(`[${service}]`, fields); } catch { /* Logging must not stop child shutdown. */ }
+}
+
+function forwardChildOutput(child, service, stdout, stderr) {
+  for (const [source, destination] of [[child.stdout, stdout], [child.stderr, stderr]]) {
+    if (!source || typeof destination?.write !== "function") continue;
+    const lines = createInterface({ input: source, crlfDelay: Infinity });
+    lines.on("line", line => {
+      if (!line.trim()) return;
+      // Collapse the worker's internal labels into the one source label exposed by Suga.
+      const message = service === "auto-pinger"
+        ? line.replace(/^\[(?:suga(?: storage)?|auto-pinger)\]\s*/, "")
+        : line;
+      try { destination.write(`[${service}] ${message}\n`); } catch { /* Child logging must not affect supervision. */ }
+    });
+  }
 }
 
 export function combinedServiceEnvironments(source = process.env) {
@@ -57,6 +72,8 @@ export function startCombinedSugaService({
   env = process.env,
   spawnProcess = spawn,
   logger = console,
+  stdout = process.stdout,
+  stderr = process.stderr,
   workerDirectory = WORKER_DIRECTORY,
   telegramDirectory = TELEGRAM_DIRECTORY,
 } = {}) {
@@ -86,7 +103,7 @@ export function startCombinedSugaService({
 
   function failService(service, details = {}) {
     if (shuttingDown) return;
-    const fields = { event: "child-exited-unexpectedly", service };
+    const fields = { event: "child-exited-unexpectedly" };
     if (Number.isInteger(details.code)) fields.code = details.code;
     if (details.signal) fields.signal = safeToken(details.signal);
     if (details.error) {
@@ -95,7 +112,7 @@ export function startCombinedSugaService({
         code: safeToken(details.error.code),
       };
     }
-    safeLog(logger, "error", fields);
+    safeLog(logger, "error", service, fields);
     void shutdown("SIGTERM", true);
   }
 
@@ -109,14 +126,14 @@ export function startCombinedSugaService({
       const child = spawnProcess(process.execPath, specification.args, {
         cwd: specification.cwd,
         env: specification.env,
-        stdio: "inherit",
+        stdio: ["inherit", "pipe", "pipe"],
       });
       children.push({ service: specification.service, child });
+      forwardChildOutput(child, specification.service, stdout, stderr);
       child.once("error", error => failService(specification.service, { error }));
       child.once("exit", (code, signal) => {
         if (!shuttingDown) failService(specification.service, { code, signal });
       });
-      safeLog(logger, "info", { event: "child-started", service: specification.service });
     } catch (error) {
       failService(specification.service, { error });
       break;

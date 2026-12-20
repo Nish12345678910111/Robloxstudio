@@ -3,8 +3,9 @@
 ## Deployment and environment
 
 For the combined Suga deployment, preserve the existing working directory
-`workers/suga`, install with `node ../../scripts/install-suga-combined.mjs`, and start
-with `node combined.mjs` on Node 22.19+. This runs the bot alongside Auto Pinger as
+`workers/suga`, where the Telegram package is bundled as the `telegram-bot/` npm
+workspace. Install both apps with `npm ci --omit=dev`, then start with
+`node combined.mjs` on Node 22.19+. This runs the bot alongside Auto Pinger as
 separate supervised child processes. A bot-only service can instead use working
 directory `services/nish-ai-telegramme` and command `node src/index.js` on Node
 22.13+. Direct Node entrypoints let the bot handle Suga's SIGTERM shutdown without

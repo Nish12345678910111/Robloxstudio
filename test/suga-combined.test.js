@@ -1,7 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { PassThrough } from "node:stream";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { combinedServiceEnvironments, startCombinedSugaService } from "../workers/suga/combined.mjs";
+
+const REPOSITORY_DIRECTORY = fileURLToPath(new URL("..", import.meta.url));
+
+function packageFiles(directory, current = directory) {
+  const excluded = name => name === "node_modules" || name === ".git" || name === "package-lock.json" ||
+    (name.startsWith(".env") && name !== ".env.example");
+  return readdirSync(current).filter(name => !excluded(name)).flatMap(name => {
+    const absolute = join(current, name);
+    const relative = absolute.slice(directory.length + 1);
+    return statSync(absolute).isDirectory() ? packageFiles(directory, absolute) : [relative];
+  }).sort();
+}
 
 const ENV = {
   PATH: "/usr/bin",
@@ -24,10 +40,14 @@ class FakeChild extends EventEmitter {
     this.exitCode = null;
     this.signalCode = null;
     this.signals = [];
+    this.stdout = new PassThrough();
+    this.stderr = new PassThrough();
   }
 
   kill(signal) {
     this.signals.push(signal);
+    this.stdout.end();
+    this.stderr.end();
     setImmediate(() => {
       this.signalCode = signal;
       this.emit("exit", null, signal);
@@ -36,6 +56,25 @@ class FakeChild extends EventEmitter {
     return true;
   }
 }
+
+test("Suga workspace bundles the complete Telegram package and locks its production dependencies", () => {
+  const source = join(REPOSITORY_DIRECTORY, "services/nish-ai-telegramme");
+  const bundle = join(REPOSITORY_DIRECTORY, "workers/suga/telegram-bot");
+  const sourceFiles = packageFiles(source);
+  const bundleFiles = packageFiles(bundle);
+  assert.deepEqual(bundleFiles, sourceFiles);
+  for (const file of sourceFiles) {
+    assert.deepEqual(readFileSync(join(bundle, file)), readFileSync(join(source, file)), `${file} bundle drifted`);
+  }
+
+  const workerPackage = JSON.parse(readFileSync(join(REPOSITORY_DIRECTORY, "workers/suga/package.json"), "utf8"));
+  const botPackage = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+  const workspaceLock = JSON.parse(readFileSync(join(REPOSITORY_DIRECTORY, "workers/suga/package-lock.json"), "utf8"));
+  assert.deepEqual(workerPackage.workspaces, ["telegram-bot"]);
+  assert.equal(workerPackage.scripts.start, "node combined.mjs");
+  assert.equal(workspaceLock.packages["node_modules/nish-ai-telegramme"].link, true);
+  assert.deepEqual(workspaceLock.packages["telegram-bot"].dependencies, botPackage.dependencies);
+});
 
 test("combined Suga deployment passes each process only its own service variables", () => {
   const { telegram, worker } = combinedServiceEnvironments(ENV);
@@ -63,8 +102,16 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
   const calls = [];
   const logs = [];
   const children = [];
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  let stdoutText = "";
+  let stderrText = "";
+  stdout.setEncoding("utf8").on("data", chunk => { stdoutText += chunk; });
+  stderr.setEncoding("utf8").on("data", chunk => { stderrText += chunk; });
   const supervisor = startCombinedSugaService({
     env: ENV,
+    stdout,
+    stderr,
     spawnProcess: (executable, args, options) => {
       const child = new FakeChild(children.length + 1);
       children.push(child);
@@ -80,14 +127,23 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
   assert.equal(calls.length, 2);
   assert.deepEqual(calls.map(call => call.args), [["index.mjs"], ["src/index.js"]]);
   assert.ok(calls[0].options.cwd.endsWith("/workers/suga"));
-  assert.ok(calls[1].options.cwd.endsWith("/services/nish-ai-telegramme"));
-  assert.equal(calls[0].options.stdio, "inherit");
-  assert.equal(calls[1].options.stdio, "inherit");
+  assert.ok(calls[1].options.cwd.endsWith("/workers/suga/telegram-bot"));
+  assert.deepEqual(calls[0].options.stdio, ["inherit", "pipe", "pipe"]);
+  assert.deepEqual(calls[1].options.stdio, ["inherit", "pipe", "pipe"]);
   assert.equal(calls[0].options.env.TELEGRAM_BOT_TOKEN, undefined);
   assert.equal(calls[1].options.env.AIVEN_DATABASE_URL, undefined);
   assert.equal(supervisor.children.length, 2);
 
+  children[0].stdout.write("[suga] { event: 'worker-started' }\n");
+  children[0].stderr.write("[suga storage] { event: 'idle-pool-error' }\n");
+  children[1].stderr.write('{"level":"warn","msg":"telegram warning"}\n');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(stdoutText.includes("[auto-pinger] { event: 'worker-started' }"));
+  assert.ok(stderrText.includes("[auto-pinger] { event: 'idle-pool-error' }"));
+  assert.ok(stderrText.includes('[telegram-bot] {"level":"warn","msg":"telegram warning"}'));
+  assert.doesNotMatch(stdoutText + stderrText, /\[suga(?: storage)?\]|suga combined/);
+
   await supervisor.shutdown("SIGTERM");
   assert.deepEqual(children.map(child => child.signals), [["SIGTERM"], ["SIGTERM"]]);
-  assert.equal(logs.filter(args => args[1]?.event === "child-started").length, 2);
+  assert.equal(logs.length, 0, "normal child startup and shutdown add no supervisor log noise");
 });
