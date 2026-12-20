@@ -1,7 +1,7 @@
 import { json, readLimitedBody, sameOrigin } from "./_lib/http.js";
 import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
-import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
+import { PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
 import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
@@ -88,7 +88,7 @@ const FREE_AI_CANONICAL_ROUTES = new Map([
 ]);
 
 const PUBLIC_BROWSER_TOOL_PATHS = new Set(BROWSER_TOOL_PATHS);
-const PUBLIC_PRODUCTIONS_MORE_PATHS = new Set([PRODUCTIONS_MORE_HUB_PATH, ...PRODUCTIONS_MORE_ROUTE_PATHS]);
+const PUBLIC_PRODUCTIONS_MORE_PATHS = new Set(PRODUCTIONS_MORE_ROUTE_PATHS);
 
 function canonicalFreeAIRoute(pathname) {
   const normalizedPath = String(pathname || "").replace(/\/+$/, "").toLowerCase() || "/";

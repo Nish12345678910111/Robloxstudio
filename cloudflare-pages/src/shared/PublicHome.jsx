@@ -229,7 +229,6 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <a href={cloudflareHref("/nishaichat/", deployment)}>AI Chat</a>
           <a href={cloudflareHref("/nishdiscordtools/", deployment)}>Discord Tools</a>
           <a href={cloudflareHref("/home/productions", deployment)}>All Productions</a>
-          <a href={cloudflareHref("/home/productions/more/all", deployment)}>More Productions</a>
           <a href={cloudflareHref("/cloudphone/", deployment)}>Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href={cloudflareHref("/cloudphone/", deployment)} aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
@@ -274,7 +273,6 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           </div>
           <div className="np-project-grid" id="featured-project-cards">{featuredProjects.map((project, index) => <ProjectCard key={project.name} project={project} index={index} presence={deployment === "cloudflare" ? presence : null} />)}</div>
           <a className="np-view-all-productions" href={cloudflareHref("/home/productions", deployment)}><span>View All Productions</span><b aria-hidden="true">→</b></a>
-          <a className="np-more-productions-link" href={cloudflareHref("/home/productions/more/all", deployment)}>More Productions <b aria-hidden="true">↗</b></a>
         </section>
 
       </main>
