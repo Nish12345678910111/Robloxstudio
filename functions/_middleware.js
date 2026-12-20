@@ -3,6 +3,7 @@ import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
 import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
 import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
+import { AUTO_PINGER_PAGE_PATH } from "../cloudflare-pages/src/shared/autopinger-routes.js";
 import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
@@ -91,6 +92,7 @@ const FREE_AI_CANONICAL_ROUTES = new Map([
 const PUBLIC_BROWSER_TOOL_PATHS = new Set(BROWSER_TOOL_PATHS);
 const PUBLIC_PRODUCTIONS_MORE_PATHS = new Set(PRODUCTIONS_MORE_ROUTE_PATHS);
 const PUBLIC_NISH1_PRODUCTION_PATHS = new Set(NISH1_PRODUCTION_SUITES.flatMap(suite => [`/${suite.slug}`, ...suite.tools.map(tool => `/${suite.slug}/${tool.slug}`)]));
+const PUBLIC_ACCOUNT_APP_PATHS = new Set([AUTO_PINGER_PAGE_PATH]);
 
 function canonicalFreeAIRoute(pathname) {
   const normalizedPath = String(pathname || "").replace(/\/+$/, "").toLowerCase() || "/";
@@ -109,6 +111,7 @@ function isPublicIndexablePage(pathname) {
     || PUBLIC_BROWSER_TOOL_PATHS.has(path)
     || PUBLIC_PRODUCTIONS_MORE_PATHS.has(path)
     || PUBLIC_NISH1_PRODUCTION_PATHS.has(path)
+    || PUBLIC_ACCOUNT_APP_PATHS.has(path)
     || /^\/(?:bloxforge|minecraft-tools|ai-prompts|creator-tools|security-tools|webcraft-tools|studylab-tools)(?:\/[a-z0-9-]+)?$/.test(path)
     || path === "/discord-webhook-sender"
     || /^\/nishdiscordtools\/[a-z0-9-]+$/.test(path)
@@ -311,6 +314,12 @@ async function proxyApiRequest(request, env) {
       catch (error) {
         const tooLarge = error instanceof RangeError;
         return json({ error: tooLarge ? `AI chat request bodies are limited to ${formatByteLimit(AI_CHAT_REQUEST_MAX_BYTES)}. Reduce attachment or context sizes and try again.` : "Invalid AI chat request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+      }
+    } else if (/^\/api\/autopinger(?:\/|$)/.test(sourceUrl.pathname) && (method === "POST" || method === "PATCH")) {
+      try { init.body = await readLimitedArrayBuffer(request, 8_192); }
+      catch (error) {
+        const tooLarge = error instanceof RangeError;
+        return json({ error: tooLarge ? "Auto Pinger request is too large." : "Invalid Auto Pinger request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else {
       init.body = await request.arrayBuffer();

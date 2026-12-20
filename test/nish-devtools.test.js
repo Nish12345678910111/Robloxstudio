@@ -165,7 +165,7 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   const freeAIModelsPage = read("../cloudflare-pages/src/shared/FreeAIModelsPage.jsx");
   const freeAIModels = read("../cloudflare-pages/src/shared/free-ai-models.js");
 
-  const publicUrls = ["/home", HOME_PRODUCTIONS_PATH, PRODUCTIONS_MORE_HUB_PATH, "/nishdevtools", "/nishdevtools/tool-documents", NISH_DISCORD_TOOLS_ROOT, FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
+  const publicUrls = ["/home", HOME_PRODUCTIONS_PATH, PRODUCTIONS_MORE_HUB_PATH, "/nishdevtools", "/nishdevtools/tool-documents", NISH_DISCORD_TOOLS_ROOT, FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/nish1/autopinger/bot", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
   const expectedDevtoolUrls = NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}${getBrowserToolRouteBySource("devtool", { slug: tool.slug })?.path || `/nishdevtools/${tool.slug}`}`);
   const expectedProductionUrls = PRODUCTION_ROUTE_PATHS.map(path => {
     const [suiteSlug, toolSlug] = path.split("/").filter(Boolean);
@@ -173,7 +173,7 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   });
   const customUrls = BROWSER_TOOL_ROUTES.filter(route => route.source.type === "custom").map(route => `${NISH_DEVTOOLS_SITE_ORIGIN}${route.path}`);
   const expansionUrls = PRODUCTIONS_MORE_ROUTE_PATHS.map(route => `${NISH_DEVTOOLS_SITE_ORIGIN}${route}`);
-  const expectedUrls = 11 + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length + NISH_DEVTOOL_DOCUMENTS.length + PRODUCTION_ROUTE_PATHS.length + customUrls.length + expansionUrls.length;
+  const expectedUrls = 12 + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length + NISH_DEVTOOL_DOCUMENTS.length + PRODUCTION_ROUTE_PATHS.length + customUrls.length + expansionUrls.length;
   assert.equal(urls.length, expectedUrls);
   assert.equal(new Set(urls).size, expectedUrls);
   assert.deepEqual(urls.slice(0, publicUrls.length), publicUrls);

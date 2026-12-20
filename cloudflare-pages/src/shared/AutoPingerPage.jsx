@@ -1,0 +1,321 @@
+import { useEffect, useRef, useState } from "react";
+import { AUTO_PINGER_PAGE_META } from "./autopinger-seo.js";
+import { AUTO_PINGER_PAGE_PATH } from "./autopinger-routes.js";
+import { usePageMeta } from "./usePageMeta.js";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+import "./auto-pinger.css";
+
+const MONITORS_API = "/api/autopinger/monitors";
+const INTERVALS = [
+  [30, "30 seconds"],
+  [60, "1 minute"],
+  [300, "5 minutes"],
+  [900, "15 minutes"],
+  [3_600, "1 hour"],
+  [21_600, "6 hours"],
+  [86_400, "24 hours"],
+];
+
+function FixedAdSlot({ position }) {
+  return <aside className="auto-pinger-ad" aria-label="Advertisement" data-position={position}>
+    <span>ADVERTISEMENT</span>
+    <div aria-hidden="true">Reserved placement</div>
+  </aside>;
+}
+
+function formatTime(value) {
+  if (!value) return "Not checked yet";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date) : "Not checked yet";
+}
+
+function statusLabel(monitor) {
+  if (monitor.lastStatusCode != null) return `HTTP ${monitor.lastStatusCode}`;
+  const labels = {
+    timeout: "Timed out",
+    dns_error: "DNS lookup failed",
+    blocked_target: "Target blocked",
+    tls_error: "TLS error",
+    connect_error: "Connection failed",
+    request_error: "Request failed",
+  };
+  return labels[monitor.lastResult] || "Not checked yet";
+}
+
+function statusTone(monitor) {
+  if (monitor.lastResult === "http_response") return "good";
+  if (monitor.lastResult === "http_error" || monitor.lastResult) return "bad";
+  return "neutral";
+}
+
+async function readJson(response) {
+  return response.json().catch(() => ({}));
+}
+
+export default function AutoPingerPage() {
+  usePageMeta(AUTO_PINGER_PAGE_META);
+  const [access, setAccess] = useState("checking");
+  const [monitors, setMonitors] = useState([]);
+  const [limit, setLimit] = useState(25);
+  const [pageError, setPageError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busyKey, setBusyKey] = useState("");
+  const [pendingPings, setPendingPings] = useState(() => new Set());
+  const [targetUrl, setTargetUrl] = useState("");
+  const [method, setMethod] = useState("GET");
+  const [intervalSeconds, setIntervalSeconds] = useState(60);
+  const [editingId, setEditingId] = useState("");
+  const [editDraft, setEditDraft] = useState({ targetUrl: "", method: "GET", intervalSeconds: 60 });
+  const timers = useRef(new Map());
+
+  async function fetchMonitorList({ quiet = false } = {}) {
+    try {
+      const response = await fetch(MONITORS_API, { cache: "no-store", credentials: "same-origin" });
+      const data = await readJson(response);
+      if (response.status === 401) {
+        setAccess("guest");
+        setMonitors([]);
+        return false;
+      }
+      if (!response.ok) throw new Error(data.error || "Could not load saved monitors.");
+      setMonitors(Array.isArray(data.monitors) ? data.monitors : []);
+      setLimit(Number(data.limit) > 0 ? Number(data.limit) : 25);
+      if (!quiet) setPageError("");
+      return true;
+    } catch (error) {
+      if (!quiet) setPageError(error instanceof Error ? error.message : "Auto Pinger is temporarily unavailable.");
+      return false;
+    }
+  }
+
+  async function sendApi(path, methodName, body) {
+    const response = await fetch(path, {
+      method: methodName,
+      cache: "no-store",
+      credentials: "same-origin",
+      ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    const data = await readJson(response);
+    if (response.status === 401) {
+      setAccess("guest");
+      setMonitors([]);
+      throw new Error("Your session has ended. Sign in again to manage saved targets.");
+    }
+    if (!response.ok) throw new Error(data.error || "Auto Pinger is temporarily unavailable.");
+    return data;
+  }
+
+  useEffect(() => {
+    let live = true;
+    async function verifySession() {
+      try {
+        const response = await fetch("/api/me", { cache: "no-store", credentials: "same-origin" });
+        const data = await readJson(response);
+        if (!live) return;
+        if (response.status === 401) {
+          setAccess("guest");
+          return;
+        }
+        if (!response.ok) {
+          setAccess("failed");
+          setPageError("We could not verify your account session. Try again shortly.");
+          return;
+        }
+        if (!data.user) {
+          setAccess("guest");
+          return;
+        }
+        setAccess("signed-in");
+        const loaded = await fetchMonitorList({ quiet: true });
+        if (live && !loaded) setPageError("Saved monitors are temporarily unavailable. Your targets have not been changed.");
+      } catch {
+        if (live) {
+          setAccess("failed");
+          setPageError("We could not verify your account session. Try again shortly.");
+        }
+      }
+    }
+    void verifySession();
+    return () => { live = false; };
+  }, []);
+
+  useEffect(() => () => {
+    for (const timer of timers.current.values()) clearTimeout(timer);
+    timers.current.clear();
+  }, []);
+
+  async function createMonitor(event) {
+    event.preventDefault();
+    setBusyKey("create");
+    setPageError("");
+    setNotice("");
+    try {
+      const data = await sendApi(MONITORS_API, "POST", { targetUrl, method, intervalSeconds: Number(intervalSeconds) });
+      setMonitors(current => [data.monitor, ...current]);
+      setTargetUrl("");
+      setNotice("Monitor saved. Its first check is queued.");
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not save this monitor.");
+    } finally { setBusyKey(""); }
+  }
+
+  async function updateMonitor(id, changes, successMessage) {
+    setBusyKey(id);
+    setPageError("");
+    setNotice("");
+    try {
+      const data = await sendApi(`${MONITORS_API}/${encodeURIComponent(id)}`, "PATCH", changes);
+      setMonitors(current => current.map(item => item.id === id ? data.monitor : item));
+      setEditingId("");
+      setNotice(successMessage);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not update this monitor.");
+    } finally { setBusyKey(""); }
+  }
+
+  async function pingNow(monitor) {
+    setBusyKey(`ping:${monitor.id}`);
+    setPageError("");
+    setNotice("");
+    try {
+      await sendApi(`${MONITORS_API}/${encodeURIComponent(monitor.id)}/ping`, "POST");
+      setPendingPings(current => new Set(current).add(monitor.id));
+      setNotice("One check has been queued. Refresh in a moment to see its result.");
+      const previous = timers.current.get(monitor.id);
+      if (previous) clearTimeout(previous);
+      const timer = setTimeout(async () => {
+        await fetchMonitorList({ quiet: true });
+        setPendingPings(current => {
+          const next = new Set(current);
+          next.delete(monitor.id);
+          return next;
+        });
+        timers.current.delete(monitor.id);
+      }, 3_500);
+      timers.current.set(monitor.id, timer);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not queue a check.");
+    } finally { setBusyKey(""); }
+  }
+
+  async function deleteMonitor(monitor) {
+    const confirmed = window.confirm("Delete this saved target and its latest check state? This action cannot be undone.");
+    if (!confirmed) return;
+    setBusyKey(`delete:${monitor.id}`);
+    setPageError("");
+    setNotice("");
+    try {
+      await sendApi(`${MONITORS_API}/${encodeURIComponent(monitor.id)}`, "DELETE");
+      setMonitors(current => current.filter(item => item.id !== monitor.id));
+      setNotice("Target deleted.");
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not delete this monitor.");
+    } finally { setBusyKey(""); }
+  }
+
+  function beginEdit(monitor) {
+    setEditingId(monitor.id);
+    setEditDraft({ targetUrl: monitor.targetUrl, method: monitor.method, intervalSeconds: monitor.intervalSeconds });
+    setPageError("");
+    setNotice("");
+  }
+
+  const loginUrl = `/home/account/login?next=${encodeURIComponent(AUTO_PINGER_PAGE_PATH)}`;
+  const signupUrl = `/home/account/signup?next=${encodeURIComponent(AUTO_PINGER_PAGE_PATH)}`;
+
+  return <div className="auto-pinger-page">
+    <div className="auto-pinger-orb auto-pinger-orb-one" aria-hidden="true" />
+    <div className="auto-pinger-orb auto-pinger-orb-two" aria-hidden="true" />
+    <header className="auto-pinger-header">
+      <a className="auto-pinger-brand" href="/home" aria-label="Nish Productions home"><span className="auto-pinger-brand-mark">N</span><span><b>Nish Productions</b><small>MONITORING · AUTO PINGER</small></span></a>
+      <nav aria-label="Main navigation"><a href="/home/productions">Productions</a><a href="/home">Home</a></nav>
+    </header>
+
+    <main className="auto-pinger-main">
+      <section className="auto-pinger-hero">
+        <p className="auto-pinger-eyebrow"><span /> PUBLIC ENDPOINT MONITORING</p>
+        <h1>Auto <em>Pinger</em></h1>
+        <p>Schedule lightweight HTTP checks, pause them when you need to, and see the latest response status and latency in one place.</p>
+        <div className="auto-pinger-hero-pills"><span>GET / HEAD</span><span>30 seconds–24 hours</span><span>Private targets blocked</span></div>
+      </section>
+
+      <FixedAdSlot position="top" />
+
+      {access === "checking" && <section className="auto-pinger-state" role="status"><span className="auto-pinger-spinner" /><p>Checking your account session…</p></section>}
+
+      {access === "guest" && <section className="auto-pinger-gate" aria-labelledby="auto-pinger-gate-title">
+        <div className="auto-pinger-gate-icon" aria-hidden="true">⌑</div>
+        <p className="auto-pinger-eyebrow">ACCOUNT REQUIRED</p>
+        <h2 id="auto-pinger-gate-title">Sign in to manage monitors</h2>
+        <p>Saved targets are private to the signed-in account that created them. Sign in or create a Nish account to continue. No monitor URLs are shown before your session is verified.</p>
+        <div className="auto-pinger-actions"><a className="auto-pinger-primary" href={loginUrl}>Sign in</a><a className="auto-pinger-secondary" href={signupUrl}>Create an account</a></div>
+      </section>}
+
+      {access === "failed" && <section className="auto-pinger-state auto-pinger-error-state" role="alert">
+        <h2>Could not verify your session</h2><p>{pageError || "Auto Pinger is temporarily unavailable."}</p>
+        <button type="button" className="auto-pinger-secondary" onClick={() => window.location.reload()}>Try again</button>
+        <p><a href={loginUrl}>Open account sign-in</a></p>
+      </section>}
+
+      {access === "signed-in" && <>
+        <section className="auto-pinger-dashboard-head">
+          <div><p className="auto-pinger-eyebrow">SIGNED-IN DASHBOARD</p><h2>Your monitors</h2><p>{monitors.length} of {limit} saved targets</p></div>
+          <button type="button" className="auto-pinger-secondary" onClick={() => void fetchMonitorList()} disabled={Boolean(busyKey)}>Refresh list</button>
+        </section>
+
+        {pageError && <p className="auto-pinger-alert" role="alert">{pageError}</p>}
+        {notice && <p className="auto-pinger-notice" role="status">{notice}</p>}
+
+        <section className="auto-pinger-create-card" aria-labelledby="auto-pinger-create-title">
+          <div className="auto-pinger-card-heading"><div><span className="auto-pinger-section-index">01</span><div><p className="auto-pinger-eyebrow">NEW MONITOR</p><h2 id="auto-pinger-create-title">Add a public endpoint</h2></div></div><span className="auto-pinger-shield" aria-hidden="true">◈</span></div>
+          <form onSubmit={createMonitor} className="auto-pinger-form">
+            <label className="auto-pinger-field auto-pinger-url-field" htmlFor="auto-pinger-target"><span>Target URL</span><input id="auto-pinger-target" type="url" value={targetUrl} onChange={event => setTargetUrl(event.target.value)} placeholder="https://status.example.com/health" maxLength={2_048} required autoComplete="url" /></label>
+            <div className="auto-pinger-controls">
+              <label className="auto-pinger-field" htmlFor="auto-pinger-method"><span>Method</span><select id="auto-pinger-method" value={method} onChange={event => setMethod(event.target.value)}><option value="GET">GET · response check</option><option value="HEAD">HEAD · headers only</option></select></label>
+              <label className="auto-pinger-field" htmlFor="auto-pinger-interval"><span>Interval</span><select id="auto-pinger-interval" value={intervalSeconds} onChange={event => setIntervalSeconds(Number(event.target.value))}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></label>
+              <button type="submit" className="auto-pinger-primary auto-pinger-save" disabled={busyKey === "create" || monitors.length >= limit}>{busyKey === "create" ? "Saving…" : "Save monitor"}<span aria-hidden="true">↗</span></button>
+            </div>
+          </form>
+          <p className="auto-pinger-privacy-note"><b>Safety &amp; privacy:</b> Only public HTTP(S) hosts are accepted. Local, private, reserved, and cloud metadata addresses are blocked. URLs with embedded login details or credential-like query parameters are rejected. Custom headers, passwords, and request bodies are not supported or saved.</p>
+        </section>
+
+        <section className="auto-pinger-monitor-list" aria-label="Saved monitors">
+          {monitors.length === 0
+            ? <div className="auto-pinger-empty"><span aria-hidden="true">⌁</span><h3>No monitors yet</h3><p>Add a public status or health endpoint to queue its first check.</p></div>
+            : monitors.map((monitor, index) => <article className="auto-pinger-monitor" key={monitor.id}>
+              <div className="auto-pinger-monitor-head">
+                <div className="auto-pinger-monitor-title"><span className="auto-pinger-monitor-number">{String(index + 1).padStart(2, "0")}</span><div><p className="auto-pinger-eyebrow">{monitor.method} · EVERY {INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds} seconds`}</p><h3 title={monitor.targetUrl}>{monitor.targetUrl}</h3></div></div>
+                <span className={`auto-pinger-status ${monitor.enabled ? "enabled" : "paused"}`}><i />{monitor.enabled ? "ACTIVE" : "PAUSED"}</span>
+              </div>
+
+              {editingId === monitor.id && <form className="auto-pinger-edit-form" onSubmit={event => { event.preventDefault(); void updateMonitor(monitor.id, { ...editDraft, intervalSeconds: Number(editDraft.intervalSeconds) }, "Monitor settings updated."); }}>
+                <label className="auto-pinger-field" htmlFor={`edit-target-${monitor.id}`}><span>Target URL</span><input id={`edit-target-${monitor.id}`} type="url" value={editDraft.targetUrl} onChange={event => setEditDraft(current => ({ ...current, targetUrl: event.target.value }))} maxLength={2_048} required /></label>
+                <div className="auto-pinger-controls">
+                  <label className="auto-pinger-field" htmlFor={`edit-method-${monitor.id}`}><span>Method</span><select id={`edit-method-${monitor.id}`} value={editDraft.method} onChange={event => setEditDraft(current => ({ ...current, method: event.target.value }))}><option value="GET">GET</option><option value="HEAD">HEAD</option></select></label>
+                  <label className="auto-pinger-field" htmlFor={`edit-interval-${monitor.id}`}><span>Interval</span><select id={`edit-interval-${monitor.id}`} value={editDraft.intervalSeconds} onChange={event => setEditDraft(current => ({ ...current, intervalSeconds: Number(event.target.value) }))}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></label>
+                </div>
+                <div className="auto-pinger-edit-actions"><button type="submit" className="auto-pinger-primary" disabled={busyKey === monitor.id}>{busyKey === monitor.id ? "Saving…" : "Save changes"}</button><button type="button" className="auto-pinger-secondary" onClick={() => setEditingId("")}>Cancel</button></div>
+              </form>}
+
+              <div className="auto-pinger-monitor-stats">
+                <div className={`auto-pinger-result ${statusTone(monitor)}`}><span>LAST STATUS</span><b>{pendingPings.has(monitor.id) ? "PING QUEUED" : statusLabel(monitor)}</b></div>
+                <div><span>LATENCY</span><b>{monitor.lastLatencyMs == null ? "—" : `${monitor.lastLatencyMs} ms`}</b></div>
+                <div><span>LAST CHECK</span><b>{formatTime(monitor.lastCheckedAt)}</b></div>
+                <div><span>SCHEDULE</span><b>{monitor.enabled ? INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds}s` : "Paused"}</b></div>
+              </div>
+              <div className="auto-pinger-monitor-actions">
+                <button type="button" className="auto-pinger-primary" onClick={() => void pingNow(monitor)} disabled={Boolean(busyKey)}>{busyKey === `ping:${monitor.id}` ? "Queuing…" : "Ping now"}</button>
+                <button type="button" className="auto-pinger-secondary" onClick={() => void updateMonitor(monitor.id, { enabled: !monitor.enabled }, monitor.enabled ? "Monitor paused." : "Monitor resumed.")} disabled={Boolean(busyKey)}>{monitor.enabled ? "Pause" : "Resume"}</button>
+                <button type="button" className="auto-pinger-secondary" onClick={() => beginEdit(monitor)} disabled={Boolean(busyKey) || editingId === monitor.id}>Edit</button>
+                <button type="button" className="auto-pinger-danger" onClick={() => void deleteMonitor(monitor)} disabled={Boolean(busyKey)}>Delete</button>
+              </div>
+            </article>)}
+        </section>
+      </>}
+
+      <FixedAdSlot position="bottom" />
+    </main>
+
+    <footer className="auto-pinger-footer"><a href="/home">Nish Productions</a><span>Auto Pinger · Public endpoints only</span><LegalPolicyLinks /></footer>
+  </div>;
+}

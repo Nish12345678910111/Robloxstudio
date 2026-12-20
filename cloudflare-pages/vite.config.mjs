@@ -12,6 +12,8 @@ import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js"
 import { getNishSitemapEntries, renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
 import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./src/shared/free-ai-models.js";
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
+import { AUTO_PINGER_PAGE_META } from "./src/shared/autopinger-seo.js";
+import { AUTO_PINGER_PAGE_PATH } from "./src/shared/autopinger-routes.js";
 import { getProductionPath, getProductionSeo, PRODUCTION_SUITES } from "./src/shared/productionsRegistry.ts";
 import { DIRECTORY_ITEMS, getProductionsDirectorySeo } from "./src/shared/productionsDirectoryData.js";
 import { BROWSER_TOOL_ROUTES, getBrowserToolSeo } from "./src/shared/browser-tools-catalog.js";
@@ -84,6 +86,7 @@ function expectedSeoMetadataByPath() {
     FREE_AI_PAGE_META,
     FREE_AI_DOCUMENTS_META,
     FREE_AI_MODELS_META,
+    AUTO_PINGER_PAGE_META,
     getLegalSeo(false),
     getLegalSeo(true),
   ]) add(metadata);
@@ -108,6 +111,7 @@ function getStaticSeoToolRoutes() {
     ...PRODUCTION_SUITES.flatMap(suite => suite.tools.map(tool => new URL(getProductionSeo(suite.slug, tool.slug).canonical).pathname)),
     ...PRODUCTIONS_MORE_TOOLS.map(tool => tool.path),
     ...BROWSER_TOOL_ROUTES.filter(route => route.family !== "nishdiscordtools").map(route => new URL(getBrowserToolSeo(route).canonical).pathname),
+    AUTO_PINGER_PAGE_PATH,
   ];
   return new Set(paths);
 }
@@ -250,6 +254,10 @@ function renderFreeAIModelsFallback() {
   return `<noscript><main><h1>Available model IDs</h1><p>Use one of these provider-neutral aliases with the Free AI API. Availability can change.</p><ul>${models}</ul><a href="${FREE_AI_PAGE_PATH}#api">Return to the Free AI API guide</a></main></noscript>`;
 }
 
+function renderAutoPingerFallback() {
+  return `<noscript><main><p>Nish Productions · Account-based endpoint monitoring</p><h1>Auto Pinger</h1><p>Schedule HTTP and HTTPS checks for public endpoints, pause or resume monitors, and review the latest status and latency.</p><p>Sign in is required before saved monitor targets are shown. Loopback, private, reserved, and cloud metadata targets are blocked. URLs containing credentials are not supported.</p><p><a href="/home/account/login?next=%2Fnish1%2Fautopinger%2Fbot">Sign in</a> · <a href="/home/account/signup?next=%2Fnish1%2Fautopinger%2Fbot">Create an account</a></p><a href="/home">Nish Productions</a></main></noscript>`;
+}
+
 function renderDiscordHubFallback() {
   const links = NISH_DISCORD_TOOLS.map(tool => `<li><a href="${escapeHtml(getNishDiscordToolPath(tool.slug))}">${escapeHtml(tool.title)}</a> — ${escapeHtml(tool.description)}</li>`).join("");
   const faq = getNishDiscordToolSeo("").jsonLd["@graph"].find(node => node["@type"] === "FAQPage");
@@ -368,6 +376,11 @@ function staticToolSeoPages() {
       const freeAIModelsHtml = renderSeoHead(template, FREE_AI_MODELS_META)
         .replace('<div id="root"></div>', `<div id="root"></div>${renderFreeAIModelsFallback()}`);
       await writeFile(freeAIModelsPath, freeAIModelsHtml, "utf8");
+      const autoPingerPath = path.join(outputDirectory, `${AUTO_PINGER_PAGE_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(autoPingerPath), { recursive: true });
+      const autoPingerHtml = renderSeoHead(template, AUTO_PINGER_PAGE_META)
+        .replace('<div id="root"></div>', `<div id="root"></div>${renderAutoPingerFallback()}`);
+      await writeFile(autoPingerPath, autoPingerHtml, "utf8");
       const hubPath = path.join(outputDirectory, "nishdevtools", "index.html");
       await mkdir(path.dirname(hubPath), { recursive: true });
       await writeFile(hubPath, renderSeoHead(template, getNishDevToolSeo()), "utf8");

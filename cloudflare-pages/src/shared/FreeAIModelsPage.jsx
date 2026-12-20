@@ -25,6 +25,7 @@ export default function FreeAIModelsPage() {
           <strong>{model.label}</strong>
           <p>{model.description}</p>
           <small>{model.random ? `Included in ${FREE_AI_RANDOM_MODEL}` : "Explicit selection only"}</small>
+          <small>{model.vision ? "Image analysis supported" : "Text model"}</small>
         </li>)}
       </ul>
       <p className="free-ai-model-note">Set <code>model</code> to <code>{FREE_AI_RANDOM_MODEL}</code> or omit it to let the API choose an available model. These are public model aliases; availability, quotas, billing, and service terms can change.</p>

@@ -1,0 +1,141 @@
+import { createAutoPingerStore } from "./storage.js";
+import { pingTarget } from "./security.js";
+
+function boundedInteger(value, fallback, minimum, maximum) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
+}
+
+export function sugaConfig(env = {}) {
+  const jitterPercent = Number(env.SUGA_JITTER_PERCENT);
+  return Object.freeze({
+    pollIntervalMs: boundedInteger(env.SUGA_POLL_INTERVAL_MS, 5_000, 1_000, 60_000),
+    maxConcurrentPings: boundedInteger(env.SUGA_MAX_CONCURRENT_PINGS, 5, 1, 20),
+    maxBufferedMonitors: boundedInteger(env.SUGA_MAX_BUFFERED_MONITORS, 50, 1, 200),
+    requestTimeoutMs: boundedInteger(env.SUGA_REQUEST_TIMEOUT_MS, 8_000, 250, 30_000),
+    jitterFraction: Number.isFinite(jitterPercent) && jitterPercent >= 0 && jitterPercent <= 50 ? jitterPercent / 100 : 0.1,
+  });
+}
+
+function safeLog(logger, level, fields) {
+  const safe = { ...fields };
+  if (safe.error) {
+    safe.error = {
+      name: String(safe.error?.name || "Error").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 48),
+      code: String(safe.error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 36) || "unknown",
+    };
+  }
+  logger?.[level]?.("[suga]", safe);
+}
+
+async function mapConcurrent(values, concurrency, operation) {
+  const items = Array.from(values || []);
+  let cursor = 0;
+  const workerCount = Math.min(items.length, Math.max(1, concurrency));
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      await operation(items[index], index);
+    }
+  }));
+}
+
+function waitFor(ms, signal) {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+function failedPingResult(clock) {
+  return { result: "request_error", statusCode: null, latencyMs: 0, checkedAt: new Date(clock()).toISOString() };
+}
+
+export function createSugaScheduler({
+  env = process.env,
+  store = createAutoPingerStore(),
+  ping = pingTarget,
+  logger = console,
+  clock = Date.now,
+  random = Math.random,
+} = {}) {
+  const config = sugaConfig(env);
+  let ticking = false;
+
+  async function tick() {
+    if (ticking) return { skipped: true, scannedShards: 0, claimed: 0, completed: 0 };
+    ticking = true;
+    try {
+      const shards = store.discoverShards(env);
+      if (!shards.length) return { skipped: false, scannedShards: 0, claimed: 0, completed: 0 };
+      const due = [];
+      let scannedShards = 0;
+
+      // Sequential shard scans keep database pressure low. A failed or full shard
+      // is isolated so due monitors on later shards still enter this bounded batch.
+      for (const shard of shards) {
+        if (due.length >= config.maxBufferedMonitors) break;
+        scannedShards++;
+        try {
+          await store.ensureShardSchema(shard, true);
+          const rows = await store.claimDueMonitors(shard, config.maxBufferedMonitors - due.length, {
+            now: clock(),
+            jitterFraction: config.jitterFraction,
+            random,
+          });
+          for (const monitor of rows || []) due.push({ monitor, shard });
+        } catch (error) {
+          safeLog(logger, "warn", { event: "shard-scan-skipped", shardIndex: shard.index, error });
+        }
+      }
+
+      let completed = 0;
+      await mapConcurrent(due, config.maxConcurrentPings, async ({ monitor, shard }) => {
+        let result;
+        try {
+          result = await ping({ targetUrl: monitor.targetUrl, method: monitor.method }, {
+            timeoutMs: config.requestTimeoutMs,
+            clock,
+          });
+        } catch {
+          result = failedPingResult(clock);
+        }
+        try {
+          await store.recordPingResult(shard, monitor.id, result);
+          completed++;
+        } catch (error) {
+          safeLog(logger, "warn", { event: "ping-result-save-failed", shardIndex: shard.index, error });
+        }
+      });
+      return { skipped: false, scannedShards, claimed: due.length, completed };
+    } finally { ticking = false; }
+  }
+
+  async function run({ signal } = {}) {
+    safeLog(logger, "info", {
+      event: "worker-started",
+      pollIntervalMs: config.pollIntervalMs,
+      maxConcurrentPings: config.maxConcurrentPings,
+      maxBufferedMonitors: config.maxBufferedMonitors,
+      requestTimeoutMs: config.requestTimeoutMs,
+    });
+    while (!signal?.aborted) {
+      const startedAt = Number(clock());
+      const result = await tick();
+      if (result.scannedShards === 0) safeLog(logger, "warn", { event: "no-available-shards" });
+      else if (result.claimed) safeLog(logger, "info", { event: "batch-complete", ...result });
+      const elapsed = Math.max(0, Number(clock()) - startedAt);
+      await waitFor(Math.max(0, config.pollIntervalMs - elapsed), signal);
+    }
+    return { stopped: true };
+  }
+
+  return Object.freeze({ config, tick, run });
+}

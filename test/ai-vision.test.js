@@ -71,7 +71,7 @@ test("Vercel vision route rejects untrusted Pages service markers", async () => 
   assert.equal((await response.json()).code, "UNAUTHORIZED");
 });
 
-test("vision configuration is restricted to Groq, Cloudflare Workers AI, and BazaarLink", () => {
+test("vision configuration is restricted to the approved model endpoints", () => {
   assert.deepEqual(configuredVisionProviders({}), []);
   const providers = configuredVisionProviders({
     OPENROUTER_API_KEY: "must-not-run-openrouter",
@@ -85,18 +85,22 @@ test("vision configuration is restricted to Groq, Cloudflare Workers AI, and Baz
   });
   assert.deepEqual(providers.map(provider => [provider.name, provider.model]), [
     ["groq", "qwen/qwen3.8-27b"],
+    ["gemini", "gemini-3.1-flash-lite"],
     ["cloudflare_workers_ai", "@cf/google/gemma-4-26b-a4b-it"],
     ["bazaarlink", "auto:free"],
   ]);
   assert.deepEqual(providers.map(provider => provider.url), [
     "https://api.groq.com/openai/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions",
     "https://bazaarlink.ai/api/v1/chat/completions",
   ]);
   assert.equal(providers[0].temperature, 0.2);
   assert.equal(providers[1].temperature, 0.2);
-  assert.equal(providers[2].temperature, null, "the BazaarLink dynamic route chooses its own sampling parameters");
-  assert.deepEqual(configuredVisionProviders({ OPENROUTER_API_KEY: "disallowed-only", GEMINI_API_KEY: "disallowed-only", OPENAI_API_KEY: "disallowed-only", KILO_AI_GATEWAY_ENABLED: "true" }), []);
+  assert.equal(providers[2].temperature, 0.2);
+  assert.equal(providers[3].temperature, null, "the BazaarLink dynamic route chooses its own sampling parameters");
+  assert.deepEqual(configuredVisionProviders({ OPENROUTER_API_KEY: "disallowed-only", OPENAI_API_KEY: "disallowed-only", KILO_AI_GATEWAY_ENABLED: "true" }), []);
+  assert.deepEqual(configuredVisionProviders({ GEMINI_API_KEY: "gemini-key" }).map(provider => [provider.name, provider.model]), [["gemini", "gemini-3.1-flash-lite"]]);
   assert.deepEqual(configuredVisionProviders({ CLOUDFLARE_WORKERS_AI_API_KEY: "key", CLOUDFLARE_ACCOUNT_ID: "invalid" }), []);
   assert.deepEqual(configuredVisionProviders({ GROQ_API_KEY: "key", GROQ_VISION_MODEL: "model with spaces" }), []);
 
@@ -162,7 +166,7 @@ test("Cloudflare Workers AI vision uses the existing scoped API token and accoun
   assert.equal(requestBody.messages[0].content[1].image_url.url, `data:image/png;base64,${imageRequestBody().imageBase64}`);
 });
 
-test("vision failover uses only the main-chat vision providers", async () => {
+test("vision failover reaches the configured image-capable fallback", async () => {
   const requests = [];
   const handler = createVisionHandlers({
     ...authenticatedOptions,
@@ -176,10 +180,10 @@ test("vision failover uses only the main-chat vision providers", async () => {
     request: postImage(),
     env: {
       GROQ_API_KEY: "groq-server-key",
+      GEMINI_API_KEY: "gemini-server-key",
       CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare-server-key",
       CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
       OPENROUTER_API_KEY: "must-not-run-openrouter",
-      GEMINI_API_KEY: "must-not-run-gemini",
       OPENAI_API_KEY: "must-not-run-openai",
     },
   });
@@ -188,11 +192,12 @@ test("vision failover uses only the main-chat vision providers", async () => {
   assert.equal(requests.length, 2);
   assert.deepEqual(requests.map(request => [request.url, request.body.model]), [
     ["https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b"],
-    ["https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions", "@cf/google/gemma-4-26b-a4b-it"],
+    ["https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-3.1-flash-lite"],
   ]);
   assert.ok(requests.every(request => request.body.messages[0].content[1].image_url.url === `data:image/png;base64,${imageRequestBody().imageBase64}`));
   assert.equal(requests[0].options.headers.authorization, "Bearer groq-server-key");
-  assert.equal(requests[1].options.headers.authorization, "Bearer cloudflare-server-key");
+  assert.equal(requests[1].options.headers.authorization, "Bearer gemini-server-key");
+  assert.equal(requests[1].options.headers["x-goog-api-key"], "gemini-server-key");
 });
 
 test("focused attached-image analysis includes the question for Groq", async () => {

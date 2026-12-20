@@ -20,6 +20,7 @@ import { onRequestGet as aiArtifactGet, onRequestHead as aiArtifactHead } from "
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 import { dispatchAIDatabaseRequest } from "../../../functions/api/ai-database.js";
+import { dispatchAutoPingerRequest } from "../../../functions/api/autopinger.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -43,6 +44,10 @@ async function dispatch(request, context, method) {
   if (parts[0] === "ai-database") {
     if (!trustedPagesProxy) return json({ ok: false, error: "Not found." }, 404);
     return dispatchAIDatabaseRequest(request, env, parts.slice(1));
+  }
+  if (parts[0] === "autopinger") {
+    if (!trustedPagesProxy) return json({ error: "not found" }, 404);
+    return dispatchAutoPingerRequest(request, env, parts.slice(1), method);
   }
   if (parts.length === 1 && parts[0] === "auth" && method === "POST") {
     return authPost({ request, env });
