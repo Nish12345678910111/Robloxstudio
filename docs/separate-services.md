@@ -24,11 +24,11 @@ code and bot commands are left unchanged by the Auto Pinger integration.
    `workers/suga/.env.example` using Suga's environment/secret UI. The worker does
    not need an inbound HTTP port or a bot token.
 3. For the initial US choice, place that worker physically in a US region and set
-   `SUGA_PINGER_REGION=us` on it. On the web API deployment, set
-   `SUGA_PINGER_REGIONS=us`. Advertise only regions that have a corresponding live
+   `AUTO_PINGER_REGION=us` on it. On the web API deployment, set
+   `AUTO_PINGER_REGIONS=us`. Advertise only regions that have a corresponding live
    worker. To offer another location, deploy another independent worker there with
-   the same `AIVEN_DATABASE_URL` and that region's matching `SUGA_PINGER_REGION`,
-   then add its ID to `SUGA_PINGER_REGIONS`. A dropdown value is not itself a
+   the same `AIVEN_DATABASE_URL` and that region's matching `AUTO_PINGER_REGION`,
+   then add its ID to `AUTO_PINGER_REGIONS`. A dropdown value is not itself a
    geographic probe; the worker's Suga placement determines where checks originate.
    These variables configure routing but cannot provision a worker or prove it is
    healthy.
@@ -43,9 +43,10 @@ code and bot commands are left unchanged by the Auto Pinger integration.
    using working directory `services/nish-ai-telegramme`, Node 22.13+ and start
    command `npm start`. Add that repository's required bot/upstream secrets. Mount a
    different persistent volume at `/data`, or configure a dedicated bot database.
-   Never copy Auto Pinger environment variables into the bot service unless a value
-   is explicitly required for an unrelated shared upstream; do not share database
-   URLs or Telegram data with Auto Pinger.
+   Do not add `AUTO_PINGER_REGION`, `AUTO_PINGER_REGIONS`, or the Auto Pinger
+   `AIVEN_DATABASE_URL` to the Telegram bot service. Those settings belong to the
+   separate Auto Pinger service and Cloudflare Pages; do not share database URLs
+   or Telegram data between the services.
 
 The bot does not depend on the Auto Pinger worker at runtime, and the two services
 can be restarted independently. Starting the bot after Auto Pinger is a rollout
