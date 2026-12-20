@@ -44,13 +44,13 @@ test("Auto Pinger aliases redirect to the canonical dashboard while retaining qu
 test("ping-server options use configured regions and default to a US worker", () => {
   assert.equal(AUTO_PINGER_DEFAULT_REGION, "us");
   assert.deepEqual(getAutoPingerRegions({}), []);
-  assert.deepEqual(getAutoPingerRegions({ SUGA_PINGER_REGIONS: "" }), []);
-  assert.deepEqual(getAutoPingerRegions({ SUGA_PINGER_REGIONS: "us" }), [{ id: "us", label: "US server · United States" }]);
-  assert.deepEqual(getAutoPingerRegions({ SUGA_PINGER_REGIONS: "us,eu,us,not a region" }), [
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "" }), []);
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us" }), [{ id: "us", label: "US server · United States" }]);
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us,eu,us,not a region" }), [
     { id: "us", label: "US server · United States" },
     { id: "eu", label: "Europe server" },
   ]);
-  assert.deepEqual(getAutoPingerRegions({ SUGA_PINGER_REGIONS: "constructor" }), [
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "constructor" }), [
     { id: "constructor", label: "CONSTRUCTOR server" },
   ]);
 });
@@ -122,7 +122,7 @@ test("the API allowlists monitor fields and never persists submitted username, p
   const saved = await handlers.dispatch(request("/api/autopinger/monitors", {
     method: "POST",
     body: { targetUrl: "https://status.example/health", method: "HEAD", intervalSeconds: 300 },
-  }), { SUGA_PINGER_REGIONS: "us" }, ["monitors"], "POST");
+  }), { AUTO_PINGER_REGIONS: "us" }, ["monitors"], "POST");
   assert.equal(saved.status, 201);
   assert.deepEqual(storedInput, { targetUrl: "https://status.example/health", method: "HEAD", intervalSeconds: 300, serverRegion: "us" });
   assert.doesNotMatch(await saved.text(), /username|password|alice|plain-secret|headers|shard/i);
@@ -151,7 +151,7 @@ test("monitor server choices are returned from configuration and unavailable reg
     },
     validateTargetImpl: async value => new URL(value).href,
   });
-  const env = { SUGA_PINGER_REGIONS: "us,eu" };
+  const env = { AUTO_PINGER_REGIONS: "us,eu" };
   const get = await handlers.dispatch(request("/api/autopinger/monitors"), env, ["monitors"], "GET");
   const listing = await get.json();
   assert.deepEqual(listing.servers, [
@@ -163,7 +163,7 @@ test("monitor server choices are returned from configuration and unavailable reg
   const unconfigured = await handlers.dispatch(request("/api/autopinger/monitors", {
     method: "POST",
     body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60 },
-  }), { SUGA_PINGER_REGIONS: "" }, ["monitors"], "POST");
+  }), { AUTO_PINGER_REGIONS: "" }, ["monitors"], "POST");
   assert.equal(unconfigured.status, 400);
 
   const accepted = await handlers.dispatch(request("/api/autopinger/monitors", {
@@ -238,6 +238,7 @@ test("Auto Pinger uses only the shared Aiven account database and ignores legacy
   for (const path of ["../.env.example", "../workers/suga/.env.example"]) {
     const example = read(path);
     assert.match(example, /AIVEN_DATABASE_URL=/);
+    assert.doesNotMatch(example, /^SUGA_/m);
     assert.doesNotMatch(example, /NEON_DATABASE_PINGER_\d/);
     assert.doesNotMatch(example, /NEON_DATABASE_PINGER_MAX_STORAGE_BYTES|NEON_DATABASE_PINGER_USAGE_THRESHOLD_PERCENT/);
   }

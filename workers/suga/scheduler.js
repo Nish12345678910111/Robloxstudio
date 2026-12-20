@@ -8,12 +8,12 @@ function boundedInteger(value, fallback, minimum, maximum) {
 }
 
 export function sugaConfig(env = {}) {
-  const jitterPercent = Number(env.SUGA_JITTER_PERCENT);
+  const jitterPercent = Number(env.AUTO_PINGER_JITTER_PERCENT);
   return Object.freeze({
-    pollIntervalMs: boundedInteger(env.SUGA_POLL_INTERVAL_MS, 10_000, 1_000, 60_000),
-    maxConcurrentPings: boundedInteger(env.SUGA_MAX_CONCURRENT_PINGS, 2, 1, 20),
-    maxBufferedMonitors: boundedInteger(env.SUGA_MAX_BUFFERED_MONITORS, 25, 1, 200),
-    requestTimeoutMs: boundedInteger(env.SUGA_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
+    pollIntervalMs: boundedInteger(env.AUTO_PINGER_POLL_INTERVAL_MS, 10_000, 1_000, 60_000),
+    maxConcurrentPings: boundedInteger(env.AUTO_PINGER_MAX_CONCURRENT_PINGS, 2, 1, 20),
+    maxBufferedMonitors: boundedInteger(env.AUTO_PINGER_MAX_BUFFERED_MONITORS, 25, 1, 200),
+    requestTimeoutMs: boundedInteger(env.AUTO_PINGER_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
     jitterFraction: Number.isFinite(jitterPercent) && jitterPercent >= 0 && jitterPercent <= 50 ? jitterPercent / 100 : 0.1,
     region: getAutoPingerWorkerRegion(env),
   });

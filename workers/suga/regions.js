@@ -26,12 +26,12 @@ export function getAutoPingerRegionLabel(value) {
 
 /**
  * The API only offers regions that the operator says have a worker deployed.
- * Each worker must use the matching SUGA_PINGER_REGION value and be placed in
- * the named physical location by the hosting provider.
+ * Set AUTO_PINGER_REGIONS on the API and the matching AUTO_PINGER_REGION on
+ * each worker; the hosting provider separately determines its physical region.
  */
 export function getAutoPingerRegions(env = {}) {
-  if (env.SUGA_PINGER_REGIONS == null) return [];
-  const configured = String(env.SUGA_PINGER_REGIONS)
+  if (env.AUTO_PINGER_REGIONS == null) return [];
+  const configured = String(env.AUTO_PINGER_REGIONS)
     .split(",")
     .map(normalizeAutoPingerRegion)
     .filter(Boolean);
@@ -40,5 +40,5 @@ export function getAutoPingerRegions(env = {}) {
 }
 
 export function getAutoPingerWorkerRegion(env = {}) {
-  return normalizeAutoPingerRegion(env.SUGA_PINGER_REGION) || AUTO_PINGER_DEFAULT_REGION;
+  return normalizeAutoPingerRegion(env.AUTO_PINGER_REGION) || AUTO_PINGER_DEFAULT_REGION;
 }

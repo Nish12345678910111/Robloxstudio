@@ -162,7 +162,7 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
   let active = 0;
   let maxActive = 0;
   const scheduler = createSugaScheduler({
-    env: { SUGA_PINGER_REGION: "us-west", SUGA_MAX_BUFFERED_MONITORS: "2", SUGA_MAX_CONCURRENT_PINGS: "2", SUGA_REQUEST_TIMEOUT_MS: "500" },
+    env: { AUTO_PINGER_REGION: "us-west", AUTO_PINGER_MAX_BUFFERED_MONITORS: "2", AUTO_PINGER_MAX_CONCURRENT_PINGS: "2", AUTO_PINGER_REQUEST_TIMEOUT_MS: "500" },
     store,
     logger: { warn: (...args) => logs.push(args), info: (...args) => logs.push(args) },
     ping: async monitor => {
@@ -260,11 +260,11 @@ test("regional worker claims only monitors assigned to its configured ping serve
 
 test("worker scheduler configuration is bounded even when environment values are invalid", () => {
   assert.deepEqual(sugaConfig({
-    SUGA_POLL_INTERVAL_MS: "1",
-    SUGA_MAX_CONCURRENT_PINGS: "999",
-    SUGA_MAX_BUFFERED_MONITORS: "0",
-    SUGA_REQUEST_TIMEOUT_MS: "-4",
-    SUGA_JITTER_PERCENT: "90",
+    AUTO_PINGER_POLL_INTERVAL_MS: "1",
+    AUTO_PINGER_MAX_CONCURRENT_PINGS: "999",
+    AUTO_PINGER_MAX_BUFFERED_MONITORS: "0",
+    AUTO_PINGER_REQUEST_TIMEOUT_MS: "-4",
+    AUTO_PINGER_JITTER_PERCENT: "90",
   }), {
     pollIntervalMs: 10_000,
     maxConcurrentPings: 2,

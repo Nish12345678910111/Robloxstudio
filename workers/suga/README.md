@@ -2,9 +2,9 @@
 
 Suga is a single-process Node.js scheduler with no inbound HTTP server. Run one
 worker service per enabled ping region; each process uses one
-`SUGA_PINGER_REGION` and claims only monitors assigned to that region. The worker
-polls the shared Aiven database, claims at most `SUGA_MAX_BUFFERED_MONITORS` due
-targets, and runs no more than `SUGA_MAX_CONCURRENT_PINGS` requests at once.
+`AUTO_PINGER_REGION` and claims only monitors assigned to that region. The worker
+polls the shared Aiven database, claims at most `AUTO_PINGER_MAX_BUFFERED_MONITORS` due
+targets, and runs no more than `AUTO_PINGER_MAX_CONCURRENT_PINGS` requests at once.
 Monitor definitions and the latest ping result/status/latency/timestamp are stored
 together in the single `public."AUTO_PINGER_DATA"` table.
 
@@ -20,10 +20,10 @@ together in the single `public."AUTO_PINGER_DATA"` table.
    monitors, claim due checks, and update ping results. Do not use a read-only
    account. Allow database network access from both Cloudflare Pages and Suga.
    `DATABASE_URL` is only a legacy fallback when `AIVEN_DATABASE_URL` is absent.
-3. Set `SUGA_PINGER_REGIONS=us` in Cloudflare Pages and `SUGA_PINGER_REGION=us` in
+3. Set `AUTO_PINGER_REGIONS=us` in Cloudflare Pages and `AUTO_PINGER_REGION=us` in
    the Suga worker. Place the worker in the matching physical Suga region. For any
    additional dropdown option, deploy another worker in that location with its
-   matching `SUGA_PINGER_REGION`, then add its ID to `SUGA_PINGER_REGIONS`. Do not
+   matching `AUTO_PINGER_REGION`, then add its ID to `AUTO_PINGER_REGIONS`. Do not
    advertise a region without a live worker; otherwise those monitors stay queued.
 4. The runtime applies the idempotent table/index schema automatically. Use the
    same Aiven role in Cloudflare and Suga, with permission to create/alter the
@@ -40,7 +40,7 @@ together in the single `public."AUTO_PINGER_DATA"` table.
    rows, and safely updates older copies when the source `updated_at` is newer.
    Verify its counts before retiring the Neon databases. These source variables
    are **not** needed in Cloudflare Pages or Suga after import.
-6. No storage-quota environment variables are required. Set `SUGA_PINGER_REGION`,
+6. No storage-quota environment variables are required. Set `AUTO_PINGER_REGION`,
    then install/run this service from `workers/suga` with `npm ci` and `npm start`
    (Node.js 22.19+). The bounded worker defaults are a 10-second poll, two
    concurrent pings, 25 buffered monitors, and a 30-second request timeout. The
