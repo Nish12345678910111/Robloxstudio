@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { startApplication } from '../src/index.js';
+import { createAppServer } from '../src/server.js';
 import { createNishAiClient } from '../src/nishAiClient.js';
 import { createLogger } from '../src/logger.js';
 import { loadConfig } from '../src/config.js';
@@ -22,13 +23,28 @@ it('normal startup starts internal services, ignores tunnel config and shutdown 
   await app.shutdown();assert.equal(serverClosed,true);
   await handler.handleUpdate({message:{from:{id:1},chat:{id:1,type:'private'},text:'no response after shutdown'}});
 });
-it('startup failures close created services without logging provider secrets',async()=>{
-  let closed=false;
-  await assert.rejects(()=>startApplication(env,{businessFactory,
-    telegramFactory:()=>({getMe:async()=>({id:42}),setMyCommands:async()=>{},setWebhook:async()=>{throw new Error('fake-tunnel private URL');}}),
-    aiFactory:()=>({}),serverFactory:()=>({listen:async()=>{},close:async()=>{closed=true;}}),
-  }),e=>!e.message.includes('fake-tunnel'));
-  assert.equal(closed,true);
+it('binds the public health listener before Telegram auth and keeps it reachable when Telegram startup fails',async()=>{
+  let appServer;
+  const app=await startApplication({...env,HOST:'127.0.0.1',PORT:'0',AUTO_PINGER_REGION:'us'},{businessFactory,
+    telegramFactory:()=>({
+      getMe:async()=>{
+        const address=appServer?.server.address();
+        assert.ok(address,'HTTP listener must bind before the Telegram request');
+        const response=await fetch(`http://127.0.0.1:${address.port}/health/autopingerupstream`);
+        assert.equal(response.status,200);
+        assert.deepEqual(await response.json(),{ok:true,service:'suga-auto-pinger',region:'us'});
+        throw Object.assign(new Error('private Telegram upstream detail'),{status:503});
+      },
+      setMyCommands:async()=>{},
+      setWebhook:async()=>{throw new Error('fake-tunnel private URL');},
+    }),
+    aiFactory:()=>({}),
+    serverFactory:options=>{appServer=createAppServer(options);return appServer;},
+  });
+  assert.equal(appServer.server.listening,true);
+  assert.equal(app.poller,null);
+  await app.shutdown();
+  assert.equal(appServer.server.listening,false);
 });
 it('logger redacts configured credentials, authorization and secret keys',()=>{
   const lines=[];

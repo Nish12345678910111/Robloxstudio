@@ -73,7 +73,14 @@ for the API project:
 ```text
 AIVEN_DATABASE_URL=<the exact same writable SSL-enabled Aiven URL>
 AUTO_PINGER_REGIONS=us
+AUTO_PINGER_HEALTH_URLS={"us":"https://<public-suga-host>/health/autopinger"}
 ```
+
+`AUTO_PINGER_HEALTH_URLS` is a JSON object mapping each configured region to its
+public HTTPS Suga health URL. Both `/health/autopinger` and
+`/health/autopingerupstream` are accepted. The response verifies only that the
+listener is reachable and identifies the configured region; it does not prove Aiven
+connectivity or upstream-provider availability.
 
 Use the plural `AUTO_PINGER_REGIONS` on the Vercel API and singular
 `AUTO_PINGER_REGION` on the Suga worker. Set `us` only when the worker is deployed in

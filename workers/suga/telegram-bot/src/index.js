@@ -104,30 +104,19 @@ export async function startApplication(env = process.env, { telegramFactory = cr
     logger,
   });
 
-    startupStage='TELEGRAM_AUTH';
-    const me = await telegram.getMe();
-    botHandler.setBotInfo({ id: me?.id, username: me?.username || "" });
-    logger.info("Authenticated with Telegram Bot API", {
-      botId: me?.id,
-      username: me?.username,
-    });
-
-    await telegram.setMyCommands(BOT_COMMANDS).catch((err) => {
-      logger.warn("Could not register bot command menu", { status:Number(err?.status) || 0 });
-    });
-
     let webhookPath = "/telegram/webhook";
     if (config.telegramMode === "webhook" && config.telegramWebhookUrl) {
       try {
         const parsed = new URL(config.telegramWebhookUrl);
-        if (parsed.pathname && parsed.pathname !== "/") {
-          webhookPath = parsed.pathname;
-        }
+        if (parsed.pathname && parsed.pathname !== "/") webhookPath = parsed.pathname;
       } catch {
         // Validated in loadConfig
       }
     }
 
+    // Bind the public health listener before contacting Telegram. Auto Pinger's
+    // region probe must not see a refused connection just because Telegram's
+    // upstream API is slow or temporarily unavailable during startup.
     appServer = serverFactory({
       config:{...config,businessStorage:Boolean(business),storageStatus:()=>business.storageMode||'memory'},
       botHandler,
@@ -135,26 +124,42 @@ export async function startApplication(env = process.env, { telegramFactory = cr
       logger,
       webhookPath,
     });
-
     startupStage='HTTP_LISTENER';
     await appServer.listen();
+
+    startupStage='TELEGRAM_AUTH';
+    try {
+      const me = await telegram.getMe();
+      botHandler.setBotInfo({ id: me?.id, username: me?.username || "" });
+      logger.info("Authenticated with Telegram Bot API", { botId: me?.id, username: me?.username });
+    } catch (error) {
+      // Keep the health listener and independent Suga scheduler available. The
+      // bot remains degraded; this is not a claim that Telegram recovered.
+      logger.warn("Telegram authentication unavailable; health listener remains active", { status:Number(error?.status) || 0 });
+    }
+
+    await telegram.setMyCommands(BOT_COMMANDS).catch((error) => {
+      logger.warn("Could not register bot command menu", { status:Number(error?.status) || 0 });
+    });
 
     poller = null;
     if (config.telegramMode === "webhook") {
       startupStage='TELEGRAM_WEBHOOK';
-      await telegram.setWebhook({
-        url: config.telegramWebhookUrl,
-        secretToken: config.telegramWebhookSecret,
-      });
-      logger.info("Telegram webhook registered", { webhookPath });
+      try {
+        await telegram.setWebhook({ url: config.telegramWebhookUrl, secretToken: config.telegramWebhookSecret });
+        logger.info("Telegram webhook registered", { webhookPath });
+      } catch (error) {
+        logger.warn("Telegram webhook registration unavailable; health listener remains active", { status:Number(error?.status) || 0 });
+      }
     } else {
-      poller = createPollingRunner({
-        telegram,
-        botHandler,
-        logger,
-      });
+      const candidatePoller = createPollingRunner({ telegram, botHandler, logger });
       startupStage='TELEGRAM_POLLING';
-      await poller.start();
+      try {
+        await candidatePoller.start();
+        poller = candidatePoller;
+      } catch (error) {
+        logger.warn("Telegram polling startup unavailable; health listener remains active", { status:Number(error?.status) || 0 });
+      }
     }
 
     business?.start();

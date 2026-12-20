@@ -38,7 +38,13 @@ ping result, status, latency, and timestamp are stored in the single
    location with its matching `AUTO_PINGER_REGION`, then add its ID to
    `AUTO_PINGER_REGIONS`. Do not advertise a region without a live worker; otherwise
    those monitors stay queued. A worker `database-connected` log confirms a database
-   check, not that the Vercel API discovered a region.
+   check, not that the Vercel API discovered a region. For real server round-trip
+   readings, set `AUTO_PINGER_HEALTH_URLS` in Vercel Production to a JSON region map,
+   for example `{"us":"https://<public-suga-host>/health/autopinger"}`.
+   Suga accepts `/health/autopinger` and `/health/autopingerupstream`; use a public
+   HTTPS host and the matching region. This endpoint confirms listener reachability
+   and region identity only; it does not establish database connectivity or guarantee
+   Telegram/provider health.
 4. The runtime applies the idempotent table/index schema automatically. Use the
    same Aiven role in Vercel and Suga, with permission to create/alter the schema and
    read, insert, update, and delete rows in `public."AUTO_PINGER_DATA"`.

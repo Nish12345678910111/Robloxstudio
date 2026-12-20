@@ -65,7 +65,7 @@ export function createAppServer({
       await statelessApi.handle(req,res); return;
     }
 
-    if (method === "GET" && pathname === "/health/autopinger") {
+    if (method === "GET" && ["/health/autopinger", "/health/autopingerupstream"].includes(pathname)) {
       if (!config.autoPingerRegion) { sendJson(res, 404, { ok: false, error: "Not found" }); return; }
       sendJson(res, 200, { ok: true, service: "suga-auto-pinger", region: config.autoPingerRegion });
       return;
