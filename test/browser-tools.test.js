@@ -153,6 +153,7 @@ HttpService:GetAsync(url)`);
 
 test("the catalog and individual workspaces are lazy, progressive, responsive, and isolated", () => {
   const home = read("../cloudflare-pages/src/shared/PublicHome.jsx");
+  const productionsDirectory = read("../cloudflare-pages/src/shared/ProductionsDirectoryPage.jsx");
   const catalog = read("../cloudflare-pages/src/shared/BrowserToolsCatalog.jsx");
   const devtools = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
   const discord = read("../cloudflare-pages/src/shared/NishDiscordToolsPage.jsx");
@@ -163,7 +164,8 @@ test("the catalog and individual workspaces are lazy, progressive, responsive, a
 
   assert.doesNotMatch(home, /BrowserToolsCatalog|browser-tools-catalog|<Suspense/, "the home page keeps its production cards free of the tools catalog");
   assert.match(home, /np-view-all-productions/);
-  assert.match(home, /np-more-productions-link.*\/home\/productions\/more\/all/s);
+  assert.doesNotMatch(home, /np-more-productions-link|\/home\/productions\/more\/all|More Productions/);
+  assert.match(productionsDirectory, /production-more-link.*\/home\/productions\/more\/all/s);
   assert.match(catalog, /BATCH_SIZE = 12/);
   assert.match(catalog, /role="progressbar"/);
   assert.match(catalog, /Search browser tools/);

@@ -7,7 +7,8 @@ import { onRequest } from "../functions/_middleware.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const home = read("../cloudflare-pages/src/shared/PublicHome.jsx");
-const homeStyles = read("../cloudflare-pages/src/shared/globals.css");
+const productionsDirectory = read("../cloudflare-pages/src/shared/ProductionsDirectoryPage.jsx");
+const directoryStyles = read("../cloudflare-pages/src/shared/productions-directory.css");
 const routes = read("../cloudflare-pages/src/main.jsx");
 const redirects = read("../cloudflare-pages/public/_redirects");
 const catalog = read("../cloudflare-pages/src/shared/ProductionsExpansionCatalog.jsx");
@@ -93,14 +94,15 @@ test("Cloudflare Pages and client routing render the hub while legacy More route
   assert.doesNotMatch(redirects, /^\/home\/productions\/more\/all\s+\/home\/productions\s+301$/m);
 });
 
-test("home keeps its production cards intact and adds only one clean More Productions link", () => {
+test("home keeps its production cards while More Productions lives on the All Productions page", () => {
   assert.match(home, /featuredProjects\.map\(\(project, index\) => <ProjectCard/);
   assert.match(home, /className="np-project-grid" id="featured-project-cards"/);
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
-  assert.match(home, /className="np-more-productions-link" href=\{cloudflareHref\("\/home\/productions\/more\/all", deployment\)\}/);
-  assert.equal([...home.matchAll(/More Productions/g)].length, 1);
+  assert.doesNotMatch(home, /np-more-productions-link|More Productions|\/home\/productions\/more\/all/);
   assert.doesNotMatch(home, /\/home\/productions\/more#|#\/home\/productions\/more/);
-  assert.match(homeStyles, /\.np-more-productions-link\s*\{/);
+  assert.match(productionsDirectory, /className="production-home-link production-more-link" href="\/home\/productions\/more\/all" aria-label="Explore More Productions">More Productions/);
+  assert.match(productionsDirectory, /import "\.\/productions-directory\.css"/);
+  assert.match(directoryStyles, /\.production-more-link\s*\{/);
 });
 
 test("sitemap and robots list the public canonical hub and all 12 utilities", () => {
