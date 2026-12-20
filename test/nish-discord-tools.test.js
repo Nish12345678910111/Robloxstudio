@@ -17,7 +17,7 @@ import {
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 
 test("Discord tools expose unique canonical routes and resolve the documented slug aliases", () => {
-  assert.equal(NISH_DISCORD_TOOLS.length, 9);
+  assert.equal(NISH_DISCORD_TOOLS.length, 39);
   assert.equal(new Set(NISH_DISCORD_TOOLS.map(tool => tool.slug)).size, NISH_DISCORD_TOOLS.length);
   assert.equal(resolveNishDiscordToolSlug("//DISCORD-POLL-BUILDER//"), "poll-builder");
   assert.equal(resolveNishDiscordToolSlug("native-poll-builder"), "poll-builder");
@@ -25,7 +25,7 @@ test("Discord tools expose unique canonical routes and resolve the documented sl
   assert.equal(resolveNishDiscordToolSlug("discord-timestamp-maker"), "timestamp-generator");
   assert.equal(resolveNishDiscordToolSlug("unknown-tool"), "unknown-tool");
   assert.equal(getNishDiscordToolPath("discord-poll-builder"), `${NISH_DISCORD_TOOLS_ROOT}/poll-builder`);
-  assert.equal(getNishDiscordToolPath("discord-webhook-sender"), "/discord-webhook-sender");
+  assert.equal(getNishDiscordToolPath("discord-webhook-sender"), `${NISH_DISCORD_TOOLS_ROOT}/webhook-sender`);
   assert.equal(getNishDiscordToolPath("unknown-tool"), null);
 });
 
@@ -37,12 +37,12 @@ test("Discord tool SEO uses canonical aliases, concise descriptions, FAQ markup,
     assert.equal(metadata.canonical, `https://nishproductions.pages.dev${getNishDiscordToolPath(tool.slug)}`);
     assert.ok(metadata.keywords.some(keyword => keyword.toLowerCase().includes("discord")));
     if (tool.slug !== "webhook-sender") {
-      assert.equal(metadata.jsonLd["@graph"][0]["@type"], "WebApplication");
+      assert.equal(metadata.jsonLd["@graph"][0]["@type"], "SoftwareApplication");
       assert.equal(metadata.jsonLd["@graph"].at(-1)["@type"], "FAQPage");
     }
   }
   assert.equal(getNishDiscordToolSeo("discord-poll-builder").canonical, "https://nishproductions.pages.dev/nishdiscordtools/poll-builder");
-  assert.equal(getNishDiscordToolSeo("discord-webhook-sender").canonical, "https://nishproductions.pages.dev/discord-webhook-sender");
+  assert.equal(getNishDiscordToolSeo("discord-webhook-sender").canonical, "https://nishproductions.pages.dev/nishdiscordtools/webhook-sender");
   assert.equal(getNishDiscordToolSeo("discord-webhook-sender").canonical, getNishDiscordToolSeo("webhook-sender").canonical);
   assert.equal(NISH_DISCORD_TOOL_BY_SLUG.get("webhook-sender").slug, "webhook-sender");
 });
@@ -93,11 +93,13 @@ test("Discord aliases, homepage discovery, sitemap generation, and static SEO ou
   assert.ok(homeSeo.includes("NISH_DISCORD_TOOLS.length"));
   assert.ok(homeSeo.includes("Nish Discord Tools"));
   assert.ok(sitemap.includes("NISH_DISCORD_TOOLS"));
-  assert.ok(sitemap.includes("discordToolUrls"));
+  assert.ok(sitemap.includes("getNishDiscordToolPath"));
   assert.ok(vite.includes("renderDiscordHubFallback"));
   assert.ok(vite.includes("renderDiscordToolFallback"));
   assert.ok(vite.includes("NISH_DISCORD_TOOLS"));
-  assert.match(redirects, /^\/nishdiscordtools\/webhook-sender \/discord-webhook-sender 301$/m);
+  assert.match(redirects, /^\/discord-webhook-sender \/nishdiscordtools\/webhook-sender 301$/m);
+  assert.match(redirects, /^\/nishdiscordtools\/discord-webhook-sender \/nishdiscordtools\/webhook-sender 301$/m);
+  assert.match(redirects, /^\/nishdiscordtools\/webhook-sender\/ \/nishdiscordtools\/webhook-sender 301$/m);
 });
 
 test("Webhook Studio discloses its explicit local-secret preset behavior and sends direct to Discord", () => {

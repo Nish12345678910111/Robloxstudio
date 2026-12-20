@@ -11,6 +11,9 @@ import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js"
 import { renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
 import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./src/shared/free-ai-models.js";
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
+import { getProductionPath, getProductionSeo, PRODUCTION_SUITES } from "./src/shared/productionsRegistry.ts";
+import { DIRECTORY_ITEMS, getProductionsDirectorySeo } from "./src/shared/productionsDirectoryData.js";
+import { HOME_PRODUCTIONS_PATH } from "./src/shared/productionsRegistry.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = path.resolve(root, "..");
@@ -117,6 +120,23 @@ function renderDiscordToolFallback(tool) {
   return `<noscript><main><p>Nish Discord Tools · ${escapeHtml(tool.category)}</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><p>Use this browser-based tool to review a local preview, generate or validate output, and export it when available.</p><h2>Quick answers</h2>${faqs}<a href="${escapeHtml(path || NISH_DISCORD_TOOLS_ROOT)}">Open ${escapeHtml(tool.shortTitle)}</a> · <a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a></main></noscript>`;
 }
 
+function renderProductionsDirectoryFallback() {
+  const cards = DIRECTORY_ITEMS.map(item => `<li><a href="${escapeHtml(item.href)}">${escapeHtml(item.name)}</a> · ${escapeHtml(item.category)} · ${escapeHtml(item.count)} — ${escapeHtml(item.description)}</li>`).join("");
+  return `<noscript><main><p>Nish Productions · Suite directory</p><h1>All Nish Productions</h1><p>Browse ${DIRECTORY_ITEMS.length} productions and apps. Choose a category or search in the interactive directory. Browser-only suites run locally without a Nish API, backend proxy, or database.</p><ul>${cards}</ul><h2>Frequently asked questions</h2><section><h3>Do browser tools require an account?</h3><p>Most listed utilities work directly in your browser. Product cards note where an account-based app is needed.</p></section><section><h2>How do I find a production?</h2><p>Use the live search field or choose a category filter, then open a suite card to launch its tools.</p></section></main></noscript>`;
+}
+
+function renderProductionSuiteFallback(suite, metadata) {
+  const links = suite.tools.map(tool => `<li><a href="${escapeHtml(getProductionPath(suite.slug, tool.slug))}">${escapeHtml(tool.title)}</a> — ${escapeHtml(tool.description)}</li>`).join("");
+  const faqs = metadata.faqs.map(([question, answer]) => `<section><h2>${escapeHtml(question)}</h2><p>${escapeHtml(answer)}</p></section>`).join("");
+  return `<noscript><main><p>${escapeHtml(suite.category)} · ${suite.tools.length} browser tools</p><h1>${escapeHtml(suite.title)}</h1><p>${escapeHtml(suite.description)}</p><p>These tools process data in your browser and do not require a Nish API, backend proxy, or database.</p><h2>Tools in this suite</h2><ul>${links}</ul><h2>Common questions</h2>${faqs}</main></noscript>`;
+}
+
+function renderProductionToolFallback(suite, tool, metadata) {
+  const steps = tool.guide.map(step => `<li>${escapeHtml(step)}</li>`).join("");
+  const faqs = tool.faqs.map(([question, answer]) => `<section><h2>${escapeHtml(question)}</h2><p>${escapeHtml(answer)}</p></section>`).join("");
+  return `<noscript><main><p>${escapeHtml(suite.shortTitle)} · Browser-only tool</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><h2>How to use ${escapeHtml(tool.shortTitle)}</h2><ol>${steps}</ol><p>This tool runs in your browser. It does not use a Nish server, backend proxy, or database. Review platform-specific limits before publishing generated output.</p><h2>Frequently asked questions</h2>${faqs}<p><a href="${escapeHtml(getProductionPath(suite.slug))}">All ${escapeHtml(suite.shortTitle)} tools</a> · <a href="${HOME_PRODUCTIONS_PATH}">All Productions</a></p></main></noscript>`;
+}
+
 function staticToolSeoPages() {
   return {
     name: "nish-devtools-static-seo-pages",
@@ -125,7 +145,11 @@ function staticToolSeoPages() {
       const template = await readFile(path.join(outputDirectory, "index.html"), "utf8");
       const homePath = path.join(outputDirectory, "home.html");
       await writeFile(homePath, renderSeoHead(template, CLOUDFLARE_HOME_SEO), "utf8");
-      await writeFile(path.join(outputDirectory, "sitemap.xml"), renderNishSitemapXml(), "utf8");
+      const productionsDirectoryPath = path.join(outputDirectory, `${HOME_PRODUCTIONS_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(productionsDirectoryPath), { recursive: true });
+      const productionsDirectoryHtml = renderSeoHead(template, getProductionsDirectorySeo());
+      await writeFile(productionsDirectoryPath, productionsDirectoryHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderProductionsDirectoryFallback()}`), "utf8");
+      await writeFile(path.join(outputDirectory, "sitemap.xml"), renderNishSitemapXml({ lastmod: process.env.SITEMAP_LASTMOD || new Date() }), "utf8");
       const freeAIPath = path.join(outputDirectory, `${FREE_AI_PAGE_PATH.slice(1)}.html`);
       await mkdir(path.dirname(freeAIPath), { recursive: true });
       const freeAIHtml = renderSeoHead(template, FREE_AI_PAGE_META)
@@ -168,6 +192,21 @@ function staticToolSeoPages() {
         const pagePath = path.join(outputDirectory, "nishdevtools", "tool-documents", `${document.slug}.html`);
         await mkdir(path.dirname(pagePath), { recursive: true });
         await writeFile(pagePath, renderSeoHead(template, getNishDevToolDocumentSeo(document), null, document), "utf8");
+      }
+      for (const suite of PRODUCTION_SUITES) {
+        const suiteDirectory = path.join(outputDirectory, suite.slug);
+        await mkdir(suiteDirectory, { recursive: true });
+        const suiteMetadata = getProductionSeo(suite.slug);
+        const suiteHtml = renderSeoHead(template, suiteMetadata);
+        await writeFile(path.join(suiteDirectory, "index.html"), suiteHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderProductionSuiteFallback(suite, suiteMetadata)}`), "utf8");
+        for (const tool of suite.tools) {
+          const route = getProductionPath(suite.slug, tool.slug);
+          const pagePath = path.join(outputDirectory, `${route.slice(1)}.html`);
+          await mkdir(path.dirname(pagePath), { recursive: true });
+          const toolMetadata = getProductionSeo(suite.slug, tool.slug);
+          const toolHtml = renderSeoHead(template, toolMetadata);
+          await writeFile(pagePath, toolHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderProductionToolFallback(suite, tool, toolMetadata)}`), "utf8");
+        }
       }
     },
   };

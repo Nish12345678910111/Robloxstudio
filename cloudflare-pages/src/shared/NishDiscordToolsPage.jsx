@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import GuidedTour from "./GuidedTour.jsx";
+import NishDiscordAdvancedTool from "./NishDiscordAdvancedTool.jsx";
 import { usePageMeta } from "./usePageMeta.js";
 import {
   NISH_DISCORD_TOOLS,
@@ -219,10 +220,22 @@ function renderMarkdownPreview(source) {
 
 function ToolIcon({ icon }) { return <span className="ndx-discord-tool-icon" aria-hidden="true">{icon}</span>; }
 
+function ToolHowTo({ tool }) {
+  const steps = tool?.guide || [
+    `Choose ${tool?.shortTitle || "a Discord tool"} and enter the values you want to process.`,
+    "Review the local preview, validate the output, and check any tool-specific privacy notes.",
+    "Copy or download the result. Optional provider requests are sent directly only when you choose them.",
+  ];
+  return <section className="ndx-discord-howto" aria-labelledby="ndx-discord-howto-title">
+    <p className="ndx-discord-eyebrow">STEP-BY-STEP GUIDE</p><h2 id="ndx-discord-howto-title">How to use {tool.shortTitle}</h2>
+    <ol>{steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}</ol>
+  </section>;
+}
+
 function ToolFaq({ items }) {
   return <section className="ndx-discord-faq" aria-labelledby="ndx-discord-faq-title">
     <div className="ndx-discord-section-title"><p className="ndx-discord-eyebrow">HELP &amp; PRIVACY</p><h2 id="ndx-discord-faq-title">Quick answers</h2></div>
-    <div className="ndx-discord-faq-grid">{items.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}</div>
+    <div className="ndx-discord-faq-grid">{(items || []).map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}</div>
   </section>;
 }
 
@@ -542,6 +555,7 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
       <ToolFaq items={getNishDiscordToolSeo("").jsonLd["@graph"].at(-1).mainEntity.map(item => [item.name, item.acceptedAnswer.text])} />
     </main> : <main className="ndx-discord-main ndx-discord-detail">
       <section className="ndx-discord-workspace-intro"><p className="ndx-discord-eyebrow">{tool.category} · TOOL {String(tool.number).padStart(2, "0")}</p><h1>{tool.title}</h1><p>{tool.description}</p><div><span>100% client-side</span><span>Local examples</span><span>Copy-ready output</span></div></section>
+      {tool.advanced ? <NishDiscordAdvancedTool key={tool.slug} tool={tool} /> : <>
       <section className="ndx-discord-workbench">
         <div className="ndx-discord-editor-column">
           <section className="ndx-discord-card ndx-discord-input-card"><div className="ndx-discord-card-heading"><div><span>WORKSPACE</span><h2>{tool.shortTitle}</h2></div><button type="button" className="ndx-discord-button ndx-discord-muted" onClick={loadSample}>Load sample</button></div>
@@ -629,6 +643,8 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
         </div>
       </section>
       {tool.slug === "webhook-sender" && <section className="ndx-discord-card"><p>The full webhook studio is available at <a href="/nishdiscordtools/webhook-sender">Open Discord Webhook Studio</a>.</p></section>}
+      </>}
+      <ToolHowTo tool={tool} />
       <ToolFaq items={tool.faqs} />
     </main>}
 

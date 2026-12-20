@@ -5,5 +5,5 @@ import { renderNishSitemapXml } from "../cloudflare-pages/src/shared/nish-devtoo
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sitemapPath = path.join(repositoryRoot, "cloudflare-pages", "public", "sitemap.xml");
-await writeFile(sitemapPath, renderNishSitemapXml(), "utf8");
+await writeFile(sitemapPath, renderNishSitemapXml({ lastmod: process.env.SITEMAP_LASTMOD || new Date() }), "utf8");
 console.log(`Wrote ${sitemapPath}`);

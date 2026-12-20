@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
 import { CLOUDFLARE_HOME_SEO } from "./public-home-seo.js";
 import { NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
+import { NISH_DISCORD_TOOLS } from "./nish-discord-tools-seo.js";
+import GuidedTour from "./GuidedTour.jsx";
 
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
 
@@ -17,67 +19,40 @@ function getFeaturedProjects(deployment) {
       name: "Nish Cloud Phone",
       category: "Cloud Android · Browser",
       description: "Launch and manage a private cloud Android session right from your browser.",
-      href: cloudflareHref("/cloudphone/", deployment),
-      action: "Open Cloud Phone",
-      mark: "☁",
-      tone: "blue",
-      status: "PUBLISHED",
-      featured: true,
-      service: "cloudphone",
-    },
-    {
-      name: "Nish Chat",
-      category: "Members · Friends · DMs",
-      description: "Find members, manage friend requests, and send private messages with your Cloud Phone account.",
-      href: cloudflareHref("/chat/", deployment),
-      action: "Open Nish Chat",
-      mark: "✦",
-      tone: "blue",
-      status: "PUBLISHED",
-      featured: false,
-      service: "chat",
-      footLabel: "PRIVATE MESSAGES · FRIENDS",
+      href: cloudflareHref("/cloudphone/", deployment), action: "Open Cloud Phone", mark: "☁", tone: "blue", status: "PUBLISHED", featured: true, service: "cloudphone",
     },
     {
       name: "Nish AI Chat",
       category: "AI · Web search · Files",
       description: "Chat with AI, search the public web, create files, and use browser-saved history and a virtual workspace.",
-      href: cloudflareHref("/nishaichat/", deployment),
-      action: "Open Nish AI Chat",
-      mark: "✧",
-      tone: "blue",
-      status: "PUBLISHED",
-      featured: false,
-      service: "aichat",
-      footLabel: "SAVED LOCALLY · PRIVATE CHAT",
+      href: cloudflareHref("/nishaichat/", deployment), action: "Open Nish AI Chat", mark: "✧", tone: "blue", status: "PUBLISHED", featured: false, service: "aichat", footLabel: "AI WORKSPACE · BROWSER-FIRST",
+    },
+    {
+      name: "Nish PDF Studio",
+      category: "Documents · PDF Studio",
+      description: "Open a focused workspace for reading and working with PDF documents.",
+      href: cloudflareHref("/nishaichat/pdf-studio", deployment), action: "Open PDF Studio", mark: "▤", tone: "blue", status: "PUBLISHED", featured: false, footLabel: "DOCUMENT WORKSPACE",
     },
     ...(deployment !== "vercel" ? [
       {
-        name: "Nish DevTools",
-        category: `Captions · Video · Fonts · ${NISH_DEVTOOLS_TOOL_COUNT}+ Tools`,
-        description: `Create captions, edit video, style text, format code, and use ${NISH_DEVTOOLS_TOOL_COUNT}+ browser-based tools with files kept on your device.`,
-        href: cloudflareHref("/nishdevtools/", deployment),
-        action: "Open Nish DevTools",
-        mark: "⌘",
-        tone: "blue",
-        status: "PUBLISHED",
-        featured: false,
-        service: "devtools",
-        footLabel: "100% BROWSER-ONLY · ZERO SERVER",
+        name: "Nish Discord Tools",
+        category: `Discord · Webhooks · ${NISH_DISCORD_TOOLS.length} Tools`,
+        description: `Build webhook messages, plan servers, inspect IDs, and create assets with ${NISH_DISCORD_TOOLS.length} browser-first Discord tools.`,
+        href: cloudflareHref("/nishdiscordtools/", deployment), action: "Explore Discord Tools", mark: "◈", tone: "blue", status: "PUBLISHED", featured: false, footLabel: "100% BROWSER-ONLY · NO NISH API",
       },
       {
-        name: "Nish Discord Tools",
-        category: "Discord · Webhooks · Community",
-        description: "Build polls, webhook embeds, timestamps, bot invites, and server plans with nine browser-first Discord utilities.",
-        href: cloudflareHref("/nishdiscordtools/", deployment),
-        action: "Explore Discord Tools",
-        mark: "◈",
-        tone: "blue",
-        status: "PUBLISHED",
-        featured: false,
-        footLabel: "NINE TOOLS · LOCAL-FIRST",
+        name: "Nish DevTools",
+        category: `Browser utilities · ${NISH_DEVTOOLS_TOOL_COUNT}+ Tools`,
+        description: `Format code, transform files, create media, and use ${NISH_DEVTOOLS_TOOL_COUNT}+ browser-based utilities.`,
+        href: cloudflareHref("/nishdevtools/", deployment), action: "Open Nish DevTools", mark: "⌘", tone: "blue", status: "PUBLISHED", featured: false, service: "devtools", footLabel: "LOCAL PROCESSING · NO SERVER",
       },
     ] : []),
+    {
+      name: "Nish BloxForge",
+      category: "Roblox Studio · Gaming",
+      description: "Use Roblox creator helpers for Luau, Color3, payouts, UI sizing, asset IDs, and avatar references.",
+      href: cloudflareHref("/bloxforge", deployment), action: "Open BloxForge", mark: "◈", tone: "blue", status: "PUBLISHED", featured: false, footLabel: "12 ROBLOX TOOLS · BROWSER-ONLY",
+    },
   ];
 }
 
@@ -254,6 +229,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <a href={cloudflareHref("/chat/", deployment)}>Nish Chat</a>
           <a href={cloudflareHref("/nishaichat/", deployment)}>AI Chat</a>
           <a href={cloudflareHref("/nishdiscordtools/", deployment)}>Discord Tools</a>
+          <a href={cloudflareHref("/home/productions", deployment)}>All Productions</a>
           <a href={cloudflareHref("/cloudphone/", deployment)}>Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href={cloudflareHref("/cloudphone/", deployment)} aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
@@ -261,6 +237,11 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <span className="np-menu-glyph" aria-hidden="true"><i /><i /><i /></span>
           <span>{menuOpen ? "Close" : "Menu"}</span>
         </button>
+        <GuidedTour tourId="home-productions" steps={[
+          { title: "Start with Nish Productions", body: "This homepage highlights a small set of flagship apps and suites so it stays easy to scan.", selector: ".np-hero" },
+          { title: "Explore featured suites", body: "Open a highlighted app or tool suite from the featured grid.", selector: ".np-project-grid" },
+          { title: "Browse everything", body: "The All Productions directory includes every current suite, category filters, and live search.", selector: ".np-view-all-productions" },
+        ]} />
       </header>
 
       <main>
@@ -297,6 +278,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
             <a className="np-projects-jump" href={cloudflareHref("/chat/", deployment)}>Open Nish Chat <span aria-hidden="true">↗</span></a>
           </div>
           <div className="np-project-grid" id="featured-project-cards">{featuredProjects.map((project, index) => <ProjectCard key={project.name} project={project} index={index} presence={deployment === "cloudflare" ? presence : null} />)}</div>
+          <a className="np-view-all-productions" href={cloudflareHref("/home/productions", deployment)}><span>View All Productions</span><b aria-hidden="true">→</b></a>
         </section>
 
       </main>

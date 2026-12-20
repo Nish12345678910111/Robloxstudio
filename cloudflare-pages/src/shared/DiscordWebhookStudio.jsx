@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
+import GuidedTour from "./GuidedTour.jsx";
 import { DISCORD_WEBHOOK_STUDIO_SEO } from "./discord-webhook-seo.js";
 import { safePageUrl } from "./nish-discord-tools-utils.js";
 import {
@@ -634,6 +635,11 @@ export default function DiscordWebhookStudio() {
       <a className="dws-brand" href="/home" aria-label="Nish Productions home"><span>n</span><b>Nish Productions</b></a>
       <nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><span>Discord Webhook Studio</span></nav>
       <a className="dws-top-link" href="/nishdevtools/">Explore DevTools <span aria-hidden="true">↗</span></a>
+      <GuidedTour tourId="discord-webhook-studio" steps={[
+        { title: "Webhook safety first", body: "A webhook URL is a secret. Requests go directly from this browser to Discord, with no Nish proxy.", selector: ".dws-secret-callout" },
+        { title: "1. Connect and choose an action", body: "Paste a webhook URL you control, then pick a safe action. Inspect before editing or sending.", selector: ".dws-connection-panel" },
+        { title: "2. Preview before sending", body: "Review the message and Discord-style preview. The browser only sends after you choose an action.", selector: ".dws-preview-panel" },
+      ]} />
     </header>
 
     <section className="dws-hero">

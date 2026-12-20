@@ -97,6 +97,8 @@ function isPublicIndexablePage(pathname) {
     || path === "/nishdevtools"
     || path === "/nishdevtools/tool-documents"
     || path === "/nishdiscordtools"
+    || path === "/home/productions"
+    || /^\/(?:bloxforge|minecraft-tools|ai-prompts|creator-tools|security-tools|webcraft-tools|studylab-tools)(?:\/[a-z0-9-]+)?$/.test(path)
     || path === "/discord-webhook-sender"
     || /^\/nishdiscordtools\/[a-z0-9-]+$/.test(path)
     || /^\/nishdevtools\/[a-z0-9-]+$/.test(path)

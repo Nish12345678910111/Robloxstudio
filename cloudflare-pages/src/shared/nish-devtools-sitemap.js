@@ -1,41 +1,109 @@
 import { NISH_DEVTOOLS } from "./nish-devtools-catalog.js";
+import { NISH_DEVTOOL_DOCUMENTS } from "./nish-devtools-documents.js";
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
 import { getNishDiscordToolPath, NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT } from "./nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "./free-ai-models.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-seo.js";
+import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS } from "./productionsRegistry.ts";
 
-// Only canonical, public page URLs belong here. The Vercel deployment is the
-// API origin; it is not a second searchable page host for these routes.
-const PUBLIC_PAGES = Object.freeze([
-  ["/home", "0.9"],
-  ["/nishdevtools", "0.9"],
-  [NISH_DISCORD_TOOLS_ROOT, "0.8"],
+const STATIC_PAGES = Object.freeze([
+  ["/home", "1.0"],
+  [HOME_PRODUCTIONS_PATH, "0.95"],
+  ["/nishdevtools", "0.95"],
   ["/nishdevtools/tool-documents", "0.8"],
-  [FREE_AI_PAGE_PATH, "0.8"],
+  [NISH_DISCORD_TOOLS_ROOT, "0.9"],
+  [FREE_AI_PAGE_PATH, "0.85"],
   [FREE_AI_DOCUMENTS_PATH, "0.75"],
-  [FREE_AI_MODEL_DOCUMENT_PATH, "0.75"],
+  [FREE_AI_MODEL_DOCUMENT_PATH, "0.7"],
   ["/terms", "0.3"],
   ["/privacy", "0.3"],
 ]);
 
-const escapeXml = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+const escapeXml = value => String(value)
+  .replaceAll("&", "&amp;")
+  .replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;")
+  .replaceAll("'", "&apos;");
 
-export function renderNishSitemapXml(tools = NISH_DEVTOOLS, origin = NISH_DEVTOOLS_SITE_ORIGIN, discordTools = NISH_DISCORD_TOOLS) {
-  const base = new URL(origin);
-  if (!/^https?:$/.test(base.protocol) || base.username || base.password) throw new Error("The sitemap origin must be a public HTTP or HTTPS URL.");
-  const publicUrls = PUBLIC_PAGES.map(([path, priority]) => [`${base.origin}${path}`, priority]);
-  const toolUrls = tools.map(tool => [`${base.origin}/nishdevtools/${encodeURIComponent(tool.slug)}`, "0.7"]);
-  const discordToolUrls = discordTools.map(tool => {
-    const route = getNishDiscordToolPath(tool.slug);
-    if (!route) throw new Error(`Unknown Discord tool slug: ${String(tool.slug || "")}`);
-    return [`${base.origin}${route}`, "0.7"];
-  });
-  const toolDocumentUrls = tools.map(tool => [`${base.origin}/nishdevtools/tool-documents/${encodeURIComponent(tool.slug)}`, "0.65"]);
-  const entries = [...publicUrls, ...toolUrls, ...discordToolUrls, ...toolDocumentUrls];
-  const seen = new Set();
-  for (const [url] of entries) {
-    if (seen.has(url)) throw new Error(`Duplicate sitemap URL: ${url}`);
-    seen.add(url);
+function safeBuildDate(value) {
+  const date = value instanceof Date ? value : new Date(value || Date.now());
+  if (!Number.isFinite(date.getTime())) throw new Error("The sitemap last-modified date must be valid.");
+  return date.toISOString().slice(0, 10);
+}
+
+function normalizeOrigin(value) {
+  const base = new URL(value);
+  if (base.protocol !== "https:" || base.username || base.password || base.port || base.pathname !== "/" || base.search || base.hash) {
+    throw new Error("The sitemap origin must be a public HTTPS origin without credentials, a custom port, or a path.");
   }
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.map(([url, priority]) => `  <url>\n    <loc>${escapeXml(url)}</loc>\n    <priority>${priority}</priority>\n  </url>`).join("\n")}\n</urlset>\n`;
+  return base.origin;
+}
+
+function routeUrl(origin, path) {
+  const normalizedPath = String(path || "");
+  if (!normalizedPath.startsWith("/") || normalizedPath.startsWith("//") || /[?#\s]/.test(normalizedPath)) {
+    throw new Error(`Invalid canonical sitemap route: ${normalizedPath}`);
+  }
+  return `${origin}${normalizedPath}`;
+}
+
+function requireSlug(item, label) {
+  const slug = String(item?.slug || "").trim();
+  if (!slug || slug.includes("/") || slug.includes("\\")) throw new Error(`${label} entries need a valid slug.`);
+  return encodeURIComponent(slug);
+}
+
+/**
+ * Build exactly one canonical URL per public page. Aliases such as /devtools,
+ * trailing-slash redirects, sign-in pages, API routes, and the root redirect are
+ * intentionally excluded. Public guide pages, suite routes, and individual tools
+ * are included from their registries so the sitemap stays synchronized.
+ */
+export function getNishSitemapEntries({
+  tools = NISH_DEVTOOLS,
+  documents = NISH_DEVTOOL_DOCUMENTS,
+  discordTools = NISH_DISCORD_TOOLS,
+  productionPaths = PRODUCTION_ROUTE_PATHS,
+  origin = NISH_DEVTOOLS_SITE_ORIGIN,
+} = {}) {
+  const canonicalOrigin = normalizeOrigin(origin);
+  const entries = STATIC_PAGES.map(([path, priority]) => ({ url: routeUrl(canonicalOrigin, path), priority }));
+
+  for (const tool of tools) {
+    const slug = requireSlug(tool, "Nish DevTools tool");
+    entries.push({ url: routeUrl(canonicalOrigin, `/nishdevtools/${slug}`), priority: "0.7" });
+  }
+  for (const tool of discordTools) {
+    const route = getNishDiscordToolPath(tool?.slug);
+    if (!route) throw new Error(`Unknown Discord tool slug: ${String(tool?.slug || "")}`);
+    entries.push({ url: routeUrl(canonicalOrigin, route), priority: "0.75" });
+  }
+  for (const document of documents) {
+    const slug = requireSlug(document, "Nish DevTools document");
+    entries.push({ url: routeUrl(canonicalOrigin, `/nishdevtools/tool-documents/${slug}`), priority: "0.6" });
+  }
+  for (const path of productionPaths) {
+    entries.push({ url: routeUrl(canonicalOrigin, path), priority: path.split("/").filter(Boolean).length === 1 ? "0.85" : "0.7" });
+  }
+
+  const seen = new Set();
+  for (const entry of entries) {
+    if (seen.has(entry.url)) throw new Error(`Duplicate sitemap URL: ${entry.url}`);
+    seen.add(entry.url);
+  }
+  return entries;
+}
+
+export function renderNishSitemapXml({
+  tools = NISH_DEVTOOLS,
+  documents = NISH_DEVTOOL_DOCUMENTS,
+  origin = NISH_DEVTOOLS_SITE_ORIGIN,
+  discordTools = NISH_DISCORD_TOOLS,
+  productionPaths = PRODUCTION_ROUTE_PATHS,
+  lastmod = new Date(),
+} = {}) {
+  const modified = safeBuildDate(lastmod);
+  const entries = getNishSitemapEntries({ tools, documents, origin, discordTools, productionPaths });
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.map(({ url, priority }) => `  <url>\n    <loc>${escapeXml(url)}</loc>\n    <lastmod>${modified}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>${priority}</priority>\n  </url>`).join("\n")}\n</urlset>\n`;
 }

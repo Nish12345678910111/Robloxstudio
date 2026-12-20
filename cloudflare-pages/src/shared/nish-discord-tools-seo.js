@@ -1,5 +1,6 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
-import { DISCORD_WEBHOOK_STUDIO_PATH, DISCORD_WEBHOOK_STUDIO_SEO } from "./discord-webhook-seo.js";
+import { DISCORD_WEBHOOK_STUDIO_SEO } from "./discord-webhook-seo.js";
+import { DISCORD_ADDITIONAL_TOOLS } from "./discordToolsRegistry.ts";
 
 export const NISH_DISCORD_TOOLS_ORIGIN = NISH_DEVTOOLS_SITE_ORIGIN;
 export const NISH_DISCORD_TOOLS_ROOT = "/nishdiscordtools";
@@ -69,8 +70,11 @@ const entries = [
   { slug: "server-structure-planner", title: "Discord Server Structure Planner", shortTitle: "Server Planner", category: "Bots & Servers", description: "Plan Discord categories, channels, and topics from a simple outline, review a visual tree, and export Markdown or JSON locally.", icon: "☷" },
 ].map((entry, index) => Object.freeze({ ...entry, number: index + 1, faqs: FAQ[entry.slug] }));
 
-export const NISH_DISCORD_TOOLS = Object.freeze(entries);
-export const NISH_DISCORD_TOOL_BY_SLUG = new Map(entries.map(tool => [tool.slug, tool]));
+export const NISH_DISCORD_TOOLS = Object.freeze([
+  ...entries,
+  ...DISCORD_ADDITIONAL_TOOLS.map((entry, index) => Object.freeze({ ...entry, number: entries.length + index + 1 })),
+]);
+export const NISH_DISCORD_TOOL_BY_SLUG = new Map(NISH_DISCORD_TOOLS.map(tool => [tool.slug, tool]));
 const DISCORD_TOOL_ALIASES = Object.freeze({
   "discord-webhook-sender": "webhook-sender",
   "native-poll-builder": "poll-builder",
@@ -93,12 +97,10 @@ export function resolveNishDiscordToolSlug(slug) {
 export function getNishDiscordToolPath(slug) {
   const resolved = resolveNishDiscordToolSlug(slug);
   if (!NISH_DISCORD_TOOL_BY_SLUG.has(resolved)) return null;
-  return resolved === "webhook-sender"
-    ? DISCORD_WEBHOOK_STUDIO_PATH
-    : `${NISH_DISCORD_TOOLS_ROOT}/${encodeURIComponent(resolved)}`;
+  return `${NISH_DISCORD_TOOLS_ROOT}/${encodeURIComponent(resolved)}`;
 }
 
-export const NISH_DISCORD_TOOL_CATEGORIES = Object.freeze(["All", ...new Set(entries.map(tool => tool.category))]);
+export const NISH_DISCORD_TOOL_CATEGORIES = Object.freeze(["All", ...new Set(NISH_DISCORD_TOOLS.map(tool => tool.category))]);
 
 function faqSchema(tool) {
   const entries = tool.faqs.map(([question, answer]) => ({
@@ -112,17 +114,23 @@ export function getNishDiscordToolSeo(slug = "") {
   const tool = NISH_DISCORD_TOOL_BY_SLUG.get(resolvedSlug);
   if (tool?.slug === "webhook-sender") return DISCORD_WEBHOOK_STUDIO_SEO;
   const isHub = !tool;
-  const title = isHub ? "Nish Discord Tools | Browser-Only Discord Builders & Utilities" : `${tool.title} | Nish Discord Tools`;
+  const title = isHub ? `Nish Discord Tools | ${NISH_DISCORD_TOOLS.length} Free Browser-Only Discord Utilities` : `${tool.shortTitle} | Nish Discord Tools`;
   const description = isHub
-    ? "Build Discord polls, webhook embeds, timestamps, bot invites, server layouts, and share previews with local-first browser tools."
+    ? `Explore ${NISH_DISCORD_TOOLS.length} browser-first Discord tools for webhooks, embeds, polls, bot development, server planning, images, and formatting. Local tools do not use a Nish API or database.`
     : tool.description;
   const canonical = `${NISH_DISCORD_TOOLS_ORIGIN}${isHub ? NISH_DISCORD_TOOLS_ROOT : getNishDiscordToolPath(tool.slug)}`;
   const page = {
-    "@type": isHub ? "CollectionPage" : "WebApplication",
+    "@type": isHub ? "CollectionPage" : "SoftwareApplication",
     name: isHub ? "Nish Discord Tools" : tool.title,
     description,
     url: canonical,
-    ...(tool ? { applicationCategory: "DeveloperApplication", operatingSystem: "Any device with a modern web browser", browserRequirements: "A current browser with JavaScript enabled." } : {}),
+    ...(tool ? {
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Any device with a modern web browser",
+      browserRequirements: "A current browser with JavaScript enabled.",
+      isAccessibleForFree: true,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    } : {}),
   };
   const breadcrumb = {
     "@type": "BreadcrumbList",
@@ -135,7 +143,7 @@ export function getNishDiscordToolSeo(slug = "") {
   return Object.freeze({
     title,
     description,
-    keywords: ["Discord tools", "Discord webhook", "Discord embed builder", "Discord poll builder", "Discord timestamp", "Discord snowflake decoder", "browser-only Discord tools", ...(tool ? [tool.shortTitle, tool.category, tool.slug.replaceAll("-", " ")] : [])],
+    keywords: ["Discord tools", "Discord webhook", "Discord embed builder", "Discord poll builder", "Discord timestamp", "Discord snowflake decoder", "browser-only Discord tools", ...(tool ? [tool.shortTitle, tool.category, tool.slug.replaceAll("-", " "), ...(tool.keywords || [])] : [])],
     canonical,
     siteName: "Nish Productions",
     jsonLd: { "@context": "https://schema.org", "@graph": [page, breadcrumb, faqSchema(tool || { faqs: FAQ.hub })] },

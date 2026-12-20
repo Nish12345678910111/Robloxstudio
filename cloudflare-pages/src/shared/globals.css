@@ -543,8 +543,11 @@ code{background:#0a1122;border:1px solid var(--line);padding:2px 8px;border-radi
 .np-projects-jump { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 9px; padding: 9px 12px; border: 1px solid rgba(173,185,220,.14); border-radius: 10px; color: #b8b0ff; text-decoration: none; font-size: 9px; font-weight: 750; transition: background .18s ease, border-color .18s ease; }
 .np-projects-jump:hover { border-color: rgba(173,162,255,.4); background: rgba(124,113,226,.11); }
 .np-projects-jump span { font-size: 12px; }
-.np-project-grid { display: grid; grid-template-columns: minmax(0, 560px); justify-content: center; gap: 14px; scroll-margin-top: 30px; }
-.np-project-card { position: relative; min-width: 0; min-height: 340px; padding: 20px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(174,183,255,.14); border-radius: 19px; background: linear-gradient(155deg,rgba(22,26,49,.9),rgba(13,16,32,.9)); box-shadow: 0 15px 40px rgba(0,0,0,.14); transition: transform .2s ease,border-color .2s ease,background .2s ease; animation: np-rise-in .55s backwards; }
+.np-project-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); justify-content: stretch; gap: 14px; scroll-margin-top: 30px; }
+.np-view-all-productions { position: relative; display: flex; width: fit-content; min-height: 53px; align-items: center; justify-content: center; gap: 15px; margin: 22px auto 0; padding: 0 21px; border: 1px solid rgba(171,160,255,.52); border-radius: 13px; background: linear-gradient(105deg,rgba(91,99,207,.32),rgba(48,139,129,.28)); color: #f3f2ff; text-decoration: none; font-size: 11px; font-weight: 850; box-shadow: 0 0 0 1px rgba(155,144,255,.08),0 10px 34px rgba(90,80,200,.2),0 0 28px rgba(134,121,246,.19); transition: transform .18s ease,box-shadow .18s ease,border-color .18s ease; }
+.np-view-all-productions:hover { transform: translateY(-2px); border-color: rgba(199,191,255,.78); box-shadow: 0 0 0 1px rgba(180,168,255,.13),0 14px 38px rgba(90,80,200,.26),0 0 34px rgba(134,121,246,.28); }
+.np-view-all-productions b { color: #9bead4; font-size: 20px; line-height: 1; }
+.np-project-card { position: relative; min-width: 0; min-height: 300px; padding: 20px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(174,183,255,.14); border-radius: 19px; background: linear-gradient(155deg,rgba(22,26,49,.9),rgba(13,16,32,.9)); box-shadow: 0 15px 40px rgba(0,0,0,.14); transition: transform .2s ease,border-color .2s ease,background .2s ease; animation: np-rise-in .55s backwards; }
 .np-project-card:nth-child(1) { animation-delay: .12s; }
 .np-project-card:nth-child(2) { animation-delay: .22s; }
 .np-project-card:nth-child(3) { animation-delay: .32s; }
@@ -638,6 +641,7 @@ code{background:#0a1122;border:1px solid var(--line);padding:2px 8px;border-radi
   .np-deploy-window { animation-name: np-panel-float-flat; }
   .np-feature-grid { grid-template-columns: 1fr 1fr; }
   .np-feature-card-large { grid-row: span 2; }
+  .np-project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 850px) {
   .np-site-header,.np-hero,.np-proof-strip,.np-section,.np-projects,.np-final-cta,.np-site-footer { width: min(100% - 48px, 680px); }
@@ -1644,3 +1648,5 @@ html.motion-limited *,html.motion-limited *::before,html.motion-limited *::after
 html.motion-reduced *,html.motion-reduced *::before,html.motion-reduced *::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}}
 @media(max-width:560px){.production-access-wrap{padding:14px}.production-access-card{border-radius:20px}.production-access-actions>*{flex:1 1 100%;text-align:center}}
+.np-site-header .guided-tour-trigger{margin-left:0}
+@media(max-width:560px){.np-site-header .guided-tour-trigger{min-height:30px;padding:5px 7px;font-size:8px}.np-site-header .guided-tour-trigger>span{display:none}}
