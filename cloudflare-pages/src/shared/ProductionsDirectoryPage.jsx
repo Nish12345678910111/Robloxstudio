@@ -3,6 +3,7 @@ import { usePageMeta } from "./usePageMeta.js";
 import { getProductionsDirectorySeo, DIRECTORY_ITEMS } from "./productionsDirectoryData.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_CATEGORIES } from "./productionsRegistry.ts";
 import "./production-workspaces.css";
+import "./productions-directory.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 export default function ProductionsDirectoryPage() {
@@ -15,7 +16,7 @@ export default function ProductionsDirectoryPage() {
     return DIRECTORY_ITEMS.filter(item => (category === "All" || item.category === category) && (!term || `${item.name} ${item.description} ${item.category} ${item.count}`.toLowerCase().includes(term)));
   }, [category, search]);
   return <div className="production-page production-directory-page">
-    <header className="production-topbar"><a className="production-brand" href="/home"><span>n</span><b>Nish Productions</b></a><nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><span>All Productions</span></nav><a className="production-home-link" href="/home/productions/more/all">More Productions ↗</a></header>
+    <header className="production-topbar"><a className="production-brand" href="/home"><span>n</span><b>Nish Productions</b></a><nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><span>All Productions</span></nav><a className="production-home-link production-more-link" href="/home/productions/more/all" aria-label="Explore More Productions">More Productions <b aria-hidden="true">↗</b></a></header>
     <main className="production-main">
       <section className="production-directory-hero"><p className="production-eyebrow">NISH PRODUCTIONS · SUITE DIRECTORY</p><h1>Everything you can make.<br /><em>One launchpad.</em></h1><p>Pick a category, search for what you need, and open a focused workspace. Browser tools work on your device without a Nish API, proxy, or database.</p><div className="production-proof-pills"><span>{DIRECTORY_ITEMS.length} suites &amp; apps</span><span>100% browser tools available</span><span>One-click launch</span></div></section>
       <section className="production-directory-controls" aria-label="Filter productions"><label className="production-search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search all productions" placeholder="Search Roblox, captions, JSON, security… (Ctrl+K)" value={search} onChange={event => setSearch(event.target.value)} /></label><div className="production-filter-pills" role="group" aria-label="Filter by category">{PRODUCTION_CATEGORIES.map(item => <button type="button" key={item} className={category === item ? "is-active" : ""} aria-pressed={category === item} onClick={() => setCategory(item)}>{item}</button>)}</div><p className="production-count">Showing <b>{visible.length}</b> of {DIRECTORY_ITEMS.length} productions and suites</p></section>

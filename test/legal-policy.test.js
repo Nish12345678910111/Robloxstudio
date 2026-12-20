@@ -6,6 +6,7 @@ const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const sharedLinks = read("../cloudflare-pages/src/shared/LegalPolicyLinks.jsx");
 const legalPage = read("../cloudflare-pages/src/shared/LegalRoute.jsx");
 const home = read("../cloudflare-pages/src/shared/PublicHome.jsx");
+const productionsDirectory = read("../cloudflare-pages/src/shared/ProductionsDirectoryPage.jsx");
 const dashboard = read("../cloudflare-pages/src/shared/Dashboard.jsx");
 const aiDatabaseManager = read("../cloudflare-pages/src/shared/AIDatabaseManagerPage.jsx");
 const aiChatPage = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
@@ -27,11 +28,11 @@ test("one shared Terms and Privacy policy covers every Nish Productions product"
   assert.doesNotMatch(legalPage, /\b(?:database|PostgreSQL|HilltopAds|Wikimedia|Open-Meteo|Coinbase|mcsrvstat\.us|r\.jina\.ai|Groq|OpenRouter)\b/i);
 });
 
-test("the home page keeps its productions directory and adds one More Productions anchor", () => {
+test("the home page keeps its productions directory without a More Productions button", () => {
   assert.doesNotMatch(home, /BrowserToolsCatalog|browser-tools-catalog/);
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
-  assert.match(home, /className="np-more-productions-link" href=\{cloudflareHref\("\/home\/productions\/more\/all", deployment\)\}>/);
-  assert.equal([...home.matchAll(/More Productions/g)].length, 1);
+  assert.doesNotMatch(home, /np-more-productions-link|More Productions/);
+  assert.match(productionsDirectory, /className="production-home-link production-more-link" href="\/home\/productions\/more\/all" aria-label="Explore More Productions">More Productions/);
   assert.match(home, /Footer policies[\s\S]*href="\/terms"[\s\S]*Terms of Service[\s\S]*href="\/privacy"[\s\S]*Privacy Policy/);
 });
 

@@ -92,7 +92,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
 test("public home and All Productions do not show an unrelated guided-tour widget", () => {
   const directory = read("../cloudflare-pages/src/shared/ProductionsDirectoryPage.jsx");
   assert.doesNotMatch(home, /GuidedTour|home-productions/);
-  assert.doesNotMatch(directory, /GuidedTour|productions-directory|guided-tour/);
+  assert.doesNotMatch(directory, /GuidedTour|guided-tour/);
   assert.doesNotMatch(homeStyles, /\.np-site-header \.guided-tour-trigger/);
   assert.match(directory, /Start with a suite/);
   assert.match(directory, /focused workspace, clear instructions, helpful examples/);
