@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { AUTO_PINGER_PAGE_META } from "./autopinger-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./autopinger-routes.js";
+import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel } from "../../../workers/suga/regions.js";
 import { usePageMeta } from "./usePageMeta.js";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import "./auto-pinger.css";
 
 const MONITORS_API = "/api/autopinger/monitors";
+const PING_RESULT_POLL_MS = 3_000;
+const MAX_PING_RESULT_POLL_ATTEMPTS = 14;
 const INTERVALS = [
   [30, "30 seconds"],
   [60, "1 minute"],
@@ -48,6 +51,10 @@ function statusTone(monitor) {
   return "neutral";
 }
 
+function serverLabel(region, servers) {
+  return servers.find(server => server.id === region)?.label || getAutoPingerRegionLabel(region);
+}
+
 async function readJson(response) {
   return response.json().catch(() => ({}));
 }
@@ -57,6 +64,8 @@ export default function AutoPingerPage() {
   const [access, setAccess] = useState("checking");
   const [monitors, setMonitors] = useState([]);
   const [limit, setLimit] = useState(25);
+  const [servers, setServers] = useState([]);
+  const [serverRegion, setServerRegion] = useState("");
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyKey, setBusyKey] = useState("");
@@ -65,8 +74,9 @@ export default function AutoPingerPage() {
   const [method, setMethod] = useState("GET");
   const [intervalSeconds, setIntervalSeconds] = useState(60);
   const [editingId, setEditingId] = useState("");
-  const [editDraft, setEditDraft] = useState({ targetUrl: "", method: "GET", intervalSeconds: 60 });
+  const [editDraft, setEditDraft] = useState({ targetUrl: "", method: "GET", intervalSeconds: 60, serverRegion: "" });
   const timers = useRef(new Map());
+  const pingPollVersions = useRef(new Map());
 
   async function fetchMonitorList({ quiet = false } = {}) {
     try {
@@ -78,14 +88,78 @@ export default function AutoPingerPage() {
         return false;
       }
       if (!response.ok) throw new Error(data.error || "Could not load saved monitors.");
-      setMonitors(Array.isArray(data.monitors) ? data.monitors : []);
+      const nextMonitors = Array.isArray(data.monitors) ? data.monitors : [];
+      setMonitors(nextMonitors);
       setLimit(Number(data.limit) > 0 ? Number(data.limit) : 25);
+      const configuredServers = Array.isArray(data.servers)
+        ? data.servers.filter(server => server && typeof server.id === "string" && typeof server.label === "string")
+        : [];
+      const nextServers = configuredServers;
+      setServers(nextServers);
+      setServerRegion(current => nextServers.some(server => server.id === current)
+        ? current
+        : (nextServers.some(server => server.id === data.defaultServerRegion) ? data.defaultServerRegion : nextServers[0]?.id || ""));
       if (!quiet) setPageError("");
-      return true;
+      return nextMonitors;
     } catch (error) {
       if (!quiet) setPageError(error instanceof Error ? error.message : "Auto Pinger is temporarily unavailable.");
       return false;
     }
+  }
+
+  function finishPingPolling(monitorId, version, { completed = false, delayed = false } = {}) {
+    if (pingPollVersions.current.get(monitorId) !== version) return;
+    const timer = timers.current.get(monitorId);
+    if (timer) clearTimeout(timer);
+    timers.current.delete(monitorId);
+    pingPollVersions.current.set(monitorId, version + 1);
+    setPendingPings(current => {
+      const next = new Set(current);
+      next.delete(monitorId);
+      return next;
+    });
+    if (completed) setNotice("Ping complete. The latest result is shown.");
+    else if (delayed) setNotice("This ping is taking longer than expected. Refresh the list to see the latest result.");
+  }
+
+  function cancelPingPolling(monitorId) {
+    const timer = timers.current.get(monitorId);
+    if (timer) clearTimeout(timer);
+    timers.current.delete(monitorId);
+    pingPollVersions.current.set(monitorId, (pingPollVersions.current.get(monitorId) || 0) + 1);
+    setPendingPings(current => {
+      const next = new Set(current);
+      next.delete(monitorId);
+      return next;
+    });
+  }
+
+  function schedulePingResultPolling(monitorId, previousCheckedAt, attempt, version) {
+    const timer = setTimeout(async () => {
+      if (pingPollVersions.current.get(monitorId) !== version) return;
+      timers.current.delete(monitorId);
+      const refreshed = await fetchMonitorList({ quiet: true });
+      if (pingPollVersions.current.get(monitorId) !== version) return;
+      if (!Array.isArray(refreshed)) {
+        finishPingPolling(monitorId, version, { delayed: true });
+        return;
+      }
+      const latest = refreshed.find(item => item.id === monitorId);
+      if (!latest) {
+        finishPingPolling(monitorId, version);
+        return;
+      }
+      if (latest.lastCheckedAt && latest.lastCheckedAt !== previousCheckedAt) {
+        finishPingPolling(monitorId, version, { completed: true });
+        return;
+      }
+      if (attempt >= MAX_PING_RESULT_POLL_ATTEMPTS) {
+        finishPingPolling(monitorId, version, { delayed: true });
+        return;
+      }
+      schedulePingResultPolling(monitorId, previousCheckedAt, attempt + 1, version);
+    }, PING_RESULT_POLL_MS);
+    timers.current.set(monitorId, timer);
   }
 
   async function sendApi(path, methodName, body) {
@@ -142,6 +216,9 @@ export default function AutoPingerPage() {
   useEffect(() => () => {
     for (const timer of timers.current.values()) clearTimeout(timer);
     timers.current.clear();
+    for (const [monitorId, version] of pingPollVersions.current.entries()) {
+      pingPollVersions.current.set(monitorId, version + 1);
+    }
   }, []);
 
   async function createMonitor(event) {
@@ -150,7 +227,7 @@ export default function AutoPingerPage() {
     setPageError("");
     setNotice("");
     try {
-      const data = await sendApi(MONITORS_API, "POST", { targetUrl, method, intervalSeconds: Number(intervalSeconds) });
+      const data = await sendApi(MONITORS_API, "POST", { targetUrl, method, intervalSeconds: Number(intervalSeconds), serverRegion });
       setMonitors(current => [data.monitor, ...current]);
       setTargetUrl("");
       setNotice("Monitor saved. Its first check is queued.");
@@ -179,20 +256,13 @@ export default function AutoPingerPage() {
     setNotice("");
     try {
       await sendApi(`${MONITORS_API}/${encodeURIComponent(monitor.id)}/ping`, "POST");
-      setPendingPings(current => new Set(current).add(monitor.id));
-      setNotice("One check has been queued. Refresh in a moment to see its result.");
       const previous = timers.current.get(monitor.id);
       if (previous) clearTimeout(previous);
-      const timer = setTimeout(async () => {
-        await fetchMonitorList({ quiet: true });
-        setPendingPings(current => {
-          const next = new Set(current);
-          next.delete(monitor.id);
-          return next;
-        });
-        timers.current.delete(monitor.id);
-      }, 3_500);
-      timers.current.set(monitor.id, timer);
+      const version = (pingPollVersions.current.get(monitor.id) || 0) + 1;
+      pingPollVersions.current.set(monitor.id, version);
+      setPendingPings(current => new Set(current).add(monitor.id));
+      setNotice("One check has been queued. Waiting for the latest result.");
+      schedulePingResultPolling(monitor.id, monitor.lastCheckedAt, 0, version);
     } catch (error) {
       setPageError(error instanceof Error ? error.message : "Could not queue a check.");
     } finally { setBusyKey(""); }
@@ -206,6 +276,7 @@ export default function AutoPingerPage() {
     setNotice("");
     try {
       await sendApi(`${MONITORS_API}/${encodeURIComponent(monitor.id)}`, "DELETE");
+      cancelPingPolling(monitor.id);
       setMonitors(current => current.filter(item => item.id !== monitor.id));
       setNotice("Target deleted.");
     } catch (error) {
@@ -215,9 +286,16 @@ export default function AutoPingerPage() {
 
   function beginEdit(monitor) {
     setEditingId(monitor.id);
-    setEditDraft({ targetUrl: monitor.targetUrl, method: monitor.method, intervalSeconds: monitor.intervalSeconds });
+    setEditDraft({ targetUrl: monitor.targetUrl, method: monitor.method, intervalSeconds: monitor.intervalSeconds, serverRegion: servers.some(server => server.id === monitor.serverRegion) ? monitor.serverRegion : "" });
     setPageError("");
     setNotice("");
+  }
+
+  function saveMonitorEdit(event, monitorId) {
+    event.preventDefault();
+    const changes = { ...editDraft, intervalSeconds: Number(editDraft.intervalSeconds) };
+    if (!changes.serverRegion) delete changes.serverRegion;
+    void updateMonitor(monitorId, changes, "Monitor settings updated.");
   }
 
   const loginUrl = `/home/account/login?next=${encodeURIComponent(AUTO_PINGER_PAGE_PATH)}`;
@@ -271,11 +349,13 @@ export default function AutoPingerPage() {
           <form onSubmit={createMonitor} className="auto-pinger-form">
             <label className="auto-pinger-field auto-pinger-url-field" htmlFor="auto-pinger-target"><span>Target URL</span><input id="auto-pinger-target" type="url" value={targetUrl} onChange={event => setTargetUrl(event.target.value)} placeholder="https://status.example.com/health" maxLength={2_048} required autoComplete="url" /></label>
             <div className="auto-pinger-controls">
+              <label className="auto-pinger-field" htmlFor="auto-pinger-server"><span>Ping server</span><select id="auto-pinger-server" value={serverRegion} onChange={event => setServerRegion(event.target.value)}>{servers.length ? servers.map(server => <option key={server.id} value={server.id}>{server.label}</option>) : <option value="" disabled>No ping server configured</option>}</select></label>
               <label className="auto-pinger-field" htmlFor="auto-pinger-method"><span>Method</span><select id="auto-pinger-method" value={method} onChange={event => setMethod(event.target.value)}><option value="GET">GET · response check</option><option value="HEAD">HEAD · headers only</option></select></label>
               <label className="auto-pinger-field" htmlFor="auto-pinger-interval"><span>Interval</span><select id="auto-pinger-interval" value={intervalSeconds} onChange={event => setIntervalSeconds(Number(event.target.value))}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></label>
-              <button type="submit" className="auto-pinger-primary auto-pinger-save" disabled={busyKey === "create" || monitors.length >= limit}>{busyKey === "create" ? "Saving…" : "Save monitor"}<span aria-hidden="true">↗</span></button>
+              <button type="submit" className="auto-pinger-primary auto-pinger-save" disabled={busyKey === "create" || monitors.length >= limit || !servers.length || !serverRegion}>{busyKey === "create" ? "Saving…" : "Save monitor"}<span aria-hidden="true">↗</span></button>
             </div>
           </form>
+          {!servers.length && <p className="auto-pinger-alert" role="status">No ping servers are configured. An operator must deploy a Suga worker and enable its region before monitors can be created.</p>}
           <p className="auto-pinger-privacy-note"><b>Safety &amp; privacy:</b> Only public HTTP(S) hosts are accepted. Local, private, reserved, and cloud metadata addresses are blocked. URLs with embedded login details or credential-like query parameters are rejected. Custom headers, passwords, and request bodies are not supported or saved.</p>
         </section>
 
@@ -288,9 +368,10 @@ export default function AutoPingerPage() {
                 <span className={`auto-pinger-status ${monitor.enabled ? "enabled" : "paused"}`}><i />{monitor.enabled ? "ACTIVE" : "PAUSED"}</span>
               </div>
 
-              {editingId === monitor.id && <form className="auto-pinger-edit-form" onSubmit={event => { event.preventDefault(); void updateMonitor(monitor.id, { ...editDraft, intervalSeconds: Number(editDraft.intervalSeconds) }, "Monitor settings updated."); }}>
+              {editingId === monitor.id && <form className="auto-pinger-edit-form" onSubmit={event => saveMonitorEdit(event, monitor.id)}>
                 <label className="auto-pinger-field" htmlFor={`edit-target-${monitor.id}`}><span>Target URL</span><input id={`edit-target-${monitor.id}`} type="url" value={editDraft.targetUrl} onChange={event => setEditDraft(current => ({ ...current, targetUrl: event.target.value }))} maxLength={2_048} required /></label>
                 <div className="auto-pinger-controls">
+                  <label className="auto-pinger-field" htmlFor={`edit-server-${monitor.id}`}><span>Ping server</span><select id={`edit-server-${monitor.id}`} value={editDraft.serverRegion} onChange={event => setEditDraft(current => ({ ...current, serverRegion: event.target.value }))}>{!editDraft.serverRegion && <option value="" disabled>{servers.length ? "Select a server" : "No ping server configured"}</option>}{servers.map(server => <option key={server.id} value={server.id}>{server.label}</option>)}</select></label>
                   <label className="auto-pinger-field" htmlFor={`edit-method-${monitor.id}`}><span>Method</span><select id={`edit-method-${monitor.id}`} value={editDraft.method} onChange={event => setEditDraft(current => ({ ...current, method: event.target.value }))}><option value="GET">GET</option><option value="HEAD">HEAD</option></select></label>
                   <label className="auto-pinger-field" htmlFor={`edit-interval-${monitor.id}`}><span>Interval</span><select id={`edit-interval-${monitor.id}`} value={editDraft.intervalSeconds} onChange={event => setEditDraft(current => ({ ...current, intervalSeconds: Number(event.target.value) }))}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></label>
                 </div>
@@ -300,7 +381,8 @@ export default function AutoPingerPage() {
               <div className="auto-pinger-monitor-stats">
                 <div className={`auto-pinger-result ${statusTone(monitor)}`}><span>LAST STATUS</span><b>{pendingPings.has(monitor.id) ? "PING QUEUED" : statusLabel(monitor)}</b></div>
                 <div><span>LATENCY</span><b>{monitor.lastLatencyMs == null ? "—" : `${monitor.lastLatencyMs} ms`}</b></div>
-                <div><span>LAST CHECK</span><b>{formatTime(monitor.lastCheckedAt)}</b></div>
+                <div><span>LAST PINGED</span><b>{formatTime(monitor.lastCheckedAt)}</b></div>
+                <div><span>PING SERVER</span><b>{serverLabel(monitor.serverRegion || AUTO_PINGER_DEFAULT_REGION, servers)}</b></div>
                 <div><span>SCHEDULE</span><b>{monitor.enabled ? INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds}s` : "Paused"}</b></div>
               </div>
               <div className="auto-pinger-monitor-actions">

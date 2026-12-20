@@ -2,6 +2,10 @@
 
 The public project directory lives at `/home`; Cloud Phone opens from the Vercel site root. Nish Chat and Nish AI Chat are served from Cloudflare Pages.
 
+## Independent Suga services
+
+The Auto Pinger worker (`workers/suga`) and the imported [Nish AI Telegram bot](services/nish-ai-telegramme) run as separate services with separate storage. The Auto Pinger dashboard offers only operator-configured worker regions and shows each monitor's last ping. Deployment order, regional routing, separate storage, and resource-limit caveats are documented in the [service deployment guide](docs/separate-services.md). Provider-side Suga resources are not provisioned by this repository.
+
 ## ☁️📱 NishCloudPhone
 
 Free cloud phones that run in your browser — no downloads, no installs.

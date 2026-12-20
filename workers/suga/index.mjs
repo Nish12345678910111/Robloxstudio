@@ -5,6 +5,7 @@ import { createSugaScheduler } from "./scheduler.js";
 export { createSugaScheduler, sugaConfig } from "./scheduler.js";
 export { createAutoPingerStore, discoverPingerShards } from "./storage.js";
 export { AutoPingerTargetError, parsePublicHttpUrl, pingTarget, resolvePublicHost, validateTargetUrl } from "./security.js";
+export { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, normalizeAutoPingerRegion } from "./regions.js";
 
 export async function runSugaWorker({ env = process.env, logger = console } = {}) {
   const store = createAutoPingerStore({ logger });

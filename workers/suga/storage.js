@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { AUTO_PINGER_DEFAULT_REGION, normalizeAutoPingerRegion } from "./regions.js";
 
 export const AUTO_PINGER_MONITOR_TABLE = "nish_auto_pinger_monitors";
 export const AUTO_PINGER_POINTER_TABLE = "nish_auto_pinger_account_shards";
@@ -14,6 +15,7 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
     target_url TEXT NOT NULL CHECK (char_length(target_url) BETWEEN 1 AND 2048),
     method TEXT NOT NULL CHECK (method IN ('GET','HEAD')),
     interval_seconds INTEGER NOT NULL CHECK (interval_seconds BETWEEN ${AUTO_PINGER_MIN_INTERVAL_SECONDS} AND ${AUTO_PINGER_MAX_INTERVAL_SECONDS}),
+    ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$'),
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     next_ping_at TIMESTAMPTZ,
     last_result TEXT CHECK (last_result IS NULL OR last_result IN ('http_response','http_error','timeout','dns_error','blocked_target','tls_error','connect_error','request_error')),
@@ -23,8 +25,10 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  `ALTER TABLE public.${AUTO_PINGER_MONITOR_TABLE} ADD COLUMN IF NOT EXISTS ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$')`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_owner_created_idx ON public.${AUTO_PINGER_MONITOR_TABLE}(user_id,created_at DESC,id DESC)`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_due_idx ON public.${AUTO_PINGER_MONITOR_TABLE}(next_ping_at,id) WHERE next_ping_at IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS nish_auto_pinger_region_due_idx ON public.${AUTO_PINGER_MONITOR_TABLE}(ping_region,next_ping_at,id) WHERE next_ping_at IS NOT NULL`,
 ]);
 export const AUTO_PINGER_POINTER_SCHEMA_DDL = `CREATE TABLE IF NOT EXISTS public.${AUTO_PINGER_POINTER_TABLE} (
   account_id UUID PRIMARY KEY,
@@ -48,7 +52,7 @@ const CONNECTION_CODES = new Set([
   "08000", "08001", "08003", "08006", "57P01", "57P02", "57P03",
   "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH",
 ]);
-const PUBLIC_MONITOR_COLUMNS = `id,user_id,target_url,method,interval_seconds,enabled,next_ping_at,
+const PUBLIC_MONITOR_COLUMNS = `id,user_id,target_url,method,interval_seconds,ping_region,enabled,next_ping_at,
   last_result,last_status_code,last_latency_ms,last_checked_at,created_at,updated_at`;
 
 function autoPingerError(code, message = "Auto Pinger storage is temporarily unavailable.") {
@@ -223,6 +227,7 @@ export function publicMonitorRecord(row) {
     targetUrl: String(row.target_url ?? row.targetUrl ?? ""),
     method: String(row.method || "GET"),
     intervalSeconds: Number(row.interval_seconds ?? row.intervalSeconds) || AUTO_PINGER_MIN_INTERVAL_SECONDS,
+    serverRegion: normalizeAutoPingerRegion(row.ping_region ?? row.serverRegion) || AUTO_PINGER_DEFAULT_REGION,
     enabled: row.enabled !== false,
     nextPingAt: dateValue(row.next_ping_at ?? row.nextPingAt),
     lastResult: row.last_result ?? row.lastResult ?? null,
@@ -402,6 +407,8 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
 
   async function createMonitor(accountId, input, env = {}) {
     const owner = assertAccountId(accountId);
+    const pingRegion = normalizeAutoPingerRegion(input?.serverRegion ?? input?.pingRegion ?? AUTO_PINGER_DEFAULT_REGION);
+    if (!pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
     const shards = discoverPingerShards(env);
     if (!shards.length) throw autoPingerError("AUTOPINGER_NO_SHARDS");
     const existingCount = await countOwnedRowsBestEffort(owner, env);
@@ -416,9 +423,9 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
       write: async shard => {
         const { rows } = await shardPool(shard).query(
           `INSERT INTO public.${AUTO_PINGER_MONITOR_TABLE}
-            (user_id,target_url,method,interval_seconds,enabled,next_ping_at)
-           VALUES($1,$2,$3,$4,TRUE,now()) RETURNING ${PUBLIC_MONITOR_COLUMNS}`,
-          [owner, input.targetUrl, input.method, input.intervalSeconds]);
+            (user_id,target_url,method,interval_seconds,ping_region,enabled,next_ping_at)
+           VALUES($1,$2,$3,$4,$5,TRUE,now()) RETURNING ${PUBLIC_MONITOR_COLUMNS}`,
+          [owner, input.targetUrl, input.method, input.intervalSeconds, pingRegion]);
         if (!rows[0]) throw autoPingerError("AUTOPINGER_INSERT_FAILED");
         return { ...rows[0], _shardKey: shard.key };
       },
@@ -453,6 +460,10 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
   }
 
   async function updateMonitor(accountId, monitorId, input, env = {}) {
+    const pingRegion = input?.serverRegion === undefined
+      ? null
+      : normalizeAutoPingerRegion(input.serverRegion);
+    if (input?.serverRegion !== undefined && !pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
     const found = await findMonitor(accountId, monitorId, env);
     if (!found) return null;
     const shard = discoverPingerShards(env).find(item => item.key === found._shardKey);
@@ -463,15 +474,16 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
            method=COALESCE($4,method),
            interval_seconds=COALESCE($5,interval_seconds),
            enabled=COALESCE($6,enabled),
+           ping_region=COALESCE($7,ping_region),
            next_ping_at=CASE
              WHEN $6::boolean IS TRUE THEN now()
              WHEN $6::boolean IS FALSE THEN NULL
-             WHEN ($3::text IS NOT NULL OR $4::text IS NOT NULL OR $5::integer IS NOT NULL) THEN CASE WHEN enabled THEN now() ELSE next_ping_at END
+             WHEN ($3::text IS NOT NULL OR $4::text IS NOT NULL OR $5::integer IS NOT NULL OR $7::text IS NOT NULL) THEN CASE WHEN enabled THEN now() ELSE next_ping_at END
              ELSE next_ping_at
            END,
            updated_at=now()
        WHERE user_id=$1 AND id=$2 RETURNING ${PUBLIC_MONITOR_COLUMNS}`,
-      [accountId, found.id, input.targetUrl ?? null, input.method ?? null, input.intervalSeconds ?? null, input.enabled ?? null]);
+      [accountId, found.id, input.targetUrl ?? null, input.method ?? null, input.intervalSeconds ?? null, input.enabled ?? null, pingRegion]);
     return rows[0] ? publicMonitorRecord(rows[0]) : null;
   }
 
@@ -498,6 +510,8 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
 
   async function claimDueMonitors(shard, limit = 50, options = {}) {
     const batchLimit = Math.min(200, Math.max(1, Math.floor(Number(limit) || 1)));
+    const pingRegion = normalizeAutoPingerRegion(options.region ?? AUTO_PINGER_DEFAULT_REGION);
+    if (!pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
     const nowMs = Number(options.now ?? Date.now());
     const nowDate = new Date(nowMs);
     if (!Number.isFinite(nowDate.getTime())) throw autoPingerError("AUTOPINGER_INVALID_SCHEDULER_TIME");
@@ -514,8 +528,8 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
       const { rows } = await client.query(
         `SELECT id,user_id,target_url,method,interval_seconds,enabled
          FROM public.${AUTO_PINGER_MONITOR_TABLE}
-         WHERE next_ping_at IS NOT NULL AND next_ping_at <= $1
-         ORDER BY next_ping_at,id LIMIT $2 FOR UPDATE SKIP LOCKED`, [nowDate, batchLimit]);
+         WHERE ping_region=$1 AND next_ping_at IS NOT NULL AND next_ping_at <= $2
+         ORDER BY next_ping_at,id LIMIT $3 FOR UPDATE SKIP LOCKED`, [pingRegion, nowDate, batchLimit]);
       const claimed = [];
       for (const row of rows) {
         const intervalSeconds = Math.max(AUTO_PINGER_MIN_INTERVAL_SECONDS, Number(row.interval_seconds) || AUTO_PINGER_MIN_INTERVAL_SECONDS);

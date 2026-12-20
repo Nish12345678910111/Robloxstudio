@@ -1,0 +1,33 @@
+{
+  "name": "nish-ai-telegramme",
+  "version": "2.0.0",
+  "description": "Nish AI Telegram bot with optional bounded durable business reminders, public sources and stateless client API.",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "lint": "node scripts/lint.js",
+    "build": "node scripts/build.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "start:api": "node src/apiIndex.js"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "fflate": "^0.8.4",
+    "htmlparser2": "^12.0.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "pg": "^8.23.1",
+    "sharp": "^0.35.6",
+    "tesseract.js": "^7.0.0",
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
+  }
+}
