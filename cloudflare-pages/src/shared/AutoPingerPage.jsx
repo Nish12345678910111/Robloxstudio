@@ -361,7 +361,7 @@ export default function AutoPingerPage() {
               <button type="submit" className="auto-pinger-primary auto-pinger-save" disabled={busyKey === "create" || monitors.length >= limit || !servers.length || !serverRegion}>{busyKey === "create" ? "Saving…" : "Save monitor"}<span aria-hidden="true">↗</span></button>
             </div>
           </form>
-          {!servers.length && <p className="auto-pinger-alert" role="status">No ping servers are configured. An operator must deploy a Suga worker and enable its region before monitors can be created.</p>}
+          {!servers.length && <p className="auto-pinger-alert" role="status">No ping servers are configured. Production API requests are served by Vercel behind Cloudflare Pages. Set <code>AUTO_PINGER_REGIONS</code> in the Vercel Production API environment to the IDs of live Suga workers (for example, us), give each worker the matching <code>AUTO_PINGER_REGION</code>, then redeploy the API.</p>}
           <p className="auto-pinger-privacy-note"><b>Safety &amp; privacy:</b> Only public HTTP(S) hosts are accepted. Local, private, reserved, and cloud metadata addresses are blocked. URLs with embedded login details or credential-like query parameters are rejected. Custom headers, passwords, and request bodies are not supported or saved.</p>
         </section>
 

@@ -2,16 +2,22 @@
 
 Password-gated private chat, durable reminders and scoped business memory, confirmed
 business workflows, scheduled source checks/reports, and a separate stateless SSE API.
-Only this Telegram repository is changed; website chat is not modified.
+The bot is integrated with Auto Pinger for the combined Suga deployment; the website
+chat application is not modified.
 
-This upstream project is integrated as a standalone service inside the Nish Productions
-monorepo. For Suga deployment, use `services/nish-ai-telegramme` as the service root;
-keep it separate from the Auto Pinger worker and its databases. See the monorepo's
-[separate-service deployment guide](../../docs/separate-services.md).
+This upstream project is integrated inside the Nish Productions monorepo. For the
+requested one-service Suga deployment, preserve the existing working directory
+`workers/suga`, install with `node ../../scripts/install-suga-combined.mjs`, and launch
+`node combined.mjs`; that supervisor runs this bot and the Auto Pinger worker as
+separate Node processes. A bot-only Suga deployment can still use
+`services/nish-ai-telegramme` as its working directory and `node src/index.js`. See
+the monorepo's [combined Suga deployment guide](../../docs/separate-services.md).
 
 ## Start on Suga
 
-Node **22.13+**, latest Node 22 patch recommended; one long-running container/replica.
+Bot-only deployments need Node **22.13+**; the combined Auto Pinger and bot service
+requires Node **22.19+**. Use the latest Node 22 patch and one long-running
+container/replica.
 For durable local storage, provision a writable **persistent volume** at `/data`. Set the bot settings below; owner and storage configuration are optional for ordinary chat:
 
 | Variable | Purpose / where it comes from | Secret? |
@@ -29,12 +35,13 @@ Use unique strong passwords (recommend 16+ characters); never reuse provider, da
 Telegram or direct-API credentials. Do not paste deployment secrets into development
 chat, repository files or logs. Mark secret settings Sensitive in Suga.
 
-Build/check: `npm ci && npm run lint && npm run build && npm test`.
-For Suga, set the start command to **`node src/index.js`** from this service root.
-Starting Node directly avoids npm reporting provider SIGTERM restarts as app errors;
-the bot already handles SIGTERM gracefully. `npm start` remains available for local
-use. No separate runtime worker or new GitHub workflow/cron is needed. `GET /health`
-reports local process health, not provider uptime.
+Build/check from this package: `npm ci && npm run lint && npm run build && npm test`.
+For the combined Suga service, preserve working directory `workers/suga`, install with
+`node ../../scripts/install-suga-combined.mjs`, and start directly with
+**`node combined.mjs`**. For a bot-only Suga service, use this package as the working
+directory and **`node src/index.js`**. Direct Node entrypoints avoid npm reporting
+provider SIGTERM restarts as app errors; the bot handles SIGTERM gracefully.
+`npm start` remains available for local use. `GET /health` reports local process health, not provider uptime.
 The bot requires a nonempty chat password. Missing/unsafe owner configuration disables owner access, not ordinary chat. Without usable storage, chat uses clearly labeled temporary memory. API-only mode
 (`npm run start:api`) instead needs only the upstream and direct-API settings.
 

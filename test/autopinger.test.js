@@ -41,14 +41,59 @@ test("Auto Pinger aliases redirect to the canonical dashboard while retaining qu
   assert.match(redirects, /^\/nish1\/autopinger\/bot\/ \/nish1\/autopinger\/bot 301$/m);
 });
 
-test("Suga deployment keeps the Auto Pinger worker and Telegram bot in separate direct Node services", () => {
+test("combined Suga deployment preserves the worker directory and identifies the Vercel API region setting", () => {
   const deployment = read("../docs/separate-services.md");
   const workerReadme = read("../workers/suga/README.md");
   const botReadme = read("../services/nish-ai-telegramme/README.md");
-  assert.match(deployment, /working directory `workers\/suga`[\s\S]{0,160}?start command `node index\.mjs`/);
-  assert.match(deployment, /working directory `services\/nish-ai-telegramme`[\s\S]{0,180}?start\s+command `node src\/index\.js`/);
-  assert.match(workerReadme, /start command to `node index\.mjs`/);
-  assert.match(botReadme, /start command to \*\*`node src\/index\.js`\*\*/);
+  const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
+  const apiRoute = read("../app/api/[[...path]]/route.js");
+  const pagesMiddlewareSource = read("../functions/_middleware.js");
+  assert.ok(deployment.includes("**Working directory:** keep the existing `workers/suga` setting"));
+  assert.match(deployment, /node \.\.\/\.\.\/scripts\/install-suga-combined\.mjs/);
+  assert.match(deployment, /node combined\.mjs/);
+  assert.match(deployment, /Vercel API Production/);
+  assert.match(workerReadme, /Vercel Production API/);
+  assert.match(botReadme, /node combined\.mjs/);
+  assert.match(page, /AUTO_PINGER_REGIONS/);
+  assert.match(page, /Vercel Production API environment/);
+  assert.doesNotMatch(page, /AUTO_PINGER_REGIONS<\/code> in Cloudflare Pages Production/);
+  assert.match(apiRoute, /const env = process\.env/);
+  assert.match(apiRoute, /dispatchAutoPingerRequest\(request, env/);
+  assert.match(pagesMiddlewareSource, /const VERCEL_API_ORIGIN = "https:\/\/nishcloudphone\.vercel\.app"/);
+});
+
+test("production Pages proxies Auto Pinger requests to Vercel without forwarding Pages-only region or database settings", async () => {
+  const previousFetch = globalThis.fetch;
+  let upstreamRequest;
+  let pagesHandlerCalls = 0;
+  globalThis.fetch = async value => {
+    upstreamRequest = value;
+    return new Response(JSON.stringify({ monitors: [], servers: [] }), { headers: { "content-type": "application/json" } });
+  };
+  try {
+    const response = await pagesMiddleware({
+      request: request("/api/autopinger/monitors"),
+      env: {
+        CF_PAGES_BRANCH: "main",
+        DATABASE_CONNECTION_KEY: "pages-proxy-test-key",
+        AUTO_PINGER_REGIONS: "us",
+        AIVEN_DATABASE_URL: "postgres://pages-only-secret@example.invalid/db?sslmode=require",
+      },
+      next: async () => {
+        pagesHandlerCalls += 1;
+        return new Response("unexpected Pages handler");
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(pagesHandlerCalls, 0);
+    assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/autopinger/monitors");
+    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "pages-proxy-test-key");
+    assert.equal(upstreamRequest.headers.get("auto_pinger_regions"), null);
+    assert.equal(upstreamRequest.headers.get("aiven_database_url"), null);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });
 
 test("ping-server options use configured regions and default to a US worker", () => {
