@@ -7,6 +7,7 @@ import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import "./auto-pinger.css";
 
 const MONITORS_API = "/api/autopinger/monitors";
+const SERVER_ERROR_MESSAGE = "There was a server error. Please try again shortly.";
 const PING_RESULT_POLL_MS = 3_000;
 const MAX_PING_RESULT_POLL_ATTEMPTS = 14;
 const INTERVALS = [
@@ -59,6 +60,11 @@ async function readJson(response) {
   return response.json().catch(() => ({}));
 }
 
+function userFacingError(error, fallback = SERVER_ERROR_MESSAGE) {
+  if (error instanceof TypeError) return SERVER_ERROR_MESSAGE;
+  return error instanceof Error ? error.message : fallback;
+}
+
 export default function AutoPingerPage() {
   usePageMeta(AUTO_PINGER_PAGE_META);
   const [access, setAccess] = useState("checking");
@@ -102,7 +108,7 @@ export default function AutoPingerPage() {
       if (!quiet) setPageError("");
       return nextMonitors;
     } catch (error) {
-      if (!quiet) setPageError(error instanceof Error ? error.message : "Auto Pinger is temporarily unavailable.");
+      if (!quiet) setPageError(userFacingError(error));
       return false;
     }
   }
@@ -175,7 +181,7 @@ export default function AutoPingerPage() {
       setMonitors([]);
       throw new Error("Your session has ended. Sign in again to manage saved targets.");
     }
-    if (!response.ok) throw new Error(data.error || "Auto Pinger is temporarily unavailable.");
+    if (!response.ok) throw new Error(data.error || SERVER_ERROR_MESSAGE);
     return data;
   }
 
@@ -205,7 +211,7 @@ export default function AutoPingerPage() {
       } catch {
         if (live) {
           setAccess("failed");
-          setPageError("We could not verify your account session. Try again shortly.");
+          setPageError(SERVER_ERROR_MESSAGE);
         }
       }
     }
@@ -232,7 +238,7 @@ export default function AutoPingerPage() {
       setTargetUrl("");
       setNotice("Monitor saved. Its first check is queued.");
     } catch (error) {
-      setPageError(error instanceof Error ? error.message : "Could not save this monitor.");
+      setPageError(userFacingError(error, "Could not save this monitor."));
     } finally { setBusyKey(""); }
   }
 
@@ -246,7 +252,7 @@ export default function AutoPingerPage() {
       setEditingId("");
       setNotice(successMessage);
     } catch (error) {
-      setPageError(error instanceof Error ? error.message : "Could not update this monitor.");
+      setPageError(userFacingError(error, "Could not update this monitor."));
     } finally { setBusyKey(""); }
   }
 
@@ -264,7 +270,7 @@ export default function AutoPingerPage() {
       setNotice("One check has been queued. Waiting for the latest result.");
       schedulePingResultPolling(monitor.id, monitor.lastCheckedAt, 0, version);
     } catch (error) {
-      setPageError(error instanceof Error ? error.message : "Could not queue a check.");
+      setPageError(userFacingError(error, "Could not queue a check."));
     } finally { setBusyKey(""); }
   }
 
@@ -280,7 +286,7 @@ export default function AutoPingerPage() {
       setMonitors(current => current.filter(item => item.id !== monitor.id));
       setNotice("Target deleted.");
     } catch (error) {
-      setPageError(error instanceof Error ? error.message : "Could not delete this monitor.");
+      setPageError(userFacingError(error, "Could not delete this monitor."));
     } finally { setBusyKey(""); }
   }
 

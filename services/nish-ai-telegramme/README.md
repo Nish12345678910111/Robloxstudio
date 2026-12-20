@@ -30,8 +30,11 @@ Telegram or direct-API credentials. Do not paste deployment secrets into develop
 chat, repository files or logs. Mark secret settings Sensitive in Suga.
 
 Build/check: `npm ci && npm run lint && npm run build && npm test`.
-Container start command: **`npm start`**. No separate runtime worker or new GitHub
-workflow/cron is needed. `GET /health` reports local process health, not provider uptime.
+For Suga, set the start command to **`node src/index.js`** from this service root.
+Starting Node directly avoids npm reporting provider SIGTERM restarts as app errors;
+the bot already handles SIGTERM gracefully. `npm start` remains available for local
+use. No separate runtime worker or new GitHub workflow/cron is needed. `GET /health`
+reports local process health, not provider uptime.
 The bot requires a nonempty chat password. Missing/unsafe owner configuration disables owner access, not ordinary chat. Without usable storage, chat uses clearly labeled temporary memory. API-only mode
 (`npm run start:api`) instead needs only the upstream and direct-API settings.
 
