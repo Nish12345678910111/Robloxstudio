@@ -78,6 +78,24 @@ test("production workspaces expose two clear steps, safe samples, guide replay, 
   assert.match(guide, /Skip/);
 });
 
+test("walkthrough wording matches each page instead of calling every page a tool", () => {
+  const guide = read("../cloudflare-pages/src/shared/GuidedTour.jsx");
+  const suitePage = read("../cloudflare-pages/src/shared/ProductionSuitePage.jsx");
+  const workspace = read("../cloudflare-pages/src/shared/ProductionToolWorkspace.jsx");
+  const discordPage = read("../cloudflare-pages/src/shared/NishDiscordToolsPage.jsx");
+  const devtoolsPage = read("../cloudflare-pages/src/shared/NishDevToolsPage.jsx");
+  const webhookStudio = read("../cloudflare-pages/src/shared/DiscordWebhookStudio.jsx");
+  assert.ok(guide.includes('subject = "this page", label = "Page tour"'));
+  assert.ok(guide.includes("Take a short, interactive tour of {safeSubject}."));
+  assert.ok(guide.includes("aria-label={`Show ${safeLabel.toLowerCase()}`}"));
+  assert.ok(!guide.includes("tour of this tool"));
+  assert.ok(suitePage.includes('subject="this production suite" label="Suite tour"'));
+  assert.ok(workspace.includes('subject="this browser tool" label="Tool guide"'));
+  assert.ok(discordPage.includes('subject={tool ? "this Discord utility" : "the Discord directory"} label={tool ? "Utility guide" : "Directory guide"}'));
+  assert.ok(devtoolsPage.includes('subject={tool ? "this browser utility" : "the DevTools library"} label={tool ? "Utility guide" : "Library guide"}'));
+  assert.ok(webhookStudio.includes('subject="this webhook studio" label="Studio guide"'));
+});
+
 test("safe sample values produce a non-empty browser processor result for all non-image tools", async () => {
   const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools);
   const failures = [];

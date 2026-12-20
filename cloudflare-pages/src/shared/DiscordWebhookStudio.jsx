@@ -639,7 +639,7 @@ export default function DiscordWebhookStudio() {
         { title: "Webhook safety first", body: "A webhook URL is a secret. Requests go directly from this browser to Discord, with no Nish proxy.", selector: ".dws-secret-callout" },
         { title: "1. Connect and choose an action", body: "Paste a webhook URL you control, then pick a safe action. Inspect before editing or sending.", selector: ".dws-connection-panel" },
         { title: "2. Preview before sending", body: "Review the message and Discord-style preview. The browser only sends after you choose an action.", selector: ".dws-preview-panel" },
-      ]} />
+      ]} subject="this webhook studio" label="Studio guide" />
     </header>
 
     <section className="dws-hero">

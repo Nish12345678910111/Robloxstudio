@@ -19,10 +19,12 @@ function prefersReducedMotion() {
   catch { return false; }
 }
 
-export default function GuidedTour({ tourId, steps = [], autoPrompt = true, className = "" }) {
+export default function GuidedTour({ tourId, steps = [], autoPrompt = true, className = "", subject = "this page", label = "Page tour" }) {
   const reactId = useId();
   const maskId = `nish-tour-mask-${reactId.replace(/[^A-Za-z0-9_-]/g, "")}`;
-  const storageKey = `${STORAGE_PREFIX}${String(tourId || "tool").replace(/[^A-Za-z0-9._-]/g, "-")}`;
+  const storageKey = `${STORAGE_PREFIX}${String(tourId || "page").replace(/[^A-Za-z0-9._-]/g, "-")}`;
+  const safeSubject = String(subject || "this page").trim() || "this page";
+  const safeLabel = String(label || "Page tour").trim() || "Page tour";
   const [mode, setMode] = useState("closed");
   const [stepIndex, setStepIndex] = useState(0);
   const [targetRect, setTargetRect] = useState(null);
@@ -134,14 +136,14 @@ export default function GuidedTour({ tourId, steps = [], autoPrompt = true, clas
   function dismissPrompt() { rememberTour(storageKey, "dismissed"); setMode("closed"); }
 
   return <>
-    <button type="button" className={`guided-tour-trigger ${className}`} aria-label="Show interactive guide" title="Show Guide" onClick={start}>
-      <span aria-hidden="true">✦</span> Show Guide
+    <button type="button" className={`guided-tour-trigger ${className}`} aria-label={`Show ${safeLabel.toLowerCase()}`} title={safeLabel} onClick={start}>
+      <span aria-hidden="true">✦</span> {safeLabel}
     </button>
     {mode === "prompt" && <aside className="guided-tour-invite" role="status">
       <span className="guided-tour-invite-mark" aria-hidden="true">✦</span>
-      <div><b>New here?</b><p>Take a quick, interactive tour of this tool.</p></div>
-      <button type="button" className="guided-tour-start" onClick={start}>Start guide</button>
-      <button type="button" className="guided-tour-dismiss" aria-label="Dismiss guide suggestion" onClick={dismissPrompt}>×</button>
+      <div><b>Need a quick start?</b><p>Take a short, interactive tour of {safeSubject}.</p></div>
+      <button type="button" className="guided-tour-start" onClick={start}>Start tour</button>
+      <button type="button" className="guided-tour-dismiss" aria-label="Dismiss tour suggestion" onClick={dismissPrompt}>×</button>
     </aside>}
     {mode === "active" && activeStep && <div className="guided-tour-active" role="presentation">
       <svg className="guided-tour-scrim" width="100%" height="100%" aria-hidden="true">
@@ -154,12 +156,12 @@ export default function GuidedTour({ tourId, steps = [], autoPrompt = true, clas
       </svg>
       {targetRect && <div className="guided-tour-pointer" style={{ left: Math.max(8, Math.min(viewport.width - 34, targetRect.x + targetRect.width / 2 - 15)), top: Math.max(8, Math.min(viewport.height - 42, targetRect.y - 39)) }} aria-hidden="true"><svg viewBox="0 0 32 40"><path d="M3 2v28l8-7 5 12 5-2-5-12h11L3 2Z" /></svg></div>}
       <section className="guided-tour-card" style={{ left: cardPosition.left, top: cardPosition.top }} ref={setCardNode} role="dialog" aria-modal="true" aria-labelledby={`guided-tour-title-${maskId}`} aria-describedby={`guided-tour-body-${maskId}`}>
-        <div className="guided-tour-card-top"><span>INTERACTIVE WALKTHROUGH</span><button type="button" aria-label="Skip guide" onClick={skip}>×</button></div>
+        <div className="guided-tour-card-top"><span>{safeLabel.toUpperCase()}</span><button type="button" aria-label="Close tour" onClick={skip}>×</button></div>
         <p className="guided-tour-counter">Step {stepIndex + 1} of {steps.length}</p>
         <h2 id={`guided-tour-title-${maskId}`}>{activeStep.title}</h2>
         <p className="guided-tour-body" id={`guided-tour-body-${maskId}`}>{activeStep.body}</p>
         <div className="guided-tour-actions"><button type="button" className="guided-tour-skip" onClick={skip}>Skip</button><div><button type="button" className="guided-tour-previous" disabled={stepIndex === 0} onClick={previous}>Previous</button><button type="button" className="guided-tour-next" onClick={next}>{stepIndex === steps.length - 1 ? "Finish" : "Next"}</button></div></div>
-        <p className="guided-tour-key-help">Use ← / → to navigate · Esc to skip</p>
+        <p className="guided-tour-key-help">Use ← / → to navigate · Esc to close</p>
       </section>
     </div>}
   </>;

@@ -2,3 +2,20 @@
 @keyframes guided-tour-in{from{opacity:0;transform:translateY(7px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}@keyframes guided-tour-ring{0%,100%{opacity:.62;stroke-width:2}50%{opacity:1;stroke-width:3}}@keyframes guided-tour-pointer{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(5px) rotate(2deg)}}
 @media(max-width:560px){.guided-tour-trigger{min-height:32px;padding:6px 8px;font-size:9px}.guided-tour-invite{top:70px;right:10px;gap:7px;padding:10px 37px 10px 9px}.guided-tour-invite-mark{width:27px;height:27px}.guided-tour-start{min-height:29px;padding:5px 7px;font-size:7px}.guided-tour-card{padding:14px}.guided-tour-card h2{font-size:17px}.guided-tour-body{font-size:9px}.guided-tour-pointer{width:24px;height:31px}}
 @media(prefers-reduced-motion:reduce){.guided-tour-trigger,.guided-tour-invite,.guided-tour-active *{animation:none!important;scroll-behavior:auto!important;transition:none!important}}
+
+/* Keep walkthrough controls readable and comfortable on every screen. */
+.guided-tour-trigger{min-height:38px;padding:8px 12px;border-radius:11px;font-size:11px}
+.guided-tour-invite{gap:12px;width:min(450px,calc(100vw - 24px));padding:14px 46px 14px 14px;border-radius:16px}
+.guided-tour-invite-mark{width:36px;height:36px;border-radius:11px}
+.guided-tour-invite>div>b{font-size:12px}
+.guided-tour-invite>div>p{font-size:11px;line-height:1.5}
+.guided-tour-start{min-height:36px;padding:8px 12px;font-size:10px}
+.guided-tour-dismiss{width:28px;height:28px}
+.guided-tour-card{width:min(400px,calc(100vw - 24px));padding:20px;border-radius:18px}
+.guided-tour-card-top>span{font-size:9px}
+.guided-tour-counter{font-size:10px}
+.guided-tour-card h2{font-size:22px}
+.guided-tour-body{font-size:13px;line-height:1.65}
+.guided-tour-card button{min-height:36px;padding:8px 12px;font-size:10px}
+.guided-tour-key-help{font-size:9px}
+@media(max-width:560px){.guided-tour-trigger{min-height:34px;padding:7px 9px;font-size:10px}.guided-tour-invite{top:70px;right:10px;gap:8px;padding:11px 39px 11px 10px}.guided-tour-invite-mark{width:30px;height:30px}.guided-tour-invite>div>b{font-size:11px}.guided-tour-invite>div>p{font-size:10px}.guided-tour-start{min-height:33px;padding:7px 9px;font-size:9px}.guided-tour-card{padding:16px}.guided-tour-card h2{font-size:19px}.guided-tour-body{font-size:12px}.guided-tour-pointer{width:24px;height:31px}}

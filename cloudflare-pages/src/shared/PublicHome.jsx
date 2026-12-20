@@ -5,7 +5,6 @@ import { usePageMeta } from "./usePageMeta.js";
 import { CLOUDFLARE_HOME_SEO } from "./public-home-seo.js";
 import { NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
 import { NISH_DISCORD_TOOLS } from "./nish-discord-tools-seo.js";
-import GuidedTour from "./GuidedTour.jsx";
 
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
 
@@ -237,11 +236,6 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <span className="np-menu-glyph" aria-hidden="true"><i /><i /><i /></span>
           <span>{menuOpen ? "Close" : "Menu"}</span>
         </button>
-        <GuidedTour tourId="home-productions" steps={[
-          { title: "Start with Nish Productions", body: "This homepage highlights a small set of flagship apps and suites so it stays easy to scan.", selector: ".np-hero" },
-          { title: "Explore featured suites", body: "Open a highlighted app or tool suite from the featured grid.", selector: ".np-project-grid" },
-          { title: "Browse everything", body: "The All Productions directory includes every current suite, category filters, and live search.", selector: ".np-view-all-productions" },
-        ]} />
       </header>
 
       <main>

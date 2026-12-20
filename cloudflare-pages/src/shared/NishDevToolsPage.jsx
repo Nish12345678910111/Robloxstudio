@@ -947,7 +947,7 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
           <a className="nd-brand" href="/home"><span className="nd-brand-mark">N</span><b>Nish DevTools</b></a>
           <div className="nd-breadcrumb"><b>All {NISH_DEVTOOLS.length} tools</b></div>
         </>}
-        <GuidedTour tourId={`devtools-${tool?.slug || "directory"}`} steps={tourSteps} />
+        <GuidedTour tourId={`devtools-${tool?.slug || "directory"}`} steps={tourSteps} subject={tool ? "this browser utility" : "the DevTools library"} label={tool ? "Utility guide" : "Library guide"} />
       </header>
 
       {!tool ? <section className="nd-directory">
