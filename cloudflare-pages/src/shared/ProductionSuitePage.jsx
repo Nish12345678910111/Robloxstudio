@@ -1,10 +1,12 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import GuidedTour from "./GuidedTour.jsx";
 import { usePageMeta } from "./usePageMeta.js";
 import { getProductionPath, getProductionSeo, PRODUCTIONS_BY_SLUG } from "./productionsRegistry.ts";
 import ProductionToolWorkspace from "./ProductionToolWorkspace.jsx";
 import "./production-workspaces.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+
+const Nish1ProductionToolWorkspace = lazy(() => import("./Nish1ProductionToolWorkspace.jsx"));
 
 function ProductionSuiteHub({ suite }) {
   const [search, setSearch] = useState("");
@@ -34,7 +36,9 @@ export default function ProductionSuitePage({ suiteSlug, toolSlug = "" }) {
   const metadata = useMemo(() => getProductionSeo(suiteSlug, toolSlug), [suiteSlug, toolSlug]);
   usePageMeta(metadata);
   if (!suite) return <main className="production-not-found"><h1>Production not found</h1><p>That suite is not in the browser-only production registry.</p><a href="/home/productions">Browse all productions</a></main>;
-  return <div className="production-page">
-    {tool ? <ProductionToolWorkspace suite={suite} tool={tool} metadata={metadata} /> : <ProductionSuiteHub suite={suite} />}
+  return <div className={`production-page${tool?.experience ? " nish1-production-page" : ""}`}>
+    {tool?.experience
+      ? <Suspense fallback={<div className="production-loading" role="status">Loading {tool.shortTitle}…</div>}><Nish1ProductionToolWorkspace suite={suite} tool={tool} /></Suspense>
+      : tool ? <ProductionToolWorkspace suite={suite} tool={tool} metadata={metadata} /> : <ProductionSuiteHub suite={suite} />}
   </div>;
 }

@@ -48,18 +48,24 @@ function validateOpenSshKey(armored, expectedType) {
   assert.deepEqual([...padding], Array.from({ length: padding.length }, (_, index) => index + 1));
 }
 
-test("production registry declares seven suites, 74 unique tools, and one canonical route per hub/tool", () => {
+test("production registry preserves legacy routes and declares 20 new suites with 45 tools", () => {
   const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools);
-  assert.equal(PRODUCTION_SUITES.length, 7);
-  assert.equal(tools.length, 74);
-  assert.equal(new Set(tools.map(tool => tool.slug)).size, tools.length);
-  assert.equal(new Set(tools.map(tool => tool.kind)).size, tools.length);
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 81);
+  const legacy = tools.filter(tool => !tool.experience);
+  const custom = tools.filter(tool => tool.experience);
+  assert.equal(PRODUCTION_SUITES.length, 27);
+  assert.equal(legacy.length, 74);
+  assert.equal(custom.length, 45);
+  assert.equal(tools.length, 119);
+  assert.equal(new Set(tools.map(tool => `${PRODUCTION_SUITES.find(suite => suite.tools.includes(tool)).slug}/${tool.slug}`)).size, tools.length);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 146);
   assert.equal(new Set(PRODUCTION_ROUTE_PATHS).size, PRODUCTION_ROUTE_PATHS.length);
   assert.ok(tools.every(tool => tool.clientOnly === true));
   assert.ok(tools.every(tool => getProductionSeo(PRODUCTION_SUITES.find(suite => suite.tools.includes(tool)).slug, tool.slug)?.canonical.startsWith("https://nishproductions.pages.dev/")));
-  assert.deepEqual(new Set(PRODUCTION_PROCESSOR_KINDS), new Set(tools.map(tool => tool.kind)));
-  assert.deepEqual(new Set(Object.keys(PRODUCTION_TOOL_SAMPLES)), new Set(tools.map(tool => tool.kind)));
+  assert.deepEqual(new Set(PRODUCTION_PROCESSOR_KINDS), new Set(legacy.map(tool => tool.kind)));
+  assert.deepEqual(new Set(Object.keys(PRODUCTION_TOOL_SAMPLES)), new Set(legacy.map(tool => tool.kind)));
+  assert.deepEqual(PRODUCTION_ROUTE_PATHS.filter(path => !path.startsWith("/nish1/")), [
+    ...PRODUCTION_SUITES.filter(suite => !suite.slug.startsWith("nish1/")).flatMap(suite => [`/${suite.slug}`, ...suite.tools.map(tool => `/${suite.slug}/${tool.slug}`)]),
+  ]);
 });
 
 test("production workspaces expose two clear steps, safe samples, guide replay, and action feedback", () => {
@@ -97,7 +103,7 @@ test("walkthrough wording matches each page instead of calling every page a tool
 });
 
 test("safe sample values produce a non-empty browser processor result for all non-image tools", async () => {
-  const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools);
+  const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools).filter(tool => !tool.experience);
   const failures = [];
   for (const tool of tools) {
     if (IMAGE_FILE_KINDS.has(tool.kind)) continue;

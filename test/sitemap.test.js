@@ -41,10 +41,10 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
 
   assert.equal(NISH_DEVTOOLS.length, 800);
   assert.equal(NISH_DEVTOOL_DOCUMENTS.length, 800);
-  assert.equal(PRODUCTION_SUITES.length, 7);
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 81);
+  assert.equal(PRODUCTION_SUITES.length, 27);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 146);
   assert.equal(urls.length, publicPaths.length + toolUrls.length + discordToolUrls.length + documentUrls.length + productionUrls.length + customToolUrls.length + expansionToolUrls.length);
-  assert.equal(urls.length, 1_744);
+  assert.equal(urls.length, 1_809);
   assert.ok(freeAIPage.includes('id="api"'), "the Free AI API guide is embedded in the canonical page listed in the sitemap");
   assert.ok(freeAIPage.includes("A simple streaming API"));
   assert.ok(freeAIPage.includes("random:free"));

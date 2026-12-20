@@ -222,7 +222,7 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   assert.equal(CLOUDFLARE_HOME_SEO.title, "Nish Productions | AI, PDF, Discord, DevTools & BloxForge");
   assert.ok(CLOUDFLARE_HOME_SEO.description.includes("800+ DevTools"));
   assert.ok(CLOUDFLARE_HOME_SEO.description.includes("39 Discord tools"));
-  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("7 browser-only suites"));
+  assert.ok(CLOUDFLARE_HOME_SEO.description.includes("27 browser-only suites"));
   assert.ok(homeSeoModule.includes("NISH_DEVTOOLS_TOOL_COUNT}+ DevTools"));
   assert.ok(homeSeoModule.includes("NISH_DISCORD_TOOLS.length"));
   assert.ok(homeSeoModule.includes("/home"));

@@ -1,5 +1,6 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
 import { getBrowserToolRouteBySource, getBrowserToolSeo } from "./browser-tools-catalog.js";
+import { NISH1_PRODUCTION_SUITES } from "./nish1-production-catalog.js";
 
 export type ProductionToolDefinition = {
   slug: string;
@@ -11,6 +12,7 @@ export type ProductionToolDefinition = {
   guide: readonly string[];
   faqs: readonly (readonly [string, string])[];
   clientOnly: true;
+  experience?: string;
 };
 
 export type ProductionSuiteDefinition = {
@@ -171,7 +173,7 @@ const STUDYLAB: ProductionSuiteDefinition = Object.freeze({
   ]),
 });
 
-export const PRODUCTION_SUITES: readonly ProductionSuiteDefinition[] = Object.freeze([BLOXFORGE, CRAFTCORE, PROMPTVAULT, CREATORKIT, SHIELD, WEBCRAFT, STUDYLAB]);
+export const PRODUCTION_SUITES: readonly ProductionSuiteDefinition[] = Object.freeze([BLOXFORGE, CRAFTCORE, PROMPTVAULT, CREATORKIT, SHIELD, WEBCRAFT, STUDYLAB, ...NISH1_PRODUCTION_SUITES]);
 export const PRODUCTIONS_BY_SLUG = new Map(PRODUCTION_SUITES.map(suite => [suite.slug, suite]));
 export const PRODUCTION_TOOL_BY_PATH = new Map(PRODUCTION_SUITES.flatMap(suite => suite.tools.map(tool => [`/${suite.slug}/${tool.slug}`, { suite, tool }] as const)));
 export const PRODUCTION_CATEGORIES = Object.freeze(["All", "Gaming", "AI & Creators", "Developer & Security", "Web & Design"] as const);
