@@ -70,6 +70,7 @@ export function createSugaScheduler({
 } = {}) {
   const config = sugaConfig(env);
   let ticking = false;
+  let missingDatabaseLogged = false;
 
   async function tick() {
     if (ticking) return { skipped: true, scannedDatabases: 0, claimed: 0, completed: 0 };
@@ -126,8 +127,15 @@ export function createSugaScheduler({
     while (!signal?.aborted) {
       const startedAt = Number(clock());
       const result = await tick();
-      if (result.scannedDatabases === 0) safeLog(logger, "warn", { event: "no-available-database" });
-      else if (result.claimed) safeLog(logger, "info", { event: "batch-complete", ...result });
+      if (result.scannedDatabases === 0) {
+        if (!missingDatabaseLogged) {
+          safeLog(logger, "warn", { event: "database-not-configured", requiredVariable: "AIVEN_DATABASE_URL" });
+        }
+        missingDatabaseLogged = true;
+      } else {
+        missingDatabaseLogged = false;
+        if (result.claimed) safeLog(logger, "info", { event: "batch-complete", ...result });
+      }
       const elapsed = Math.max(0, Number(clock()) - startedAt);
       await waitFor(Math.max(0, config.pollIntervalMs - elapsed), signal);
     }

@@ -43,7 +43,10 @@ together in the single `public."AUTO_PINGER_DATA"` table.
 6. No storage-quota environment variables are required. Set `SUGA_PINGER_REGION`,
    then install/run this service from `workers/suga` with `npm ci` and `npm start`
    (Node.js 22.19+). The bounded worker defaults are a 10-second poll, two
-   concurrent pings, 25 buffered monitors, and a 30-second request timeout.
+   concurrent pings, 25 buffered monitors, and a 30-second request timeout. The
+   startup message `.env not found` is expected on hosted Suga when values are set
+   in its dashboard. If logs show `database-not-configured`, check the Suga
+   `AIVEN_DATABASE_URL` secret.
 
 The scheduler and concurrency settings bound workload but are not hard RAM/CPU
 limits. Configure hard limits in Suga's service controls. See the
