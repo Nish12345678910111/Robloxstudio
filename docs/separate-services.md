@@ -1,105 +1,125 @@
-# Separate Suga services: Auto Pinger and Telegram bot
+# One Suga service: Telegram bot and Auto Pinger
 
-The Telegram bot and Auto Pinger are independent services. They must not share a
-process, Suga resource allocation, or writable data volume. The bot source snapshot
-is under [`services/nish-ai-telegramme/`](../services/nish-ai-telegramme/); the
-Auto Pinger worker is under [`workers/suga/`](../workers/suga/). The existing bot
-code and bot commands are left unchanged by the Auto Pinger integration.
+The combined Suga service runs the Telegram bot and Auto Pinger as **two supervised
+Node processes in one deployment**. It is not one shared application process: the
+launcher in [`workers/suga/combined.mjs`](../workers/suga/combined.mjs) starts both,
+forwards their logs to Suga, and shuts them down together. The Telegram child does
+not receive `AIVEN_DATABASE_URL` or `AUTO_PINGER_*`; the worker child receives only
+its database/region settings and basic runtime variables.
 
-## Recommended setup and start order
+## Suga deployment settings
 
-1. **Prepare the shared Auto Pinger database.** Auto Pinger and account creation
-   use the same existing writable Aiven PostgreSQL database and the single
-   `public."AUTO_PINGER_DATA"` table. Set the same encrypted `AIVEN_DATABASE_URL`
-   connection string in Cloudflare Pages and the Suga Auto Pinger service; use an
-   SSL-enabled URL and allow connections from both providers. The runtime does not
-   require Neon shard URLs or storage-quota environment variables. Telegram should
-   use its own Suga persistent volume mounted at `/data` (`BUSINESS_DB_PATH=
-   /data/nish-business.sqlite`) or its own PostgreSQL database. Do not point the bot
-   at the Auto Pinger Aiven database or use the bot volume for Auto Pinger data.
-2. **Deploy and verify the Auto Pinger worker first**, as requested. Create a Suga
-   service from the repository with working directory `workers/suga`, Node 22.19+
-   and start command `node index.mjs`. Running Node directly avoids npm reporting
-   Suga's normal SIGTERM restarts as command errors. Set `AIVEN_DATABASE_URL` to
-   the same writable account-database URL as Cloudflare, and add the worker settings
-   from `workers/suga/.env.example` using Suga's environment/secret UI. The worker
-   does not need an inbound HTTP port or a bot token.
-3. For the initial US choice, place that worker physically in a US region and set
-   `AUTO_PINGER_REGION=us` on it. On the web API deployment, set
-   `AUTO_PINGER_REGIONS=us`. Advertise only regions that have a corresponding live
-   worker. To offer another location, deploy another independent worker there with
-   the same `AIVEN_DATABASE_URL` and that region's matching `AUTO_PINGER_REGION`,
-   then add its ID to `AUTO_PINGER_REGIONS`. A dropdown value is not itself a
-   geographic probe; the worker's Suga placement determines where checks originate.
-   These variables configure routing but cannot provision a worker or prove it is
-   healthy.
-4. If monitors/results still exist in the former Neon shards, pause the old worker
-   and stop old-API writes at cutover, then import with the instructions in
-   [`workers/suga/README.md`](../workers/suga/README.md) before retiring the sources.
-   The importer preserves source rows and can be rerun to apply newer source updates.
-   Then create a public test monitor. Confirm the worker log reports the expected
-   `pingRegion`, and verify status, latency, and **LAST PINGED** update on the
-   dashboard.
-5. **Only after Auto Pinger is verified**, deploy the bot as a separate Suga service
-   using working directory `services/nish-ai-telegramme`, Node 22.13+ and start
-   command `node src/index.js`. Running Node directly lets the bot handle Suga's
-   SIGTERM restarts without npm logging them as command errors. Add that repository's
-   required bot/upstream secrets. Mount a different persistent volume at `/data`, or
-   configure a dedicated bot database.
-   Do not add `AUTO_PINGER_REGION`, `AUTO_PINGER_REGIONS`, or the Auto Pinger
-   `AIVEN_DATABASE_URL` to the Telegram bot service. Those settings belong to the
-   separate Auto Pinger service and Cloudflare Pages; do not share database URLs
-   or Telegram data between the services.
+Configure the existing Suga service as follows:
 
-The bot does not depend on the Auto Pinger worker at runtime, and the two services
-can be restarted independently. Starting the bot after Auto Pinger is a rollout
-sequence, not a code-level service dependency.
+- **Repository/branch:** `Nish12345678910111/Robloxstudio`, `main` (or the intended release branch).
+- **Source/root directory:** repository root (`.`), not `workers/suga`. Both service
+  source trees must be present for the combined launcher.
+- **Runtime:** Node.js 22.19+.
+- **Install/build command:** `node scripts/install-suga-combined.mjs`. This installs
+  the worker and bot dependencies into their own package directories.
+- **Start command:** `node workers/suga/combined.mjs`. Start Node directly rather
+  than through `npm start` so Suga's normal SIGTERM restarts are not reported by npm
+  as command failures.
+- **Storage:** attach the persistent volume at `/data` for the bot if it uses
+  `BUSINESS_DB_PATH=/data/nish-business.sqlite`. The Auto Pinger worker does not use
+  that volume.
+- **Networking:** the Telegram app listens on `0.0.0.0` and defaults to `PORT=3000`.
+  Set `PORT` or the Suga internal target port so they match. The Auto Pinger worker
+  itself has no inbound HTTP server.
+
+The launcher passes all child stdout/stderr through to Suga. A healthy worker logs
+`worker-started` and, after a successful schema/claim query, one
+`database-connected` event. The Telegram child logs its safe startup diagnostics and
+`Authenticated with Telegram Bot API` when its token and outbound connection work.
+If either child exits unexpectedly, the launcher logs a sanitized service/code and
+stops the other child so Suga can restart the combined deployment.
+
+## Environment variables
+
+### Suga service
+
+Set the bot and worker values in the same Suga service environment. Use Suga's
+Sensitive setting for secrets:
+
+```text
+TELEGRAM_BOT_TOKEN=<BotFather token>
+TEMPAICHAT_API_TOKEN=<the exact Nish/Pages upstream token>
+BOT_CHAT_PASSWORD=<strong private-chat password>
+AIVEN_DATABASE_URL=<writable SSL-enabled Aiven PostgreSQL URL>
+AUTO_PINGER_REGION=us
+BUSINESS_DB_PATH=/data/nish-business.sqlite
+HOST=0.0.0.0
+PORT=<the internal port routed by Suga, commonly 3000>
+```
+
+`TEMPAICHAT_API_URL` is optional if the bot's built-in default is correct. Other bot
+options are documented in [`services/nish-ai-telegramme/.env.example`](../services/nish-ai-telegramme/.env.example).
+The launcher deliberately removes `AIVEN_DATABASE_URL` and `AUTO_PINGER_*` from the
+Telegram child, and does not pass Telegram secrets or bot `DATABASE_URL` values to the
+worker child. Do not set custom variables with the reserved `SUGA_` prefix.
+
+### Cloudflare Pages Production
+
+The website API needs its own production variables; values in Suga are not visible
+to Cloudflare Pages. Set:
+
+```text
+AIVEN_DATABASE_URL=<the exact same writable SSL-enabled Aiven URL>
+AUTO_PINGER_REGIONS=us
+```
+
+Use the plural `AUTO_PINGER_REGIONS` on Cloudflare Pages and singular
+`AUTO_PINGER_REGION` on the Suga worker. Set `us` only when the worker is deployed in
+the matching physical US region. Save the variables in **Production**, then redeploy
+Pages. If the dashboard says “No ping servers are configured,” the production API
+is returning an empty region list; check that exact variable name, environment, and
+latest Pages deployment. The Aiven URL must be writable, SSL-enabled, and allow
+connections from Cloudflare Pages and Suga. The runtime creates/upgrades the single
+`public."AUTO_PINGER_DATA"` table; the database role needs schema and table permissions.
+No Neon shard or storage-quota variables are required.
+
+## Existing monitor data
+
+If monitors/results remain in legacy Neon shards, pause the old worker and stop
+old-API writes at cutover. Run the one-time
+[`npm run migrate:autopinger-to-aiven`](../package.json) importer from the repository
+root with `AIVEN_DATABASE_URL` and the old `NEON_DATABASE_PINGER_N` source URLs in
+that local shell. The importer preserves source rows and can be rerun to apply newer
+source updates. Verify counts before retiring the sources. Do not put legacy Neon
+variables into the deployed Suga service or Pages environment.
 
 ## Resource and free-plan limits
 
-The two Suga services need separate resource settings in the provider dashboard.
-The requested Telegram allocation was **50% of RAM and 2% CPU**; this repository
-cannot set or verify a Suga plan allocation. The bot's `RESOURCE_MEMORY_PERCENT` and
-`RESOURCE_CPU_PERCENT` variables are admission-control thresholds, not container
-limits or resource reservations. In particular, setting `RESOURCE_CPU_PERCENT=2`
-would be invalid and would not reserve 2% CPU. Set limits using the Suga service's
-actual resource controls if the plan exposes them; verify the plan's CPU/RAM and
-persistent-volume quotas directly with the provider. Auto Pinger also uses its own
-separate Suga resource settings. Its conservative process defaults (10-second poll,
-2 concurrent pings, 25 buffered monitors) limit work but do not establish a hard
-CPU/RAM quota.
+With the requested same-service setup, both child processes share **one Suga service
+allocation** and a restart of the service restarts both. The requested Telegram target
+of **50% RAM and 2% CPU** is not configured or verified by this repository; set any
+provider limits in Suga's actual resource controls. `RESOURCE_MEMORY_PERCENT` and
+`RESOURCE_CPU_PERCENT` are admission-control thresholds, not container reservations.
+In particular, do not set `RESOURCE_CPU_PERCENT=2`; it is outside the supported range
+and does not reserve CPU. Auto Pinger's bounded scheduler defaults (10-second poll,
+two concurrent pings, 25 buffered monitors) limit its work but are not hard RAM/CPU
+limits. Combined usage may exceed a small plan; verify provider quotas directly.
 
-A free plan may not provide enough memory for every Telegram feature's native image,
-PDF, and OCR dependencies, durable storage, or continuous operation. Provider quotas,
-free-plan eligibility, process sleeping, and actual resource limits have not been
-verified or configured here. Do not treat internal admission controls as a guarantee
-against an out-of-memory kill or as a provider allocation.
+Free-plan eligibility, persistent-volume quotas, process sleeping, and actual
+resource limits have not been verified here. A provider may stop or restart the
+combined service; direct Node signal handling avoids npm's misleading command-error
+wrapper but cannot prevent provider lifecycle logs.
 
-## Public websites and regions
+## Monitoring behavior and checks
 
-Auto Pinger accepts public HTTP(S) targets and makes a bounded `GET` or `HEAD`
-request. Public Render hosts (for example `*.onrender.com`) are not specially blocked;
-DNS answers are checked and revalidated at connection time, private/reserved targets
-are rejected, and redirects are not followed. A `2xx`/`3xx` response is recorded as
-an HTTP response; other HTTP statuses are stored and shown as errors. A sleeping or
-slow public service may take up to the configured request timeout (default 30 seconds)
-or fail its check. This is generic HTTP monitoring, not a Render integration or a
-provider uptime guarantee.
+Auto Pinger checks public HTTP(S) targets only. Private, loopback, reserved, and
+metadata addresses are rejected; DNS is checked again at connection time, redirects
+are not followed, and response bodies are not buffered. Each monitor is claimed only
+by the worker whose `AUTO_PINGER_REGION` matches its saved `serverRegion`.
 
-Each monitor stores its chosen `serverRegion`; each regional worker claims only
-monitors for its own region. Existing monitors migrate safely to `us` by default.
-The dashboard shows the last check time, result/status, latency, and selected server.
-
-## Checks
-
-From the repository root, run the website/worker test suite and build:
+From the repository root, run the site/worker tests and build:
 
 ```sh
 npm test
 npm run build
 ```
 
-Check the imported Telegram project independently from its own directory:
+Check the Telegram package independently:
 
 ```sh
 cd services/nish-ai-telegramme
@@ -109,11 +129,8 @@ npm run build
 npm test
 ```
 
-The Telegram package's test command runs serially to keep its native/media-heavy
-suite within a small CI/container memory budget. Both workflows are defined in
-[`.github/workflows/repository-ci.yml`](../.github/workflows/repository-ci.yml).
-
-Passing local tests and builds does not deploy Suga services, prove the selected
-physical worker location, create database volumes, verify provider quotas, or
-confirm live HTTP checks. Suga provider access is not available in this workspace;
-these deployment steps require configuration in the Suga dashboard.
+The combined-service test verifies process startup, log forwarding settings, and
+filtering of Auto Pinger secrets away from the bot process. Passing local tests does
+not verify live Suga settings, live Aiven credentials/network permissions, the
+worker's physical region, or provider quotas. Those require deployment-dashboard
+configuration.

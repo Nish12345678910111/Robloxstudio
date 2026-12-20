@@ -41,14 +41,18 @@ test("Auto Pinger aliases redirect to the canonical dashboard while retaining qu
   assert.match(redirects, /^\/nish1\/autopinger\/bot\/ \/nish1\/autopinger\/bot 301$/m);
 });
 
-test("Suga deployment keeps the Auto Pinger worker and Telegram bot in separate direct Node services", () => {
+test("Suga combined deployment starts both services and explains the Cloudflare region setting", () => {
   const deployment = read("../docs/separate-services.md");
   const workerReadme = read("../workers/suga/README.md");
   const botReadme = read("../services/nish-ai-telegramme/README.md");
-  assert.match(deployment, /working directory `workers\/suga`[\s\S]{0,160}?start command `node index\.mjs`/);
-  assert.match(deployment, /working directory `services\/nish-ai-telegramme`[\s\S]{0,180}?start\s+command `node src\/index\.js`/);
-  assert.match(workerReadme, /start command to `node index\.mjs`/);
-  assert.match(botReadme, /start command to \*\*`node src\/index\.js`\*\*/);
+  const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
+  assert.ok(deployment.includes("repository root (`.`), not `workers/suga`"));
+  assert.match(deployment, /node scripts\/install-suga-combined\.mjs/);
+  assert.match(deployment, /node workers\/suga\/combined\.mjs/);
+  assert.match(workerReadme, /combined\.mjs/);
+  assert.match(botReadme, /node workers\/suga\/combined\.mjs/);
+  assert.match(page, /AUTO_PINGER_REGIONS/);
+  assert.match(page, /AUTO_PINGER_REGION/);
 });
 
 test("ping-server options use configured regions and default to a US worker", () => {

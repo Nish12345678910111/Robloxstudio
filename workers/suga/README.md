@@ -1,12 +1,15 @@
 # Suga Auto Pinger worker
 
-Suga is a single-process Node.js scheduler with no inbound HTTP server. Run one
-worker service per enabled ping region; each process uses one
-`AUTO_PINGER_REGION` and claims only monitors assigned to that region. The worker
-polls the shared Aiven database, claims at most `AUTO_PINGER_MAX_BUFFERED_MONITORS` due
-targets, and runs no more than `AUTO_PINGER_MAX_CONCURRENT_PINGS` requests at once.
-Monitor definitions and the latest ping result/status/latency/timestamp are stored
-together in the single `public."AUTO_PINGER_DATA"` table.
+The Auto Pinger scheduler has no inbound HTTP server. For the single-service Suga
+deployment, [`combined.mjs`](./combined.mjs) runs it beside the Telegram bot as a
+separate supervised child process. The combined Suga service uses the repository
+root and installs both packages with [`scripts/install-suga-combined.mjs`](../../scripts/install-suga-combined.mjs).
+Each worker process uses one `AUTO_PINGER_REGION` and claims only monitors assigned
+to that region. It polls the shared Aiven database, claims at most
+`AUTO_PINGER_MAX_BUFFERED_MONITORS` due targets, and runs no more than
+`AUTO_PINGER_MAX_CONCURRENT_PINGS` requests at once. Monitor definitions and the latest
+ping result/status/latency/timestamp are stored in the single
+`public."AUTO_PINGER_DATA"` table.
 
 ## Configure and run
 
@@ -14,14 +17,15 @@ together in the single `public."AUTO_PINGER_DATA"` table.
    environment), set `AIVEN_DATABASE_URL` to the existing writable Aiven PostgreSQL
    connection string used for account creation. Keep it encrypted. Use an SSL URL,
    typically ending in `?sslmode=require`.
-2. In **Suga → the Auto Pinger service → Environment/Secrets**, set
-   `AIVEN_DATABASE_URL` to the exact same Aiven connection string. This URL must be
-   writable: the API and worker create/upgrade `public."AUTO_PINGER_DATA"`, save
-   monitors, claim due checks, and update ping results. Do not use a read-only
-   account. Allow database network access from both Cloudflare Pages and Suga.
-   `DATABASE_URL` is only a legacy fallback when `AIVEN_DATABASE_URL` is absent.
+2. In **Suga → the combined Telegram/Auto Pinger service → Environment/Secrets**, set
+   `AIVEN_DATABASE_URL` to the exact same Aiven connection string. The combined
+   launcher exposes it only to the worker child. This URL must be writable: the API
+   and worker create/upgrade `public."AUTO_PINGER_DATA"`, save monitors, claim due
+   checks, and update ping results. Do not use a read-only account. Allow database
+   network access from both Cloudflare Pages and Suga.
 3. Set `AUTO_PINGER_REGIONS=us` in Cloudflare Pages and `AUTO_PINGER_REGION=us` in
-   the Suga worker. Place the worker in the matching physical Suga region. For any
+   the combined Suga service. Place the worker process in the matching physical Suga
+   region. For any
    additional dropdown option, deploy another worker in that location with its
    matching `AUTO_PINGER_REGION`, then add its ID to `AUTO_PINGER_REGIONS`. Do not
    advertise a region without a live worker; otherwise those monitors stay queued.
@@ -40,18 +44,18 @@ together in the single `public."AUTO_PINGER_DATA"` table.
    rows, and safely updates older copies when the source `updated_at` is newer.
    Verify its counts before retiring the Neon databases. These source variables
    are **not** needed in Cloudflare Pages or Suga after import.
-6. No storage-quota environment variables are required. Set `AUTO_PINGER_REGION`,
-   then install this service from `workers/suga` with `npm ci` (Node.js 22.19+).
-   In Suga, set the start command to `node index.mjs` so the host signals Node
-   directly instead of making npm report normal restarts as command errors. Suga's
-   dashboard variables are available through `process.env`; a local `.env` file is
-   not needed in production. For local development, `npm start` still loads an
-   optional `.env` file. The bounded worker defaults are a 10-second poll, two
-   concurrent pings, 25 buffered monitors, and a 30-second request timeout. A
-   `database-connected` event confirms a schema/claim query succeeded. If logs show
-   `database-not-configured`, add the Suga `AIVEN_DATABASE_URL` secret; if they show
-   `database-scan-skipped`, check its safe error code for connectivity or database
-   permissions. The full URL and credentials are never logged.
+6. No storage-quota environment variables are required. In Suga, set the repository
+   root as the source directory, Node.js 22.19+, install command
+   `node scripts/install-suga-combined.mjs`, and start command
+   `node workers/suga/combined.mjs`. This directly launches both processes and
+   forwards their logs; it avoids npm's SIGTERM command-error wrapper. Suga dashboard
+   variables are available through `process.env`; `.env` is not needed in production.
+   The bounded worker defaults are a 10-second poll, two concurrent pings, 25
+   buffered monitors, and a 30-second request timeout. A `database-connected` event
+   confirms a schema/claim query succeeded. If logs show `database-not-configured`,
+   add the Suga `AIVEN_DATABASE_URL` secret; if they show `database-scan-skipped`,
+   check its safe error code for connectivity or database permissions. The full URL
+   and credentials are never logged.
 
 The scheduler and concurrency settings bound workload but are not hard RAM/CPU
 limits. Configure hard limits in Suga's service controls. See the
