@@ -134,33 +134,30 @@ test("HTTP response status is recorded without following redirects or buffering 
   assert.ok(result.checkedAt);
 });
 
-test("Suga scans past an unreachable shard and respects bounded buffers and ping concurrency", async () => {
-  const shards = [
-    { key: "first", index: 1 },
-    { key: "second", index: 2 },
-    { key: "third", index: 3 },
-  ];
-  const ownerIds = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+test("Suga polls only the shared Aiven database and respects bounded buffers and ping concurrency", async () => {
+  const database = {
+    key: "AIVEN_DATABASE_URL",
+    connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
+  };
   const monitorIds = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
-  const scanOrder = [];
+  const schemaTargets = [];
   const claimedRegions = [];
   const records = [];
   const logs = [];
   const store = {
-    discoverShards: () => shards,
-    ensureShardSchema: async shard => {
-      scanOrder.push(shard.key);
-      if (shard.key === "first") throw Object.assign(new Error("postgres://private-secret@offline.example"), { code: "ETIMEDOUT" });
-    },
-    claimDueMonitors: async (shard, limit, options) => {
+    discoverDatabase: () => database,
+    ensureDatabaseSchema: async target => { schemaTargets.push(target.key); },
+    claimDueMonitors: async (target, limit, options) => {
+      assert.equal(target.key, "AIVEN_DATABASE_URL");
+      assert.equal(limit, 2);
       claimedRegions.push(options.region);
-      return shard.key === "second" ? [
+      return [
         { id: monitorIds[0], targetUrl: "https://one.example/health", method: "GET" },
         { id: monitorIds[1], targetUrl: "https://two.example/health", method: "HEAD" },
         { id: "55555555-5555-4555-8555-555555555555", targetUrl: "https://extra.example/health", method: "GET" },
-      ].slice(0, limit) : [];
+      ];
     },
-    recordPingResult: async (shard, id, result) => { records.push({ shard: shard.key, id, result }); },
+    recordPingResult: async (target, id, result) => { records.push({ key: target.key, id, result }); },
   };
   let active = 0;
   let maxActive = 0;
@@ -179,14 +176,34 @@ test("Suga scans past an unreachable shard and respects bounded buffers and ping
   const result = await scheduler.tick();
   assert.equal(result.claimed, 2);
   assert.equal(result.completed, 2);
-  assert.equal(result.scannedShards, 2);
-  assert.deepEqual(scanOrder, ["first", "second"]);
+  assert.equal(result.scannedDatabases, 1);
+  assert.deepEqual(schemaTargets, ["AIVEN_DATABASE_URL"]);
   assert.deepEqual(claimedRegions, ["us-west"]);
   assert.ok(maxActive <= 2);
   assert.equal(records.length, 2);
-  assert.ok(records.every(item => item.shard === "second" && item.result.statusCode === 204));
-  assert.doesNotMatch(JSON.stringify(logs), /offline\.example|private-secret|one\.example|two\.example/);
+  assert.ok(records.every(item => item.key === "AIVEN_DATABASE_URL" && item.result.statusCode === 204));
+  assert.doesNotMatch(JSON.stringify(logs), /account-db|secret|one\.example|two\.example/);
   assert.doesNotMatch(JSON.stringify(records), /targetUrl|one\.example/);
+});
+
+test("Suga will not treat legacy Neon shard bindings as a runtime storage fallback", async () => {
+  let databaseQueries = 0;
+  const store = createAutoPingerStore({
+    poolFactory: () => {
+      databaseQueries++;
+      throw new Error("No database should be opened without AIVEN_DATABASE_URL.");
+    },
+    logger: { warn() {} },
+  });
+  const scheduler = createSugaScheduler({
+    env: { NEON_DATABASE_PINGER_1: "postgres://monitor:secret@pinger-one.neon.tech/pings?sslmode=require" },
+    store,
+    logger: { warn() {}, info() {} },
+  });
+  const result = await scheduler.tick();
+  assert.deepEqual(result, { skipped: false, scannedDatabases: 0, claimed: 0, completed: 0 });
+  assert.equal(databaseQueries, 0);
+  await store.close();
 });
 
 test("regional worker claims only monitors assigned to its configured ping server", async () => {
@@ -208,12 +225,11 @@ test("regional worker claims only monitors assigned to its configured ping serve
     async end() {},
   });
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
-  const shard = {
-    key: "NEON_DATABASE_PINGER_1",
-    index: 1,
-    connectionString: "postgres://monitor:secret@pinger-one.neon.tech/pings?sslmode=require",
+  const database = {
+    key: "AIVEN_DATABASE_URL",
+    connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
   };
-  await store.claimDueMonitors(shard, 7, { region: "us-west", now: Date.UTC(2026, 0, 1) });
+  await store.claimDueMonitors(database, 7, { region: "us-west", now: Date.UTC(2026, 0, 1) });
   const claim = statements.find(item => typeof item === "object" && item.sql.includes("SELECT id,user_id,target_url,method,interval_seconds,enabled"));
   assert.match(claim.sql, /WHERE ping_region=\$1 AND next_ping_at/);
   assert.deepEqual(claim.params, ["us-west", new Date(Date.UTC(2026, 0, 1)), 7]);

@@ -1,38 +1,60 @@
 # Suga Auto Pinger worker
 
 Suga is a single-process Node.js scheduler with no inbound HTTP server. Run one
-worker service per enabled ping region; each process uses one `SUGA_PINGER_REGION`
-and claims only monitors assigned to that region. Its bounded polling loop scans
-the configured monitor shards, claims at most `SUGA_MAX_BUFFERED_MONITORS` due
+worker service per enabled ping region; each process uses one
+`SUGA_PINGER_REGION` and claims only monitors assigned to that region. The worker
+polls the shared Aiven database, claims at most `SUGA_MAX_BUFFERED_MONITORS` due
 targets, and runs no more than `SUGA_MAX_CONCURRENT_PINGS` requests at once.
+Monitor definitions and the latest ping result/status/latency/timestamp are stored
+together in the single `public."AUTO_PINGER_DATA"` table.
 
 ## Configure and run
 
-1. Set the monitor shard connection strings as sensitive service variables in Suga. For local development, copy `.env.example` to `.env`; the start command also works when no local `.env` file exists.
-2. Use `NEON_DATABASE_PINGER_1`, `NEON_DATABASE_PINGER_2`, … for explicit shards.
-   The worker also recognizes the documented Vercel Postgres/Neon bindings when
-   they point to a distinct database. Connection URLs should require SSL.
-3. Set matching shard variables on the web API deployment. Set `AIVEN_DATABASE_URL`
-   there for the account-to-write-shard pointer table; the account database stores
-   only an account UUID, shard key, and pointer timestamp for Auto Pinger.
-4. Set `SUGA_PINGER_REGIONS=us` on the web API to show a US server choice, and
-   `SUGA_PINGER_REGION=us` on a worker physically deployed in the United States.
-   For every additional option, deploy another worker in that location with its
-   matching region ID and add that ID to `SUGA_PINGER_REGIONS`. Do not advertise a
-   region without a healthy worker; otherwise its monitors will remain queued.
-5. Set `NEON_DATABASE_PINGER_USAGE_THRESHOLD_PERCENT` and, if necessary, the
-   per-shard `NEON_DATABASE_PINGER_MAX_STORAGE_BYTES_N` value to the actual quota.
-   New writes rotate to the next usable shard when the threshold is reached or a
-   shard reports a capacity error. Existing monitors are read across all shards.
-6. Install and run from this folder with `npm ci` and `npm start` (Node.js 22.19+). The worker makes bounded public HTTP(S) GET/HEAD requests; its default request timeout is 30 seconds.
+1. In **Cloudflare Pages → Settings → Variables and Secrets** (for the production
+   environment), set `AIVEN_DATABASE_URL` to the existing writable Aiven PostgreSQL
+   connection string used for account creation. Keep it encrypted. Use an SSL URL,
+   typically ending in `?sslmode=require`.
+2. In **Suga → the Auto Pinger service → Environment/Secrets**, set
+   `AIVEN_DATABASE_URL` to the exact same Aiven connection string. This URL must be
+   writable: the API and worker create/upgrade `public."AUTO_PINGER_DATA"`, save
+   monitors, claim due checks, and update ping results. Do not use a read-only
+   account. Allow database network access from both Cloudflare Pages and Suga.
+   `DATABASE_URL` is only a legacy fallback when `AIVEN_DATABASE_URL` is absent.
+3. Set `SUGA_PINGER_REGIONS=us` in Cloudflare Pages and `SUGA_PINGER_REGION=us` in
+   the Suga worker. Place the worker in the matching physical Suga region. For any
+   additional dropdown option, deploy another worker in that location with its
+   matching `SUGA_PINGER_REGION`, then add its ID to `SUGA_PINGER_REGIONS`. Do not
+   advertise a region without a live worker; otherwise those monitors stay queued.
+4. If the database role cannot create or alter tables/indexes, apply
+   [`schema.sql`](./schema.sql) to the Aiven database with an administrator first,
+   then grant the Cloudflare and Suga role permission to read, insert, update, and
+   delete rows in `public."AUTO_PINGER_DATA"` (and use the same connection role in
+   both runtimes).
+5. For existing monitor data still in legacy Neon shards, pause the old Suga
+   worker and stop old-API writes at cutover. Run the one-time
+   [`npm run migrate:autopinger-to-aiven`](../../package.json) importer from the
+   repository root with `AIVEN_DATABASE_URL` and old
+   `NEON_DATABASE_PINGER_N` source URLs available only in that local shell. It
+   copies monitor fields and saved latest ping results without deleting source
+   rows, and safely updates older copies when the source `updated_at` is newer.
+   Verify its counts before retiring the Neon databases. These source variables
+   are **not** needed in Cloudflare Pages or Suga after import.
+6. No storage-quota environment variables are required. Set `SUGA_PINGER_REGION`,
+   then install/run this service from `workers/suga` with `npm ci` and `npm start`
+   (Node.js 22.19+). The bounded worker defaults are a 10-second poll, two
+   concurrent pings, 25 buffered monitors, and a 30-second request timeout.
 
-Set hard RAM/CPU quotas in Suga's service controls. The worker's polling and concurrency settings bound its workload but are not infrastructure limits. See the [separate-service deployment guide](../../docs/separate-services.md) for the Telegram/Auto Pinger sequence, separate storage, and provider caveats.
+The scheduler and concurrency settings bound workload but are not hard RAM/CPU
+limits. Configure hard limits in Suga's service controls. See the
+[separate-service deployment guide](../../docs/separate-services.md) for the
+combined rollout sequence and provider caveats.
 
-Monitor rows contain an account UUID, a credential-free HTTP(S) target, method,
-interval, pause/schedule fields, and the latest result/status/latency/timestamps.
-No username, password, custom header, request body, or response body is stored.
-There is no TTL cleanup, account cascade, or automated target deletion. A monitor
-is removed only by its signed-in owner using the explicit delete action.
+Each row stores an account UUID, a credential-free HTTP(S) target, method,
+interval, region, pause/schedule fields, and the most recent result/status/
+latency/timestamps. No username, password, custom header, request body, or response
+body is stored. Results are updated on the monitor row; this table does not keep a
+separate historical ping log. There is no TTL cleanup or automatic target deletion.
+A monitor is removed only by its signed-in owner using the explicit delete action.
 
 Suga rejects non-public, loopback, private, link-local, reserved, and cloud metadata
 addresses. It resolves every address and repeats the check in the socket lookup to

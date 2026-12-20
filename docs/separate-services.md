@@ -8,30 +8,37 @@ code and bot commands are left unchanged by the Auto Pinger integration.
 
 ## Recommended setup and start order
 
-1. **Prepare separate databases/storage first.** Auto Pinger monitor rows belong in
-   its dedicated Neon/Postgres shard database(s); the website API also needs its
-   existing account database for the small account-to-shard pointer table. Telegram
-   should use its own Suga persistent volume mounted at `/data` (`BUSINESS_DB_PATH=
+1. **Prepare the shared Auto Pinger database.** Auto Pinger and account creation
+   use the same existing writable Aiven PostgreSQL database and the single
+   `public."AUTO_PINGER_DATA"` table. Set the same encrypted `AIVEN_DATABASE_URL`
+   connection string in Cloudflare Pages and the Suga Auto Pinger service; use an
+   SSL-enabled URL and allow connections from both providers. The runtime does not
+   require Neon shard URLs or storage-quota environment variables. Telegram should
+   use its own Suga persistent volume mounted at `/data` (`BUSINESS_DB_PATH=
    /data/nish-business.sqlite`) or its own PostgreSQL database. Do not point the bot
-   at Auto Pinger shard URLs or use the bot volume for Auto Pinger data.
+   at the Auto Pinger Aiven database or use the bot volume for Auto Pinger data.
 2. **Deploy and verify the Auto Pinger worker first**, as requested. Create a Suga
    service from the repository with working directory `workers/suga`, Node 22.19+
-   and start command `npm start`. Add the secrets from `workers/suga/.env.example`
-   using Suga's environment/secret UI. The service uses the shared Auto Pinger
-   shard database; it does not need an inbound HTTP port or a bot token.
+   and start command `npm start`. Set `AIVEN_DATABASE_URL` to the same writable
+   account-database URL as Cloudflare, and add the worker settings from
+   `workers/suga/.env.example` using Suga's environment/secret UI. The worker does
+   not need an inbound HTTP port or a bot token.
 3. For the initial US choice, place that worker physically in a US region and set
    `SUGA_PINGER_REGION=us` on it. On the web API deployment, set
    `SUGA_PINGER_REGIONS=us`. Advertise only regions that have a corresponding live
    worker. To offer another location, deploy another independent worker there with
-   the same Auto Pinger shard configuration and that region's matching
-   `SUGA_PINGER_REGION`, then add its ID to `SUGA_PINGER_REGIONS`. A dropdown value
-   is not itself a geographic probe; the worker's Suga placement determines where
-   checks originate. These variables configure routing but cannot provision a
-   worker or prove it is healthy.
-4. Configure the repository's website/API and Auto Pinger databases, apply/allow the
-   idempotent `ping_region` migration, then create a public test monitor. Confirm the
-   worker log reports the expected `pingRegion`, and verify status, latency, and
-   **LAST PINGED** update on the dashboard.
+   the same `AIVEN_DATABASE_URL` and that region's matching `SUGA_PINGER_REGION`,
+   then add its ID to `SUGA_PINGER_REGIONS`. A dropdown value is not itself a
+   geographic probe; the worker's Suga placement determines where checks originate.
+   These variables configure routing but cannot provision a worker or prove it is
+   healthy.
+4. If monitors/results still exist in the former Neon shards, pause the old worker
+   and stop old-API writes at cutover, then import with the instructions in
+   [`workers/suga/README.md`](../workers/suga/README.md) before retiring the sources.
+   The importer preserves source rows and can be rerun to apply newer source updates.
+   Then create a public test monitor. Confirm the worker log reports the expected
+   `pingRegion`, and verify status, latency, and **LAST PINGED** update on the
+   dashboard.
 5. **Only after Auto Pinger is verified**, deploy the bot as a separate Suga service
    using working directory `services/nish-ai-telegramme`, Node 22.13+ and start
    command `npm start`. Add that repository's required bot/upstream secrets. Mount a

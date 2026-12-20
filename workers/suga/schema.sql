@@ -1,8 +1,19 @@
--- Auto Pinger monitor schema. Apply this independently on each configured
--- NEON_DATABASE_PINGER_N / Vercel Postgres shard. The app creates the same
--- objects lazily and idempotently. This database intentionally has no account
--- foreign key or cascade behavior; monitor removal is an explicit owner action.
-CREATE TABLE IF NOT EXISTS public.nish_auto_pinger_monitors (
+-- Auto Pinger data is stored in the existing Aiven account database, in one
+-- quoted PostgreSQL table named public."AUTO_PINGER_DATA". The API and Suga
+-- worker apply the same idempotent schema lazily; this file is available for
+-- administrators who prefer to create the table before deploying.
+--
+-- The role used by Cloudflare Pages and Suga must be able to read and write
+-- these rows and create/alter the table and indexes. Do not use a read-only role.
+
+DO $$ BEGIN
+  IF to_regclass('public."AUTO_PINGER_DATA"') IS NULL
+     AND to_regclass('public.nish_auto_pinger_monitors') IS NOT NULL THEN
+    ALTER TABLE public.nish_auto_pinger_monitors RENAME TO "AUTO_PINGER_DATA";
+  END IF;
+END; $$;
+
+CREATE TABLE IF NOT EXISTS public."AUTO_PINGER_DATA" (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id             UUID NOT NULL,
     target_url          TEXT NOT NULL CHECK (char_length(target_url) BETWEEN 1 AND 2048),
@@ -22,16 +33,16 @@ CREATE TABLE IF NOT EXISTS public.nish_auto_pinger_monitors (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Safe non-destructive upgrade for monitors created before ping-region routing.
-ALTER TABLE public.nish_auto_pinger_monitors
+-- Safe non-destructive upgrade for rows created before regional routing.
+ALTER TABLE public."AUTO_PINGER_DATA"
     ADD COLUMN IF NOT EXISTS ping_region TEXT NOT NULL DEFAULT 'us'
     CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$');
 
 CREATE INDEX IF NOT EXISTS nish_auto_pinger_owner_created_idx
-    ON public.nish_auto_pinger_monitors(user_id, created_at DESC, id DESC);
+    ON public."AUTO_PINGER_DATA"(user_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS nish_auto_pinger_due_idx
-    ON public.nish_auto_pinger_monitors(next_ping_at, id)
+    ON public."AUTO_PINGER_DATA"(next_ping_at, id)
     WHERE next_ping_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS nish_auto_pinger_region_due_idx
-    ON public.nish_auto_pinger_monitors(ping_region, next_ping_at, id)
+    ON public."AUTO_PINGER_DATA"(ping_region, next_ping_at, id)
     WHERE next_ping_at IS NOT NULL;

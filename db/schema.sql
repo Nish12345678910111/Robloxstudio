@@ -107,12 +107,6 @@ CREATE TABLE IF NOT EXISTS push_subscriptions_cloudphone (
 CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx
     ON push_subscriptions_cloudphone(user_id);
 
--- Auto Pinger stores only account ownership and a non-secret write-shard
--- pointer in this account database. Target URLs and ping state live exclusively
--- in the separately configured monitor shards. No foreign key or cascade is
--- used so account removal can never automatically remove saved monitor targets.
-CREATE TABLE IF NOT EXISTS nish_auto_pinger_account_shards (
-    account_id UUID PRIMARY KEY,
-    shard_key TEXT NOT NULL CHECK (char_length(shard_key) BETWEEN 1 AND 64),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- Auto Pinger storage is defined in workers/suga/schema.sql. It uses this same
+-- Aiven account database and one public."AUTO_PINGER_DATA" table for monitors
+-- and their latest ping results; no separate shard-pointer table is needed.
