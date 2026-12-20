@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   buildContinuationHistory,
+  explicitResumeTaskRequest,
+  findExplicitContinuationTask,
   findLatestConversationTask,
   findLatestInterruptedTask,
   isContinuationRequest,
@@ -147,6 +149,28 @@ test("stop, pagehide, and reload recovery persist completed results and never re
   assert.match(page, /if \(startedClientToolCallIds\.includes\(callId\)\)[\s\S]*?not repeated to avoid duplicating side effects/);
   assert.match(page, /startedClientToolCallIds = \[\.\.\.startedClientToolCallIds, callId\];\s*await persistWorkflowState\(\);\s*const result = await runClientToolCall\(call\)/);
   assert.match(page, /clientToolResults = \[\.\.\.clientToolResults\.filter\(item => item\.id !== result\.id\), result\];\s*await persistWorkflowState\(\)/);
+});
+
+test("unrelated messages stay fresh even when a prior assistant reply is interrupted", () => {
+  const taskRequest = "Prepare a detailed quarterly report.";
+  const conversation = [
+    { id: "user-report", role: "user", content: taskRequest },
+    { id: "assistant-report", role: "assistant", content: "The summary is ready.", interrupted: true },
+  ];
+  const interruptedTask = findLatestInterruptedTask(conversation);
+  assert.equal(interruptedTask.userMessage.content, taskRequest);
+  assert.equal(findExplicitContinuationTask(conversation, "Givevnews"), null);
+  assert.equal(explicitResumeTaskRequest("Givevnews", taskRequest), "");
+
+  const explicitTask = findExplicitContinuationTask(conversation, "Continue");
+  assert.equal(explicitTask.userMessage.content, taskRequest);
+  assert.equal(explicitResumeTaskRequest("Continue", taskRequest), taskRequest);
+  assert.equal(findExplicitContinuationTask(conversation, "Continue", true), null, "an image request is a fresh task, not an implicit continuation");
+
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  assert.match(page, /findExplicitContinuationTask\(previousMessages, content, Boolean\(selectedImage\)\)/);
+  assert.match(page, /explicitResumeTaskRequest\(currentUserRequest, options\.resumeTaskRequest\)/);
+  assert.match(page, /\.\.\.\(resumeTaskRequest \? \{ resumeTaskRequest \} : \{\}\)/, "the request body must omit an empty or stale resume target");
 });
 
 test("continuation targets only the latest interrupted task and keeps its exact delivered progress", () => {

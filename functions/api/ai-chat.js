@@ -708,15 +708,22 @@ function splitUserContextSegments(value) {
   return String(value || "").split(/\n{2,}/).map(segment => segment.trim()).filter(Boolean);
 }
 
+class AIUserIntentValidationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "AIUserIntentValidationError";
+  }
+}
+
 function validateCurrentUserIntent(messages, currentUserRequestValue, resumeTaskRequestValue) {
-  if (!Array.isArray(messages)) throw new Error("Current user request must match the latest user message.");
+  if (!Array.isArray(messages)) throw new AIUserIntentValidationError("Current user request must match the latest user message.");
   let latestUserIndex = -1;
   for (let index = messages.length - 1; index >= 0; index--) {
     if (messages[index]?.role === "user") { latestUserIndex = index; break; }
   }
   const latestUser = latestUserIndex >= 0 ? messages[latestUserIndex] : null;
   if (!latestUser || typeof latestUser.content !== "string" || !latestUser.content.trim()) {
-    throw new Error("Send a user message to continue.");
+    throw new AIUserIntentValidationError("Send a user message to continue.");
   }
 
   let currentUserRequest;
@@ -727,37 +734,54 @@ function validateCurrentUserIntent(messages, currentUserRequestValue, resumeTask
     const segments = splitUserContextSegments(latestUser.content);
     currentUserRequest = segments.at(-1) || latestUser.content.trim();
   } else {
-    if (typeof currentUserRequestValue !== "string") throw new Error("Current user request must be text.");
+    if (typeof currentUserRequestValue !== "string") throw new AIUserIntentValidationError("Current user request must be text.");
     currentUserRequest = currentUserRequestValue.trim();
-    if (!currentUserRequest || currentUserRequest.length > MAX_MESSAGE_CHARS) throw new Error(`Current user request must contain 1-${MAX_MESSAGE_CHARS} characters.`);
+    if (!currentUserRequest || currentUserRequest.length > MAX_MESSAGE_CHARS) throw new AIUserIntentValidationError(`Current user request must contain 1-${MAX_MESSAGE_CHARS} characters.`);
     const latestContent = latestUser.content.trim();
     const matchesLatestMessage = latestContent === currentUserRequest || latestContent.endsWith(`\n\n${currentUserRequest}`);
     const matchesExplicitContinuation = isClearContinuationRequest(currentUserRequest)
       && latestContent.includes(`The user's continuation message was: ${currentUserRequest}`);
     if (!matchesLatestMessage && !matchesExplicitContinuation) {
-      throw new Error("Current user request must match the latest user message.");
+      throw new AIUserIntentValidationError("Current user request must match the latest user message.");
     }
   }
 
   let resumeTaskRequest = "";
-  if (resumeTaskRequestValue !== undefined && resumeTaskRequestValue !== null && resumeTaskRequestValue !== "") {
-    if (typeof resumeTaskRequestValue !== "string") throw new Error("Continuation task must be text.");
+  const hasResumeTaskRequest = resumeTaskRequestValue !== undefined && resumeTaskRequestValue !== null && resumeTaskRequestValue !== "";
+  // A stale resume field must not turn a new, unrelated user message into a
+  // continuation-validation failure. Resume metadata is meaningful only when
+  // the current request itself is an explicit continuation signal.
+  if (hasResumeTaskRequest && isClearContinuationRequest(currentUserRequest)) {
+    if (typeof resumeTaskRequestValue !== "string") throw new AIUserIntentValidationError("Continuation task must be text.");
     resumeTaskRequest = resumeTaskRequestValue.trim();
-    if (!resumeTaskRequest || resumeTaskRequest.length > MAX_MESSAGE_CHARS) throw new Error(`Continuation task must contain 1-${MAX_MESSAGE_CHARS} characters.`);
-    if (!isClearContinuationRequest(currentUserRequest)) throw new Error("An interrupted task can be resumed only with a clear continuation request.");
+    if (!resumeTaskRequest || resumeTaskRequest.length > MAX_MESSAGE_CHARS) throw new AIUserIntentValidationError(`Continuation task must contain 1-${MAX_MESSAGE_CHARS} characters.`);
     const priorUserMessages = messages.slice(0, latestUserIndex).filter(item => item?.role === "user" && typeof item.content === "string");
     const latestPriorUser = priorUserMessages.at(-1)?.content.trim() || "";
     const latestPriorSegments = splitUserContextSegments(latestPriorUser);
     if (latestPriorUser !== resumeTaskRequest && latestPriorSegments.at(-1) !== resumeTaskRequest) {
-      throw new Error("Continuation task must match the most recent prior user request.");
+      throw new AIUserIntentValidationError("Continuation task must match the most recent prior user request.");
     }
     const continuationPrompt = String(latestUser.content);
     const declaredTask = continuationPrompt.match(/(?:^|\n\n)Latest user request:\s*([\s\S]*?)(?=\n\nProgress already delivered:|$)/)?.[1]?.trim();
     if (declaredTask && declaredTask !== resumeTaskRequest) {
-      throw new Error("Continuation task must match the most recent prior user request.");
+      throw new AIUserIntentValidationError("Continuation task must match the most recent prior user request.");
     }
   }
   return { currentUserRequest, resumeTaskRequest };
+}
+
+function safeAIRequestValidationPayload(error) {
+  if (error instanceof AIUserIntentValidationError) {
+    console.warn("[ai-chat] request intent validation failed", { reason: error.message });
+    return {
+      error: "That message couldn't be matched to the conversation. Please send it again, or select Continue to resume the interrupted reply.",
+      code: "AI_REQUEST_INVALID",
+    };
+  }
+  return {
+    error: String(error?.message || "Invalid conversation."),
+    code: "AI_REQUEST_INVALID",
+  };
 }
 
 function validateMemorySummary(value) {
@@ -7040,7 +7064,7 @@ export async function onRequestFreePost({ request, env = {}, browserImpl, public
       ...attachments.map(({ filename, content }) => ({ filename, content })),
     ], "Virtual workspace and uploaded files", MAX_WORKSPACE_CONTEXT_CHARS);
   } catch (error) {
-    return freeAIJson(request, { ok: false, error: String(error?.message || "Invalid conversation."), code: "AI_REQUEST_INVALID" }, 400);
+    return freeAIJson(request, { ok: false, ...safeAIRequestValidationPayload(error) }, 400);
   }
 
   try {
@@ -7215,7 +7239,7 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
         ...attachments.map(({ filename, content }) => ({ filename, content })),
       ], "Virtual workspace and uploaded files", MAX_WORKSPACE_CONTEXT_CHARS);
       if (body?.generateTitle !== undefined && typeof body.generateTitle !== "boolean") throw new Error("The chat title request is invalid.");
-    } catch (error) { return json({ error: String(error.message || "Invalid conversation.") }, 400); }
+    } catch (error) { return json(safeAIRequestValidationPayload(error), 400); }
 
     const requestId = crypto.randomUUID();
     const artifactRequestKey = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(body?.artifactRequestId || ""))

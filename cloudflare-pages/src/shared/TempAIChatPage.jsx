@@ -10,7 +10,7 @@ import { filterPinnedChatArtifacts, normalizeChatFileLink, normalizePinnedArtifa
 import { fetchVerifiedServerPdf, isServerStoredPdfArtifact, isServerPdfArtifactExpired } from "./nish-ai-chat-artifacts.js";
 import { parseFencedBlocks } from "./tempaichat-markdown.js";
 import { createToolMarkupStreamParser, stripToolMarkupForDisplay } from "./nish-ai-tool-markup.js";
-import { buildContinuationHistory, buildContinuationPrompt, buildConversationContext, buildConversationHistory, findLatestInterruptedTask, isContinuationRequest } from "./tempaichat-history.js";
+import { buildContinuationHistory, buildContinuationPrompt, buildConversationContext, buildConversationHistory, explicitResumeTaskRequest, findExplicitContinuationTask, findLatestInterruptedTask } from "./tempaichat-history.js";
 import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
 import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages } from "./nish-ai-chat-memory.js";
@@ -1297,7 +1297,7 @@ export default function TempAIChatPage() {
       : null;
     const currentHistoryForMemory = Array.isArray(options.currentHistoryForMemory) ? options.currentHistoryForMemory : messagesRef.current;
     const currentUserRequest = String(options.currentUserRequest ?? [...currentHistoryForMemory].reverse().find(message => message?.role === "user")?.content ?? "").trim().slice(0, 8_000);
-    const resumeTaskRequest = String(options.resumeTaskRequest || "").trim().slice(0, 8_000);
+    const resumeTaskRequest = explicitResumeTaskRequest(currentUserRequest, options.resumeTaskRequest);
     const userPromptInstructions = String(options.userPromptInstructions || "").trim().slice(0, 4_000);
     const requestChatId = String(activeChatRef.current?.id || "");
     const requestCurrentHistoryIndex = buildCurrentHistoryIndex(currentHistoryForMemory);
@@ -1926,9 +1926,7 @@ export default function TempAIChatPage() {
     const content = typedContent || "Please describe the image I attached.";
     const userPromptInstructions = String(promptHandoff?.systemPrompt || "");
     const previousMessages = messagesRef.current;
-    const continuationTask = !selectedImage && isContinuationRequest(content)
-      ? findLatestInterruptedTask(previousMessages)
-      : null;
+    const continuationTask = findExplicitContinuationTask(previousMessages, content, Boolean(selectedImage));
     setDraft("");
     setVisionImage(null);
     promptHandoffRef.current = null;
