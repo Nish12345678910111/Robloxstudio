@@ -72,35 +72,28 @@ export function createSugaScheduler({
   let ticking = false;
 
   async function tick() {
-    if (ticking) return { skipped: true, scannedShards: 0, claimed: 0, completed: 0 };
+    if (ticking) return { skipped: true, scannedDatabases: 0, claimed: 0, completed: 0 };
     ticking = true;
     try {
-      const shards = store.discoverShards(env);
-      if (!shards.length) return { skipped: false, scannedShards: 0, claimed: 0, completed: 0 };
-      const due = [];
-      let scannedShards = 0;
-
-      // Sequential shard scans keep database pressure low. A failed or full shard
-      // is isolated so due monitors on later shards still enter this bounded batch.
-      for (const shard of shards) {
-        if (due.length >= config.maxBufferedMonitors) break;
-        scannedShards++;
-        try {
-          await store.ensureShardSchema(shard, true);
-          const rows = await store.claimDueMonitors(shard, config.maxBufferedMonitors - due.length, {
-            now: clock(),
-            jitterFraction: config.jitterFraction,
-            random,
-            region: config.region,
-          });
-          for (const monitor of rows || []) due.push({ monitor, shard });
-        } catch (error) {
-          safeLog(logger, "warn", { event: "shard-scan-skipped", shardIndex: shard.index, error });
-        }
+      const database = store.discoverDatabase(env);
+      if (!database) return { skipped: false, scannedDatabases: 0, claimed: 0, completed: 0 };
+      let rows = [];
+      let scannedDatabases = 1;
+      try {
+        await store.ensureDatabaseSchema(database, true);
+        rows = await store.claimDueMonitors(database, config.maxBufferedMonitors, {
+          now: clock(),
+          jitterFraction: config.jitterFraction,
+          random,
+          region: config.region,
+        });
+      } catch (error) {
+        safeLog(logger, "warn", { event: "database-scan-skipped", error });
       }
+      const due = Array.from(rows || []).slice(0, config.maxBufferedMonitors);
 
       let completed = 0;
-      await mapConcurrent(due, config.maxConcurrentPings, async ({ monitor, shard }) => {
+      await mapConcurrent(due, config.maxConcurrentPings, async monitor => {
         let result;
         try {
           result = await ping({ targetUrl: monitor.targetUrl, method: monitor.method }, {
@@ -111,13 +104,13 @@ export function createSugaScheduler({
           result = failedPingResult(clock);
         }
         try {
-          await store.recordPingResult(shard, monitor.id, result);
+          await store.recordPingResult(database, monitor.id, result);
           completed++;
         } catch (error) {
-          safeLog(logger, "warn", { event: "ping-result-save-failed", shardIndex: shard.index, error });
+          safeLog(logger, "warn", { event: "ping-result-save-failed", error });
         }
       });
-      return { skipped: false, scannedShards, claimed: due.length, completed };
+      return { skipped: false, scannedDatabases, claimed: due.length, completed };
     } finally { ticking = false; }
   }
 
@@ -133,7 +126,7 @@ export function createSugaScheduler({
     while (!signal?.aborted) {
       const startedAt = Number(clock());
       const result = await tick();
-      if (result.scannedShards === 0) safeLog(logger, "warn", { event: "no-available-shards" });
+      if (result.scannedDatabases === 0) safeLog(logger, "warn", { event: "no-available-database" });
       else if (result.claimed) safeLog(logger, "info", { event: "batch-complete", ...result });
       const elapsed = Math.max(0, Number(clock()) - startedAt);
       await waitFor(Math.max(0, config.pollIntervalMs - elapsed), signal);

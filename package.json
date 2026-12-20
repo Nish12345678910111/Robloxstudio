@@ -15,7 +15,8 @@
     "start": "npm run build && wrangler pages dev cloudflare-pages-dist --ip 0.0.0.0 --compatibility-date=2026-11-07 --compatibility-flag=nodejs_compat",
     "pages:build": "npm run build",
     "pages:dev": "npm run start",
-    "sitemap:generate": "node scripts/generate-nish-sitemap.mjs"
+    "sitemap:generate": "node scripts/generate-nish-sitemap.mjs",
+    "migrate:autopinger-to-aiven": "node scripts/migrate-autopinger-to-aiven.mjs"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "1.1.1",

@@ -3,16 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createAutoPingerHandlers } from "../functions/api/autopinger.js";
 import {
+  AUTO_PINGER_DATA_TABLE,
   AUTO_PINGER_MONITOR_SCHEMA_DDL,
-  AUTO_PINGER_POINTER_SCHEMA_DDL,
   createAutoPingerStore,
-  discoverPingerShards,
-  isShardCapacityError,
-  isShardOverUsage,
-  orderPingerShards,
-  tryCreateAcrossShards,
-  usageConfigForShard,
+  discoverAutoPingerDatabase,
 } from "../workers/suga/storage.js";
+import { discoverLegacyAutoPingerSources, migrateLegacyAutoPingerData } from "../scripts/migrate-autopinger-to-aiven.mjs";
 import { AUTO_PINGER_PAGE_PATH, getAutoPingerCanonicalRedirect } from "../cloudflare-pages/src/shared/autopinger-routes.js";
 import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegions } from "../workers/suga/regions.js";
 import { AUTO_PINGER_PAGE_META } from "../cloudflare-pages/src/shared/autopinger-seo.js";
@@ -132,17 +128,17 @@ test("the API allowlists monitor fields and never persists submitted username, p
   assert.doesNotMatch(await saved.text(), /username|password|alice|plain-secret|headers|shard/i);
 
   const monitorSchema = AUTO_PINGER_MONITOR_SCHEMA_DDL.join("\n");
-  const pointerSchema = AUTO_PINGER_POINTER_SCHEMA_DDL;
-  for (const schema of [monitorSchema, pointerSchema]) {
-    assert.doesNotMatch(schema, /username|password|FOREIGN KEY|REFERENCES|ON DELETE|CASCADE/i);
-  }
-  assert.match(pointerSchema, /account_id UUID PRIMARY KEY/);
-  assert.match(pointerSchema, /shard_key TEXT NOT NULL/);
+  assert.equal(AUTO_PINGER_DATA_TABLE, '"AUTO_PINGER_DATA"');
+  assert.match(monitorSchema, /CREATE TABLE IF NOT EXISTS public\."AUTO_PINGER_DATA"/);
   assert.match(monitorSchema, /user_id UUID NOT NULL/);
   assert.match(monitorSchema, /target_url TEXT NOT NULL/);
   assert.match(monitorSchema, /ping_region TEXT NOT NULL/);
+  assert.match(monitorSchema, /last_result TEXT/);
+  assert.match(monitorSchema, /last_status_code SMALLINT/);
+  assert.match(monitorSchema, /last_latency_ms INTEGER/);
   assert.match(monitorSchema, /ADD COLUMN IF NOT EXISTS ping_region/);
-  assert.match(monitorSchema, /nish_auto_pinger_region_due_idx/);
+  assert.doesNotMatch(monitorSchema, /username|password|FOREIGN KEY|REFERENCES|ON DELETE|CASCADE|nish_auto_pinger_account_shards/i);
+  assert.doesNotMatch(read("../db/schema.sql"), /nish_auto_pinger_account_shards/);
 });
 
 test("monitor server choices are returned from configuration and unavailable regions cannot be selected", async () => {
@@ -187,7 +183,7 @@ test("monitor server choices are returned from configuration and unavailable reg
 
 test("storage changes an existing monitor's server region and queues its next ping", async () => {
   const queries = [];
-  const shardUrl = "postgres://monitor:secret@pinger-one.neon.tech/pings?sslmode=require";
+  const databaseUrl = "postgres://account:secret@aiven.example/pings?sslmode=require";
   const original = {
     id: MONITOR,
     user_id: OWNER,
@@ -207,117 +203,143 @@ test("storage changes an existing monitor's server region and queues its next pi
   const poolFactory = () => ({
     on() {},
     async query(sqlValue, params = []) {
-      const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
+      const sql = String(sqlValue).replace(/\s+/g, " ").trim();
       queries.push({ sql, params: [...params] });
-      if (/^(CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
-      if (sql.startsWith("SELECT id,user_id,target_url")) return { rows: [original] };
-      if (sql.startsWith("UPDATE public.nish_auto_pinger_monitors")) {
+      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+      if (sql.startsWith("UPDATE public.\"AUTO_PINGER_DATA\"")) {
         return { rows: [{ ...original, ping_region: params[6], next_ping_at: new Date(), updated_at: new Date() }] };
       }
       throw new Error(`Unexpected query in fake database: ${sql}`);
     },
   });
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
-  const monitor = await store.updateMonitor(OWNER, MONITOR, { serverRegion: "eu" }, {
-    NEON_DATABASE_PINGER_1: shardUrl,
-  });
+  const env = { AIVEN_DATABASE_URL: databaseUrl };
+  const monitor = await store.updateMonitor(OWNER, MONITOR, { serverRegion: "eu" }, env);
   assert.equal(monitor.serverRegion, "eu");
-  const update = queries.find(call => call.sql.startsWith("UPDATE public.nish_auto_pinger_monitors"));
+  const update = queries.find(call => call.sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE}`));
   assert.ok(update.sql.includes("ping_region=COALESCE($7,ping_region)"));
   assert.ok(update.sql.includes("$7::text IS NOT NULL"));
   assert.equal(update.params[6], "eu");
-  await assert.rejects(() => store.updateMonitor(OWNER, MONITOR, { serverRegion: "not a region" }, {
-    NEON_DATABASE_PINGER_1: shardUrl,
-  }), error => error.code === "AUTOPINGER_INVALID_REGION");
+  await assert.rejects(() => store.updateMonitor(OWNER, MONITOR, { serverRegion: "not a region" }, env), error => error.code === "AUTOPINGER_INVALID_REGION");
   await store.close();
 });
 
-test("shard discovery sorts indexed Neon bindings and de-duplicates usable Vercel/Neon SSL URLs", () => {
-  const env = {
-    AIVEN_DATABASE_URL: "postgres://account:secret@account-db.neon.tech/accounts?sslmode=require",
-    NEON_DATABASE_PINGER_3: "postgres://monitor:secret@pinger-three.neon.tech/pings3?sslmode=require",
-    NEON_DATABASE_PINGER_1: "postgres://monitor:secret@pinger-one.neon.tech/pings1?sslmode=require",
-    NEON_DATABASE_PINGER_2: "postgres://monitor:secret@pinger-two.neon.tech/pings2?sslmode=require",
-    POSTGRES_URL_NON_POOLING: "postgres://monitor:secret@ep-extra.neon.tech/pings-extra?sslmode=require",
-    POSTGRES_URL: "postgres://monitor:secret@ep-extra-pooler.neon.tech/pings-extra?sslmode=require",
-    NEON_DATABASE_URL: "postgres://account:secret@account-db.neon.tech/accounts?sslmode=require",
-    DATABASE_URL: "postgres://account:secret@account-db.neon.tech/accounts?sslmode=require",
-  };
-  const shards = discoverPingerShards(env);
-  assert.deepEqual(shards.map(item => item.key), [
-    "NEON_DATABASE_PINGER_1", "NEON_DATABASE_PINGER_2", "NEON_DATABASE_PINGER_3", "POSTGRES_URL_NON_POOLING",
-  ]);
-  assert.deepEqual(shards.map(item => item.index), [1, 2, 3, 4]);
-  assert.equal(new Set(shards.map(item => item.connectionString)).size, shards.length);
-  assert.deepEqual(orderPingerShards(shards, "NEON_DATABASE_PINGER_2").map(item => item.key), [
-    "NEON_DATABASE_PINGER_2", "NEON_DATABASE_PINGER_3", "POSTGRES_URL_NON_POOLING", "NEON_DATABASE_PINGER_1",
-  ]);
-});
-
-test("full and thresholded shards fail over to the next available shard without deleting data", async () => {
-  const shards = [
-    { key: "first", index: 1 },
-    { key: "second", index: 2 },
-    { key: "third", index: 3 },
-  ];
-  const attempted = [];
-  const logger = { warn() { throw new Error("Unexpected log for an expected quota error."); } };
-  const result = await tryCreateAcrossShards({
-    shards,
-    preferredKey: "first",
-    logger,
-    isOverThreshold: async shard => shard.key === "first",
-    write: async shard => {
-      attempted.push(shard.key);
-      if (shard.key === "second") throw Object.assign(new Error("quota reached"), { code: "53100" });
-      return { savedOn: shard.key };
-    },
+test("Auto Pinger uses only the shared Aiven account database and ignores legacy shard bindings", () => {
+  const aivenUrl = "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require";
+  const database = discoverAutoPingerDatabase({
+    AIVEN_DATABASE_URL: aivenUrl,
+    DATABASE_URL: "postgres://old:secret@fallback.example/old?sslmode=require",
+    NEON_DATABASE_PINGER_1: "postgres://monitor:secret@pinger-one.neon.tech/pings?sslmode=require",
+    POSTGRES_URL: "postgres://monitor:secret@other.neon.tech/pings?sslmode=require",
   });
-  assert.deepEqual(attempted, ["second", "third"]);
-  assert.deepEqual(result, { savedOn: "third" });
-  assert.equal(isShardCapacityError({ code: "53100" }), true);
-  assert.equal(isShardCapacityError({ message: "database storage limit exceeded" }), true);
-
-  const shard = { key: "NEON_DATABASE_PINGER_1", index: 1, explicit: true };
-  const config = usageConfigForShard({
-    NEON_DATABASE_PINGER_MAX_STORAGE_BYTES: "20000000",
-    NEON_DATABASE_PINGER_MAX_STORAGE_BYTES_1: "10000000",
-    NEON_DATABASE_PINGER_USAGE_THRESHOLD_PERCENT: "90",
-  }, shard);
-  assert.equal(config.thresholdBytes, 9_000_000);
-  assert.equal(isShardOverUsage(9_000_000, config), true);
-  assert.equal(isShardOverUsage(8_999_999, config), false);
-  await assert.rejects(() => tryCreateAcrossShards({ shards: [shards[0]], isOverThreshold: async () => true, write: async () => null }), error => error.code === "AUTOPINGER_STORAGE_FULL");
-
-  const schema = read("../workers/suga/schema.sql").replace(/^--.*$/gm, "");
-  assert.doesNotMatch(schema, /ON DELETE|CASCADE|FOREIGN KEY|REFERENCES|DROP TABLE/i);
+  assert.deepEqual(database, { key: "AIVEN_DATABASE_URL", connectionString: aivenUrl });
+  assert.deepEqual(discoverAutoPingerDatabase({ DATABASE_URL: aivenUrl }), { key: "DATABASE_URL", connectionString: aivenUrl });
+  assert.equal(discoverAutoPingerDatabase({ NEON_DATABASE_PINGER_1: "postgres://monitor:secret@pinger-one.neon.tech/pings" }), null);
+  for (const path of ["../.env.example", "../workers/suga/.env.example"]) {
+    const example = read(path);
+    assert.match(example, /AIVEN_DATABASE_URL=/);
+    assert.doesNotMatch(example, /NEON_DATABASE_PINGER_\d/);
+    assert.doesNotMatch(example, /NEON_DATABASE_PINGER_MAX_STORAGE_BYTES|NEON_DATABASE_PINGER_USAGE_THRESHOLD_PERCENT/);
+  }
 });
 
-test("storage writes rotate from a full shard and keep only the pointer on the account database", async () => {
-  const queries = [];
-  const insertHosts = [];
-  let savedPointer = "";
+test("one-time legacy import copies saved ping data into AUTO_PINGER_DATA without deleting source rows", async () => {
+  const sourceUrl = "postgres://monitor:secret@pinger-one.neon.tech/pings?sslmode=require";
+  const targetUrl = "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require";
+  const sources = discoverLegacyAutoPingerSources({
+    NEON_DATABASE_PINGER_2: sourceUrl,
+    POSTGRES_URL: "postgres://monitor:secret@pinger-one-pooler.neon.tech/pings?sslmode=require",
+  });
+  assert.deepEqual(sources.map(source => source.key), ["NEON_DATABASE_PINGER_2"]);
+
+  const importedRow = {
+    id: MONITOR,
+    user_id: OWNER,
+    target_url: "https://status.example/health",
+    method: "HEAD",
+    interval_seconds: 300,
+    ping_region: "eu",
+    enabled: true,
+    next_ping_at: new Date("2026-01-01T00:05:00.000Z"),
+    last_result: "http_error",
+    last_status_code: 503,
+    last_latency_ms: 45,
+    last_checked_at: new Date("2026-01-01T00:00:00.000Z"),
+    created_at: new Date("2025-12-31T00:00:00.000Z"),
+    updated_at: new Date("2026-01-01T00:00:00.000Z"),
+  };
+  const imported = [];
+  let sourceRead = false;
   const poolFactory = options => {
     const hostname = new URL(options.connectionString).hostname;
+    if (hostname === "account-db.aivencloud.com") {
+      return {
+        async query(sqlValue, params = []) {
+          const sql = String(sqlValue).replace(/\s+/g, " ").trim();
+          if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)) return { rows: [] };
+          if (sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`)) {
+            imported.push({ sql, params: [...params] });
+            return { rows: [{ id: params[0] }] };
+          }
+          throw new Error(`Unexpected Aiven migration query: ${sql}`);
+        },
+        async end() {},
+      };
+    }
+    if (hostname === "pinger-one.neon.tech") {
+      return {
+        async query(sqlValue) {
+          const sql = String(sqlValue);
+          assert.match(sql, /FROM public\.nish_auto_pinger_monitors/);
+          if (!sourceRead) {
+            sourceRead = true;
+            return { rows: [importedRow] };
+          }
+          return { rows: [] };
+        },
+        async end() {},
+      };
+    }
+    throw new Error(`Unexpected migration database: ${hostname}`);
+  };
+  const result = await migrateLegacyAutoPingerData({
+    env: { AIVEN_DATABASE_URL: targetUrl, NEON_DATABASE_PINGER_2: sourceUrl },
+    poolFactory,
+  });
+  assert.deepEqual(result, {
+    sources: [{ key: "NEON_DATABASE_PINGER_2", rowsRead: 1, imported: 1, alreadyPresent: 0, tableMissing: false }],
+    imported: 1,
+    alreadyPresent: 0,
+  });
+  assert.equal(imported.length, 1);
+  assert.match(imported[0].sql, /ON CONFLICT \(id\) DO UPDATE/);
+  assert.match(imported[0].sql, /stored\.updated_at < EXCLUDED\.updated_at/);
+  assert.equal(imported[0].params[0], MONITOR);
+  assert.equal(imported[0].params[1], OWNER);
+  assert.equal(imported[0].params[2], "https://status.example/health");
+  assert.equal(imported[0].params[4], 300);
+  assert.equal(imported[0].params[5], "eu");
+  assert.equal(imported[0].params[8], "http_error");
+  assert.equal(imported[0].params[9], 503);
+  assert.equal(imported[0].params[10], 45);
+});
+
+test("monitor creation writes only the monitor and saved-result table on Aiven without quota configuration", async () => {
+  const queries = [];
+  const insertedHosts = [];
+  const poolOptionsSeen = [];
+  const poolFactory = options => {
+    const hostname = new URL(options.connectionString).hostname;
+    poolOptionsSeen.push(options);
     return {
       on() {},
       async query(sqlValue, params = []) {
-        const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
+        const sql = String(sqlValue).replace(/\s+/g, " ").trim();
         queries.push({ hostname, sql, params: [...params] });
-        const lower = sql.toLowerCase();
-        if (lower.startsWith("create table") || lower.startsWith("create index") || lower.startsWith("alter table")) return { rows: [] };
-        if (lower.startsWith("select count(*)::integer as monitor_count")) return { rows: [{ monitor_count: 0 }] };
-        if (lower.startsWith("select pg_database_size")) return { rows: [{ database_size_bytes: "1000" }] };
-        if (lower.startsWith("select shard_key from public.nish_auto_pinger_account_shards")) {
-          return { rows: [{ shard_key: "NEON_DATABASE_PINGER_1" }] };
-        }
-        if (lower.startsWith("insert into public.nish_auto_pinger_account_shards")) {
-          savedPointer = params[1];
-          return { rows: [] };
-        }
-        if (lower.startsWith("insert into public.nish_auto_pinger_monitors")) {
-          insertHosts.push(hostname);
-          if (hostname === "pinger-one.neon.tech") throw Object.assign(new Error("shard quota reached"), { code: "53100" });
+        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+        if (sql.startsWith("SELECT count(*)::integer AS monitor_count")) return { rows: [{ monitor_count: 0 }] };
+        if (sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`)) {
+          insertedHosts.push(hostname);
           const [userId, targetUrl, method, intervalSeconds, pingRegion] = params;
           return { rows: [{
             id: MONITOR,
@@ -336,15 +358,15 @@ test("storage writes rotate from a full shard and keep only the pointer on the a
             updated_at: new Date(),
           }] };
         }
-        throw new Error(`Unexpected query in fake database: ${sql}`);
+        throw new Error(`Unexpected query in fake Aiven database: ${sql}`);
       },
+      async end() {},
     };
   };
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
   const env = {
-    AIVEN_DATABASE_URL: "postgres://account:secret@account-db.neon.tech/accounts?sslmode=require",
+    AIVEN_DATABASE_URL: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
     NEON_DATABASE_PINGER_1: "postgres://monitor:secret@pinger-one.neon.tech/pings1?sslmode=require",
-    NEON_DATABASE_PINGER_2: "postgres://monitor:secret@pinger-two.neon.tech/pings2?sslmode=require",
     NEON_DATABASE_PINGER_MAX_STORAGE_BYTES: "10000000",
     NEON_DATABASE_PINGER_USAGE_THRESHOLD_PERCENT: "85",
   };
@@ -357,13 +379,41 @@ test("storage writes rotate from a full shard and keep only the pointer on the a
   assert.equal(monitor.targetUrl, "https://status.example/health");
   assert.equal(monitor.serverRegion, "us");
   assert.equal("shardKey" in monitor, false);
-  assert.deepEqual(insertHosts, ["pinger-one.neon.tech", "pinger-two.neon.tech"]);
-  assert.equal(savedPointer, "NEON_DATABASE_PINGER_2");
-  const pointerQueries = queries.filter(call => call.hostname === "account-db.neon.tech");
-  assert.ok(pointerQueries.some(call => call.sql.includes("nish_auto_pinger_account_shards")));
-  assert.ok(pointerQueries.every(call => !call.params.includes("https://status.example/health")));
-  const monitorInsert = queries.find(call => call.sql.toLowerCase().startsWith("insert into public.nish_auto_pinger_monitors"));
+  assert.deepEqual(insertedHosts, ["account-db.aivencloud.com"]);
+  assert.deepEqual(poolOptionsSeen.map(options => new URL(options.connectionString).hostname), ["account-db.aivencloud.com"]);
+  assert.ok(queries.every(call => call.hostname === "account-db.aivencloud.com"));
+  assert.ok(queries.some(call => call.sql.includes(`public.${AUTO_PINGER_DATA_TABLE}`)));
+  assert.ok(queries.every(call => !/nish_auto_pinger_account_shards/i.test(call.sql)));
+  assert.ok(queries.filter(call => /^(SELECT|INSERT|UPDATE|DELETE)/i.test(call.sql)).every(call => !/nish_auto_pinger_monitors/i.test(call.sql)));
+  const monitorInsert = queries.find(call => call.sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`));
   assert.deepEqual(monitorInsert.params, [OWNER, "https://status.example/health", "GET", 60, "us"]);
+  await store.close();
+});
+
+test("Suga saves the latest ping result back into the Aiven AUTO_PINGER_DATA row", async () => {
+  const calls = [];
+  const store = createAutoPingerStore({
+    poolFactory: options => ({
+      on() {},
+      async query(sqlValue, params = []) {
+        calls.push({ host: new URL(options.connectionString).hostname, sql: String(sqlValue).replace(/\s+/g, " ").trim(), params: [...params] });
+        return { rows: [{ id: MONITOR }] };
+      },
+      async end() {},
+    }),
+    logger: { warn() {} },
+  });
+  const checkedAt = "2026-01-02T03:04:05.000Z";
+  const saved = await store.recordPingResult({
+    key: "AIVEN_DATABASE_URL",
+    connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
+  }, MONITOR, { result: "http_response", statusCode: 204, latencyMs: 37, checkedAt });
+  assert.equal(saved, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].host, "account-db.aivencloud.com");
+  assert.match(calls[0].sql, /UPDATE public\."AUTO_PINGER_DATA"/);
+  assert.match(calls[0].sql, /last_result=\$2,last_status_code=\$3,last_latency_ms=\$4,last_checked_at=\$5/);
+  assert.deepEqual(calls[0].params, [MONITOR, "http_response", 204, 37, new Date(checkedAt)]);
   await store.close();
 });
 
