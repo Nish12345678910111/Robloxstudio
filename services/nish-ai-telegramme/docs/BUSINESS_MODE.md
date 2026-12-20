@@ -2,13 +2,13 @@
 
 ## Deployment and environment
 
-For the combined Suga deployment, set the repository root as source, install with
-`node scripts/install-suga-combined.mjs`, and start with
-`node workers/suga/combined.mjs` on Node 22.19+. This runs the bot alongside Auto
-Pinger as separate supervised child processes. A bot-only service can instead use
-working directory `services/nish-ai-telegramme` and command `node src/index.js` on
-Node 22.13+. Direct Node entrypoints let the bot handle Suga's SIGTERM shutdown
-without npm logging the normal restart as a command error. For local use, `npm start`
+For the combined Suga deployment, preserve the existing working directory
+`workers/suga`, install with `node ../../scripts/install-suga-combined.mjs`, and start
+with `node combined.mjs` on Node 22.19+. This runs the bot alongside Auto Pinger as
+separate supervised child processes. A bot-only service can instead use working
+directory `services/nish-ai-telegramme` and command `node src/index.js` on Node
+22.13+. Direct Node entrypoints let the bot handle Suga's SIGTERM shutdown without
+npm logging the normal restart as a command error. For local use, `npm start`
 also loads a `.env` file. A persistent writable volume is recommended for the first
 storage tier. `/data/nish-business.sqlite` is a **configured local SQLite file**;
 the application creates/migrates its tables there, not an external managed database.

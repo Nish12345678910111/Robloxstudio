@@ -12,20 +12,23 @@ its database/region settings and basic runtime variables.
 Configure the existing Suga service as follows:
 
 - **Repository/branch:** `Nish12345678910111/Robloxstudio`, `main` (or the intended release branch).
-- **Source/root directory:** repository root (`.`), not `workers/suga`. Both service
-  source trees must be present for the combined launcher.
+- **Working directory:** keep the existing `workers/suga` setting. The repository
+  checkout must include the full monorepo, including `services/nish-ai-telegramme/`.
 - **Runtime:** Node.js 22.19+.
-- **Install/build command:** `node scripts/install-suga-combined.mjs`. This installs
-  the worker and bot dependencies into their own package directories.
-- **Start command:** `node workers/suga/combined.mjs`. Start Node directly rather
-  than through `npm start` so Suga's normal SIGTERM restarts are not reported by npm
-  as command failures.
+- **Install/build command:** `node ../../scripts/install-suga-combined.mjs`. The
+  installer resolves the repository root from its own location and installs both
+  packages into their own directories.
+- **Start command:** `node combined.mjs`. The launcher resolves both applications
+  from its file location, so it works with the existing `workers/suga` working
+  directory. Start Node directly rather than through `npm start` so Suga's normal
+  SIGTERM restarts are not reported by npm as command failures.
 - **Storage:** attach the persistent volume at `/data` for the bot if it uses
   `BUSINESS_DB_PATH=/data/nish-business.sqlite`. The Auto Pinger worker does not use
   that volume.
-- **Networking:** the Telegram app listens on `0.0.0.0` and defaults to `PORT=3000`.
-  Set `PORT` or the Suga internal target port so they match. The Auto Pinger worker
-  itself has no inbound HTTP server.
+- **Networking:** preserve the existing Suga port mapping (shown as port 80 in the
+  shared dashboard screenshot). The Telegram app listens on `0.0.0.0` and defaults
+  to `PORT=3000`; set `PORT` to the port Suga routes to, or adjust the internal
+  target port to match. The Auto Pinger worker itself has no inbound HTTP server.
 
 The launcher passes all child stdout/stderr through to Suga. A healthy worker logs
 `worker-started` and, after a successful schema/claim query, one
@@ -58,25 +61,35 @@ The launcher deliberately removes `AIVEN_DATABASE_URL` and `AUTO_PINGER_*` from 
 Telegram child, and does not pass Telegram secrets or bot `DATABASE_URL` values to the
 worker child. Do not set custom variables with the reserved `SUGA_` prefix.
 
-### Cloudflare Pages Production
+### Vercel API Production (behind Cloudflare Pages)
 
-The website API needs its own production variables; values in Suga are not visible
-to Cloudflare Pages. Set:
+On the production branch, Cloudflare Pages middleware proxies `/api/*` requests to
+`https://nishcloudphone.vercel.app`; the Vercel API route reads its settings from
+Vercel's `process.env`. Cloudflare Pages does **not** forward its environment
+variables to that API. Configure these values in the **Vercel Production** environment
+for the API project:
 
 ```text
 AIVEN_DATABASE_URL=<the exact same writable SSL-enabled Aiven URL>
 AUTO_PINGER_REGIONS=us
 ```
 
-Use the plural `AUTO_PINGER_REGIONS` on Cloudflare Pages and singular
+Use the plural `AUTO_PINGER_REGIONS` on the Vercel API and singular
 `AUTO_PINGER_REGION` on the Suga worker. Set `us` only when the worker is deployed in
-the matching physical US region. Save the variables in **Production**, then redeploy
-Pages. If the dashboard says “No ping servers are configured,” the production API
-is returning an empty region list; check that exact variable name, environment, and
-latest Pages deployment. The Aiven URL must be writable, SSL-enabled, and allow
-connections from Cloudflare Pages and Suga. The runtime creates/upgrades the single
+the matching physical US region. Redeploy the Vercel API after changing its variables.
+If the dashboard says “No ping servers are configured,” the API is returning an empty
+region list; check `AUTO_PINGER_REGIONS` in the Vercel **Production** environment and
+the latest API deployment. Setting it only in Cloudflare Pages will not change the
+production API response. If testing a preview that runs the Pages Functions directly
+instead of proxying to Vercel, configure the corresponding API variables in that
+preview's Pages environment as well.
+
+The same writable, SSL-enabled Aiven URL must be present in Vercel and Suga and allow
+connections from both. The runtime creates/upgrades the single
 `public."AUTO_PINGER_DATA"` table; the database role needs schema and table permissions.
-No Neon shard or storage-quota variables are required.
+Cloudflare Pages still needs its existing `DATABASE_CONNECTION_KEY` to authenticate
+its proxy to Vercel; it is not the Auto Pinger database URL. No Neon shard or
+storage-quota variables are required.
 
 ## Existing monitor data
 
@@ -86,7 +99,7 @@ old-API writes at cutover. Run the one-time
 root with `AIVEN_DATABASE_URL` and the old `NEON_DATABASE_PINGER_N` source URLs in
 that local shell. The importer preserves source rows and can be rerun to apply newer
 source updates. Verify counts before retiring the sources. Do not put legacy Neon
-variables into the deployed Suga service or Pages environment.
+variables into the deployed Suga, Vercel API, or Cloudflare Pages environments.
 
 ## Resource and free-plan limits
 
