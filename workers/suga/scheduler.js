@@ -108,7 +108,7 @@ export function createSugaScheduler({
       await mapConcurrent(due, config.maxConcurrentPings, async monitor => {
         let result;
         try {
-          result = await ping({ targetUrl: monitor.targetUrl, method: monitor.method }, {
+          result = await ping({ targetUrl: monitor.targetUrl, monitorType: monitor.monitorType || "http", keyword: monitor.keyword ?? null, method: monitor.method }, {
             timeoutMs: config.requestTimeoutMs,
             clock,
           });

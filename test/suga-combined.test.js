@@ -84,7 +84,7 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.DATABASE_URL, ENV.DATABASE_URL);
   assert.equal(telegram.PORT, "3000");
   assert.equal(telegram.AIVEN_DATABASE_URL, undefined);
-  assert.equal(telegram.AUTO_PINGER_REGION, undefined);
+  assert.equal(telegram.AUTO_PINGER_REGION, "us", "the health identity needs the operator-selected worker region");
   assert.equal(telegram.AUTO_PINGER_MAX_CONCURRENT_PINGS, undefined);
 
   assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);

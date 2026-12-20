@@ -6,8 +6,12 @@ import {
   createPublicLookup,
   isPublicAddress,
   parsePublicHttpUrl,
+  parsePublicIcmpHost,
+  pingIcmpTarget,
   pingTarget,
+  probeAutoPingerHealth,
   resolvePublicHost,
+  validateIcmpTarget,
   validateTargetUrl,
 } from "../workers/suga/security.js";
 import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
@@ -143,6 +147,132 @@ test("HTTP response status is recorded without following redirects or buffering 
   assert.ok(result.checkedAt);
 });
 
+test("server-health latency accepts only a bounded HTTPS response for the requested region", async () => {
+  let requested;
+  const healthy = await probeAutoPingerHealth("https://us-health.example/health/autopinger", "us", {
+    timeoutMs: 1_000,
+    lookupAll: PUBLIC_DNS,
+    requestImpl: (url, options, onResponse) => {
+      requested = { url: url.href, options };
+      return fakeRequest({ onEnd: () => {
+        const response = new EventEmitter();
+        response.statusCode = 200;
+        response.headers = { "content-type": "application/json; charset=utf-8" };
+        setImmediate(() => {
+          onResponse(response);
+          response.emit("data", Buffer.from(JSON.stringify({ ok: true, service: "suga-auto-pinger", region: "us" })));
+          response.emit("end");
+        });
+      } });
+    },
+  });
+  assert.equal(healthy.status, "healthy");
+  assert.equal(typeof healthy.latencyMs, "number");
+  assert.ok(Number.isFinite(Date.parse(healthy.checkedAt)));
+  assert.equal(requested.url, "https://us-health.example/health/autopinger");
+  assert.equal(requested.options.method, "GET");
+
+  const mismatched = await probeAutoPingerHealth("https://us-health.example/health/autopinger", "us", {
+    lookupAll: PUBLIC_DNS,
+    requestImpl: (_url, _options, onResponse) => fakeRequest({ onEnd: () => {
+      const response = new EventEmitter();
+      response.statusCode = 200;
+      response.headers = { "content-type": "application/json" };
+      setImmediate(() => { onResponse(response); response.emit("data", Buffer.from('{"ok":true,"service":"suga-auto-pinger","region":"eu"}')); response.emit("end"); });
+    } }),
+  });
+  assert.deepEqual(mismatched, { status: "unavailable", latencyMs: null, checkedAt: mismatched.checkedAt });
+  assert.equal(Number.isFinite(Date.parse(mismatched.checkedAt)), true);
+
+  let probes = 0;
+  for (const url of ["http://health.example/health/autopinger", "https://health.example/health/autopinger?token=secret", "https://health.example/health"]) {
+    const result = await probeAutoPingerHealth(url, "us", { requestImpl: () => { probes++; throw new Error("unexpected request"); } });
+    assert.equal(result.status, "unavailable");
+    assert.equal(result.latencyMs, null);
+  }
+  assert.equal(probes, 0);
+});
+
+test("ICMP targets are bare public hosts, resolve safely, and never accept private or URL-form targets", async () => {
+  assert.equal(parsePublicIcmpHost("status.example.com"), "status.example.com");
+  assert.equal(parsePublicIcmpHost("8.8.8.8"), "8.8.8.8");
+  assert.equal(parsePublicIcmpHost("[2001:4860:4860::8888]"), "2001:4860:4860::8888");
+  for (const target of ["http://example.com", "example.com:443", "example.com/health", "localhost", "127.0.0.1", "[::1]"]) {
+    assert.throws(() => parsePublicIcmpHost(target), AutoPingerTargetError, target);
+  }
+  assert.equal(await validateIcmpTarget("status.example.com", { lookupAll: PUBLIC_DNS }), "status.example.com");
+  await assert.rejects(() => validateIcmpTarget("status.example.com", {
+    lookupAll: async () => [{ address: "8.8.8.8", family: 4 }, { address: "10.0.0.5", family: 4 }],
+  }), error => error.code === "AUTOPINGER_TARGET_BLOCKED");
+});
+
+test("GET keyword checks find case-insensitive text across chunks and bound response inspection", async () => {
+  async function check({ keyword = "READY", statusCode = 200, chunks = ["service is rea", "dy"], headers = { "content-encoding": "identity" } } = {}) {
+    return pingTarget({ monitorType: "keyword", targetUrl: "https://status.example/health", method: "GET", keyword }, {
+      timeoutMs: 1_000,
+      lookupAll: PUBLIC_DNS,
+      requestImpl: (_url, _options, onResponse) => fakeRequest({ onEnd: () => {
+        const response = new EventEmitter();
+        response.statusCode = statusCode;
+        response.headers = headers;
+        response.destroy = () => {};
+        setImmediate(() => {
+          onResponse(response);
+          for (const chunk of chunks) response.emit("data", Buffer.from(chunk));
+          response.emit("end");
+        });
+      } }),
+    });
+  }
+
+  assert.equal((await check()).result, "keyword_match");
+  assert.equal((await check({ keyword: "MISSING", chunks: ["service healthy"] })).result, "keyword_missing");
+  assert.equal((await check({ statusCode: 503, chunks: ["READY"] })).result, "http_error");
+  assert.equal((await check({ headers: { "content-encoding": "gzip" }, chunks: ["READY"] })).result, "keyword_unverified");
+  assert.equal((await check({ keyword: "MISSING", chunks: ["x".repeat(64 * 1024)] })).result, "keyword_missing");
+  assert.equal((await check({ keyword: "MISSING", chunks: ["x".repeat(64 * 1024 + 1)] })).result, "keyword_unverified");
+  assert.equal((await pingTarget({ monitorType: "keyword", targetUrl: "https://status.example/health", method: "HEAD", keyword: "READY" }, { lookupAll: PUBLIC_DNS })).result, "request_error");
+});
+
+test("ICMP scheduler passes only a resolved numeric public address to the native ping command", async () => {
+  let spawned;
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.kill = () => true;
+  const resultPromise = pingIcmpTarget({ monitorType: "icmp", targetUrl: "status.example.com" }, {
+    timeoutMs: 2_000,
+    lookupAll: PUBLIC_DNS,
+    spawnImpl: (command, args, options) => {
+      spawned = { command, args, options };
+      queueMicrotask(() => {
+        child.stdout.emit("data", Buffer.from("64 bytes from 8.8.8.8: icmp_seq=1 ttl=117 time=12.7 ms"));
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  });
+  const result = await resultPromise;
+  assert.equal(spawned.command, "ping");
+  assert.equal(spawned.options.shell, false);
+  assert.ok(spawned.args.includes("8.8.8.8"));
+  assert.ok(!spawned.args.includes("status.example.com"));
+  assert.equal(result.result, "icmp_response");
+  assert.equal(result.latencyMs, 13);
+  assert.equal(result.statusCode, null);
+
+  const unavailable = await pingIcmpTarget({ targetUrl: "8.8.8.8" }, {
+    lookupAll: PUBLIC_DNS,
+    spawnImpl: () => {
+      const missing = new EventEmitter();
+      missing.kill = () => true;
+      queueMicrotask(() => missing.emit("error", Object.assign(new Error("not installed"), { code: "ENOENT" })));
+      return missing;
+    },
+  });
+  assert.equal(unavailable.result, "icmp_unavailable");
+});
+
 test("Suga polls only the shared Aiven database and respects bounded buffers and ping concurrency", async () => {
   const database = {
     key: "AIVEN_DATABASE_URL",
@@ -193,6 +323,36 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
   assert.ok(records.every(item => item.key === "AIVEN_DATABASE_URL" && item.result.statusCode === 204));
   assert.doesNotMatch(JSON.stringify(logs), /account-db|secret|one\.example|two\.example/);
   assert.doesNotMatch(JSON.stringify(records), /targetUrl|one\.example/);
+});
+
+test("the scheduler routes persisted keyword and ICMP monitor settings to the proper check modes", async () => {
+  const seen = [];
+  const saved = [];
+  const scheduler = createSugaScheduler({
+    env: { AUTO_PINGER_REGION: "us" },
+    store: {
+      discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async () => [
+        { id: "11111111-1111-4111-8111-111111111111", targetUrl: "https://status.example/health", monitorType: "keyword", keyword: "READY", method: "GET" },
+        { id: "22222222-2222-4222-8222-222222222222", targetUrl: "8.8.8.8", monitorType: "icmp", keyword: null, method: "GET" },
+      ],
+      recordPingResult: async (_database, id, result) => { saved.push({ id, result }); return true; },
+    },
+    logger: { info() {}, warn() {} },
+    ping: async monitor => {
+      seen.push(monitor);
+      return { result: monitor.monitorType === "keyword" ? "keyword_match" : "icmp_response", statusCode: null, latencyMs: 12, checkedAt: "2026-12-12T00:00:00.000Z" };
+    },
+  });
+  const result = await scheduler.tick();
+  assert.equal(result.claimed, 2);
+  assert.equal(result.completed, 2);
+  assert.deepEqual(seen.map(({ monitorType, keyword, method, targetUrl }) => ({ monitorType, keyword, method, targetUrl })), [
+    { monitorType: "keyword", keyword: "READY", method: "GET", targetUrl: "https://status.example/health" },
+    { monitorType: "icmp", keyword: null, method: "GET", targetUrl: "8.8.8.8" },
+  ]);
+  assert.deepEqual(saved.map(item => item.result.result), ["keyword_match", "icmp_response"]);
 });
 
 test("Suga does not report a claimed ping as completed when its result row was not updated", async () => {
@@ -309,7 +469,7 @@ test("regional worker claims only monitors assigned to its configured ping serve
         async query(sqlValue, params = []) {
           const sql = String(sqlValue);
           statements.push({ sql, params: [...params] });
-          if (sql.includes("SELECT id,user_id,target_url,method,interval_seconds,enabled")) return { rows: [] };
+          if (sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,enabled")) return { rows: [] };
           return { rows: [] };
         },
         release() {},
@@ -323,7 +483,7 @@ test("regional worker claims only monitors assigned to its configured ping serve
     connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
   };
   await store.claimDueMonitors(database, 7, { region: "us-west", now: Date.UTC(2026, 0, 1) });
-  const claim = statements.find(item => typeof item === "object" && item.sql.includes("SELECT id,user_id,target_url,method,interval_seconds,enabled"));
+  const claim = statements.find(item => typeof item === "object" && item.sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,enabled"));
   assert.match(claim.sql.replace(/\s+/g, " "), /WHERE ping_region=\$1 AND enabled IS TRUE AND next_ping_at IS NOT NULL AND next_ping_at <= \$2/);
   assert.deepEqual(claim.params, ["us-west", new Date(Date.UTC(2026, 0, 1)), 7]);
   assert.ok(statements.some(item => typeof item === "string" && item.includes("ADD COLUMN IF NOT EXISTS ping_region")));
@@ -343,6 +503,8 @@ test("worker pings only enabled rows that are due in the same table and saves ea
     user_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     target_url: targetUrl,
     method: id === idTwo ? "HEAD" : "GET",
+    monitor_type: "http",
+    keyword: null,
     interval_seconds: interval,
     ping_region: region,
     enabled,
@@ -383,14 +545,14 @@ test("worker pings only enabled rows that are due in the same table and saves ea
         async query(sqlValue, params = []) {
           const sql = String(sqlValue).replace(/\s+/g, " ").trim();
           if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
-          if (sql.startsWith("SELECT id,user_id,target_url,method,interval_seconds,enabled")) {
+          if (sql.startsWith("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,enabled")) {
             const [region, dueAt, limit] = params;
             const dueTime = new Date(dueAt).getTime();
             const claimed = [...rows.values()]
               .filter(item => item.ping_region === region && item.enabled && item.next_ping_at && item.next_ping_at.getTime() <= dueTime)
               .sort((left, right) => left.next_ping_at - right.next_ping_at || left.id.localeCompare(right.id))
               .slice(0, limit)
-              .map(({ id, user_id, target_url, method, interval_seconds, enabled }) => ({ id, user_id, target_url, method, interval_seconds, enabled }));
+              .map(({ id, user_id, target_url, method, monitor_type, keyword, interval_seconds, enabled }) => ({ id, user_id, target_url, method, monitor_type, keyword, interval_seconds, enabled }));
             return { rows: claimed };
           }
           if (sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE} SET next_ping_at=$2`)) {
@@ -428,8 +590,8 @@ test("worker pings only enabled rows that are due in the same table and saves ea
   const result = await scheduler.tick();
   assert.deepEqual(result, { skipped: false, scannedDatabases: 1, claimed: 2, completed: 2 });
   assert.deepEqual(pingCalls, [
-    { targetUrl: "https://one.example/health", method: "GET", timeoutMs: 30_000 },
-    { targetUrl: "https://two.example/health", method: "HEAD", timeoutMs: 30_000 },
+    { targetUrl: "https://one.example/health", monitorType: "http", keyword: null, method: "GET", timeoutMs: 30_000 },
+    { targetUrl: "https://two.example/health", monitorType: "http", keyword: null, method: "HEAD", timeoutMs: 30_000 },
   ]);
   for (const [id, expectedInterval] of [[idOne, 60], [idTwo, 120]]) {
     const stored = rows.get(id);

@@ -16,7 +16,36 @@ const LEGACY_FALLBACK_KEYS = Object.freeze([
 const DATA_COLUMNS = Object.freeze([
   "id", "user_id", "target_url", "method", "interval_seconds", "ping_region", "enabled",
   "next_ping_at", "last_result", "last_status_code", "last_latency_ms", "last_checked_at", "created_at", "updated_at",
+  "monitor_type", "keyword",
 ]);
+const LEGACY_OPTIONAL_COLUMNS = new Set(["ping_region", "monitor_type", "keyword"]);
+
+function missingLegacyColumn(error, selectedColumns) {
+  if (String(error?.code || "") !== "42703") return "";
+  const messageMatch = String(error?.message || "").match(/column ["']?([a-z_]+)["']? does not exist/i);
+  const column = String(error?.column || messageMatch?.[1] || "").toLowerCase();
+  return LEGACY_OPTIONAL_COLUMNS.has(column) && selectedColumns.includes(column) ? column : "";
+}
+
+function migrationValues(row, missingColumns) {
+  let monitorType = missingColumns.has("monitor_type") ? "http" : String(row.monitor_type || "http").toLowerCase();
+  if (!["http", "keyword", "icmp"].includes(monitorType)) monitorType = "http";
+  const keyword = missingColumns.has("keyword") || row.keyword == null ? null : String(row.keyword);
+  if (monitorType === "keyword" && (!keyword || keyword.length > 200 || [...keyword].some(char => {
+    const code = char.charCodeAt(0);
+    return code < 32 || code === 127;
+  }))) monitorType = "http";
+  const method = monitorType === "http" && ["GET", "HEAD"].includes(String(row.method || "").toUpperCase())
+    ? String(row.method).toUpperCase()
+    : "GET";
+  return DATA_COLUMNS.map(column => {
+    if (column === "method") return method;
+    if (column === "ping_region") return missingColumns.has(column) ? "us" : row.ping_region || "us";
+    if (column === "monitor_type") return monitorType;
+    if (column === "keyword") return monitorType === "keyword" ? keyword : null;
+    return row[column];
+  });
+}
 const INSERT_SQL = `INSERT INTO public.${AUTO_PINGER_DATA_TABLE} AS stored (${DATA_COLUMNS.join(",")})
   VALUES (${DATA_COLUMNS.map((_, index) => `$${index + 1}`).join(",")})
   ON CONFLICT (id) DO UPDATE SET
@@ -140,7 +169,7 @@ export async function migrateLegacyAutoPingerData({ env = process.env, poolFacto
       let rowsRead = 0;
       let imported = 0;
       let alreadyPresent = 0;
-      let missingRegionColumn = false;
+      const missingColumns = new Set();
       let tableMissing = false;
       while (!tableMissing) {
         const query = sourceSelect(columns, cursor);
@@ -152,9 +181,10 @@ export async function migrateLegacyAutoPingerData({ env = process.env, poolFacto
             tableMissing = true;
             break;
           }
-          if (String(error?.code) === "42703" && columns.includes("ping_region")) {
-            columns = columns.filter(column => column !== "ping_region");
-            missingRegionColumn = true;
+          const missingColumn = missingLegacyColumn(error, columns);
+          if (missingColumn) {
+            columns = columns.filter(column => column !== missingColumn);
+            missingColumns.add(missingColumn);
             continue;
           }
           throw error;
@@ -162,9 +192,7 @@ export async function migrateLegacyAutoPingerData({ env = process.env, poolFacto
         const batch = result.rows || [];
         if (!batch.length) break;
         for (const row of batch) {
-          const values = DATA_COLUMNS.map(column => column === "ping_region"
-            ? (missingRegionColumn ? "us" : row.ping_region || "us")
-            : row[column]);
+          const values = migrationValues(row, missingColumns);
           const inserted = await target.query(INSERT_SQL, values);
           if (inserted.rows?.[0]) {
             imported++;

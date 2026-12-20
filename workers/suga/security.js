@@ -1,9 +1,14 @@
 import { lookup as dnsLookup } from "node:dns/promises";
+import { spawn as spawnProcess } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+import { domainToASCII } from "node:url";
 import http from "node:http";
 import https from "node:https";
 import ipaddr from "ipaddr.js";
 
 export const AUTO_PINGER_MAX_URL_LENGTH = 2_048;
+export const AUTO_PINGER_MAX_KEYWORD_LENGTH = 200;
+export const AUTO_PINGER_MAX_KEYWORD_BODY_BYTES = 64 * 1_024;
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
   "metadata",
@@ -111,6 +116,39 @@ export async function validateTargetUrl(value, options = {}) {
   return url.href;
 }
 
+/** Accept only a bare public hostname or IP address for an ICMP echo monitor. */
+export function parsePublicIcmpHost(value) {
+  const invalid = () => targetError("AUTOPINGER_INVALID_ICMP_TARGET");
+  const raw = String(value || "").trim();
+  if (!raw || raw.length > 253 || /\s|[/?#@%]/u.test(raw) || /[\u0000-\u001f\u007f]/u.test(raw) || raw.includes(String.fromCharCode(92)) || raw.includes("://")) {
+    throw invalid();
+  }
+  let host = raw;
+  if (raw.startsWith("[") && raw.endsWith("]")) host = raw.slice(1, -1);
+  else if (raw.includes("[") || raw.includes("]")) throw invalid();
+
+  if (ipaddr.isValid(host)) {
+    if (!isPublicAddress(host)) throw targetError("AUTOPINGER_TARGET_BLOCKED");
+    return ipaddr.process(host).toString();
+  }
+  if (host.includes(":") || /[^\p{L}\p{N}.-]/u.test(host)) throw invalid();
+  const ascii = domainToASCII(host).toLowerCase().replace(/\.$/, "");
+  if (!ascii || ascii.length > 253 || ascii.split(".").some(label => !label || label.length > 63 || label.startsWith("-") || label.endsWith("-"))) {
+    throw invalid();
+  }
+  const normalized = hostWithoutBrackets(ascii);
+  if (BLOCKED_HOSTNAMES.has(normalized) || BLOCKED_SUFFIXES.some(suffix => normalized.endsWith(suffix))) {
+    throw targetError("AUTOPINGER_TARGET_BLOCKED");
+  }
+  return normalized;
+}
+
+export async function validateIcmpTarget(value, options = {}) {
+  const host = parsePublicIcmpHost(value);
+  await resolvePublicHost(host, options);
+  return host;
+}
+
 /** A socket lookup that revalidates DNS at connect time, preventing DNS rebinding to private ranges. */
 export function createPublicLookup(lookupAll = defaultLookupAll) {
   return function publicLookup(hostname, options, callback) {
@@ -152,13 +190,107 @@ function elapsedSince(start, clock) {
   return Math.min(300_000, Math.max(0, Math.round(Number(clock()) - start)));
 }
 
-/** One bounded HTTP(S) request. Redirects are intentionally not followed and response bodies are discarded. */
+function safeIcmpResult(result, clock, latencyMs = null) {
+  const now = Number(clock());
+  return {
+    result,
+    statusCode: null,
+    latencyMs: Number.isFinite(latencyMs) && latencyMs >= 0 ? Math.min(300_000, Math.round(latencyMs)) : null,
+    checkedAt: new Date(Number.isFinite(now) ? now : Date.now()).toISOString(),
+  };
+}
+
+/**
+ * One native ICMP echo check. DNS is resolved and every address is checked
+ * before a numeric public address is passed to ping, so the child never resolves
+ * an attacker-controlled hostname itself. No shell is involved.
+ */
+export async function pingIcmpTarget(monitor, {
+  timeoutMs = 8_000,
+  clock = Date.now,
+  lookupAll = defaultLookupAll,
+  spawnImpl = spawnProcess,
+  platform = process.platform,
+  signal,
+} = {}) {
+  let host;
+  let addresses;
+  try {
+    host = parsePublicIcmpHost(monitor?.targetUrl ?? monitor?.target);
+    addresses = await resolvePublicHost(host, { lookupAll });
+  } catch (error) {
+    const result = error?.code === "AUTOPINGER_TARGET_BLOCKED" ? "blocked_target"
+      : error?.code === "AUTOPINGER_DNS_LOOKUP" ? "dns_error" : "request_error";
+    return safeIcmpResult(result, clock);
+  }
+  if (signal?.aborted) return safeIcmpResult("icmp_error", clock);
+  const address = addresses.find(item => item.family === 4)?.address || addresses[0]?.address;
+  if (!address) return safeIcmpResult("dns_error", clock);
+  const boundedTimeout = Math.min(30_000, Math.max(250, Math.floor(Number(timeoutMs) || 8_000)));
+  const args = platform === "win32"
+    ? ["-n", "1", "-w", String(boundedTimeout), address]
+    : platform === "darwin"
+      ? ["-n", "-c", "1", "-W", String(boundedTimeout), address]
+      : ["-n", "-c", "1", "-W", String(Math.max(1, Math.ceil(boundedTimeout / 1_000))), address];
+
+  return new Promise(resolve => {
+    let child;
+    let settled = false;
+    let timedOut = false;
+    let output = "";
+    const finish = (result, latencyMs = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(safeIcmpResult(result, clock, latencyMs));
+    };
+    const stop = () => {
+      try { child?.kill?.("SIGKILL"); } catch { finish(timedOut ? "icmp_timeout" : "icmp_error"); }
+    };
+    const onAbort = () => { if (!timedOut) stop(); };
+    const timer = setTimeout(() => { timedOut = true; stop(); }, boundedTimeout);
+    if (signal?.aborted) { clearTimeout(timer); finish("icmp_error"); return; }
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      child = spawnImpl("ping", args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      finish(error?.code === "ENOENT" ? "icmp_unavailable" : "icmp_error");
+      return;
+    }
+    const capture = chunk => {
+      if (output.length >= 8_192) return;
+      output += Buffer.from(chunk).toString("utf8").slice(0, 8_192 - output.length);
+    };
+    child.stdout?.on?.("data", capture);
+    child.stderr?.on?.("data", capture);
+    child.once?.("error", error => finish(error?.code === "ENOENT" ? "icmp_unavailable" : "icmp_error"));
+    child.once?.("close", code => {
+      if (settled) return;
+      if (timedOut) { finish("icmp_timeout"); return; }
+      if (code === 0) {
+        const match = output.match(/time[=<] *([0-9]+(?:[.][0-9]+)?) *ms/i);
+        finish("icmp_response", match ? Number(match[1]) : null);
+      } else if (code === 1) finish("icmp_timeout");
+      else finish("icmp_error");
+    });
+  });
+}
+
+/** One bounded HTTP(S) request. Redirects are intentionally not followed. */
 export async function pingTarget(monitor, {
   timeoutMs = 8_000,
   clock = Date.now,
   lookupAll = defaultLookupAll,
   requestImpl = defaultRequest,
+  spawnImpl = spawnProcess,
+  platform = process.platform,
+  signal,
 } = {}) {
+  const monitorType = String(monitor?.monitorType ?? monitor?.type ?? "http").trim().toLowerCase();
+  if (monitorType === "icmp") return pingIcmpTarget(monitor, { timeoutMs, clock, lookupAll, spawnImpl, platform, signal });
+  const keyword = monitorType === "keyword" && typeof monitor?.keyword === "string" ? monitor.keyword.trim() : "";
   const startedAt = Number(clock());
   const checkedAtNow = () => {
     const value = Number(clock());
@@ -177,7 +309,9 @@ export async function pingTarget(monitor, {
   }
 
   const method = String(monitor?.method || "GET").toUpperCase();
-  if (!["GET", "HEAD"].includes(method)) {
+  const keywordValid = keyword.length > 0 && keyword.length <= AUTO_PINGER_MAX_KEYWORD_LENGTH && ![...keyword].some(char => { const code = char.charCodeAt(0); return code < 32 || code === 127; });
+  if (!(["http", "keyword"].includes(monitorType)) || !["GET", "HEAD"].includes(method)
+      || (monitorType === "keyword" && (method !== "GET" || !keywordValid))) {
     return { result: "request_error", statusCode: null, latencyMs: elapsedSince(startedAt, clock), checkedAt: checkedAtNow() };
   }
   const controller = new AbortController();
@@ -192,6 +326,7 @@ export async function pingTarget(monitor, {
     headers: {
       "user-agent": "Suga-Auto-Pinger/1.0",
       accept: "*/*",
+      "accept-encoding": "identity",
       "cache-control": "no-cache",
     },
   };
@@ -214,10 +349,54 @@ export async function pingTarget(monitor, {
     try {
       request = requestImpl(url, options, response => {
         const statusCode = Number(response?.statusCode);
-        const result = statusCode >= 200 && statusCode < 400 ? "http_response" : "http_error";
-        // Status and headers are enough for an uptime check. Never buffer the response body.
-        finish(result, statusCode);
-        try { response?.destroy?.(); } catch {}
+        if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
+          finish("request_error");
+          try { response?.destroy?.(); } catch {}
+          return;
+        }
+        if (statusCode >= 400) {
+          finish("http_error", statusCode);
+          try { response?.destroy?.(); } catch {}
+          return;
+        }
+        if (monitorType !== "keyword") {
+          // Status and headers are enough for a standard uptime check.
+          finish("http_response", statusCode);
+          try { response?.destroy?.(); } catch {}
+          return;
+        }
+        const encoding = String(response?.headers?.["content-encoding"] || "identity").toLowerCase();
+        if (encoding && encoding !== "identity") {
+          finish("keyword_unverified", statusCode);
+          try { response?.destroy?.(); } catch {}
+          return;
+        }
+        const decoder = new StringDecoder("utf8");
+        const expected = keyword.toLowerCase();
+        let body = "";
+        let bytes = 0;
+        response?.on?.("data", chunk => {
+          if (settled) return;
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          const slice = buffer.subarray(0, Math.max(0, AUTO_PINGER_MAX_KEYWORD_BODY_BYTES - bytes));
+          bytes += slice.length;
+          body += decoder.write(slice);
+          if (body.toLowerCase().includes(expected)) {
+            finish("keyword_match", statusCode);
+            try { response?.destroy?.(); } catch {}
+            return;
+          }
+          if (slice.length < buffer.length) {
+            finish("keyword_unverified", statusCode);
+            try { response?.destroy?.(); } catch {}
+          }
+        });
+        response?.on?.("error", () => finish("request_error", statusCode));
+        response?.on?.("end", () => {
+          if (settled) return;
+          body += decoder.end();
+          finish(body.toLowerCase().includes(expected) ? "keyword_match" : "keyword_missing", statusCode);
+        });
       });
     } catch {
       finish("request_error");
@@ -232,4 +411,107 @@ export async function pingTarget(monitor, {
     try { request?.end?.(); }
     catch { finish("request_error"); }
   }).finally(() => clearTimeout(timer));
+}
+
+/**
+ * A bounded Vercel-to-worker probe. Only HTTPS health URLs are accepted, DNS is
+ * revalidated at socket connect time, redirects are not followed, and the tiny
+ * response must identify the expected Suga region before latency is reported.
+ */
+export async function probeAutoPingerHealth(value, expectedRegion, {
+  timeoutMs = 1_800,
+  clock = Date.now,
+  lookupAll = defaultLookupAll,
+  requestImpl = defaultRequest,
+  signal,
+} = {}) {
+  const startedAt = Number(clock());
+  const checkedAtNow = () => {
+    const valueNow = Number(clock());
+    return new Date(Number.isFinite(valueNow) ? valueNow : Date.now()).toISOString();
+  };
+  const unavailable = () => ({ status: "unavailable", latencyMs: null, checkedAt: checkedAtNow() });
+  let url;
+  try {
+    url = parsePublicHttpUrl(value);
+    if (url.protocol !== "https:" || url.pathname !== "/health/autopinger" || url.search || url.hash || url.port) return unavailable();
+  } catch {
+    return unavailable();
+  }
+  if (typeof expectedRegion !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(expectedRegion)) return unavailable();
+  if (signal?.aborted) return unavailable();
+
+  const controller = new AbortController();
+  const boundedTimeout = Math.min(5_000, Math.max(250, Math.floor(Number(timeoutMs) || 1_800)));
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const timer = setTimeout(() => controller.abort(), boundedTimeout);
+
+  try {
+    return await new Promise(resolve => {
+      let settled = false;
+      let request;
+      const finish = healthy => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        requestSignal.removeEventListener("abort", onAbort);
+        resolve({
+          status: healthy ? "healthy" : "unavailable",
+          latencyMs: healthy ? elapsedSince(startedAt, clock) : null,
+          checkedAt: checkedAtNow(),
+        });
+      };
+      const onAbort = () => {
+        try { request?.destroy?.(Object.assign(new Error("Health probe aborted."), { code: "ABORT_ERR" })); }
+        catch { finish(false); }
+      };
+      requestSignal.addEventListener("abort", onAbort, { once: true });
+      if (requestSignal.aborted) { finish(false); return; }
+
+      try {
+        request = requestImpl(url, {
+          method: "GET",
+          signal: requestSignal,
+          lookup: createPublicLookup(lookupAll),
+          agent: false,
+          maxHeaderSize: 4_096,
+          headers: {
+            "user-agent": "Suga-Auto-Pinger-Health/1.0",
+            accept: "application/json",
+            "cache-control": "no-cache",
+          },
+        }, response => {
+          const contentType = String(response?.headers?.["content-type"] || "").toLowerCase().split(";", 1)[0].trim();
+          let body = "";
+          let bytes = 0;
+          response?.on?.("data", chunk => {
+            const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            bytes += data.length;
+            if (bytes > 512) {
+              finish(false);
+              try { request?.destroy?.(); } catch {}
+              return;
+            }
+            body += data.toString("utf8");
+          });
+          response?.on?.("error", () => finish(false));
+          response?.on?.("end", () => {
+            if (Number(response?.statusCode) !== 200 || contentType !== "application/json") { finish(false); return; }
+            try {
+              const payload = JSON.parse(body);
+              finish(payload?.ok === true && payload?.service === "suga-auto-pinger" && payload?.region === expectedRegion);
+            } catch { finish(false); }
+          });
+        });
+      } catch {
+        finish(false);
+        return;
+      }
+      request?.on?.("error", () => finish(false));
+      try { request?.end?.(); }
+      catch { finish(false); }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }

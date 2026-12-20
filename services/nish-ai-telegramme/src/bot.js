@@ -2,7 +2,7 @@ import {localConversationReply} from './conversationIntent.js';
 import {validateSvg} from './svgSafety.js';
 import {createSessionRecall,recallPageNumber,formatRecallPage} from './chatRecall.js';
 import {LIVE_DATA_TOOLS,lookupLiveData,parseLiveDataRequest,formatLiveData,withoutLiveSources} from './liveData.js';
-import {weatherPlace,getCurrentWeather,formatCurrentWeather} from './currentWeather.js';
+import {weatherPlaces,getCurrentWeather,formatCurrentWeather} from './currentWeather.js';
 import {searchPublicWeb} from './webSearch.js';
 import {CLIENT_FILE_TOOLS,executeClientFileTool} from './clientFileTools.js';
 import {resourceBudget as defaultResourceBudget} from './resourceBudget.js';
@@ -155,7 +155,15 @@ export const replyTimeoutMs=config=>Number.isFinite(config?.requestTotalTimeoutM
 // Leave part of the total turn budget for rendering, validation and sending.
 export const fileGenerationTimeoutMs=config=>{const total=replyTimeoutMs(config);return Math.max(1,total-Math.min(30000,Math.floor(total/5)));};
 export const isCurrentWeatherRequest=text=>/\b(?:temp|temperature|weather)\b/i.test(String(text).replace(/\bcurrentweather\b/gi,'current weather'))&&!/\b(?:yesterday|historical|history|last week|last year|tomorrow|forecast|convert|celsius|fahrenheit)\b/i.test(String(text))&&!/\b(?:create|make|send|save|remember|schedule|remind|delete|buy|pay|post|upload|convert)\b/i.test(String(text));
-export const safeRecoveryRequest=text=>/^(?:hi|hello|hey|what can (?:u|you) do|what are your capabilities|help me get started)[.!?\s]*$/i.test(String(text).trim())||isCapabilitiesRequest(text)||isCurrentWeatherRequest(text)||/^(?:search (?:the web |online )?for .{1,250}|(?:what is |what’s )?(?:the )?distance (?:from|between) .{1,200}|.{1,80} distance from .{1,80})[.!?\s]*$/i.test(String(text).trim());
+const RECOVERY_SIDE_EFFECT_RE=/\b(?:pay|buy|purchase|delete|remove|update|modify|schedule|remind|remember|book|reserve|cancel|order|transfer|withdraw|deposit|submit|approve|reject|post|publish|upload|execute|install|email|dm|call|invite|change password|change settings)\b/i;
+const READ_ONLY_RECOVERY_RE=/^(?:what|who|when|where|why|how|explain|describe|define|summari[sz]e|compare|translate|calculate|tell me|can you explain|could you explain|please explain|search|find|list)\b/i;
+export function safeRecoveryRequest(text){
+ const value=String(text||'').trim();
+ if(!value||value.length>7_200||RECOVERY_SIDE_EFFECT_RE.test(value))return false;
+ if(/^(?:hi|hello|hey|what can (?:u|you) do|what are your capabilities|help me get started)[.!?\s]*$/i.test(value)||isCapabilitiesRequest(value)||isCurrentWeatherRequest(value))return true;
+ if(/^(?:search (?:the web |online )?for .{1,250}|(?:what is |what’s )?(?:the )?distance (?:from|between) .{1,200}|.{1,80} distance from .{1,80})[.!?\s]*$/i.test(value))return true;
+ return READ_ONLY_RECOVERY_RE.test(value);
+}
 
 export function createBotHandler({ config, workspaces = createWorkspaces(), sessions, virtualCli, business, media, secrets = [], aiClient, telegram, rateLimiter, concurrencyLimiter, logger, resourceBudget=defaultResourceBudget, now=Date.now, webSearch=searchPublicWeb, weatherLookup=getCurrentWeather, liveDataLookup=lookupLiveData,
   botInfo = { id: null, username: "" } }) {
@@ -314,14 +322,23 @@ export function createBotHandler({ config, workspaces = createWorkspaces(), sess
               return;
             }
             const previousWeather=cache.get(key);
-            const weatherLocation=!currentUpload&&!outputPolicy.pdf&&!outputPolicy.files&&!capabilityQuestion?weatherPlace(redact(requestPrompt),previousWeather?.weatherPlace&&now()-previousWeather.time<=300000?previousWeather.weatherPlace:''):null;
-            if(weatherLocation){
+            const previousPlaces=previousWeather?.weatherPlaces||(previousWeather?.weatherPlace?[previousWeather.weatherPlace]:[]);
+            const weatherLocations=!currentUpload&&!outputPolicy.pdf&&!outputPolicy.files&&!capabilityQuestion?weatherPlaces(redact(requestPrompt),now()-previousWeather?.time<=300000?previousPlaces:[]):null;
+            if(weatherLocations){
               try{
-                const reading=await weatherLookup(weatherLocation,{signal:turnController.signal});
+                const readings=await Promise.all(weatherLocations.map(async place=>{
+                  try{return {place,reading:await weatherLookup(place,{signal:turnController.signal})};}
+                  catch{return {place,error:true};}
+                }));
                 if(turnController.signal.aborted)return;
-                const weatherAnswer=redact(formatCurrentWeather(reading));
+                const verified=readings.filter(item=>item.reading);
+                if(!verified.length)throw new Error('No current conditions verified');
+                const weatherAnswer=redact([
+                  ...verified.map(item=>formatCurrentWeather(item.reading)),
+                  ...readings.filter(item=>!item.reading).map(item=>`${item.place}: Current conditions could not be verified.`),
+                ].join('\n\n'));
                 await send(weatherAnswer);
-                cache.set(key,{time:now(),messages:[],pdfDelivered:false,weatherPlace:weatherLocation});
+                cache.set(key,{time:now(),messages:[],pdfDelivered:false,weatherPlaces:[...weatherLocations],weatherPlace:weatherLocations.length===1?weatherLocations[0]:undefined});
                 while(cache.size>64)cache.delete(cache.keys().next().value);
                 try{await business?.saveTurn?.(message,requestPrompt,weatherAnswer);await business?.saveRequest?.(message,requestPrompt,weatherAnswer,'completed');}catch{/* Delivery succeeded; no durability claim. */}
                 return;
@@ -429,7 +446,7 @@ export function createBotHandler({ config, workspaces = createWorkspaces(), sess
             const outputRule=outputPolicy.pdf?`Current request explicitly permits PDF output, at most ${outputPolicy.maximumPdfs}. A topic plus page count is sufficient to begin; choose a sensible outline without demanding a previous document. Return actual artifacts, not placeholders, sandbox links or descriptions of hypothetical files. Client-owned handoffs create_svg_image({filename,svg}) can register each safe self-contained SVG page; do not use create_text_file for a PDF.${outputPolicy.requestedPages?` The requested PDF must contain exactly ${outputPolicy.requestedPages} pages in one PDF document. For 2–12 pages, return one actual self-contained SVG artifact per page, in page order, or one genuine multipage PDF artifact. Telegram can assemble the complete SVG artifact set into one PDF. A prose description is not an artifact. Do not substitute one SVG for multiple pages. For more than 12 pages return a genuine multipage PDF; local SVG assembly is bounded to 12 pages.`:''} Do not duplicate files. For a custom visual layout you may return a self-contained SVG artifact with the actual page design; Telegram converts that SVG canvas into a PDF without a fixed header/footer template. Use internal SVG gradients if desired, never external resources. Use Noto Sans for Latin text and Noto Sans Devanagari for Hindi; avoid emoji/icon-font glyphs that may be missing. Text must be readable, with explicit font sizes, contrast and in-bounds positions. A request for a good GUI/layout PDF means visually redesign the current document, not write about GUI design principles. Preserve the uploaded/previous document topic and facts; if there is no identifiable document/topic, ask which content to design. Never promise exact fidelity or selectable text: this is a rasterized PDF.`:outputPolicy.files?'The current user explicitly requests a supported non-PDF file. A client-owned handoff create_text_file({filename,content}) creates an inert UTF-8 file, including Markdown; create_svg_image({filename,svg}) creates safe SVG. create_docx_file({filename,title?,paragraphs}) creates a real DOCX with up to 80 text paragraphs; create_xlsx_file({filename,sheetName?,rows}) creates a real single-sheet XLSX with up to 100 rows and 20 columns. Spreadsheet strings are literal, not formulas. Additional real document handoffs: create_pptx_file({filename,slides:[{title,body}],background?,foreground?,accent?}) supports up to 12 text slides with optional hex colors; create_odt_file({filename,title,paragraphs}) supports up to 80 paragraphs; create_epub_file({filename,title,language?,chapters:[{title,paragraphs}]}) supports up to 12 chapters. Each document tool has an 18k-character argument limit. These handoffs produce artifacts, not delivery confirmation. Return the actual requested format and only necessary artifacts; do not turn it into a PDF or revive an older document task.':'Answer the current question directly inline. Do not resume completed tasks, generate attachments, or execute actions merely mentioned in old context.';
             const liveRules=`${outputRule}\nUse tools only when the current request needs live/external information, uploaded/saved data, or an explicitly requested action/file. Ordinary conversation and self-contained explanations or rewrites need no tools. Never run tools just because old context mentions them. When tools are needed, complete the current authorized request rather than merely promising. Independent read-only tool calls may be batched (up to three at a time); file creation, page ordering and consequential actions remain sequential. Client-owned live tools: get_current_weather({place}), get_air_quality({place}), get_place_location({place}), get_local_time({place}) or get_local_time({timezone}), and get_exchange_rate({from,to,amount?}) with uppercase ISO currency codes. Four live tool calls per turn. Use the resolved place, timestamp, units and source actually returned. For weather, air quality, place/location, local time and exchange-rate answers, keep sources as internal evidence and omit provider names, source labels and source URLs from the visible reply unless the user explicitly asks for sources or links. Preserve units, timestamps and model/reference-rate uncertainty; do not hide failures. Geocoding is a public place match, never device location; FX is a published daily reference rate, not a live market quote; air/weather values are model estimates. Do not imply support for every live domain. Use search_web({query,limit?}) for bounded public search (up to five results, three searches per turn), then inspect relevant public sources with fetch_url_markdown/run_curl; cite evidence actually returned and distinguish failed lookups. Do not claim a search ran without results. Think carefully before answering, but show only concise safe progress and the answer, not private reasoning.${isCurrentWeatherRequest(requestPrompt)?'\nFor this current-weather question, use an available live lookup now, not a promise to search later. Report temperature only with actually obtained location, units, observation time and source evidence; omit source labels and URLs from the visible answer unless requested. If lookup is unavailable or fails, say you cannot verify it; do not substitute city trivia, earlier tasks or fabricated readings.':''}${capabilityQuestion?`\n${CAPABILITY_RULE}\nThis is a capability question, not an instruction to run a tool or convert input. ${capabilityKind(requestPrompt)==='curl'?'Restricted curl supports bounded public HTTPS GET when enabled and authorized, not a host shell or POST/private-address/credential requests. No command has been run.':''}`:''}`;
             const messages = [...(priorTaskContext?(cache.get(key)?.messages || []):[]), { role: "user", content: `${redact(prompt).slice(-Math.min(7200,8000-liveRules.length-2))}\n\n${liveRules}` }];
-            const hideLiveSources=Boolean(weatherLocation||directLive)&&! /\b(?:sources?|links?|citations?)\b/i.test(requestPrompt);
+            const hideLiveSources=Boolean(weatherLocations||directLive)&&! /\b(?:sources?|links?|citations?)\b/i.test(requestPrompt);
             const presentLive=value=>hideLiveSources?withoutLiveSources(value):value;
             const thoughtStarted=Date.now();
             const status = await send("Thinking…");
@@ -531,13 +548,13 @@ export function createBotHandler({ config, workspaces = createWorkspaces(), sess
                 if(++webSearches>3)return {ok:false,error:'Search limit reached for this turn'};
                 return Promise.resolve().then(async()=>({ok:true,content:JSON.stringify(await webSearch({...call.args,query:typeof call.args?.query==='string'?redact(call.args.query):call.args?.query},{signal}))})).catch(()=>({ok:false,error:'Public web search unavailable, blocked or returned no usable results. No live facts verified.'}));
               }return call.name==='pin_file'?pinFile(call.args):call.name==='search_database_files'&&business?.searchDatabaseFiles?searchDatabaseFiles(call.args):call.name==='load_database_file'&&business?.loadDatabaseFile?loadDatabaseFile(call.args):call.name==='send_saved_file'&&business?.sendSavedFile?deliverSavedFile(call):call.name==='recall_chat_memory'&&business?.recall?Promise.resolve().then(()=>({ok:true,content:business.recall(message,call.args)})).catch(()=>({ok:false,error:'Memory recall unavailable or invalid query'})):virtualCli && session ? virtualCli.execute(session,call) : { ok:false, error:"CLI disabled or unauthorized; uploaded text is included in workspaceFiles context." };},
-              onContent: async value => { if (replyClosed||signal.aborted) return;activity();if(String(value||'').trim())markOutput();content = (outputPolicy.pdf||outputPolicy.files)?'Preparing the requested file. Delivery is not confirmed yet.':presentLive(inlineReplyWithoutPdfClaims(redact(value),requestPrompt)); partialReply=content; await preview(); },
+              onContent: async value => { if (replyClosed||signal.aborted) return;activity();if(!(outputPolicy.pdf||outputPolicy.files)&&String(value||'').trim())markOutput();content = (outputPolicy.pdf||outputPolicy.files)?'Preparing the requested file. Delivery is not confirmed yet.':presentLive(inlineReplyWithoutPdfClaims(redact(value),requestPrompt)); partialReply=content; await preview(); },
               onToolStatus: async event => { if (replyClosed||signal.aborted) return; activity();if(event.tools?.length)markOutput(); lines = (event.tools || []).filter(t=>outputPolicy.pdf||!pdfTool(t.name)).slice(-1).map(t => t.status==='failed'?'A step could not be completed.':t.status==='completed'?'Processing the result…':'Working on the request…'); await preview(); },
               onPinnedFiles:()=>{if(replyClosed||signal.aborted)return;pinsObserved=true;for(const file of artifacts)file.buffer.fill(0);artifacts.length=0;artifactBytes=0;pdfCount=0;},
               onArtifactDeliveryError:()=>{skippedArtifacts=true;},
               onArtifact: (artifact,meta) => {if(replyClosed||signal.aborted||(pinsObserved&&!meta?.pinned))return;activity();markOutput();collectArtifact(artifact,{allowCutoff:meta?.pinned===true,pinned:meta?.pinned===true});},
             }), { signal:AbortSignal.any([turnController.signal,generationAbort.signal]),idleMs:config.requestIdleTimeoutMs||45000,totalMs:(outputPolicy.pdf||outputPolicy.files)?fileGenerationTimeoutMs(config):replyTimeoutMs(config),
-              retrySafe:safeRecoveryRequest(requestPrompt)&&!message.document&&!message.photo&&!message.voice&&!message.audio&&!message.video&&!message.reply_to_message,
+              retrySafe:safeRecoveryRequest(requestPrompt)&&!outputPolicy.pdf&&!outputPolicy.files&&!message.document&&!message.photo&&!message.voice&&!message.audio&&!message.video&&!message.reply_to_message,
               onRetry:async()=>{content='Reconnecting to the AI…';lastEdit=0;await preview();content='';},
             })
               .catch(error=>{

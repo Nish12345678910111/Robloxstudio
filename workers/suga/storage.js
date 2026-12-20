@@ -19,11 +19,16 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
     user_id UUID NOT NULL,
     target_url TEXT NOT NULL CHECK (char_length(target_url) BETWEEN 1 AND 2048),
     method TEXT NOT NULL CHECK (method IN ('GET','HEAD')),
+    monitor_type TEXT NOT NULL DEFAULT 'http' CHECK (monitor_type IN ('http','keyword','icmp')),
+    keyword TEXT CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200),
     interval_seconds INTEGER NOT NULL CHECK (interval_seconds BETWEEN ${AUTO_PINGER_MIN_INTERVAL_SECONDS} AND ${AUTO_PINGER_MAX_INTERVAL_SECONDS}),
     ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$'),
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     next_ping_at TIMESTAMPTZ,
-    last_result TEXT CHECK (last_result IS NULL OR last_result IN ('http_response','http_error','timeout','dns_error','blocked_target','tls_error','connect_error','request_error')),
+    last_result TEXT CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
+      'http_response','http_error','keyword_match','keyword_missing','keyword_unverified',
+      'icmp_response','icmp_timeout','icmp_error','icmp_unavailable','timeout','dns_error',
+      'blocked_target','tls_error','connect_error','request_error')),
     last_status_code SMALLINT CHECK (last_status_code IS NULL OR last_status_code BETWEEN 100 AND 599),
     last_latency_ms INTEGER CHECK (last_latency_ms IS NULL OR last_latency_ms BETWEEN 0 AND 300000),
     last_checked_at TIMESTAMPTZ,
@@ -31,6 +36,21 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$')`,
+  `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS monitor_type TEXT NOT NULL DEFAULT 'http' CHECK (monitor_type IN ('http','keyword','icmp'))`,
+  `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS keyword TEXT CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200)`,
+  `DO $$ DECLARE item RECORD; BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND conname='auto_pinger_last_result_check') THEN
+      FOR item IN SELECT c.conname FROM pg_constraint c
+        WHERE c.conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND c.contype='c'
+          AND EXISTS (SELECT 1 FROM unnest(c.conkey) AS keynum(attnum)
+            JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=keynum.attnum WHERE a.attname='last_result')
+      LOOP EXECUTE format('ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} DROP CONSTRAINT %I',item.conname); END LOOP;
+      ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
+        'http_response','http_error','keyword_match','keyword_missing','keyword_unverified',
+        'icmp_response','icmp_timeout','icmp_error','icmp_unavailable','timeout','dns_error',
+        'blocked_target','tls_error','connect_error','request_error'));
+    END IF;
+  END; $$`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_owner_created_idx ON public.${AUTO_PINGER_DATA_TABLE}(user_id,created_at DESC,id DESC)`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_due_idx ON public.${AUTO_PINGER_DATA_TABLE}(next_ping_at,id) WHERE next_ping_at IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_region_due_idx ON public.${AUTO_PINGER_DATA_TABLE}(ping_region,next_ping_at,id) WHERE next_ping_at IS NOT NULL`,
@@ -43,9 +63,15 @@ const CONNECTION_CODES = new Set([
   "08000", "08001", "08003", "08006", "57P01", "57P02", "57P03",
   "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH",
 ]);
-const PUBLIC_MONITOR_COLUMNS = `id,user_id,target_url,method,interval_seconds,ping_region,enabled,next_ping_at,
+const PUBLIC_MONITOR_COLUMNS = `id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled,next_ping_at,
   last_result,last_status_code,last_latency_ms,last_checked_at,created_at,updated_at`;
-const RESULT_TYPES = new Set(["http_response", "http_error", "timeout", "dns_error", "blocked_target", "tls_error", "connect_error", "request_error"]);
+const RESULT_TYPES = new Set([
+  "http_response", "http_error", "keyword_match", "keyword_missing", "keyword_unverified",
+  "icmp_response", "icmp_timeout", "icmp_error", "icmp_unavailable",
+  "timeout", "dns_error", "blocked_target", "tls_error", "connect_error", "request_error",
+]);
+const MONITOR_TYPES = new Set(["http", "keyword", "icmp"]);
+const MAX_KEYWORD_CHARS = 200;
 
 function autoPingerError(code, message = "Auto Pinger storage is temporarily unavailable.") {
   return Object.assign(new Error(message), { name: "AutoPingerStorageError", code });
@@ -156,10 +182,14 @@ function dateValue(value) {
 
 export function publicMonitorRecord(row) {
   if (!row) return null;
+  const rawType = String(row.monitor_type ?? row.monitorType ?? "http").toLowerCase();
+  const monitorType = MONITOR_TYPES.has(rawType) ? rawType : "http";
   return {
     id: String(row.id || ""),
     targetUrl: String(row.target_url ?? row.targetUrl ?? ""),
-    method: String(row.method || "GET"),
+    monitorType,
+    method: monitorType === "icmp" ? "ICMP" : String(row.method || "GET"),
+    keyword: monitorType === "keyword" ? String(row.keyword ?? "") : null,
     intervalSeconds: Number(row.interval_seconds ?? row.intervalSeconds) || 30,
     serverRegion: normalizeAutoPingerRegion(row.ping_region ?? row.serverRegion) || AUTO_PINGER_DEFAULT_REGION,
     enabled: row.enabled !== false,
@@ -231,6 +261,16 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
 
   async function createMonitor(accountId, input, env = {}) {
     const owner = assertAccountId(accountId);
+    const monitorType = String(input?.monitorType || "http").toLowerCase();
+    const keyword = monitorType === "keyword" ? String(input?.keyword || "").trim() : null;
+    const validKeyword = typeof keyword === "string" && keyword.length > 0 && keyword.length <= MAX_KEYWORD_CHARS
+      && ![...keyword].some(char => { const code = char.charCodeAt(0); return code < 32 || code === 127; });
+    const method = monitorType === "icmp" || monitorType === "keyword" ? "GET" : String(input?.method || "GET").toUpperCase();
+    if (!MONITOR_TYPES.has(monitorType)) throw autoPingerError("AUTOPINGER_INVALID_MONITOR_TYPE");
+    if ((monitorType === "keyword" && !validKeyword) || (monitorType !== "keyword" && input?.keyword != null && String(input.keyword).trim())) {
+      throw autoPingerError("AUTOPINGER_INVALID_KEYWORD");
+    }
+    if (monitorType === "http" && !["GET", "HEAD"].includes(method)) throw autoPingerError("AUTOPINGER_INVALID_METHOD");
     const pingRegion = normalizeAutoPingerRegion(input?.serverRegion ?? input?.pingRegion ?? AUTO_PINGER_DEFAULT_REGION);
     if (!pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
     const database = requiredDatabase(env);
@@ -240,9 +280,9 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
       if (existingCount >= AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT) throw autoPingerError("AUTOPINGER_MONITOR_LIMIT");
       const { rows } = await poolFor(database).query(
         `INSERT INTO public.${AUTO_PINGER_DATA_TABLE}
-          (user_id,target_url,method,interval_seconds,ping_region,enabled,next_ping_at)
-         VALUES($1,$2,$3,$4,$5,TRUE,now()) RETURNING ${PUBLIC_MONITOR_COLUMNS}`,
-        [owner, input.targetUrl, input.method, input.intervalSeconds, pingRegion]);
+          (user_id,target_url,method,interval_seconds,ping_region,monitor_type,keyword,enabled,next_ping_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,TRUE,now()) RETURNING ${PUBLIC_MONITOR_COLUMNS}`,
+        [owner, input.targetUrl, method, input.intervalSeconds, pingRegion, monitorType, keyword]);
       if (!rows[0]) throw autoPingerError("AUTOPINGER_INSERT_FAILED");
       return publicMonitorRecord(rows[0]);
     } catch (error) {
@@ -275,25 +315,35 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     if (!id) return null;
     const pingRegion = input?.serverRegion === undefined ? null : normalizeAutoPingerRegion(input.serverRegion);
     if (input?.serverRegion !== undefined && !pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
+    const monitorType = input?.monitorType === undefined ? null : String(input.monitorType).toLowerCase();
+    if (monitorType !== null && !MONITOR_TYPES.has(monitorType)) throw autoPingerError("AUTOPINGER_INVALID_MONITOR_TYPE");
+    const keyword = input?.keyword === undefined ? null : input.keyword == null ? null : String(input.keyword).trim();
+    if (keyword && (keyword.length > MAX_KEYWORD_CHARS || [...keyword].some(char => { const code = char.charCodeAt(0); return code < 32 || code === 127; }))) throw autoPingerError("AUTOPINGER_INVALID_KEYWORD");
+    if (monitorType === "keyword" && input?.keyword !== undefined && !keyword) throw autoPingerError("AUTOPINGER_INVALID_KEYWORD");
+    if (monitorType && monitorType !== "keyword" && keyword) throw autoPingerError("AUTOPINGER_INVALID_KEYWORD");
+    const method = monitorType && monitorType !== "http" ? "GET" : input?.method ?? null;
+    if (method !== null && !["GET", "HEAD"].includes(String(method).toUpperCase())) throw autoPingerError("AUTOPINGER_INVALID_METHOD");
     const database = requiredDatabase(env);
     try {
       await prepareSchema(database);
       const { rows } = await poolFor(database).query(
         `UPDATE public.${AUTO_PINGER_DATA_TABLE}
          SET target_url=COALESCE($3,target_url),
-             method=COALESCE($4,method),
+             monitor_type=COALESCE($8::text,monitor_type),
+             method=CASE WHEN COALESCE($8::text,monitor_type) IN ('keyword','icmp') THEN 'GET' ELSE COALESCE($4,method) END,
+             keyword=CASE WHEN $9::boolean THEN $10::text ELSE keyword END,
              interval_seconds=COALESCE($5,interval_seconds),
              enabled=COALESCE($6,enabled),
              ping_region=COALESCE($7,ping_region),
              next_ping_at=CASE
                WHEN $6::boolean IS TRUE THEN now()
                WHEN $6::boolean IS FALSE THEN NULL
-               WHEN ($3::text IS NOT NULL OR $4::text IS NOT NULL OR $5::integer IS NOT NULL OR $7::text IS NOT NULL) THEN CASE WHEN enabled THEN now() ELSE next_ping_at END
+               WHEN ($3::text IS NOT NULL OR $4::text IS NOT NULL OR $5::integer IS NOT NULL OR $7::text IS NOT NULL OR $8::text IS NOT NULL OR $9::boolean IS TRUE) THEN CASE WHEN enabled THEN now() ELSE next_ping_at END
                ELSE next_ping_at
              END,
              updated_at=now()
          WHERE user_id=$1 AND id=$2 RETURNING ${PUBLIC_MONITOR_COLUMNS}`,
-        [owner, id, input.targetUrl ?? null, input.method ?? null, input.intervalSeconds ?? null, input.enabled ?? null, pingRegion]);
+        [owner, id, input.targetUrl ?? null, method, input.intervalSeconds ?? null, input.enabled ?? null, pingRegion, monitorType, input.keyword !== undefined, keyword]);
       return rows[0] ? publicMonitorRecord(rows[0]) : null;
     } catch (error) {
       safeLogError(logger, "database-update-failed", error);
@@ -354,7 +404,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
       await client.query("BEGIN");
       transaction = true;
       const { rows } = await client.query(
-        `SELECT id,user_id,target_url,method,interval_seconds,enabled
+        `SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,enabled
          FROM public.${AUTO_PINGER_DATA_TABLE}
          WHERE ping_region=$1 AND enabled IS TRUE
            AND next_ping_at IS NOT NULL AND next_ping_at <= $2
@@ -371,6 +421,8 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
           id: String(row.id),
           userId: String(row.user_id),
           targetUrl: String(row.target_url),
+          monitorType: MONITOR_TYPES.has(String(row.monitor_type || "http").toLowerCase()) ? String(row.monitor_type || "http").toLowerCase() : "http",
+          keyword: row.keyword == null ? null : String(row.keyword),
           method: String(row.method || "GET"),
           intervalSeconds,
           enabled: row.enabled !== false,
@@ -392,7 +444,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     const resultName = String(result?.result || "");
     if (!id || !RESULT_TYPES.has(resultName)) return false;
     const statusCode = Number.isInteger(result.statusCode) && result.statusCode >= 100 && result.statusCode <= 599 ? result.statusCode : null;
-    const latencyMs = Number.isFinite(Number(result.latencyMs)) ? Math.min(300_000, Math.max(0, Math.round(Number(result.latencyMs)))) : 0;
+    const latencyMs = result.latencyMs == null ? null : Number.isFinite(Number(result.latencyMs)) ? Math.min(300_000, Math.max(0, Math.round(Number(result.latencyMs)))) : null;
     const checkedAt = new Date(result.checkedAt || Date.now());
     if (!Number.isFinite(checkedAt.getTime())) return false;
     const { rows } = await poolFor(database, true).query(

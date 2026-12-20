@@ -4,9 +4,12 @@ import { AUTO_PINGER_PAGE_PATH } from "./autopinger-routes.js";
 import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel } from "../../../workers/suga/regions.js";
 import { usePageMeta } from "./usePageMeta.js";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+import ServerSelectionList from "./ServerSelectionList.jsx";
 import "./auto-pinger.css";
 
 const MONITORS_API = "/api/autopinger/monitors";
+const SERVER_LATENCY_API = "/api/autopinger/servers/latency";
+const SERVER_LATENCY_POLL_MS = 2_000;
 const SERVER_ERROR_MESSAGE = "There was a server error. Please try again shortly.";
 const PING_RESULT_POLL_MS = 3_000;
 const MAX_PING_RESULT_POLL_ATTEMPTS = 14;
@@ -34,6 +37,16 @@ function formatTime(value) {
 }
 
 function statusLabel(monitor) {
+  const type = monitor.monitorType || "http";
+  if (type === "icmp") {
+    const labels = { icmp_response: "Host reachable", icmp_timeout: "No ICMP reply", icmp_error: "ICMP check failed", icmp_unavailable: "ICMP unavailable" };
+    return labels[monitor.lastResult] || ({ dns_error: "DNS lookup failed", blocked_target: "Target blocked", request_error: "Ping failed" }[monitor.lastResult] || "Not checked yet");
+  }
+  if (type === "keyword") {
+    if (monitor.lastResult === "keyword_match") return "Keyword found";
+    if (monitor.lastResult === "keyword_missing") return "Keyword missing";
+    if (monitor.lastResult === "keyword_unverified") return "Keyword check limited";
+  }
   if (monitor.lastStatusCode != null) return `HTTP ${monitor.lastStatusCode}`;
   const labels = {
     timeout: "Timed out",
@@ -47,9 +60,20 @@ function statusLabel(monitor) {
 }
 
 function statusTone(monitor) {
-  if (monitor.lastResult === "http_response") return "good";
+  if (["http_response", "keyword_match", "icmp_response"].includes(monitor.lastResult)) return "good";
+  if (monitor.lastResult === "keyword_unverified") return "neutral";
   if (monitor.lastResult === "http_error" || monitor.lastResult) return "bad";
   return "neutral";
+}
+
+function monitorTypeLabel(monitor) {
+  if (monitor.monitorType === "icmp") return "ICMP PING";
+  if (monitor.monitorType === "keyword") return "KEYWORD · GET";
+  return `${monitor.method || "GET"} · HTTP`;
+}
+
+function targetFieldLabel(type) {
+  return type === "icmp" ? "Public hostname or IP" : "Target URL";
 }
 
 function serverLabel(region, servers) {
@@ -71,6 +95,7 @@ export default function AutoPingerPage() {
   const [monitors, setMonitors] = useState([]);
   const [limit, setLimit] = useState(25);
   const [servers, setServers] = useState([]);
+  const [serverLatencies, setServerLatencies] = useState({});
   const [serverConfigStatus, setServerConfigStatus] = useState("loading");
   const [serverRegion, setServerRegion] = useState("");
   const [pageError, setPageError] = useState("");
@@ -78,12 +103,15 @@ export default function AutoPingerPage() {
   const [busyKey, setBusyKey] = useState("");
   const [pendingPings, setPendingPings] = useState(() => new Set());
   const [targetUrl, setTargetUrl] = useState("");
+  const [monitorType, setMonitorType] = useState("http");
+  const [keyword, setKeyword] = useState("");
   const [method, setMethod] = useState("GET");
   const [intervalSeconds, setIntervalSeconds] = useState(60);
   const [editingId, setEditingId] = useState("");
-  const [editDraft, setEditDraft] = useState({ targetUrl: "", method: "GET", intervalSeconds: 60, serverRegion: "" });
+  const [editDraft, setEditDraft] = useState({ targetUrl: "", monitorType: "http", keyword: "", method: "GET", intervalSeconds: 60, serverRegion: "" });
   const timers = useRef(new Map());
   const pingPollVersions = useRef(new Map());
+  const serverIds = servers.map(server => server.id).join(",");
 
   async function fetchMonitorList({ quiet = false } = {}) {
     try {
@@ -223,6 +251,66 @@ export default function AutoPingerPage() {
     return () => { live = false; };
   }, []);
 
+  useEffect(() => {
+    if (access !== "signed-in" || serverConfigStatus !== "ready" || !serverIds) return undefined;
+    const ids = serverIds.split(",").filter(Boolean);
+    let live = true;
+    let pending = false;
+    let controller = null;
+
+    async function refreshServerLatencies() {
+      if (!live || pending) return;
+      pending = true;
+      controller = new AbortController();
+      try {
+        const response = await fetch(SERVER_LATENCY_API, {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        const data = await readJson(response);
+        if (!live) return;
+        if (response.status === 401) {
+          setAccess("guest");
+          setMonitors([]);
+          setServerConfigStatus("failed");
+          return;
+        }
+        if (!response.ok) throw new Error(data.error || SERVER_ERROR_MESSAGE);
+        const returned = Array.isArray(data.servers) ? data.servers : [];
+        const next = {};
+        for (const id of ids) {
+          const check = returned.find(item => item?.id === id);
+          const validStatus = ["healthy", "unavailable", "not_configured", "misconfigured"].includes(check?.status);
+          next[id] = validStatus ? {
+            status: check.status,
+            latencyMs: check.status === "healthy" && Number.isFinite(check.latencyMs) && check.latencyMs >= 0
+              ? check.latencyMs
+              : null,
+            ...(typeof check.checkedAt === "string" && Number.isFinite(Date.parse(check.checkedAt))
+              ? { checkedAt: check.checkedAt }
+              : {}),
+          } : { status: "unavailable", latencyMs: null };
+        }
+        setServerLatencies(next);
+      } catch {
+        if (live && !controller?.signal.aborted) {
+          setServerLatencies(Object.fromEntries(ids.map(id => [id, { status: "unavailable", latencyMs: null }])));
+        }
+      } finally {
+        pending = false;
+      }
+    }
+
+    void refreshServerLatencies();
+    const interval = setInterval(() => { void refreshServerLatencies(); }, SERVER_LATENCY_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(interval);
+      controller?.abort();
+    };
+  }, [access, serverConfigStatus, serverIds]);
+
   useEffect(() => () => {
     for (const timer of timers.current.values()) clearTimeout(timer);
     timers.current.clear();
@@ -243,7 +331,14 @@ export default function AutoPingerPage() {
     setPageError("");
     setNotice("");
     try {
-      const data = await sendApi(MONITORS_API, "POST", { targetUrl, method, intervalSeconds: Number(intervalSeconds), serverRegion });
+      const data = await sendApi(MONITORS_API, "POST", {
+        targetUrl,
+        monitorType,
+        method: monitorType === "http" ? method : "GET",
+        ...(monitorType === "keyword" ? { keyword } : {}),
+        intervalSeconds: Number(intervalSeconds),
+        serverRegion,
+      });
       setMonitors(current => [data.monitor, ...current]);
       setTargetUrl("");
       setNotice("Monitor saved. Its first check is queued.");
@@ -302,14 +397,26 @@ export default function AutoPingerPage() {
 
   function beginEdit(monitor) {
     setEditingId(monitor.id);
-    setEditDraft({ targetUrl: monitor.targetUrl, method: monitor.method, intervalSeconds: monitor.intervalSeconds, serverRegion: servers.some(server => server.id === monitor.serverRegion) ? monitor.serverRegion : "" });
+    setEditDraft({
+      targetUrl: monitor.targetUrl,
+      monitorType: monitor.monitorType || "http",
+      keyword: monitor.keyword || "",
+      method: monitor.method === "HEAD" ? "HEAD" : "GET",
+      intervalSeconds: monitor.intervalSeconds,
+      serverRegion: servers.some(server => server.id === monitor.serverRegion) ? monitor.serverRegion : "",
+    });
     setPageError("");
     setNotice("");
   }
 
   function saveMonitorEdit(event, monitorId) {
     event.preventDefault();
-    const changes = { ...editDraft, intervalSeconds: Number(editDraft.intervalSeconds) };
+    const changes = {
+      ...editDraft,
+      method: editDraft.monitorType === "http" ? editDraft.method : "GET",
+      keyword: editDraft.monitorType === "keyword" ? editDraft.keyword : null,
+      intervalSeconds: Number(editDraft.intervalSeconds),
+    };
     if (!changes.serverRegion) delete changes.serverRegion;
     void updateMonitor(monitorId, changes, "Monitor settings updated.");
   }
@@ -329,8 +436,8 @@ export default function AutoPingerPage() {
       <section className="auto-pinger-hero">
         <p className="auto-pinger-eyebrow"><span /> PUBLIC ENDPOINT MONITORING</p>
         <h1>Auto <em>Pinger</em></h1>
-        <p>Schedule lightweight HTTP checks, pause them when you need to, and see the latest response status and latency in one place.</p>
-        <div className="auto-pinger-hero-pills"><span>GET / HEAD</span><span>30 seconds–24 hours</span><span>Private targets blocked</span></div>
+        <p>Schedule HTTP status checks, GET keyword checks, or ICMP echo pings. Pause monitors, run an on-demand check, and see the latest result and measured latency.</p>
+        <div className="auto-pinger-hero-pills"><span>GET / HEAD / KEYWORD / ICMP</span><span>30 seconds–24 hours</span><span>Private targets blocked</span></div>
       </section>
 
       <FixedAdSlot position="top" />
@@ -365,17 +472,28 @@ export default function AutoPingerPage() {
         <section className="auto-pinger-create-card" aria-labelledby="auto-pinger-create-title">
           <div className="auto-pinger-card-heading"><div><span className="auto-pinger-section-index">01</span><div><p className="auto-pinger-eyebrow">NEW MONITOR</p><h2 id="auto-pinger-create-title">Add a public endpoint</h2></div></div><span className="auto-pinger-shield" aria-hidden="true">◈</span></div>
           <form onSubmit={createMonitor} className="auto-pinger-form">
-            <label className="auto-pinger-field auto-pinger-url-field" htmlFor="auto-pinger-target"><span>Target URL</span><input id="auto-pinger-target" type="url" value={targetUrl} onChange={event => setTargetUrl(event.target.value)} placeholder="https://status.example.com/health" maxLength={2_048} required autoComplete="url" /></label>
+            <label className="auto-pinger-field auto-pinger-url-field" htmlFor="auto-pinger-target"><span>{targetFieldLabel(monitorType)}</span><input id="auto-pinger-target" type={monitorType === "icmp" ? "text" : "url"} value={targetUrl} onChange={event => setTargetUrl(event.target.value)} placeholder={monitorType === "icmp" ? "example.com or 8.8.8.8" : "https://status.example.com/health"} maxLength={monitorType === "icmp" ? 253 : 2_048} required autoComplete={monitorType === "icmp" ? "off" : "url"} /></label>
             <div className="auto-pinger-controls">
-              <label className="auto-pinger-field" htmlFor="auto-pinger-server"><span>Ping server</span><select id="auto-pinger-server" value={serverRegion} onChange={event => setServerRegion(event.target.value)}>{servers.length ? servers.map(server => <option key={server.id} value={server.id}>{server.label}</option>) : <option value="" disabled>{serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}</option>}</select></label>
-              <label className="auto-pinger-field" htmlFor="auto-pinger-method"><span>Method</span><select id="auto-pinger-method" value={method} onChange={event => setMethod(event.target.value)}><option value="GET">GET · response check</option><option value="HEAD">HEAD · headers only</option></select></label>
+              <ServerSelectionList
+                id="auto-pinger-server"
+                label="Ping server"
+                servers={servers}
+                value={serverRegion}
+                onChange={setServerRegion}
+                disabled={serverConfigStatus !== "ready" || !servers.length}
+                emptyText={serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}
+                latencies={serverLatencies}
+              />
+              <label className="auto-pinger-field" htmlFor="auto-pinger-type"><span>Monitor type</span><select id="auto-pinger-type" value={monitorType} onChange={event => { const type = event.target.value; setMonitorType(type); if (type !== "http") setMethod("GET"); }}><option value="http">HTTP status</option><option value="keyword">GET keyword check</option><option value="icmp">ICMP ping</option></select></label>
+              {monitorType === "http" && <label className="auto-pinger-field" htmlFor="auto-pinger-method"><span>Method</span><select id="auto-pinger-method" value={method} onChange={event => setMethod(event.target.value)}><option value="GET">GET · response check</option><option value="HEAD">HEAD · headers only</option></select></label>}
+              {monitorType === "keyword" && <label className="auto-pinger-field" htmlFor="auto-pinger-keyword"><span>Expected response text</span><input id="auto-pinger-keyword" type="text" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="Text that must appear" maxLength={200} required /></label>}
               <label className="auto-pinger-field" htmlFor="auto-pinger-interval"><span>Interval</span><select id="auto-pinger-interval" value={intervalSeconds} onChange={event => setIntervalSeconds(Number(event.target.value))}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></label>
               <button type="submit" className="auto-pinger-primary auto-pinger-save" disabled={busyKey === "create" || monitors.length >= limit || serverConfigStatus !== "ready" || !servers.length || !serverRegion}>{busyKey === "create" ? "Saving…" : "Save monitor"}<span aria-hidden="true">↗</span></button>
             </div>
           </form>
           {serverConfigStatus === "ready" && !servers.length && <p className="auto-pinger-alert" role="status">No ping servers are configured. Production API requests are served by Vercel behind Cloudflare Pages. Set <code>AUTO_PINGER_REGIONS</code> in the Vercel Production API environment to the IDs of live Suga workers (for example, us), give each worker the matching <code>AUTO_PINGER_REGION</code>, then redeploy the API.</p>}
           {serverConfigStatus === "failed" && !servers.length && <p className="auto-pinger-alert" role="status">Ping server settings could not be loaded. Refresh the list before adding a monitor.</p>}
-          <p className="auto-pinger-privacy-note"><b>Safety &amp; privacy:</b> Only public HTTP(S) hosts are accepted. Local, private, reserved, and cloud metadata addresses are blocked. URLs with embedded login details or credential-like query parameters are rejected. Custom headers, passwords, and request bodies are not supported or saved.</p>
+          <p className="auto-pinger-privacy-note"><b>Safety &amp; privacy:</b> HTTP(S) checks and ICMP pings accept public hosts only. Local, private, reserved, and cloud metadata addresses are blocked. URLs with embedded login details or credential-like query parameters are rejected. Keyword checks use GET, compare response text case-insensitively, and inspect at most 64 KiB. ICMP requires the Suga host to provide the native ping utility and allow ICMP egress; the provider may block it. Custom headers, passwords, and request bodies are not supported or saved.</p>
         </section>
 
         <section className="auto-pinger-monitor-list" aria-label="Saved monitors">
@@ -383,15 +501,26 @@ export default function AutoPingerPage() {
             ? <div className="auto-pinger-empty"><span aria-hidden="true">⌁</span><h3>No monitors yet</h3><p>Add a public status or health endpoint to queue its first check.</p></div>
             : monitors.map((monitor, index) => <article className="auto-pinger-monitor" key={monitor.id}>
               <div className="auto-pinger-monitor-head">
-                <div className="auto-pinger-monitor-title"><span className="auto-pinger-monitor-number">{String(index + 1).padStart(2, "0")}</span><div><p className="auto-pinger-eyebrow">{monitor.method} · EVERY {INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds} seconds`}</p><h3 title={monitor.targetUrl}>{monitor.targetUrl}</h3></div></div>
+                <div className="auto-pinger-monitor-title"><span className="auto-pinger-monitor-number">{String(index + 1).padStart(2, "0")}</span><div><p className="auto-pinger-eyebrow">{monitorTypeLabel(monitor)} · EVERY {INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds} seconds`}</p><h3 title={monitor.targetUrl}>{monitor.targetUrl}</h3></div></div>
                 <span className={`auto-pinger-status ${monitor.enabled ? "enabled" : "paused"}`}><i />{monitor.enabled ? "ACTIVE" : "PAUSED"}</span>
               </div>
 
               {editingId === monitor.id && <form className="auto-pinger-edit-form" onSubmit={event => saveMonitorEdit(event, monitor.id)}>
-                <label className="auto-pinger-field" htmlFor={`edit-target-${monitor.id}`}><span>Target URL</span><input id={`edit-target-${monitor.id}`} type="url" value={editDraft.targetUrl} onChange={event => setEditDraft(current => ({ ...current, targetUrl: event.target.value }))} maxLength={2_048} required /></label>
+                <label className="auto-pinger-field" htmlFor={`edit-target-${monitor.id}`}><span>{targetFieldLabel(editDraft.monitorType)}</span><input id={`edit-target-${monitor.id}`} type={editDraft.monitorType === "icmp" ? "text" : "url"} value={editDraft.targetUrl} onChange={event => setEditDraft(current => ({ ...current, targetUrl: event.target.value }))} placeholder={editDraft.monitorType === "icmp" ? "example.com or 8.8.8.8" : "https://status.example.com/health"} maxLength={editDraft.monitorType === "icmp" ? 253 : 2_048} required /></label>
                 <div className="auto-pinger-controls">
-                  <label className="auto-pinger-field" htmlFor={`edit-server-${monitor.id}`}><span>Ping server</span><select id={`edit-server-${monitor.id}`} value={editDraft.serverRegion} onChange={event => setEditDraft(current => ({ ...current, serverRegion: event.target.value }))}>{!editDraft.serverRegion && <option value="" disabled>{servers.length ? "Select a server" : serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}</option>}{servers.map(server => <option key={server.id} value={server.id}>{server.label}</option>)}</select></label>
-                  <label className="auto-pinger-field" htmlFor={`edit-method-${monitor.id}`}><span>Method</span><select id={`edit-method-${monitor.id}`} value={editDraft.method} onChange={event => setEditDraft(current => ({ ...current, method: event.target.value }))}><option value="GET">GET</option><option value="HEAD">HEAD</option></select></label>
+                  <ServerSelectionList
+                    id={`edit-server-${monitor.id}`}
+                    label="Ping server"
+                    servers={servers}
+                    value={editDraft.serverRegion}
+                    onChange={serverRegion => setEditDraft(current => ({ ...current, serverRegion }))}
+                    disabled={serverConfigStatus !== "ready" || !servers.length || busyKey === monitor.id}
+                    emptyText={serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}
+                    latencies={serverLatencies}
+                  />
+                  <label className="auto-pinger-field" htmlFor={`edit-type-${monitor.id}`}><span>Monitor type</span><select id={`edit-type-${monitor.id}`} value={editDraft.monitorType} onChange={event => { const type = event.target.value; setEditDraft(current => ({ ...current, monitorType: type, method: type === "http" ? current.method : "GET" })); }}><option value="http">HTTP status</option><option value="keyword">GET keyword check</option><option value="icmp">ICMP ping</option></select></label>
+                  {editDraft.monitorType === "http" && <label className="auto-pinger-field" htmlFor={`edit-method-${monitor.id}`}><span>Method</span><select id={`edit-method-${monitor.id}`} value={editDraft.method} onChange={event => setEditDraft(current => ({ ...current, method: event.target.value }))}><option value="GET">GET</option><option value="HEAD">HEAD</option></select></label>}
+                  {editDraft.monitorType === "keyword" && <label className="auto-pinger-field" htmlFor={`edit-keyword-${monitor.id}`}><span>Expected response text</span><input id={`edit-keyword-${monitor.id}`} type="text" value={editDraft.keyword} onChange={event => setEditDraft(current => ({ ...current, keyword: event.target.value }))} maxLength={200} required /></label>}
                   <label className="auto-pinger-field" htmlFor={`edit-interval-${monitor.id}`}><span>Interval</span><select id={`edit-interval-${monitor.id}`} value={editDraft.intervalSeconds} onChange={event => setEditDraft(current => ({ ...current, intervalSeconds: Number(event.target.value) }))}>{INTERVALS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}</select></label>
                 </div>
                 <div className="auto-pinger-edit-actions"><button type="submit" className="auto-pinger-primary" disabled={busyKey === monitor.id}>{busyKey === monitor.id ? "Saving…" : "Save changes"}</button><button type="button" className="auto-pinger-secondary" onClick={() => setEditingId("")}>Cancel</button></div>

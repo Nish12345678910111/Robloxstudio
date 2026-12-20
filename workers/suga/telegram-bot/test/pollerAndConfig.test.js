@@ -24,11 +24,14 @@ describe("Configuration Validation & Long-Polling Runner", () => {
       TELEGRAM_BOT_TOKEN: "123:abc",
       TEMPAICHAT_API_TOKEN: "short_token_ok",
       OWNER_TELEGRAM_IDS: "111, 222",
+      AUTO_PINGER_REGION: "EU-1",
     });
     assert.equal(cfg.apiToken, "short_token_ok");
     assert.equal(cfg.ownerTelegramIds.size,0);
     assert.equal(cfg.virtualCliIds,null);
     assert.equal(cfg.telegramMode, "polling");
+    assert.equal(cfg.autoPingerRegion, "eu-1");
+    assert.equal(loadConfig({ TELEGRAM_BOT_TOKEN: "123:abc", TEMPAICHAT_API_TOKEN: "short_token_ok", AUTO_PINGER_REGION: "../../private" }).autoPingerRegion, "");
   });
 
   it("polls getUpdates, advances offset, and shuts down gracefully", async () => {

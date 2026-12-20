@@ -1,11 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {weatherPlace,getCurrentWeather} from '../src/currentWeather.js';
+import {weatherPlace,weatherPlaces,getCurrentWeather} from '../src/currentWeather.js';
 const time=Date.parse('2026-12-14T12:15:00Z');
 const geo={results:[{name:'Delhi',admin1:'Delhi',country:'India',latitude:28.65,longitude:77.23}]};
 const conditions={current_units:{temperature_2m:'°C',apparent_temperature:'°C'},current:{time:'2026-12-14T12:00',temperature_2m:21.5,apparent_temperature:20}};
 test('narrow weather routing handles Delhi typo and recent place followups, never files or compound tasks',()=>{
  assert.equal(weatherPlace('Tell dehli temp'),'Delhi');assert.equal(weatherPlace('Broo tell tempp','Delhi'),'Delhi');assert.equal(weatherPlace('Almora weather'),'Almora');assert.equal(weatherPlace('What is the current temperature in Delhi?'),'Delhi');
+ assert.deepEqual(weatherPlaces('Tell temperatureewwwwe of dehli and laos weather'),['Delhi','laos']);
  for(const text of ['Create a PDF about trees 5 pages','Create a PDF about weather','Delhi weather and save it','Convert temperature to celsius','tomorrow Delhi weather','Broo tell tempp'])assert.equal(weatherPlace(text),null,text);
 });
 test('weather retrieves bounded fixed-host geocoding and fresh current conditions with evidence',async()=>{

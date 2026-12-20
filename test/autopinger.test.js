@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createAutoPingerHandlers } from "../functions/api/autopinger.js";
+import { createAutoPingerHandlers, parseAutoPingerHealthTargets } from "../functions/api/autopinger.js";
+import { probeAutoPingerHealth } from "../workers/suga/security.js";
 import {
   AUTO_PINGER_DATA_TABLE,
   AUTO_PINGER_MONITOR_SCHEMA_DDL,
@@ -113,6 +114,24 @@ test("ping-server options use configured regions and default to a US worker", ()
   ]);
 });
 
+test("Auto Pinger uses a compact server list with Select buttons and real two-second latency polling", () => {
+  const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
+  const list = read("../cloudflare-pages/src/shared/ServerSelectionList.jsx");
+  const styles = read("../cloudflare-pages/src/shared/auto-pinger-server-list.css");
+  assert.ok(page.includes("ServerSelectionList"));
+  assert.ok(page.includes("SERVER_LATENCY_API = \"/api/autopinger/servers/latency\""));
+  assert.ok(page.includes("SERVER_LATENCY_POLL_MS = 2_000"));
+  assert.ok(page.includes("fetch(SERVER_LATENCY_API"));
+  assert.doesNotMatch(page, /SearchableServerPicker|filterPingServers|role="combobox"/);
+  assert.ok(list.includes("aria-pressed={selected}"));
+  assert.ok(list.includes("Select ${server.label}"));
+  assert.ok(list.includes("Latency"));
+  assert.ok(list.includes("Not configured"));
+  assert.ok(styles.includes(".auto-pinger-server-row"));
+  assert.ok(styles.includes("grid-template-columns:minmax(0,1fr) minmax(118px,auto) auto"));
+  assert.ok(styles.includes("@media(max-width:480px)"));
+});
+
 test("the canonical dashboard has route-specific SEO, JSON-LD, sitemap, directory, and indexability wiring", async () => {
   assert.equal(AUTO_PINGER_PAGE_META.canonical, `${ORIGIN}${AUTO_PINGER_PAGE_PATH}`);
   assert.ok(AUTO_PINGER_PAGE_META.jsonLd["@graph"].some(item => item["@type"] === "SoftwareApplication"));
@@ -206,6 +225,10 @@ test("the API allowlists monitor fields and never persists submitted username, p
   assert.match(monitorSchema, /user_id UUID NOT NULL/);
   assert.match(monitorSchema, /target_url TEXT NOT NULL/);
   assert.match(monitorSchema, /ping_region TEXT NOT NULL/);
+  assert.match(monitorSchema, /monitor_type TEXT NOT NULL DEFAULT 'http'/);
+  assert.match(monitorSchema, /keyword TEXT/);
+  assert.match(monitorSchema, /keyword_match/);
+  assert.match(monitorSchema, /icmp_response/);
   assert.match(monitorSchema, /last_result TEXT/);
   assert.match(monitorSchema, /last_status_code SMALLINT/);
   assert.match(monitorSchema, /last_latency_ms INTEGER/);
@@ -252,6 +275,85 @@ test("monitor server choices are returned from configuration and unavailable reg
   }), env, ["monitors"], "POST");
   assert.equal(rejected.status, 400);
   assert.match(await rejected.text(), /available ping servers/i);
+});
+
+test("keyword and ICMP monitor types are authenticated, validated, and passed to persistence distinctly", async () => {
+  const saved = [];
+  const icmpTargets = [];
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    store: {
+      createMonitor: async (_owner, input) => { saved.push(input); return { id: MONITOR, ...input }; },
+      updateMonitor: async (_owner, _id, input) => ({ id: MONITOR, ...input }),
+    },
+    validateTargetImpl: async value => new URL(value).href,
+    validateIcmpTargetImpl: async value => { icmpTargets.push(value); return value.toLowerCase(); },
+  });
+  const env = { AUTO_PINGER_REGIONS: "us" };
+  const keyword = await handlers.dispatch(request("/api/autopinger/monitors", {
+    method: "POST",
+    body: { targetUrl: "https://status.example/health", monitorType: "keyword", keyword: "READY", method: "GET", intervalSeconds: 60, serverRegion: "us" },
+  }), env, ["monitors"], "POST");
+  assert.equal(keyword.status, 201);
+  assert.deepEqual(saved[0], { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "us", monitorType: "keyword", keyword: "READY" });
+
+  const icmp = await handlers.dispatch(request("/api/autopinger/monitors", {
+    method: "POST",
+    body: { targetUrl: "Example.COM", monitorType: "icmp", method: "GET", intervalSeconds: 60, serverRegion: "us" },
+  }), env, ["monitors"], "POST");
+  assert.equal(icmp.status, 201);
+  assert.equal(icmpTargets[0], "Example.COM");
+  assert.deepEqual(saved[1], { targetUrl: "example.com", method: "GET", intervalSeconds: 60, serverRegion: "us", monitorType: "icmp" });
+
+  const patched = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}`, {
+    method: "PATCH",
+    body: { targetUrl: "https://status.example/new", monitorType: "keyword", keyword: "OK", method: "GET" },
+  }), env, ["monitors", MONITOR], "PATCH");
+  assert.equal(patched.status, 200);
+  assert.deepEqual(await patched.json(), { monitor: { id: MONITOR, targetUrl: "https://status.example/new", monitorType: "keyword", keyword: "OK", method: "GET" } });
+
+  for (const body of [
+    { targetUrl: "https://status.example/health", monitorType: "keyword", keyword: "ready", method: "HEAD", intervalSeconds: 60, serverRegion: "us" },
+    { targetUrl: "https://status.example/health", monitorType: "keyword", keyword: "", method: "GET", intervalSeconds: 60, serverRegion: "us" },
+    { targetUrl: "https://status.example/health", monitorType: "icmp", keyword: "not allowed", method: "GET", intervalSeconds: 60, serverRegion: "us" },
+    { targetUrl: "https://status.example/health", monitorType: "unknown", method: "GET", intervalSeconds: 60, serverRegion: "us" },
+  ]) {
+    const response = await handlers.dispatch(request("/api/autopinger/monitors", { method: "POST", body }), env, ["monitors"], "POST");
+    assert.equal(response.status, 400);
+  }
+});
+
+test("authenticated server health route returns only configured real probe readings", async () => {
+  const checked = [];
+  const env = {
+    AUTO_PINGER_REGIONS: "us,eu",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({
+      us: "https://us-health.example.test/health/autopinger",
+      eu: "https://eu-health.example.test/health/autopinger?token=must-not-leak",
+    }),
+  };
+  const targets = parseAutoPingerHealthTargets(env);
+  assert.equal(targets.get("us").status, "configured");
+  assert.equal(targets.get("eu").status, "misconfigured");
+  assert.doesNotMatch(JSON.stringify([...targets]), /must-not-leak/);
+
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    probeHealthImpl: async (url, region, options) => {
+      checked.push({ url, region, timeoutMs: options.timeoutMs });
+      return { status: "healthy", latencyMs: 24.4, checkedAt: "2026-12-12T00:00:00.000Z" };
+    },
+  });
+  const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
+  assert.equal(response.status, 200);
+  assert.deepEqual(checked, [{ url: "https://us-health.example.test/health/autopinger", region: "us", timeoutMs: 1_800 }]);
+  assert.deepEqual(await response.json(), { servers: [
+    { id: "us", status: "healthy", latencyMs: 24, checkedAt: "2026-12-12T00:00:00.000Z" },
+    { id: "eu", status: "misconfigured", latencyMs: null, checkedAt: null },
+  ] });
+
+  const guest = createAutoPingerHandlers({ getUserImpl: async () => null, probeHealthImpl: async () => { throw new Error("must not probe for guests"); } });
+  assert.equal((await guest.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET")).status, 401);
 });
 
 test("storage changes an existing monitor's server region and queues its next ping", async () => {
@@ -365,6 +467,8 @@ test("one-time legacy import copies saved ping data into AUTO_PINGER_DATA withou
         async query(sqlValue) {
           const sql = String(sqlValue);
           assert.match(sql, /FROM public\.nish_auto_pinger_monitors/);
+          if (sql.includes("monitor_type")) throw Object.assign(new Error('column "monitor_type" does not exist'), { code: "42703", column: "monitor_type" });
+          if (sql.includes("keyword")) throw Object.assign(new Error('column "keyword" does not exist'), { code: "42703", column: "keyword" });
           if (!sourceRead) {
             sourceRead = true;
             return { rows: [importedRow] };
@@ -388,6 +492,7 @@ test("one-time legacy import copies saved ping data into AUTO_PINGER_DATA withou
   assert.equal(imported.length, 1);
   assert.match(imported[0].sql, /ON CONFLICT \(id\) DO UPDATE/);
   assert.match(imported[0].sql, /stored\.updated_at < EXCLUDED\.updated_at/);
+  assert.match(imported[0].sql, /monitor_type,keyword/);
   assert.equal(imported[0].params[0], MONITOR);
   assert.equal(imported[0].params[1], OWNER);
   assert.equal(imported[0].params[2], "https://status.example/health");
@@ -396,6 +501,54 @@ test("one-time legacy import copies saved ping data into AUTO_PINGER_DATA withou
   assert.equal(imported[0].params[8], "http_error");
   assert.equal(imported[0].params[9], 503);
   assert.equal(imported[0].params[10], 45);
+  assert.equal(imported[0].params[14], "http");
+  assert.equal(imported[0].params[15], null);
+});
+
+test("legacy migration imports valid ICMP and keyword monitor fields when the source schema has them", async () => {
+  const sourceUrl = "postgres://monitor:secret@pinger-two.neon.tech/pings?sslmode=require";
+  const targetUrl = "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require";
+  const sourceRows = [
+    { id: MONITOR, user_id: OWNER, target_url: "8.8.8.8", method: "GET", interval_seconds: 60, ping_region: "us", monitor_type: "icmp", keyword: null, enabled: true, next_ping_at: new Date(), last_result: "icmp_response", last_status_code: null, last_latency_ms: 12, last_checked_at: new Date(), created_at: new Date(), updated_at: new Date() },
+    { id: "33333333-3333-4333-8333-333333333333", user_id: OWNER, target_url: "https://status.example/health", method: "GET", interval_seconds: 300, ping_region: "eu", monitor_type: "keyword", keyword: "READY", enabled: true, next_ping_at: new Date(), last_result: "keyword_match", last_status_code: 200, last_latency_ms: 45, last_checked_at: new Date(), created_at: new Date(), updated_at: new Date() },
+  ];
+  const imports = [];
+  let read = false;
+  const poolFactory = options => {
+    const host = new URL(options.connectionString).hostname;
+    if (host === "account-db.aivencloud.com") return {
+      async query(sqlValue, params = []) {
+        const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
+        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)) return { rows: [] };
+        if (sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`)) {
+          imports.push({ sql, params: [...params] });
+          return { rows: [{ id: params[0] }] };
+        }
+        throw new Error(`Unexpected migration query: ${sql}`);
+      },
+      async end() {},
+    };
+    if (host === "pinger-two.neon.tech") return {
+      async query(sqlValue) {
+        const sql = String(sqlValue);
+        assert.match(sql, /monitor_type/);
+        assert.match(sql, /keyword/);
+        if (!read) { read = true; return { rows: sourceRows }; }
+        return { rows: [] };
+      },
+      async end() {},
+    };
+    throw new Error(`Unexpected migration database: ${host}`);
+  };
+  const result = await migrateLegacyAutoPingerData({ env: { AIVEN_DATABASE_URL: targetUrl, NEON_DATABASE_PINGER_1: sourceUrl }, poolFactory });
+  assert.equal(result.imported, 2);
+  assert.equal(imports.length, 2);
+  assert.equal(imports[0].params[14], "icmp");
+  assert.equal(imports[0].params[15], null);
+  assert.equal(imports[0].params[3], "GET");
+  assert.equal(imports[1].params[14], "keyword");
+  assert.equal(imports[1].params[15], "READY");
+  assert.equal(imports[1].params[8], "keyword_match");
 });
 
 test("monitor creation writes only the monitor and saved-result table on Aiven without quota configuration", async () => {
@@ -464,7 +617,66 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
   assert.ok(queries.every(call => !/nish_auto_pinger_account_shards/i.test(call.sql)));
   assert.ok(queries.filter(call => /^(SELECT|INSERT|UPDATE|DELETE)/i.test(call.sql)).every(call => !/nish_auto_pinger_monitors/i.test(call.sql)));
   const monitorInsert = queries.find(call => call.sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`));
-  assert.deepEqual(monitorInsert.params, [OWNER, "https://status.example/health", "GET", 60, "us"]);
+  assert.deepEqual(monitorInsert.params, [OWNER, "https://status.example/health", "GET", 60, "us", "http", null]);
+  await store.close();
+});
+
+test("storage persists keyword settings and ICMP monitor types while keeping legacy HTTP defaults", async () => {
+  const inserts = [];
+  const updates = [];
+  const poolFactory = () => ({
+    on() {},
+    async query(sqlValue, params = []) {
+      const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
+      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+      if (sql.startsWith("SELECT count(*)::integer AS monitor_count")) return { rows: [{ monitor_count: 0 }] };
+      if (sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`)) {
+        inserts.push({ sql, params: [...params] });
+        return { rows: [{
+          id: MONITOR, user_id: params[0], target_url: params[1], method: params[2],
+          interval_seconds: params[3], ping_region: params[4], monitor_type: params[5], keyword: params[6],
+          enabled: true, next_ping_at: new Date(), last_result: null, last_status_code: null,
+          last_latency_ms: null, last_checked_at: null, created_at: new Date(), updated_at: new Date(),
+        }] };
+      }
+      if (sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE}`)) {
+        updates.push({ sql, params: [...params] });
+        return { rows: [{
+          id: MONITOR, user_id: params[0], target_url: params[2], method: params[3] || "GET",
+          interval_seconds: params[4] || 60, ping_region: params[6] || "us", monitor_type: params[7] || "http",
+          keyword: params[8] ? params[9] : "READY", enabled: true, next_ping_at: new Date(),
+          last_result: null, last_status_code: null, last_latency_ms: null, last_checked_at: null,
+          created_at: new Date(), updated_at: new Date(),
+        }] };
+      }
+      throw new Error(`Unexpected test query: ${sql}`);
+    },
+    async end() {},
+  });
+  const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+  const env = { AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/pings?sslmode=require" };
+  const keyword = await store.createMonitor(OWNER, {
+    targetUrl: "https://status.example/health", monitorType: "keyword", keyword: "READY", method: "GET", intervalSeconds: 60, serverRegion: "us",
+  }, env);
+  const icmp = await store.createMonitor(OWNER, {
+    targetUrl: "8.8.8.8", monitorType: "icmp", method: "GET", intervalSeconds: 60, serverRegion: "us",
+  }, env);
+  assert.equal(keyword.monitorType, "keyword");
+  assert.equal(keyword.keyword, "READY");
+  assert.equal(keyword.method, "GET");
+  assert.equal(icmp.monitorType, "icmp");
+  assert.equal(icmp.method, "ICMP");
+  assert.equal(icmp.keyword, null);
+  assert.ok(inserts.every(item => /monitor_type,keyword/.test(item.sql)));
+  assert.deepEqual(inserts.map(item => [item.params[5], item.params[6]]), [["keyword", "READY"], ["icmp", null]]);
+  const changed = await store.updateMonitor(OWNER, MONITOR, {
+    targetUrl: "https://status.example/new", monitorType: "http", keyword: null, method: "HEAD",
+  }, env);
+  assert.equal(changed.monitorType, "http");
+  assert.equal(changed.keyword, null);
+  assert.equal(changed.method, "HEAD");
+  assert.match(updates[0].sql, /monitor_type=COALESCE\(\$8::text,monitor_type\)/);
+  assert.deepEqual([updates[0].params[7], updates[0].params[8], updates[0].params[9]], ["http", true, null]);
   await store.close();
 });
 

@@ -671,9 +671,9 @@ export function createNishAiClient({
           continue;
         }
 
-        if (!streamCompleted && !fullContent.trim()) {
+        if (!streamCompleted) {
           throw new NishAiError(
-            "Nish AI ended the stream before completing a reply. Please try again.",
+            "Nish AI ended the stream before confirming a complete reply. Please try again.",
             { code: "INCOMPLETE_STREAM" }
           );
         }

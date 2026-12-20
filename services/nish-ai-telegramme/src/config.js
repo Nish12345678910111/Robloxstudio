@@ -29,6 +29,11 @@ export function loadDotEnvFile(filePath = resolve(process.cwd(), ".env"), target
   }
 }
 
+function normalizeHealthRegion(raw) {
+  const value = String(raw || "").trim().toLowerCase();
+  return /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(value) ? value : "";
+}
+
 function parseBoundedInt(raw, fallback, min, max, name) {
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
   const parsed = Number.parseInt(String(raw).trim(), 10);
@@ -103,6 +108,7 @@ export function loadConfig(env = process.env) {
     curlHosts: new Set(String(env.VIRTUAL_CLI_CURL_HOSTS || "").split(",").map(s => s.trim().toLowerCase()).filter(s => /^[a-z0-9.-]+$/.test(s))),
     tunnelConfigured: Boolean(env.CLOUDFLARE_TUNNEL_TOKEN),
     telegramBotToken,
+    autoPingerRegion: normalizeHealthRegion(env.AUTO_PINGER_REGION),
     telegramApiBase: String(env.TELEGRAM_API_BASE || "https://api.telegram.org").replace(/\/+$/, ""),
     telegramMode: modeRaw,
     telegramWebhookUrl: webhookUrl,
