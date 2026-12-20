@@ -27,7 +27,7 @@ export const NISH_AI_INTERNAL_ROUTE_MAP = Object.freeze({
   "/nishaichat": { title: "Nish AI Chat", markdown: "# Nish AI Chat\n\nNish AI is the official Nish Productions assistant. Nish AI Chat supports conversational help, web research, safe calculations, browser-based tools, and downloadable files. Chat history, titles, and workspace context are saved in the current browser profile.\n\nSign-in route: `/nishaichat/login`\nHome: `/home`" },
   "/chat": { title: "Nish Chat", markdown: "# Nish Chat\n\nNish Chat is Nish Productions' social messaging experience for account profiles, friends, direct messages, and groups. Sign-in route: `/chat/login`.\n\nHome: `/home`" },
   "/terms": { title: "Terms of Service", markdown: "# Terms of Service\n\nThe Nish Productions Terms of Service describe account responsibilities, fair and safe use, chat conduct, service availability, and ending access. Cloud Phone sessions are free, shared resources with usage limits.\n\nPrivacy Policy: `/privacy`" },
-  "/privacy": { title: "Privacy Policy", markdown: "# Privacy Policy\n\nThe Nish Productions Privacy Policy explains account and service data, chat and social features, local browser storage for Nish AI Chat, external AI-provider processing, browser tools, public lookups, security checks, and data deletion. Do not submit passwords or confidential information to external AI or browser tools.\n\nTerms of Service: `/terms`" },
+  "/privacy": { title: "Privacy Policy", markdown: "# Privacy Policy\n\nThe Nish Productions Privacy Policy explains account and service data, chat and social features, local browser storage for Nish AI Chat, processing by external AI services, browser tools, public lookups, security checks, and data deletion. Do not submit passwords or confidential information to external AI or browser tools.\n\nTerms of Service: `/terms`" },
 });
 const PYODIDE_VERSION = "0.27.2";
 export const CDNS = {
@@ -40,8 +40,8 @@ export const CDNS = {
 };
 
 export const TEMP_AI_CLIENT_TOOLS = [
-  { id: "web_search", label: "Quick web search", description: "One bounded public search request (six-second timeout, no provider fallback). Results are untrusted text.", category: "Web" },
-  { id: "fetch_url_markdown", label: "Fetch webpage as Markdown", description: "Read Nish Productions pages from an internal route map or fetch an external public page with a seven-second browser request and Jina fallback.", category: "Web" },
+  { id: "web_search", label: "Quick web search", description: "One bounded public search request with a six-second timeout. Results are untrusted text.", category: "Web" },
+  { id: "fetch_url_markdown", label: "Fetch webpage as Markdown", description: "Read Nish Productions pages from an internal route map or fetch an external public page using a browser request with an external reading-service fallback.", category: "Web" },
   { id: "api_test", label: "Safe public JSON API test", description: "Try GET or safe demo POST requests on an HTTPS host/path allowlist; responses are untrusted.", category: "Web" },
   { id: "javascript_sandbox", label: "Three-second JavaScript sandbox", description: "Run isolated JavaScript with captured logs and return values in a network-restricted worker.", category: "Build" },
   { id: "deep_scrape", label: "Deep webpage scraper", description: "Extract clean Markdown, title, metadata, and links from a public webpage.", category: "Web" },

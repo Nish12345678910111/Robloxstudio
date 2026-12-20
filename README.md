@@ -44,11 +44,11 @@ The assistant can use server-side tools for public web search, calculations, uni
 
 Browser code runs in restricted workers or sandboxed frames. Some tools load libraries/WASM from public CDNs on first use. Public lookups send the relevant entered URL, prompt, city, video ID, currency code, username/server address, or query to the named public provider. YouTube captions use an authenticated same-origin API that fetches only fixed YouTube timed-text endpoints. Text results and tool activity remain in the browser-saved transcript; generated artifacts remain browser-local, while files deliberately uploaded to a configured numbered AI database stay in that database until deleted or the account is deleted. Browser text-to-speech reads replies aloud (some selected operating-system/browser voices may use online services); server-side audio-file creation is not implemented. Provider API keys are server-only; keys shared in chat or source code should be revoked and rotated.
 
-### Direct API quick start, provider status, and quotas
+### Direct API quick start and reachability
 
-The direct client endpoint is `POST https://nishproductions.pages.dev/nishaichat/api/` (the trailing slash is optional). Put the configured `TEMPAICHAT_API_TOKEN` in an environment variable on the client and send it only as `Authorization: Bearer …`; never put it in a URL, JSON body, prompt, or source file. Vercel provider keys and the Pages-to-Vercel `DATABASE_CONNECTION_KEY` stay in their server-side deployment secrets.
+The direct client endpoint is `POST https://nishproductions.pages.dev/nishaichat/api/` (the trailing slash is optional). Put the configured `TEMPAICHAT_API_TOKEN` in an environment variable on the client and send it only as `Authorization: Bearer …`; never put it in a URL, JSON body, prompt, or source file. AI service credentials and the Pages-to-Vercel `DATABASE_CONNECTION_KEY` stay in server-side deployment secrets.
 
-Use the authenticated `GET` endpoint to inspect the configured provider pool without making an AI request:
+An authenticated `GET` checks only that the API endpoint is reachable. It does not test an AI request, guarantee that the next request will succeed, or reveal internal service configuration:
 
 ```sh
 export NISH_AI_API_URL="https://nishproductions.pages.dev/nishaichat/api/"
@@ -57,84 +57,14 @@ curl --fail-with-body --silent --show-error \
   "$NISH_AI_API_URL"
 ```
 
-A successful Pages relay response includes `configuredProviders`, `providersByRuntime`, a `providerSummary` object (`configuredCount`, `eligibleCount`, and `configuredModelCount`), and a `providers` array with model IDs, instance-local health (`not_checked`, `healthy`, `degraded`, or `cooldown`), cooldown seconds, last HTTP status/time, recent success/failure counters, first-byte latency, and a `rateLimit` snapshot when an upstream response supplied recognizable request/token limit headers. The direct model can also call the direct-only `get_ai_provider_status` tool; it reads the same Vercel-side snapshot, exposes its counts at the top level, never returns keys, and does not perform a live probe. For example (values are illustrative):
+A successful response is intentionally generic:
 
 ```json
 {
   "ok": true,
-  "configuredProviders": ["groq", "cloudflare_workers_ai", "bazaarlink"],
-  "providersByRuntime": {
-    "vercel": ["groq", "cloudflare_workers_ai", "bazaarlink"],
-    "pages": []
-  },
-  "providerSummary": {"configuredCount": 3, "eligibleCount": 3, "configuredModelCount": 5},
-  "providers": [
-    {
-      "name": "groq",
-      "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-      "status": "not_checked",
-      "eligibleNow": true,
-      "cooldownSeconds": 0,
-      "lastHttpStatus": null,
-      "lastCheckedAt": null,
-      "successfulRequests": 0,
-      "recentFailures": 0,
-      "firstByteLatencyMs": null,
-      "rateLimit": null
-    },
-    {
-      "name": "cloudflare_workers_ai",
-      "models": ["@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b"],
-      "status": "healthy",
-      "eligibleNow": true,
-      "cooldownSeconds": 0,
-      "lastHttpStatus": 200,
-      "lastCheckedAt": "2026-12-12T10:00:00.000Z",
-      "successfulRequests": 14,
-      "recentFailures": 0,
-      "firstByteLatencyMs": 430,
-      "rateLimit": {
-        "requests": {"limit": 100, "remaining": 72, "resetSeconds": 45},
-        "tokens": {"limit": null, "remaining": null, "resetSeconds": null},
-        "observedAt": "2026-12-12T10:00:00.000Z"
-      }
-    },
-    {
-      "name": "bazaarlink",
-      "models": ["auto:free"],
-      "status": "not_checked",
-      "eligibleNow": true,
-      "cooldownSeconds": 0,
-      "lastHttpStatus": null,
-      "lastCheckedAt": null,
-      "successfulRequests": 0,
-      "recentFailures": 0,
-      "firstByteLatencyMs": null,
-      "rateLimit": null
-    }
-  ],
-  "quotaNote": "Only recent upstream rate-limit headers are shown; provider billing credits, exact free-tier balances, and unreported quotas are not exposed.",
-  "vercelConnected": true,
-  "vercelReferences": 1
+  "reachable": true,
+  "message": "The authenticated API endpoint is reachable. Individual requests may still be temporarily unavailable."
 }
-```
-
-`eligibleNow` means only that this server instance has no active local cooldown; it is **not** a live provider probe or a promise the next call will succeed. `not_checked` means this instance has no observed request result yet. Counts and cooldowns are process-local and may reset on cold starts, redeployments, or a different serverless instance. Providers expose different headers, so missing `rateLimit` fields mean **unknown**, not unlimited. The API cannot read monthly billing credits or exact free-tier balances unless a provider exposes them through supported response headers.
-
-Authenticated Nish AI Chat has a strict provider allowlist: Groq, Cloudflare Workers AI, then BazaarLink. Only those providers are included in chat, conversation-summary, and provider-status requests; OpenRouter, Gemini, OpenAI, DeepSeek, Kilo, AI Horde, or any other configured provider key is ignored by the authenticated chat. Groq and Cloudflare can each try their configured model pool; BazaarLink uses `auto:free` as the last provider fallback.
-
-Vision uses a separate image-capable pool in the same provider set: Groq `qwen/qwen3.8-27b`, Cloudflare Workers AI `@cf/google/gemma-4-26b-a4b-it`, then BazaarLink `auto:free`. The Cloudflare vision endpoint requires both `CLOUDFLARE_ACCOUNT_ID` and a scoped `CLOUDFLARE_WORKERS_AI_API_KEY`. Vision model availability and account eligibility are provider-controlled and have not been live-tested as part of this change; check current provider terms and quotas before sending sensitive content.
-
-Groq chat defaults to `openai/gpt-oss-120b` then `openai/gpt-oss-20b`; its current Free-plan eligibility is not confirmed, so a configured key may incur charges. Cloudflare Workers AI defaults to `@cf/openai/gpt-oss-20b` with `@cf/openai/gpt-oss-120b` as a backup; Cloudflare documents a daily Neuron allocation, but model consumption varies and some usage may require paid billing. Set `CLOUDFLARE_ACCOUNT_ID` and a scoped `CLOUDFLARE_WORKERS_AI_API_KEY` token to use its [OpenAI-compatible chat-completions endpoint](https://github.com/cloudflare/cloudflare-docs/blob/production/src/content/docs/workers-ai/configuration/open-ai-compatibility.mdx). BazaarLink is used only when its `BAZAARLINK_API_KEY` is configured. Every selected upstream applies its own retention and processing rules, and provider signup, phone verification, free-model access, request limits, regional eligibility, privacy terms, and availability can change. This repository neither creates accounts nor bypasses verification; use only provider keys you are authorized to use.
-
-To test Cloudflare Workers AI directly from a trusted server shell (never a browser or chat message), use the account ID and secret token from environment variables:
-
-```sh
-curl --fail-with-body --no-buffer --silent --show-error \
-  -H "Authorization: Bearer ${CLOUDFLARE_WORKERS_AI_API_KEY}" \
-  -H "Content-Type: application/json" \
-  --data-binary '{"model":"@cf/openai/gpt-oss-20b","stream":true,"messages":[{"role":"user","content":"Say hello in one sentence."}]}' \
-  "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions"
 ```
 
 For a streamed chat request, send a JSON prompt and any already-extracted UTF-8 text. This example asks for a small sales summary; `attachments` and `workspaceFiles` are bounded request context and are not saved by the API:
@@ -312,7 +242,7 @@ Prompts and outputs are not saved by this app, but requests are processed by ext
 
    Set `DATABASE_CONNECTION_KEY` as an encrypted **Production secret** in Cloudflare Pages and as a **sensitive Production environment variable** in Vercel. Use the exact same high-entropy value in both. Generate one locally with `openssl rand -hex 32`; do not commit it, expose it to browser code, place it in a URL/body, or paste it into chat. The Pages middleware sends it only in a server-to-server HTTPS header, and Vercel compares it before dispatching proxied API calls. If either value is missing or mismatched, the proxy fails closed. After setting or rotating the key in both providers, deploy both production environments again so the deployments load the configured values. Merging a commit to `main` triggers the connected production deployments; that does not verify that the two secret values match.
 
-   The browser UI sends same-origin session-authenticated requests to `/api/ai-chat`; Cloudflare Pages proxies production calls to Vercel, and no service Bearer token is embedded in browser code. The separate `/nishaichat/api` and `/nishaichat/api/` endpoints (plus backward-compatible `/tempaichat/api` aliases) are for authorized direct clients and require an explicitly configured encrypted Cloudflare Pages `TEMPAICHAT_API_TOKEN` (1–4,096 characters, no whitespace); there is no built-in default. A high-entropy token of at least 32 characters is recommended but not required. Generate one locally with `openssl rand -hex 32` and distribute it only to authorized clients. Do not commit it, place it in a URL/body/browser bundle, or paste it into chat. The former source-embedded token is compromised; rotate it. Set the optional `VERCEL_AI_URL` as a Cloudflare Pages Function variable to an HTTPS Vercel URL or exact `/api/ai-chat` URL; when unset, the handler uses `https://nishcloudphone.vercel.app/api/ai-chat`. After validating the Bearer token, the handler attaches the trusted-proxy markers and the existing shared `DATABASE_CONNECTION_KEY`; Vercel checks that key before allowing sessionless AI requests, and the Pages relay fails closed if the key is missing. API clients therefore do not need a browser session cookie; site-session cookies are forwarded when present. The protected GET health check verifies the same server-to-server key against Vercel and reports configured provider/model names, process-local readiness and any rate-limit headers observed by Vercel, never key values. For a targeted authenticated API smoke test only, adding `"debugProviderFailures": true` to the POST JSON opts into a `provider_diagnostics` SSE event containing provider names, attempt numbers, HTTP status codes, and safe failure categories. If the Pages-to-Vercel relay itself fails before streaming, the same opt-in includes only a safe relay stage/reason/status. Neither diagnostic includes keys, prompts, or upstream response bodies. Normal chat requests remain provider-silent. Keep `DATABASE_CONNECTION_KEY` server-only; if changing `TEMPAICHAT_API_TOKEN`, update the authorized clients to use the same Bearer value. The Pages middleware also replaces any caller-supplied client-IP header with a server-owned header sourced from Cloudflare's `cf-connecting-ip`, allowing the trusted Vercel telemetry handler to count sessions without trusting `x-forwarded-for`.
+   The browser UI sends same-origin session-authenticated requests to `/api/ai-chat`; Cloudflare Pages proxies production calls to the protected Vercel API, and no service Bearer token is embedded in browser code. The separate `/nishaichat/api` and `/nishaichat/api/` endpoints (plus backward-compatible `/tempaichat/api` aliases) are for authorized direct clients and require an explicitly configured encrypted Cloudflare Pages `TEMPAICHAT_API_TOKEN`; there is no built-in default. Keep tokens and `DATABASE_CONNECTION_KEY` server-only. The authenticated `GET` endpoint reports generic reachability only; it does not test AI providers or reveal internal configuration. Chat and relay failures use generic responses; there is no public diagnostic flag for provider names, model IDs, quota headers, or upstream failure details. The Pages middleware replaces caller-supplied client-IP headers with a server-owned value sourced from Cloudflare.
 
    Set the credentials for the authenticated Nish AI Chat as sensitive **Vercel Production secrets**. Its provider allowlist is Groq, Cloudflare Workers AI, then BazaarLink; credentials for other providers are ignored by main chat and its status endpoint. The password-free Free AI API remains an isolated route with Groq, Gemini Flash-Lite, and BazaarLink's free router; it has its own model allowlists, retry behavior, and limiter. Vision uses a separate image-capable model pool over the same three provider services. For authenticated Nish AI Chat, Cloudflare Pages proxies `/api/*` to Vercel; Pages strips browser-supplied provider-key headers and never forwards Pages provider secrets. The separate TempAIChat relay also targets Vercel and fails closed if its URL or shared proxy key is missing. Keys stay server-side, and Vercel must be redeployed after changing its secrets.
 4. Configure Vercel with Production secrets in **Settings → Variables and Secrets**:

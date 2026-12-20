@@ -202,7 +202,7 @@ const groups = [
       ["gitignore-env-generator", "Generate a .gitignore template or a safe .env.example with placeholder values."],
       ["semver-comparator", "Parse and compare semantic versions, including prerelease identifiers."],
       ["ipv4-cidr-calculator", "Calculate IPv4 network, mask, broadcast, and host range from a CIDR address."],
-      ["url-dns-inspector", "Inspect URL parts and optionally request public DNS-over-HTTPS records for its hostname."],
+      ["url-dns-inspector", "Inspect URL parts and optionally request public DNS records for its hostname."],
       ["chmod-calculator", "Convert Unix permission modes between octal, symbolic notation, and a chmod command."],
       ["devops-snippet-builder", "Generate a reviewed Docker, Nginx, CI, or shell configuration starter from form values."],
       ["browser-cli-sandbox", "Run a small allowlisted command subset against an in-memory file workspace, not your device shell."],

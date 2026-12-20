@@ -5,6 +5,7 @@ import UsersChat from "./UsersChat.jsx";
 import AccountMenu from "./AccountMenu.jsx";
 import ProductionAccessDenied from "./ProductionAccessDenied.jsx";
 import "./users-chat-page.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 export default function UsersChatPage({ initialUserId = null }) {
   const [account, setAccount] = useState(null);
@@ -61,6 +62,7 @@ export default function UsersChatPage({ initialUserId = null }) {
       </div>
     </header>
     <UsersChat user={account} initialUserId={initialUserId} routeBase="/chat" onToast={pushToast} />
+    <LegalPolicyLinks className="users-chat-legal-links" />
     <div className="toasts" aria-live="polite">{toasts.map(toast => <div key={toast.id} className={`toast ${toast.kind}`} onClick={() => setToasts(items => items.filter(item => item.id !== toast.id))}>
       {toast.kind === "warn" ? "⚠️ " : ""}{toast.text}
     </div>)}</div>

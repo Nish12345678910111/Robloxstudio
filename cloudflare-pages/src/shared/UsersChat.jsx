@@ -330,7 +330,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
           onKeyDown={event=>{if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();sendMessage(event);}}}/>
         <button className="primary" type="submit" disabled={!draft.trim()||sending||!chatAccess.canReply}>{sending?"Sending…":chatAccess.canReply?"Send ➤":"Accept request to reply"}</button>
       </form>
-      <p className="chatPrivacyNote">{chatAccess.incomingMessageRequest?"Read this message request before deciding whether to accept it.": "Private messages are saved in the database. Push alerts are sent only when an accepted friend messages you."}</p>
+      <p className="chatPrivacyNote">{chatAccess.incomingMessageRequest?"Read this message request before deciding whether to accept it.": "Private messages are saved to your account. Push alerts are sent only when an accepted friend messages you."}</p>
     </section>;
   }
 

@@ -41,7 +41,6 @@ function safeSearchResults(value) {
       url: url.href,
       snippet: typeof result.snippet === "string" ? result.snippet.slice(0, 420) : "",
       ...(typeof result.source === "string" ? { source: result.source.slice(0, 100) } : {}),
-      ...(typeof result.provider === "string" ? { provider: result.provider.slice(0, 40) } : {}),
       ...(publishedAt ? { publishedAt } : {}),
     }];
   });

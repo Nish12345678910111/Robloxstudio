@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 export default function ProductionAccessDenied({ product = "This production app" }) {
   const [busy, setBusy] = useState(false);
@@ -40,6 +41,7 @@ export default function ProductionAccessDenied({ product = "This production app"
         <a className="btnLink" href="/home">Back to Nish Productions</a>
       </div>
       <small>Administrator access is checked again by the server for every protected request.</small>
+      <LegalPolicyLinks className="dashboard-legal-links" />
     </section>
   </main>;
 }

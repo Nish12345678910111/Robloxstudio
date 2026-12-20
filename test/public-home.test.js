@@ -351,9 +351,11 @@ test("Terms of Service and Privacy Policy route on Cloudflare and Vercel", () =>
   assert.match(cloudflareRoutes, /path === "\/terms"\) return <LegalRoute \/>/);
   assert.match(cloudflareRoutes, /path === "\/privacy"\) return <LegalRoute privacy \/>/);
   assert.match(legalPage, /privacy \? "Privacy Policy" : "Terms of Service"/);
-  assert.match(legalPage, /Nish AI Chat stores chat history, chat names, virtual-workspace text files, pinned context, and compact context summaries in your browser's IndexedDB/);
-  assert.match(legalPage, /server may try another configured AI service/);
-  assert.doesNotMatch(legalPage, /only your latest message, not earlier chat turns|usage limits, or charges/);
+  assert.match(legalPage, /This policy applies across Nish Productions/);
+  assert.match(legalPage, /Nish AI Chat and AI features/);
+  assert.match(legalPage, /Saved chat history, chat names, and workspace files are stored in your browser on this device by default/);
+  assert.match(legalPage, /may be processed by external AI services/);
+  assert.doesNotMatch(legalPage, /IndexedDB|PostgreSQL|HilltopAds|Open-Meteo|Coinbase|database|API key names/i);
   assert.match(vercelTerms, /<LegalRoute \/>/);
   assert.match(vercelPrivacy, /<LegalRoute privacy \/>/);
   assert.doesNotMatch(pageSources, /https?:\/\/github\.com\/|href=["'][^"']*(?:\/repos\/|repository)/i);

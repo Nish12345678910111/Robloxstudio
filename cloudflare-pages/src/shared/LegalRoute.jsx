@@ -1,30 +1,52 @@
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+
+const PRODUCTS = "Cloud Phone, Nish Chat, Nish AI Chat, Nish DevTools, Nish Discord Tools, BloxForge, PDF Studio, production suites, and browser-based tools";
+
 export default function LegalRoute({ privacy = false }) {
   const title = privacy ? "Privacy Policy" : "Terms of Service";
-  return (<main className="wrap legal">
-    <div className="logo">☁️📱</div><h1>{title}</h1>
-    <p className="muted">Last updated: November 2026 · NishCloudPhone — created by <b>nishgamerr</b></p>
-    {privacy ? <>
-      <h2>What we collect</h2><p>Only what the service needs to work: your name and username, your password (kept only in a securely encrypted, unreadable form — never as plain text), your IP address (used for account security, rate limiting and abuse prevention), and your cloud phones with their connection details.</p>
-      <h2>How your data is stored</h2><p>Your data is kept securely on our protected servers with strong, industry-standard security measures at every layer — accounts, connections and phones are all guarded so your information stays private and safe. We never sell your data, ever.</p>
-      <h2>Who can see your cloud phones</h2><p>Your cloud phones are private: only you can open and use them. Our trusted administrators and moderators can view all cloud phones on the service for one reason only — to check that free cloud phones are being used safely and properly, and to protect the community from abuse.</p>
-      <h2>Chat and social features</h2><p>Friend connections, friend and message requests, block lists, group membership and chat messages are stored so Nish Chat can work across your devices. Messages are not end-to-end encrypted. People in a conversation can read its messages, and service operators may access stored chat data when needed to operate the service, address safety issues or provide support. If you delete your account, its profile and social links are removed; messages you sent may remain in other participants’ history with your profile detached.</p>
-      <h2>Nish AI Chat and AI services</h2><p>Nish AI Chat stores chat history, chat names, virtual-workspace text files, pinned context, and compact context summaries in your browser's IndexedDB, with a local-storage fallback. Saved chats are associated with your account only inside this browser profile; they are not saved as server-side transcripts. Clearing this browser's site data removes them. The active conversation context may be sent to one or more configured external AI services to generate a response. If a service cannot complete a request, the server may try another configured AI service. Clearing local history cannot retract content already sent to an AI service. Do not submit passwords or confidential information.</p>
-      <h2>Assistant-invoked browser tools and public services</h2><p>When relevant, Nish AI Chat may invoke browser-compatible tools, including web lookups, code execution, output verification, virtual-workspace edits, ZIP packaging, and file pinning. Virtual CLI commands operate only on text files stored for that chat in this browser; they never access your real device, filesystem, terminal, or operating system. JavaScript and Lua run in restricted workers or sandboxed browser frames that cannot access the chat page. Some tools may download pinned libraries from public CDNs. Web scraping can send the requested URL to r.jina.ai or fetch it in your browser. Model-generated artwork is returned as a self-contained SVG file; image previews and PNG conversions run locally in your browser. Public lookups may send the URL, prompt, city, currency code, YouTube video ID/language, Roblox username, Minecraft address, or related query to the service named for that tool, such as Wikimedia, Open-Meteo, Coinbase, Roblox, or mcsrvstat.us. YouTube captions are requested through an authenticated API that contacts only fixed YouTube timed-text endpoints. Each provider has its own privacy practices and may receive technical information such as your IP address. Tool text and activity appear in the chat; generated binary file contents are temporary and are not retained after refresh. Speech may be processed by your browser or operating-system voice provider. Do not use external tools with confidential information.</p>
-      <h2>Security checks</h2><p>To keep accounts safe we apply login rate limits and abuse-prevention checks. We do not classify or block people based on VPN or proxy use.</p>
-      <h2>Cookies and advertising</h2><p>We use one secure login cookie so you stay signed in. When shown in the Cloud Phone account area, ads are served by HilltopAds. Its scripts may process technical information such as your IP address and browser or device details, and may use cookies or similar identifiers to deliver and measure ads. Ads are not shown on the public home page or phone-screen viewer pages. Please review HilltopAds' privacy information for details about its data practices.</p>
-      <h2>Deleting your data</h2><p>Delete a cloud phone and it is removed. Delete your account from the dashboard and your account together with all your cloud phones is permanently removed.</p>
-      <h2>Keeping you safe</h2><p>Cloud phones run on our secure servers, isolated per user, with protected connections end to end. We work continuously to keep the service hardened against attacks so nobody can get into your account or your phones.</p>
-      <p className="muted">Questions about your privacy? Reach out to the creator, <b>nishgamerr</b>, through the service.</p>
-    </> : <>
-      <h2>1. What NishCloudPhone is</h2><p>NishCloudPhone gives you a free personal cloud phone that runs on our secure servers and streams to your browser. Each phone is yours alone while it runs, for a limited session time.</p>
-      <h2>2. Your account</h2><p>You are responsible for your username and password and for everything done with your account. One person, one account — creating extra accounts to bypass limits is not allowed. Each account can run up to 5 cloud phones at a time.</p>
-      <h2>3. Fair and safe use</h2><p>Free cloud phones are a shared community resource. Do not use them for anything illegal, harmful, abusive, or that disrupts the service for others. Sessions are time-limited and phones may stop when their session ends.</p>
-      <h2>4. Chat and community conduct</h2><p>Use friend, direct-message and group-chat features respectfully. Do not harass, threaten, impersonate, spam, share private information without permission, or send content that is illegal or harmful. You can ignore message requests or block users. Reports and moderation tools may be added as the community grows.</p>
-      <h2>5. Administrators &amp; moderators</h2><p>Our administrators and moderators are trusted members of the NishCloudPhone team. To keep the free service safe for everyone, they can view all cloud phones on the service to check that free cloud phones are being used properly and to stop abuse. This oversight exists only to protect users and the service — your trust is why it works.</p>
-      <h2>6. Availability</h2><p>The service is provided free, on a best-effort basis. When many people are using free cloud phones at once, you may be asked to try again later. Phones, apps and data on a phone are temporary and can be removed when a phone ends or is deleted.</p>
-      <h2>7. Ending access</h2><p>Accounts or phones that break these terms may be stopped or removed by the team at any time. You can delete your own account whenever you like from your dashboard.</p>
-      <p className="muted">Questions about these terms? Reach out to the creator, <b>nishgamerr</b>, through the service.</p>
-    </>}
-    <p><a className="btnLink" href="/home/account/login">← Back to sign in</a> · <a href={privacy ? "/terms" : "/privacy"}>{privacy ? "Terms of Service" : "Privacy Policy"}</a></p>
-  </main>);
+  return (
+    <main className="wrap legal" id="top">
+      <div className="logo" aria-hidden="true">n</div>
+      <h1>{title}</h1>
+      <p className="muted">Last updated: December 12, 2026 · Nish Productions</p>
+      <p>This policy applies across Nish Productions, including {PRODUCTS}. It replaces product-specific notices previously shown for individual services.</p>
+      {privacy ? <>
+        <h2>Information you provide</h2>
+        <p>We process account details such as your name and username, authentication and security information, and the content you choose to submit. When you use community features, we process friend connections, requests, blocks, group membership, and messages needed to provide those features.</p>
+        <h2>Service and security information</h2>
+        <p>Our services may process network and device information, such as an IP address, browser details, timestamps, and feature activity, to keep accounts secure, prevent abuse, troubleshoot problems, and operate the services. We do not sell personal information.</p>
+        <h2>Cloud Phone and community features</h2>
+        <p>Cloud Phone session details are processed so your session can start and connect. Sessions are temporary and may be reviewed by authorized staff when needed for service safety, abuse prevention, or support. Community messages are not end-to-end encrypted; people in a conversation can read them, and authorized staff may access them for safety or service operation.</p>
+        <h2>Nish AI Chat and AI features</h2>
+        <p>Saved chat history, chat names, and workspace files are stored in your browser on this device by default. The messages and context you submit are sent to the service to generate a response and may be processed by external AI services. If one service cannot complete a request, another may be used. Clearing browser data removes local saved history but cannot retract information already sent for processing. Do not submit passwords, payment details, or confidential information.</p>
+        <h2>Browser tools and external services</h2>
+        <p>Many production tools run in your browser. If a feature you choose needs an external service, the relevant query, URL, file, or other input may be sent to that service to complete the request. Each external service has its own privacy practices and retention rules. Review its notice before sending information, and avoid using external features with sensitive content.</p>
+        <h2>Cookies, advertising, and storage</h2>
+        <p>Essential browser storage is used for sign-in, preferences, and features you request. Some account areas may display third-party advertising, which may process technical information under its own policies. Advertising is not shown on the public home page or phone-screen viewer.</p>
+        <h2>Retention and your choices</h2>
+        <p>Account and service information is kept for as long as needed to provide the features, meet safety needs, and comply with applicable requirements. You can delete browser-saved chats and workspace files from the relevant product, and you can request account deletion through your account settings. Messages already delivered to other participants and information already sent to an external service may not be removed by those actions.</p>
+        <h2>Contact</h2>
+        <p>For a privacy question or request, use the support or account-contact option available in the product you used.</p>
+      </> : <>
+        <h2>1. Services covered</h2>
+        <p>These terms apply to the Nish Productions website and products, including {PRODUCTS}. Some features may have additional notices or usage limits presented in the product.</p>
+        <h2>2. Accounts and security</h2>
+        <p>You are responsible for keeping your account credentials private and for activity performed through your account. Provide accurate account information, use a strong password, and tell us through the available support option if you believe your account is being misused.</p>
+        <h2>3. Acceptable use</h2>
+        <p>Use the services lawfully and respectfully. Do not harass, threaten, impersonate, exploit, disrupt, or attempt to gain unauthorized access to another account, device, or service. Do not use Cloud Phone or community features for harmful or abusive activity or to bypass third-party rules.</p>
+        <h2>4. Content, AI, and browser tools</h2>
+        <p>You are responsible for the content you submit and for reviewing generated output before relying on it. AI-generated answers can be incomplete or incorrect. Some features run locally in your browser; other features may send the information required for your request to an external service. Do not submit passwords, payment details, confidential information, or content you are not authorized to share.</p>
+        <h2>5. Cloud Phone and community features</h2>
+        <p>Cloud Phone sessions are shared resources and may have time, capacity, or usage limits. Sessions and data on a session may end or be removed when the session expires or is deleted. Community messaging is not end-to-end encrypted; use it respectfully and do not share information that should remain private.</p>
+        <h2>6. Availability and changes</h2>
+        <p>The services are provided on a best-effort basis. Features may be changed, limited, paused, or discontinued, and temporary interruptions may occur. We do not promise that every feature or generated result will always be available, uninterrupted, or error-free.</p>
+        <h2>7. Suspension and termination</h2>
+        <p>We may limit or end access when needed to protect users, respond to abuse, or maintain the services. You may stop using a product at any time and can request account deletion through your account settings.</p>
+        <h2>8. General notice</h2>
+        <p>To the extent permitted by law, the services are provided without warranties and are not a substitute for professional advice. These terms do not limit rights that cannot legally be waived.</p>
+      </>}
+      <LegalPolicyLinks className="legal-page-links" />
+      <p><a className="btnLink" href="/home">← Back to Nish Productions</a></p>
+    </main>
+  );
 }

@@ -768,14 +768,14 @@ function DeveloperUserToolWorkspace(props) {
         </div>
         <div className="ndx-user-settings-card"><div className="ndx-user-settings-heading"><b>Run configuration</b><small>Arguments and format options</small></div><Controls tool={tool} options={options} setOption={setOption} /></div>
       </div>
-      {isDnsTool && <p className="ndx-safety-note">“Inspect URL only” stays in this tab. If you select a public DNS lookup and run it, only the hostname and record type are sent to Cloudflare's public DNS-over-HTTPS service; the URL path, query, fragment, and credentials are not sent. DNS answers are untrusted external data.</p>}
+      {isDnsTool && <p className="ndx-safety-note">“Inspect URL only” stays in this tab. If you select a public DNS lookup and run it, only the hostname and record type are sent to a public DNS-over-HTTPS service; the URL path, query, fragment, and credentials are not sent. DNS answers are untrusted external data.</p>}
       {tool.userToolProcessor === "browser-terminal-cmd-runner" && <p className="ndx-safety-note">This is an in-memory command simulator, not a shell. It cannot access your device, operating system, network, or files outside the selected virtual workspace.</p>}
       <ActionButtons onRun={onRun} onClear={onClear} working={working} label={fileMissing ? "Choose a local file" : sendsDnsRequest ? "Run public DNS lookup" : "Run / transform"} disabled={fileMissing} />
       <UserToolFeedback error={error} outputPanel={outputPanel} />
     </Panel>
     <Panel className="ndx-secondary">
       <WorkspaceHeading step="Workspace" title={sendsDnsRequest ? "Review external data" : "Inspect & verify"} />
-      {sendsDnsRequest ? <><div className="ndx-info-card"><span>01</span><div><b>Minimal public request</b><small>Only the hostname and record type go to Cloudflare DNS; response records remain untrusted.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>No credential forwarding</b><small>URL paths, queries, fragments, and credentials are never included.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Review the source</b><small>Use the editor or drop local project files to inspect structured input.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Keep code bounded</b><small>Execution and network access are limited by each tool's documented sandbox.</small></div></div></>}
+      {sendsDnsRequest ? <><div className="ndx-info-card"><span>01</span><div><b>Minimal public request</b><small>Only the hostname and record type go to a public DNS service; response records remain untrusted.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>No credential forwarding</b><small>URL paths, queries, fragments, and credentials are never included.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Review the source</b><small>Use the editor or drop local project files to inspect structured input.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Keep code bounded</b><small>Execution and network access are limited by each tool's documented sandbox.</small></div></div></>}
       <p className="ndx-description">{tool.notes}</p>
     </Panel>
   </div>;

@@ -3,6 +3,7 @@ import { getProductionsMoreSeo, getProductionsMoreToolByPath, PRODUCTIONS_MORE_H
 import { usePageMeta } from "./usePageMeta.js";
 import "./production-workspaces.css";
 import "./productions-expansion.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const MAX_LOCAL_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_PDF_WORKSPACE_BYTES = 100 * 1024 * 1024;
@@ -1247,6 +1248,6 @@ export default function ProductionsExpansionTool({ pathname }) {
       <ToolContent tool={tool} />
       <section className="production-howto" aria-labelledby="expansion-tool-howto"><p className="production-eyebrow">QUICK GUIDE</p><h2 id="expansion-tool-howto">How to use {tool.shortTitle}</h2><ol>{tool.guide.map(step => <li key={step}>{step}</li>)}</ol><h3>Frequently asked questions</h3><div className="production-faq-grid">{tool.faqs.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}</div></section>
     </main>
-    <footer className="production-footer"><a href={PRODUCTIONS_MORE_HUB_PATH}>← More Productions</a><span>Browser-only · no data upload</span><a href="/privacy">Privacy</a></footer>
+    <footer className="production-footer"><a href={PRODUCTIONS_MORE_HUB_PATH}>← More Productions</a><span>Browser-only · no data upload</span><LegalPolicyLinks /></footer>
   </div>;
 }

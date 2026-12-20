@@ -14,6 +14,7 @@ import {
   validateDiscordMessagePayload,
 } from "./discord-webhook-utils.js";
 import "./discord-webhook-studio.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const PRESETS_KEY = "nish.discord-webhook-presets.v1";
 const ACTIONS = Object.freeze({
@@ -836,6 +837,6 @@ export default function DiscordWebhookStudio() {
       <p className="dws-guide-footnote">Use webhooks you own or are authorized to manage. A token is a bearer secret; rotate it in Discord if you accidentally expose it. This tool cannot guarantee security against compromised devices, browser extensions, or other local access.</p>
     </section>
 
-    <footer className="dws-footer"><a href="/home">← Nish Productions</a><span>Browser-only tool · Requests go directly to Discord</span><a href="/privacy">Privacy</a></footer>
+    <footer className="dws-footer"><a href="/home">← Nish Productions</a><span>Browser-only tool · Requests go directly to Discord</span><LegalPolicyLinks /></footer>
   </main>;
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import "./account-menu.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
 
@@ -95,6 +96,7 @@ export default function AccountMenu({ user, currentProduct = "Cloud Phone" }) {
       <nav className="account-menu-links" aria-label="Your Nish Productions apps">
         <a href="/cloudphone/">☁ Cloud Phone</a><a href={`${CLOUDFLARE_SITE}/chat/`}>✦ Nish Chat</a><a href={`${CLOUDFLARE_SITE}/nishaichat/`}>✧ Nish AI Chat</a>
       </nav>
+      <LegalPolicyLinks className="account-menu-legal-links" />
       <button className="account-menu-action" type="button" onClick={() => { setEditing(true); setError(""); setName(user?.name || ""); setUsername(user?.username || ""); setCurrentPassword(""); setNewPassword(""); }}>
         Edit account
       </button>

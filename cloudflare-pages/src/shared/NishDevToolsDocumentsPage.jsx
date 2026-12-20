@@ -4,6 +4,7 @@ import { NISH_DEVTOOL_DOCUMENTS, getNishDevToolDocument, groupNishDevToolDocumen
 import { getNishDevToolDocumentSeo } from "./nish-devtools-seo.js";
 import { usePageMeta } from "./usePageMeta.js";
 import "./nishdevtools.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const ROOT_PATH = "/nishdevtools";
 const DOCUMENTS_PATH = `${ROOT_PATH}/tool-documents`;
@@ -82,7 +83,7 @@ export default function NishDevToolsDocumentsPage({ route = { slug: "" } }) {
           <div className="nd-doc-grid">{group.documents.map(item => <DocumentCard key={item.slug} document={item} />)}</div>
         </section>)}
       </section>
-      <footer className="nd-footer"><span>Every guide links back to its browser tool.</span><a href={ROOT_PATH}>← Browse all tools</a></footer>
+      <footer className="nd-footer"><span>Every guide links back to its browser tool.</span><LegalPolicyLinks /><a href={ROOT_PATH}>← Browse all tools</a></footer>
     </main>
   </div>;
 
@@ -117,7 +118,7 @@ export default function NishDevToolsDocumentsPage({ route = { slug: "" } }) {
         </div>
         <section className="nd-doc-final-cta"><div><p className="nd-eyebrow">READY TO TRY IT?</p><h2>{tool?.title || document.title}</h2><p>Open the tool to work with your own input in the browser.</p></div><a className="nd-doc-open-tool" href={toolHref(document.slug)}>Open Tool <span aria-hidden="true">↗</span></a></section>
       </article>
-      <footer className="nd-footer"><span>Tool #{document.number} · {document.category}</span><a href={DOCUMENTS_PATH}>← All tool documents</a></footer>
+      <footer className="nd-footer"><span>Tool #{document.number} · {document.category}</span><LegalPolicyLinks /><a href={DOCUMENTS_PATH}>← All tool documents</a></footer>
     </main>
   </div>;
 }

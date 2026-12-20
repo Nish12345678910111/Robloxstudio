@@ -15,12 +15,13 @@ import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChat
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
 import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages } from "./nish-ai-chat-memory.js";
 import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versions.js";
-import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
+import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, getSelectedAIDatabase, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 import { MAX_VISION_IMAGE_BYTES, MAX_VISION_SOURCE_BYTES, formatByteLimit } from "../../../functions/_lib/file-limits.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-models.js";
 import { NISH_AI_PROMPT_HANDOFF_HASH_PREFIX, buildNishPromptHandoffLoginNext, readNishPromptHandoff } from "./nish-ai-prompt-handoff.js";
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import "./tempaichat.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
 // Browser sessions use the same-origin API; authenticated server routing keeps service tokens out of the browser.
@@ -209,7 +210,7 @@ const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filt
 const CLIENT_TOOL_IDS = new Set([...AI_CLIENT_TOOL_IDS, ...EXTRA_BROWSER_TOOL_IDS]);
 const CLIENT_TOOL_DEFINITIONS = [...BASE_AI_CLIENT_TOOL_DEFINITIONS, ...EXTRA_BROWSER_TOOLS];
 const SERVER_TOOL_LABELS = Object.freeze({
-  search_web: "Search the web", calculate: "Calculate", convert_units: "Convert units",
+  search_web: "Search the web", search_database_files: "Search file vault", search_ai_database_files: "Search file vault", load_database_file: "Read a file", read_ai_database_file: "Read a file", pin_file: "Update file pin", calculate: "Calculate", convert_units: "Convert units",
   get_current_time: "Check the time", recall_chat_memory: "Recall chat memory", set_chat_title: "Name this chat", create_text_file: "Create a text file",
   create_pdf_file: "Create a PDF", create_docx_file: "Create a Word document", create_odt_file: "Create an ODT document", create_pptx_file: "Create a presentation", create_epub_file: "Create an EPUB book",
   create_json_file: "Create a JSON file", create_csv_file: "Create a CSV file", create_xlsx_file: "Create a spreadsheet", create_svg_image: "Create an SVG image",
@@ -634,10 +635,10 @@ const MessageBubble = memo(function MessageBubble({
           {!expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
         </div>;
       })}</div>}
-      {databaseFileCards.length > 0 && <div className="temp-ai-database-file-cards" aria-label="Private AI database files">{databaseFileCards.map(file => <div className="temp-ai-database-file-card" key={`${file.database}:${file.id}`}>
+      {databaseFileCards.length > 0 && <div className="temp-ai-database-file-cards" aria-label="Private files">{databaseFileCards.map(file => <div className="temp-ai-database-file-card" key={`${file.vaultId}:${file.id}`}>
         <span aria-hidden="true">{file.mediaType === "application/pdf" ? "▧" : file.mediaType.startsWith("image/") ? "◈" : "▤"}</span>
-        <div><b title={file.filename}>{file.filename}</b><small>{file.database} · {formatAIDatabaseBytes(file.size)} · {file.isPinned === true ? "Pinned for AI context" : file.isPinned === false ? "Not pinned" : "Private original"}</small></div>
-        <a href={aiDatabaseFileDownloadUrl(file.database, file.id)} download={file.filename} aria-label={`Download original ${file.filename}`}>Download original</a>
+        <div><b title={file.filename}>{file.filename}</b><small>Private file · {formatAIDatabaseBytes(file.size)} · {file.isPinned === true ? "Pinned for AI context" : file.isPinned === false ? "Not pinned" : "Private original"}</small></div>
+        <a href={aiDatabaseFileDownloadUrl(file.vaultId, file.id)} download={file.filename} aria-label={`Download original ${file.filename}`}>Download original</a>
       </div>)}</div>}
       <div className="temp-ai-message-actions">
         <button type="button" className={`temp-ai-message-action${copyState === "Copied ✓" ? " is-copied" : ""}`} aria-label={copyState === "Copied ✓" ? "Copied message" : "Copy message"} onClick={copyMessage}>
@@ -673,26 +674,29 @@ function retryAfterSeconds(value, now = Date.now()) {
   return Math.min(Math.max(0, Math.ceil((retryAt - now) / 1000)), 604_800);
 }
 
+const PRIVATE_AI_ERROR_DETAIL_RE = /\b(?:groq|openrouter|gemini|openai|anthropic|claude|deepseek|bazaarlink|jina|vercel|cloudflare|provider|upstream|postgres(?:ql)?|mysql|mariadb|mongodb|redis|sqlite|oracle|bytea|sqlstate|database|schema|relation|column|table|migration|ai_database(?:_[a-z0-9_]+)?)\b|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\//i;
+
 function aiStreamErrorMessage(event) {
   if (event?.code === "AI_PROVIDER_FAILURE") return "The AI service is temporarily unavailable. Please try again.";
   const message = typeof event?.message === "string" ? event.message.trim().slice(0, 420) : "";
-  if (message && message !== "The AI service is temporarily unavailable. Please try again.") return message;
+  if (message && message !== "The AI service is temporarily unavailable. Please try again." && !PRIVATE_AI_ERROR_DETAIL_RE.test(message)) return message;
   const statusValue = Number(event?.status ?? event?.details?.status);
   const status = Number.isSafeInteger(statusValue) && statusValue >= 100 && statusValue <= 599 ? statusValue : 0;
   const reason = String(event?.reason ?? event?.details?.reason ?? "");
   const descriptions = {
-    rate_limited: "The AI providers are currently rate-limited",
-    authentication_failed: "The configured AI provider rejected its credentials",
-    request_rejected: "The AI provider rejected this request",
-    upstream_server_error: "The AI provider returned a server error",
-    upstream_http_error: "The AI provider returned an unsuccessful response",
-    timeout: "The AI provider did not respond in time",
-    network_error: "The configured AI providers could not be reached",
+    rate_limited: "The AI service is busy right now",
+    authentication_failed: "This request could not be authorized",
+    request_rejected: "This request could not be completed",
+    upstream_server_error: "The AI service encountered a temporary issue",
+    upstream_http_error: "The AI service could not complete the request",
+    timeout: "The AI service did not respond in time",
+    network_error: "The AI service is temporarily unavailable",
   };
   const description = descriptions[reason];
   if (description) return `${description}${status ? ` (HTTP ${status})` : ""}. Please try again.`;
-  if (message) return message;
-  const error = typeof event?.error === "string" && event.error.trim() ? event.error.trim().slice(0, 420) : "The AI service is temporarily unavailable. Please try again.";
+  if (message && !PRIVATE_AI_ERROR_DETAIL_RE.test(message)) return message;
+  const errorText = typeof event?.error === "string" ? event.error.trim().slice(0, 420) : "";
+  const error = errorText && !PRIVATE_AI_ERROR_DETAIL_RE.test(errorText) ? errorText : "The AI service is temporarily unavailable. Please try again.";
   return status ? `${error} (HTTP ${status}).` : error;
 }
 
@@ -713,7 +717,6 @@ function safeSearchResults(results) {
       url: url.href,
       snippet: typeof result.snippet === "string" ? stripSearchHtml(result.snippet) : "",
       ...(typeof result.source === "string" ? { source: result.source.slice(0, 100) } : {}),
-      ...(typeof result.provider === "string" ? { provider: result.provider.slice(0, 40) } : {}),
       ...(publishedAt ? { publishedAt } : {}),
     }];
   });
@@ -947,7 +950,7 @@ export default function TempAIChatPage() {
     }
     try { await persistActiveChat({ memoryNotes: notes }); }
     catch {
-      if (!apiError) setMemoryWarning("Account memory was saved in the database, but this browser could not save the extra chat-local copy.");
+      if (!apiError) setMemoryWarning("Account memory was saved, but this browser could not save the extra chat-local copy.");
     }
     const next = [...saved].slice(-20);
     persistentMemoryNotesRef.current = next;
@@ -1299,6 +1302,7 @@ export default function TempAIChatPage() {
     const currentUserRequest = String(options.currentUserRequest ?? [...currentHistoryForMemory].reverse().find(message => message?.role === "user")?.content ?? "").trim().slice(0, 8_000);
     const resumeTaskRequest = explicitResumeTaskRequest(currentUserRequest, options.resumeTaskRequest);
     const userPromptInstructions = String(options.userPromptInstructions || "").trim().slice(0, 4_000);
+    const selectedVaultId = getSelectedAIDatabase();
     const requestChatId = String(activeChatRef.current?.id || "");
     const requestCurrentHistoryIndex = buildCurrentHistoryIndex(currentHistoryForMemory);
     const requestSavedChatsIndex = buildSavedChatsIndex(chatsRef.current, activeChatRef.current?.id);
@@ -1463,7 +1467,10 @@ export default function TempAIChatPage() {
     };
     const queueDatabaseFileCardPersistence = (messageId, incoming) => {
       if (!isRequestCurrent()) return Promise.resolve();
-      const additions = normalizeAIDatabaseDownloadCards(incoming);
+      const cardsWithSelectedVault = selectedVaultId && Array.isArray(incoming)
+        ? incoming.map(card => card && typeof card === "object" ? { ...card, vaultId: selectedVaultId } : card)
+        : incoming;
+      const additions = normalizeAIDatabaseDownloadCards(cardsWithSelectedVault);
       if (!additions.length) return Promise.resolve();
       const task = artifactPersistence.catch(() => {}).then(async () => {
         if (!isRequestCurrent() || activeChatRef.current?.id !== requestChatId) return;
@@ -1472,7 +1479,7 @@ export default function TempAIChatPage() {
           const current = normalizeAIDatabaseDownloadCards(message.databaseFileCards);
           const next = current.slice();
           for (const card of additions) {
-            const index = next.findIndex(item => item.database === card.database && item.id === card.id);
+            const index = next.findIndex(item => item.vaultId === card.vaultId && item.id === card.id);
             const previous = index >= 0 ? next[index] : null;
             if (index >= 0) next.splice(index, 1);
             next.push({ ...card, ...(card.isPinned === undefined && previous?.isPinned !== undefined ? { isPinned: previous.isPinned } : {}) });
@@ -1520,6 +1527,7 @@ export default function TempAIChatPage() {
           body: JSON.stringify({
             messages: history.map(message => ({ role: message.role, content: message.content })),
             currentUserRequest,
+            ...(selectedVaultId ? { selectedFileVault: selectedVaultId } : {}),
             ...(userPromptInstructions ? { userPromptInstructions } : {}),
             artifactRequestId: assistantMessage.id,
             ...(resumeTaskRequest ? { resumeTaskRequest } : {}),
@@ -1544,11 +1552,7 @@ export default function TempAIChatPage() {
         if (!response.ok) {
           if (response.status === 429) deferRequests(retryAfterSeconds(response.headers.get("retry-after")) || 60);
           const data = await response.json().catch(() => null);
-          const error = typeof data?.message === "string" && data.message.trim()
-            ? data.message
-            : typeof data?.error === "string" && data.error.trim()
-              ? aiStreamErrorMessage({ ...data, status: data.status || response.status })
-              : `${failureText} (HTTP ${response.status}).`;
+          const error = aiStreamErrorMessage({ ...(data && typeof data === "object" ? data : {}), status: data?.status || response.status });
           throw new Error(error);
         }
         try {
@@ -1836,7 +1840,7 @@ export default function TempAIChatPage() {
       }));
       if (timeoutMessage || reason?.name !== "AbortError") {
         const failureMessage = timeoutMessage || (typeof reason?.message === "string" && reason.message.trim()
-          ? reason.message
+          ? aiStreamErrorMessage({ message: reason.message })
           : `${failureText} Please retry.`);
         const savedHandoffResults = Array.isArray(workflowState?.clientToolResults) && workflowState.clientToolResults.length > 0;
         setError(`${failureMessage}${savedHandoffResults ? " Completed browser-tool results are saved; continue to resume the task without repeating them." : ""}`);
@@ -2502,6 +2506,7 @@ export default function TempAIChatPage() {
         <p className="temp-ai-disclaimer">Chats are saved in this browser · powered by AI · verify important information.</p>
       </section>
     </div>
+    <footer className="temp-ai-legal-footer"><LegalPolicyLinks /></footer>
     {previewArtifact && <WorkspaceFileViewerModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} onDownload={downloadArtifact} onDownloadSvgPng={downloadSvgPng} />}
     {chatDialog && <div className="temp-ai-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setChatDialog(null); }}>
       <section className="temp-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="temp-ai-dialog-title">
