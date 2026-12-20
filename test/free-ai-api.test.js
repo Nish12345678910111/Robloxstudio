@@ -898,6 +898,33 @@ test("free API validates JSON and applies a retry-after response to throttled ca
   assert.equal((await limited.json()).code, "FREE_AI_RATE_LIMIT");
 });
 
+test("free API keeps current-request validation details out of its response", async () => {
+  const warnings = [];
+  let downstreamCalls = 0;
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.map(value => typeof value === "string" ? value : JSON.stringify(value)).join(" "));
+  try {
+    const response = await onRequestFreePost({
+      request: userMessageRequest({ body: {
+        messages: [{ role: "user", content: "Givevnews" }],
+        currentUserRequest: "A different request",
+      } }),
+      env: { BAZAARLINK_API_KEY: "free-ai-intent-validation-test-key" },
+      rateLimitImpl: () => ({ limited: false, retryAfterSeconds: 0 }),
+      createAIStreamResponseImpl: async () => { downstreamCalls++; return new Response("unexpected provider call"); },
+    });
+    assert.equal(response.status, 400);
+    const payload = await response.json();
+    assert.equal(payload.code, "AI_REQUEST_INVALID");
+    assert.equal(payload.error, "That message couldn't be matched to the conversation. Please send it again, or select Continue to resume the interrupted reply.");
+    assert.doesNotMatch(JSON.stringify(payload), /Current user request must match the latest user message/);
+    assert.ok(warnings.some(line => line.includes("Current user request must match the latest user message.")));
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(downstreamCalls, 0);
+});
+
 test("free API rate limiter enforces best-effort per-address minute and hour windows", () => {
   const minuteAddress = `free-minute-${crypto.randomUUID()}`;
   const start = 1_900_000_000_000;

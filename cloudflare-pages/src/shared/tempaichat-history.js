@@ -226,6 +226,16 @@ export function findLatestInterruptedTask(conversation) {
   return assistantMessage && (assistantMessage.incomplete === true || assistantMessage.interrupted === true) ? task : null;
 }
 
+export function findExplicitContinuationTask(conversation, userPrompt, hasImage = false) {
+  if (hasImage || !isContinuationRequest(userPrompt)) return null;
+  return findLatestInterruptedTask(conversation);
+}
+
+export function explicitResumeTaskRequest(currentUserRequest, resumeTaskRequest) {
+  if (!isContinuationRequest(currentUserRequest)) return "";
+  return String(resumeTaskRequest || "").trim().slice(0, 8_000);
+}
+
 export function buildContinuationPrompt(taskMessage, progressMessage, userPrompt = "Continue") {
   const task = String(taskMessage || "").trim().slice(0, 2_800);
   const progress = String(progressMessage || "").trim().slice(-2_800);

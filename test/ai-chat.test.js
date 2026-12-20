@@ -278,6 +278,19 @@ test("the HTTP API validates and forwards the latest user request and explicit r
   assert.equal(downstreamCalled, false, "a stale client-provided task is rejected before provider execution");
 
   const task = "Create a one-page PDF about trees.";
+  const unrelatedFreshRequest = await aiChat({ ...handlerOptions, request: request({
+    messages: [
+      { role: "user", content: task },
+      { role: "assistant", content: "The PDF response was interrupted." },
+      { role: "user", content: "Givevnews" },
+    ],
+    currentUserRequest: "Givevnews",
+    resumeTaskRequest: task,
+  }) });
+  assert.equal(unrelatedFreshRequest.status, 200, "a stale resume field cannot route an unrelated new message into continuation validation");
+  assert.equal(forwarded.currentUserRequest, "Givevnews");
+  assert.equal(forwarded.resumeTaskRequest, "");
+
   const continuation = [
     { role: "user", content: task },
     { role: "assistant", content: "I started the layout but did not finish the file." },
@@ -305,6 +318,83 @@ test("the HTTP API validates and forwards the latest user request and explicit r
     resumeTaskRequest: task,
   }) });
   assert.equal(staleResume.status, 400, "an old PDF request cannot be resumed across a newer unrelated completed turn");
+});
+
+test("invalid current-intent and continuation details stay in server logs", async () => {
+  const task = "Prepare the quarterly report.";
+  const differentTask = "Find the current weather in Delhi.";
+  const continuationPrompt = declaredTask => [
+    "Continue the most recent task in this conversation.",
+    `Latest user request: ${declaredTask}`,
+    "Progress already delivered: The response stopped before completion.",
+    "The user's continuation message was: Continue",
+    "Resume from the exact stopping point.",
+  ].join("\n\n");
+  const cases = [
+    {
+      label: "current request mismatch",
+      messages: [
+        { role: "user", content: task },
+        { role: "assistant", content: "The report was interrupted." },
+        { role: "user", content: "Givevnews" },
+      ],
+      currentUserRequest: task,
+      technicalDetail: "Current user request must match the latest user message.",
+    },
+    {
+      label: "continuation target does not match the latest prior request",
+      messages: [
+        { role: "user", content: task },
+        { role: "assistant", content: "The report was interrupted." },
+        { role: "user", content: differentTask },
+        { role: "assistant", content: "The weather result is complete." },
+        { role: "user", content: continuationPrompt(task) },
+      ],
+      currentUserRequest: "Continue",
+      resumeTaskRequest: task,
+      technicalDetail: "Continuation task must match the most recent prior user request.",
+    },
+    {
+      label: "declared continuation target differs from the resume target",
+      messages: [
+        { role: "user", content: task },
+        { role: "assistant", content: "The report was interrupted." },
+        { role: "user", content: continuationPrompt(differentTask) },
+      ],
+      currentUserRequest: "Continue",
+      resumeTaskRequest: task,
+      technicalDetail: "Continuation task must match the most recent prior user request.",
+    },
+  ];
+  const warnings = [];
+  let downstreamCalls = 0;
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.map(value => typeof value === "string" ? value : JSON.stringify(value)).join(" "));
+  try {
+    for (const item of cases) {
+      const response = await aiChat({
+        request: new Request("https://chat.example.test/api/ai-chat", {
+          method: "POST",
+          headers: { origin: "https://chat.example.test", "content-type": "application/json" },
+          body: JSON.stringify(item),
+        }),
+        trustedTempAIChat: true,
+        env: { BAZAARLINK_API_KEY: "intent-validation-safe-error-test-key" },
+        getUserImpl: async () => null,
+        consumeAIRateLimitImpl: async () => ({ limited: false, retryAfterSeconds: 0 }),
+        createAIStreamResponseImpl: async () => { downstreamCalls++; return new Response("unexpected provider call"); },
+      });
+      assert.equal(response.status, 400, item.label);
+      const payload = await response.json();
+      assert.equal(payload.code, "AI_REQUEST_INVALID");
+      assert.equal(payload.error, "That message couldn't be matched to the conversation. Please send it again, or select Continue to resume the interrupted reply.");
+      assert.doesNotMatch(JSON.stringify(payload), /Current user request must|Continuation task must/);
+      assert.ok(warnings.some(line => line.includes(item.technicalDetail)), `${item.label} details should remain in server logs`);
+    }
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(downstreamCalls, 0, "invalid requests must be rejected before provider execution");
 });
 
 test("a curl capability question does not execute or hand off a guessed request", async () => {
@@ -4016,6 +4106,10 @@ test("first-turn current-news requests can title, search_web, and synthesize a c
       }] } }] }), { headers: { "content-type": "application/json" } });
       if (requests.length === 2) {
         assert.equal(body.tool_choice, "auto");
+        const completedTitleCall = body.messages.find(message => message.role === "assistant" && message.tool_calls?.some(call => call.id === "news-chat-title"));
+        const completedTitleResult = body.messages.find(message => message.role === "tool" && message.tool_call_id === "news-chat-title");
+        assert.ok(completedTitleCall, "the forced title call must remain in provider context for the search request");
+        assert.deepEqual(JSON.parse(completedTitleResult?.content || "null"), { title: "Today's News Headlines" });
         assert.ok(body.tools.some(tool => tool.function.name === "search_web"));
         assert.equal(body.tools.some(tool => tool.function.name === "set_chat_title"), false);
         return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
@@ -4051,6 +4145,7 @@ test("first-turn current-news requests can title, search_web, and synthesize a c
   const finalText = events.filter(event => event.type === "content").map(event => event.delta).join("");
   assert.equal(requests.length, 3);
   assert.equal(requests[0].tool_choice.function.name, "set_chat_title");
+  assert.ok(requests[0].tools.some(tool => tool.function.name === "search_web"), "search remains available during the title-forced first turn");
   assert.equal(requests[1].tool_choice, "auto");
   assert.equal(requests[2].tool_choice, "auto");
   assert.ok(requests[2].tools.some(tool => tool.function.name === "search_web"));
