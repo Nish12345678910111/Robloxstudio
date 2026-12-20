@@ -1,5 +1,6 @@
 import { NISH_DEVTOOLS } from "./nish-devtools-catalog.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "./nish-devtools-documents.js";
+import { getBrowserToolRouteBySource, getBrowserToolSeo } from "./browser-tools-catalog.js";
 
 export const NISH_DEVTOOLS_SITE_ORIGIN = "https://nishproductions.pages.dev";
 export const NISH_DEVTOOLS_TOOL_COUNT = NISH_DEVTOOLS.length;
@@ -222,6 +223,8 @@ function uniqueKeywords(values) {
 
 export function getNishDevToolSeo(tool = null) {
   if (!tool) return HUB_METADATA;
+  const expansionRoute = getBrowserToolRouteBySource("devtool", { slug: tool.slug });
+  if (expansionRoute) return getBrowserToolSeo(expansionRoute);
   const phrase = getToolSearchPhrase(tool);
   const title = `Free Online ${phrase} - Nish DevTools`;
   const description = shortenDescription(`${tool.description} Runs locally; files stay on your device.`);

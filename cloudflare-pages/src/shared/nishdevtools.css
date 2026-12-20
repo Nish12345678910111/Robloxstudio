@@ -65,7 +65,13 @@
 .nd-category-pills button { min-height: 42px; padding: 8px 14px; border: 1px solid var(--nd-line); border-radius: 999px; background: rgba(255, 255, 255, .025); color: #bac7df; font-size: 12px; font-weight: 720; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
 .nd-category-pills button:hover { border-color: var(--nd-line-strong); background: rgba(145, 176, 255, .08); }
 .nd-category-pills button.is-active { border-color: rgba(145, 176, 255, .58); background: rgba(79, 112, 204, .3); color: #fff; }
-.nd-directory-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; color: var(--nd-muted); font-size: 12px; }
+.nd-directory-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 8px; color: var(--nd-muted); font-size: 12px; }
+.nd-catalog-progress { height: 4px; margin-bottom: 14px; overflow: hidden; border-radius: 999px; background: rgba(163, 178, 212, .1); }
+.nd-catalog-progress i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #72d8c3, #a391ff); transition: width .2s ease; }
+.nd-catalog-more { display: block; min-height: 40px; margin: 16px auto 0; padding: 8px 14px; border: 1px solid rgba(145, 176, 255, .35); border-radius: 9px; background: rgba(79, 112, 204, .16); color: #dbe5ff; font-size: 11px; font-weight: 800; cursor: pointer; }
+.nd-catalog-more:hover { border-color: rgba(145, 176, 255, .58); background: rgba(79, 112, 204, .26); }
+.nd-catalog-more span { color: #aab8d3; font-weight: 600; }
+.nd-tool-nav .nd-catalog-more { width: calc(100% - 22px); margin: 10px auto; }
 .nd-browser-note { display: inline-flex; align-items: center; gap: 7px; color: #a6dfc6; font-size: 11px; }
 .nd-browser-note i { width: 7px; height: 7px; border-radius: 50%; background: var(--nd-green); box-shadow: 0 0 10px rgba(146, 223, 189, .6); }
 .nd-tool-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr)); gap: 12px; }
@@ -81,6 +87,7 @@
 .nd-empty-search { padding: 30px 12px; border: 1px dashed var(--nd-line); border-radius: 13px; color: var(--nd-muted); text-align: center; }
 
 .nd-workspace { padding: 24px 0 35px; }
+.nd-workspace-loading { display: flex; min-height: 145px; align-items: center; justify-content: center; gap: 10px; color: #c5d2ef; font-size: 12px; }
 .nd-workspace-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
 .nd-title-group { display: flex; min-width: 0; align-items: center; gap: 13px; }
 .nd-title-group>.nd-tool-icon { width: 48px; height: 48px; flex-basis: 48px; border-radius: 15px; font-size: 16px; }

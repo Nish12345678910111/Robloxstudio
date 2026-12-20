@@ -28,7 +28,7 @@
     <loc>https://nishproductions.pages.dev/nishdiscordtools</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.9</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishaichat/free_ai/web</loc>
@@ -61,16 +61,16 @@
     <priority>0.3</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/base64</loc>
+    <loc>https://nishproductions.pages.dev/devtools/base64</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/url-encoder</loc>
+    <loc>https://nishproductions.pages.dev/devtools/url-encoder</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/json-formatter</loc>
@@ -79,34 +79,34 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/jwt-decoder</loc>
+    <loc>https://nishproductions.pages.dev/devtools/jwt-decoder</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/hash-generator</loc>
+    <loc>https://nishproductions.pages.dev/devtools/hash-generator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/uuid-generator</loc>
+    <loc>https://nishproductions.pages.dev/devtools/uuid-generator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/regex-tester</loc>
+    <loc>https://nishproductions.pages.dev/devtools/regex-tester</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/timestamp-converter</loc>
+    <loc>https://nishproductions.pages.dev/tools/timestamp-converter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/html-entities</loc>
@@ -121,10 +121,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/json-csv</loc>
+    <loc>https://nishproductions.pages.dev/devtools/csv-json-converter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/yaml-json</loc>
@@ -133,22 +133,22 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/text-diff</loc>
+    <loc>https://nishproductions.pages.dev/tools/diff-checker</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/password-generator</loc>
+    <loc>https://nishproductions.pages.dev/tools/password-generator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/color-converter</loc>
+    <loc>https://nishproductions.pages.dev/tools/color-picker</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/image-base64</loc>
@@ -163,16 +163,16 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/qr-generator</loc>
+    <loc>https://nishproductions.pages.dev/tools/qr-code-generator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/markdown-preview</loc>
+    <loc>https://nishproductions.pages.dev/tools/markdown-editor</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/css-minifier</loc>
@@ -181,10 +181,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/sql-formatter</loc>
+    <loc>https://nishproductions.pages.dev/devtools/sql-formatter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/cron-parser</loc>
@@ -205,16 +205,16 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/case-converter</loc>
+    <loc>https://nishproductions.pages.dev/tools/case-converter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/word-counter</loc>
+    <loc>https://nishproductions.pages.dev/tools/word-counter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/lorem-ipsum</loc>
@@ -271,10 +271,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/audio-converter</loc>
+    <loc>https://nishproductions.pages.dev/tools/audio-studio</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/audio-trimmer</loc>
@@ -295,10 +295,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/image-converter</loc>
+    <loc>https://nishproductions.pages.dev/devtools/image-converter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/favicon-generator</loc>
@@ -355,16 +355,16 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/unit-converter</loc>
+    <loc>https://nishproductions.pages.dev/tools/unit-converter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/fancy-font-generator</loc>
+    <loc>https://nishproductions.pages.dev/tools/font-generator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/gothic-fraktur-text</loc>
@@ -487,10 +487,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/subtitle-converter</loc>
+    <loc>https://nishproductions.pages.dev/tools/srt-formatter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/video-merger</loc>
@@ -505,10 +505,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/thumbnail-previewer</loc>
+    <loc>https://nishproductions.pages.dev/tools/yt-preview</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/audio-speed-pitch</loc>
@@ -3235,10 +3235,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/html-css-js-minifier-beautifier</loc>
+    <loc>https://nishproductions.pages.dev/devtools/code-minifier</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/markdown-live-preview-editor</loc>
@@ -3601,10 +3601,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/aspect-ratio-resolution-calc</loc>
+    <loc>https://nishproductions.pages.dev/tools/aspect-ratio</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/youtube-thumbnail-downloader</loc>
@@ -4081,10 +4081,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/css-gradient-generator</loc>
+    <loc>https://nishproductions.pages.dev/tools/css-generator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/mesh-noise-bg-generator</loc>
@@ -4189,16 +4189,16 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/sprite-sheet-packer</loc>
+    <loc>https://nishproductions.pages.dev/tools/sprite-packer</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/ascii-art-generator</loc>
+    <loc>https://nishproductions.pages.dev/tools/ascii-art</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/emoji-symbol-picker</loc>
@@ -4261,10 +4261,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/scientific-calculator</loc>
+    <loc>https://nishproductions.pages.dev/tools/calculators</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/percentage-discount-calculator</loc>
@@ -4351,10 +4351,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/pomodoro-timer</loc>
+    <loc>https://nishproductions.pages.dev/tools/pomodoro-timer</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/countdown-timer</loc>
@@ -4411,10 +4411,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/lorem-ipsum-generator</loc>
+    <loc>https://nishproductions.pages.dev/tools/lorem-generator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/punctuation-normalizer</loc>
@@ -4537,10 +4537,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/decision-wheel-spinner</loc>
+    <loc>https://nishproductions.pages.dev/tools/randomizer</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/morse-code-translator</loc>
@@ -4561,10 +4561,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/json-formatter-validator</loc>
+    <loc>https://nishproductions.pages.dev/devtools/json-tools</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/json-path-query-tool</loc>
@@ -4687,10 +4687,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/cron-expression-builder</loc>
+    <loc>https://nishproductions.pages.dev/tools/cron-studio</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/unix-timestamp-converter</loc>
@@ -4705,10 +4705,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/curl-code-converter</loc>
+    <loc>https://nishproductions.pages.dev/devtools/curl-converter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/http-header-inspector</loc>
@@ -4717,10 +4717,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/http-status-reference</loc>
+    <loc>https://nishproductions.pages.dev/tools/http-codes</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/git-command-builder</loc>
@@ -4741,10 +4741,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdevtools/ipv4-cidr-calculator</loc>
+    <loc>https://nishproductions.pages.dev/tools/cidr-calculator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdevtools/url-dns-inspector</loc>
@@ -4861,46 +4861,46 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdiscordtools/webhook-sender</loc>
+    <loc>https://nishproductions.pages.dev/nishdiscordtools/webhook</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdiscordtools/poll-builder</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdiscordtools/og-preview-debugger</loc>
+    <loc>https://nishproductions.pages.dev/nishdiscordtools/og-debugger</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdiscordtools/timestamp-generator</loc>
+    <loc>https://nishproductions.pages.dev/nishdiscordtools/timestamps</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdiscordtools/markdown-ansi-formatter</loc>
+    <loc>https://nishproductions.pages.dev/nishdiscordtools/markdown</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdiscordtools/bot-invite-calculator</loc>
+    <loc>https://nishproductions.pages.dev/nishdiscordtools/bot-invite</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdiscordtools/snowflake-decoder</loc>
+    <loc>https://nishproductions.pages.dev/nishdiscordtools/snowflake</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdiscordtools/asset-resizer</loc>
@@ -4909,10 +4909,10 @@
     <priority>0.75</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdiscordtools/server-structure-planner</loc>
+    <loc>https://nishproductions.pages.dev/nishdiscordtools/server-templates</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdiscordtools/webhook-batch-sender</loc>
@@ -4975,10 +4975,10 @@
     <priority>0.75</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/nishdiscordtools/symbol-fancy-text</loc>
+    <loc>https://nishproductions.pages.dev/nishdiscordtools/bio-formatter</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.75</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nishdiscordtools/rules-generator</loc>
@@ -9907,10 +9907,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/bloxforge/color3-converter</loc>
+    <loc>https://nishproductions.pages.dev/tools/roblox-colors</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/bloxforge/robux-tax-devex</loc>
@@ -9931,10 +9931,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/bloxforge/tween-easing-previewer</loc>
+    <loc>https://nishproductions.pages.dev/tools/easing-studio</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/bloxforge/udim2-calculator</loc>
@@ -9979,10 +9979,10 @@
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/minecraft-tools/motd-gradient-studio</loc>
+    <loc>https://nishproductions.pages.dev/tools/mc-gradient</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/minecraft-tools/give-summon-builder</loc>
@@ -10063,10 +10063,10 @@
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/ai-prompts/system-prompt-builder</loc>
+    <loc>https://nishproductions.pages.dev/tools/prompt-builder</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/ai-prompts/json-schema-designer</loc>
@@ -10255,10 +10255,10 @@
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://nishproductions.pages.dev/webcraft-tools/open-graph-meta-generator</loc>
+    <loc>https://nishproductions.pages.dev/tools/seo-generator</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.7</priority>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/webcraft-tools/json-ld-schema-builder</loc>
@@ -10379,5 +10379,11 @@
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://nishproductions.pages.dev/tools/luau-auditor</loc>
+    <lastmod>2026-12-12</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
   </url>
 </urlset>

@@ -25,7 +25,7 @@ test("Discord tools expose unique canonical routes and resolve the documented sl
   assert.equal(resolveNishDiscordToolSlug("discord-timestamp-maker"), "timestamp-generator");
   assert.equal(resolveNishDiscordToolSlug("unknown-tool"), "unknown-tool");
   assert.equal(getNishDiscordToolPath("discord-poll-builder"), `${NISH_DISCORD_TOOLS_ROOT}/poll-builder`);
-  assert.equal(getNishDiscordToolPath("discord-webhook-sender"), `${NISH_DISCORD_TOOLS_ROOT}/webhook-sender`);
+  assert.equal(getNishDiscordToolPath("discord-webhook-sender"), `${NISH_DISCORD_TOOLS_ROOT}/webhook`);
   assert.equal(getNishDiscordToolPath("unknown-tool"), null);
 });
 
@@ -42,7 +42,7 @@ test("Discord tool SEO uses canonical aliases, concise descriptions, FAQ markup,
     }
   }
   assert.equal(getNishDiscordToolSeo("discord-poll-builder").canonical, "https://nishproductions.pages.dev/nishdiscordtools/poll-builder");
-  assert.equal(getNishDiscordToolSeo("discord-webhook-sender").canonical, "https://nishproductions.pages.dev/nishdiscordtools/webhook-sender");
+  assert.equal(getNishDiscordToolSeo("discord-webhook-sender").canonical, "https://nishproductions.pages.dev/nishdiscordtools/webhook");
   assert.equal(getNishDiscordToolSeo("discord-webhook-sender").canonical, getNishDiscordToolSeo("webhook-sender").canonical);
   assert.equal(NISH_DISCORD_TOOL_BY_SLUG.get("webhook-sender").slug, "webhook-sender");
 });
@@ -96,10 +96,11 @@ test("Discord aliases, homepage discovery, sitemap generation, and static SEO ou
   assert.ok(sitemap.includes("getNishDiscordToolPath"));
   assert.ok(vite.includes("renderDiscordHubFallback"));
   assert.ok(vite.includes("renderDiscordToolFallback"));
+  assert.ok(vite.includes("Inputs are processed in this browser by default; no Nish server or backend proxy is used."));
   assert.ok(vite.includes("NISH_DISCORD_TOOLS"));
-  assert.match(redirects, /^\/discord-webhook-sender \/nishdiscordtools\/webhook-sender 301$/m);
-  assert.match(redirects, /^\/nishdiscordtools\/discord-webhook-sender \/nishdiscordtools\/webhook-sender 301$/m);
-  assert.match(redirects, /^\/nishdiscordtools\/webhook-sender\/ \/nishdiscordtools\/webhook-sender 301$/m);
+  assert.match(redirects, /^\/discord-webhook-sender \/nishdiscordtools\/webhook 301$/m);
+  assert.match(redirects, /^\/nishdiscordtools\/discord-webhook-sender \/nishdiscordtools\/webhook 301$/m);
+  assert.match(redirects, /^\/nishdiscordtools\/webhook-sender\/ \/nishdiscordtools\/webhook 301$/m);
 });
 
 test("Webhook Studio discloses its explicit local-secret preset behavior and sends direct to Discord", () => {

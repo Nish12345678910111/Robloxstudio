@@ -1,4 +1,5 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
+import { getBrowserToolRouteBySource, getBrowserToolSeo } from "./browser-tools-catalog.js";
 
 export type ProductionToolDefinition = {
   slug: string;
@@ -197,6 +198,8 @@ export function getProductionSeo(suiteSlug: string, toolSlug = "") {
   const suite = PRODUCTIONS_BY_SLUG.get(suiteSlug);
   if (!suite) return null;
   const tool = suite.tools.find(item => item.slug === toolSlug) || null;
+  const expansionRoute = tool ? getBrowserToolRouteBySource("production", { suiteSlug: suite.slug, toolSlug: tool.slug }) : null;
+  if (expansionRoute) return getBrowserToolSeo(expansionRoute);
   const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${tool ? getProductionPath(suite.slug, tool.slug) : getProductionPath(suite.slug)}`;
   const title = tool ? `${tool.title} | ${suite.shortTitle} | Nish Productions` : `${suite.title} | Browser-Only Tools`;
   const description = tool ? tool.description : `${suite.description} Explore ${suite.tools.length} free client-side tools in Nish ${suite.shortTitle}.`;

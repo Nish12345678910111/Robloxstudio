@@ -13,6 +13,7 @@ import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
 import { getProductionPath, getProductionSeo, PRODUCTION_SUITES } from "./src/shared/productionsRegistry.ts";
 import { DIRECTORY_ITEMS, getProductionsDirectorySeo } from "./src/shared/productionsDirectoryData.js";
+import { BROWSER_TOOL_ROUTES, getBrowserToolSeo } from "./src/shared/browser-tools-catalog.js";
 import { HOME_PRODUCTIONS_PATH } from "./src/shared/productionsRegistry.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -117,7 +118,24 @@ function renderDiscordHubFallback() {
 function renderDiscordToolFallback(tool) {
   const faqs = (tool.faqs || []).map(([question, answer]) => `<section><h2>${escapeHtml(question)}</h2><p>${escapeHtml(answer)}</p></section>`).join("");
   const path = getNishDiscordToolPath(tool.slug);
-  return `<noscript><main><p>Nish Discord Tools · ${escapeHtml(tool.category)}</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><p>Use this browser-based tool to review a local preview, generate or validate output, and export it when available.</p><h2>Quick answers</h2>${faqs}<a href="${escapeHtml(path || NISH_DISCORD_TOOLS_ROOT)}">Open ${escapeHtml(tool.shortTitle)}</a> · <a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a></main></noscript>`;
+  return `<noscript><main><p>Nish Discord Tools · ${escapeHtml(tool.category)}</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><p>Use this browser-based tool to review a local preview, generate or validate output, and export it when available.</p><p>Inputs are processed in this browser by default; no Nish server or backend proxy is used. If you choose a network action, this browser connects directly to the named provider, and CORS may limit access.</p><h2>Quick answers</h2>${faqs}<a href="${escapeHtml(path || NISH_DISCORD_TOOLS_ROOT)}">Open ${escapeHtml(tool.shortTitle)}</a> · <a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a></main></noscript>`;
+}
+
+function renderBrowserToolsCatalogFallback() {
+  const categories = [...new Set(BROWSER_TOOL_ROUTES.map(route => route.category))];
+  const sections = categories.map(category => {
+    const links = BROWSER_TOOL_ROUTES.filter(route => route.category === category)
+      .map(route => `<li><a href="${escapeHtml(route.path)}">${escapeHtml(route.title)}</a> — ${escapeHtml(route.description)}</li>`).join("");
+    const hub = category === "Discord" ? `<li><a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a> — Search the full Discord utilities directory.</li>` : "";
+    return `<section><h3>${escapeHtml(category)}</h3><ul>${hub}${links}</ul></section>`;
+  }).join("");
+  return `<noscript><section aria-label="Browser tool directory"><p>Nish Productions · Browser-only utilities</p><h2>Explore 51 browser tools</h2><p>Search, filter, and open focused utilities for Discord, developer tasks, Roblox creators, media, and everyday workflows. Processing stays in this browser; optional provider requests go directly to that provider.</p>${sections}</section></noscript>`;
+}
+
+function renderBrowserToolFallback(route) {
+  const steps = route.guide.map(step => `<li>${escapeHtml(step)}</li>`).join("");
+  const faqs = route.faqs.map(([question, answer]) => `<details><summary>${escapeHtml(question)}</summary><p>${escapeHtml(answer)}</p></details>`).join("");
+  return `<noscript><main><p>${escapeHtml(route.category)} · 100% Browser · No Server</p><h1>${escapeHtml(route.title)}</h1><p>${escapeHtml(route.description)}</p><p>Processing runs in your browser. No Nish server, backend proxy, or database is used. Any optional third-party request starts only when you choose it and goes directly from this browser.</p><details><summary>How to use ${escapeHtml(route.shortTitle)}</summary><ol>${steps}</ol></details><h2>Quick answers</h2>${faqs}<p><a href="/home#browser-tools">Browse all browser tools</a>${route.family === "devtools" ? ' · <a href="/nishdevtools">Nish DevTools directory</a>' : route.family === "nishdiscordtools" ? ` · <a href="${NISH_DISCORD_TOOLS_ROOT}">All Discord tools</a>` : ""}</p></main></noscript>`;
 }
 
 function renderProductionsDirectoryFallback() {
@@ -144,7 +162,8 @@ function staticToolSeoPages() {
     async writeBundle() {
       const template = await readFile(path.join(outputDirectory, "index.html"), "utf8");
       const homePath = path.join(outputDirectory, "home.html");
-      await writeFile(homePath, renderSeoHead(template, CLOUDFLARE_HOME_SEO), "utf8");
+      const homeHtml = renderSeoHead(template, CLOUDFLARE_HOME_SEO).replace('<div id="root"></div>', `<div id="root"></div>${renderBrowserToolsCatalogFallback()}`);
+      await writeFile(homePath, homeHtml, "utf8");
       const productionsDirectoryPath = path.join(outputDirectory, `${HOME_PRODUCTIONS_PATH.slice(1)}.html`);
       await mkdir(path.dirname(productionsDirectoryPath), { recursive: true });
       const productionsDirectoryHtml = renderSeoHead(template, getProductionsDirectorySeo());
@@ -207,6 +226,13 @@ function staticToolSeoPages() {
           const toolHtml = renderSeoHead(template, toolMetadata);
           await writeFile(pagePath, toolHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderProductionToolFallback(suite, tool, toolMetadata)}`), "utf8");
         }
+      }
+      for (const route of BROWSER_TOOL_ROUTES) {
+        if (route.family === "nishdiscordtools") continue;
+        const pagePath = path.join(outputDirectory, `${route.path.slice(1)}.html`);
+        await mkdir(path.dirname(pagePath), { recursive: true });
+        const pageHtml = renderSeoHead(template, getBrowserToolSeo(route));
+        await writeFile(pagePath, pageHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderBrowserToolFallback(route)}`), "utf8");
       }
     },
   };

@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
 import { CLOUDFLARE_HOME_SEO } from "./public-home-seo.js";
 import { NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
 import { NISH_DISCORD_TOOLS } from "./nish-discord-tools-seo.js";
 
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
+const BrowserToolsCatalog = lazy(() => import("./BrowserToolsCatalog.jsx"));
 
 function cloudflareHref(path, deployment) {
   return deployment === "vercel" ? `${CLOUDFLARE_SITE}${path}` : path;
@@ -229,6 +230,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <a href={cloudflareHref("/nishaichat/", deployment)}>AI Chat</a>
           <a href={cloudflareHref("/nishdiscordtools/", deployment)}>Discord Tools</a>
           <a href={cloudflareHref("/home/productions", deployment)}>All Productions</a>
+          <a href={deployment === "vercel" ? `${CLOUDFLARE_SITE}/home#browser-tools` : "#browser-tools"}>Browser Tools</a>
           <a href={cloudflareHref("/cloudphone/", deployment)}>Cloud Phone</a>
         </nav>
         <a className="np-header-cta" href={cloudflareHref("/cloudphone/", deployment)} aria-label="Open Cloud Phone"><span>Open Cloud Phone</span><ArrowIcon /></a>
@@ -275,6 +277,9 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <a className="np-view-all-productions" href={cloudflareHref("/home/productions", deployment)}><span>View All Productions</span><b aria-hidden="true">→</b></a>
         </section>
 
+        <Suspense fallback={<section className="browser-tools-catalog" aria-live="polite"><p className="browser-tools-eyebrow">NISH · BROWSER TOOLS</p><p>Loading the local tool catalog…</p></section>}>
+          <BrowserToolsCatalog deployment={deployment} />
+        </Suspense>
       </main>
 
       <footer className="np-site-footer">

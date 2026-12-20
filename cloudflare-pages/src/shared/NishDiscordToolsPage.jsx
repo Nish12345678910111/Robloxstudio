@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import GuidedTour from "./GuidedTour.jsx";
 import NishDiscordAdvancedTool from "./NishDiscordAdvancedTool.jsx";
 import { usePageMeta } from "./usePageMeta.js";
+import "./browser-tools.css";
 import {
   NISH_DISCORD_TOOLS,
   NISH_DISCORD_TOOL_BY_SLUG,
@@ -28,6 +29,7 @@ const SHORTCUTS_KEY = "nish.discord-tools.shortcuts.v1";
 const DISCORD_EPOCH = 1_420_070_400_000n;
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 24_000_000;
+const DISCORD_CATALOG_BATCH_SIZE = 12;
 
 const PERMISSIONS = Object.freeze([
   ["viewChannels", "View channels", 1024n],
@@ -228,6 +230,7 @@ function ToolHowTo({ tool }) {
   ];
   return <section className="ndx-discord-howto" aria-labelledby="ndx-discord-howto-title">
     <p className="ndx-discord-eyebrow">STEP-BY-STEP GUIDE</p><h2 id="ndx-discord-howto-title">How to use {tool.shortTitle}</h2>
+    <div className="browser-tool-guidance-badges"><span>100% Browser</span><span>No Server</span><span>Direct requests only when you choose</span></div>
     <ol>{steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}</ol>
   </section>;
 }
@@ -245,6 +248,7 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
   const tool = NISH_DISCORD_TOOL_BY_SLUG.get(toolSlug) || null;
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All");
+  const [visibleCount, setVisibleCount] = useState(DISCORD_CATALOG_BATCH_SIZE);
   const [shortcuts, setShortcuts] = useState(() => safeRead(SHORTCUTS_KEY, []));
   const [presets, setPresets] = useState(() => sanitizeNishDiscordPresets(safeRead(PRESETS_KEY, [])));
   const [presetName, setPresetName] = useState("");
@@ -290,10 +294,12 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
     setFile(null); setResult(null); setError(""); setNotice(""); setSelectedPreset("");
   }, [tool?.slug]);
 
-  const visibleTools = useMemo(() => NISH_DISCORD_TOOLS.filter(item => {
+  const matchingTools = useMemo(() => NISH_DISCORD_TOOLS.filter(item => {
     const phrase = `${item.title} ${item.shortTitle} ${item.category} ${item.description} ${item.slug}`.toLowerCase();
     return (category === "All" || item.category === category) && phrase.includes(search.trim().toLowerCase());
   }), [category, search]);
+  const visibleTools = useMemo(() => matchingTools.slice(0, visibleCount), [matchingTools, visibleCount]);
+  useEffect(() => { setVisibleCount(DISCORD_CATALOG_BATCH_SIZE); }, [search, category]);
   const toolPresets = useMemo(() => presets.filter(item => item && item.slug === tool?.slug), [presets, tool?.slug]);
   const tourSteps = useMemo(() => tool ? [
     { title: `Start with ${tool.shortTitle}`, body: tool.description, selector: ".ndx-discord-workspace-intro" },
@@ -546,12 +552,14 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
       </section>
       <label className="ndx-discord-search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search Discord tools" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search polls, embeds, timestamps, IDs…" /></label>
       <div className="ndx-discord-categories" role="group" aria-label="Filter Discord tools by category">{NISH_DISCORD_TOOL_CATEGORIES.map(item => <button type="button" key={item} className={category === item ? "is-active" : ""} aria-pressed={category === item} onClick={() => setCategory(item)}>{item}</button>)}</div>
-      <p className="ndx-discord-count">{visibleTools.length} {visibleTools.length === 1 ? "tool" : "tools"} · no sign-in required</p>
+      <p className="ndx-discord-count">Showing {visibleTools.length} of {matchingTools.length} tools · no sign-in required</p>
+      <div className="browser-tools-progress" role="progressbar" aria-label="Discord catalog reveal progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={matchingTools.length ? Math.round(visibleTools.length / matchingTools.length * 100) : 0}><i style={{ width: `${matchingTools.length ? Math.round(visibleTools.length / matchingTools.length * 100) : 0}%` }} /></div>
       <div className="ndx-discord-tool-grid">{visibleTools.map(item => <article className="ndx-discord-tool-card" key={item.slug}>
         <a href={getNishDiscordToolPath(item.slug)} className="ndx-discord-card-link"><div className="ndx-discord-card-top"><ToolIcon icon={item.icon} /><span>{item.category}</span></div><h2>{item.title}</h2><p>{item.description}</p><b>Open tool <span aria-hidden="true">↗</span></b></a>
         <button type="button" className={`ndx-discord-pin${shortcuts.includes(item.slug) ? " is-saved" : ""}`} aria-pressed={shortcuts.includes(item.slug)} onClick={() => toggleShortcut(item.slug)}>{shortcuts.includes(item.slug) ? "★ Saved" : "☆ Save shortcut"}</button>
       </article>)}</div>
-      {!visibleTools.length && <p className="ndx-discord-empty">No Discord tools match that search. Try another word or category.</p>}
+      {!matchingTools.length && <p className="ndx-discord-empty">No Discord tools match that search. Try another word or category.</p>}
+      {visibleTools.length < matchingTools.length && <button type="button" className="browser-tools-more" onClick={() => setVisibleCount(count => Math.min(matchingTools.length, count + DISCORD_CATALOG_BATCH_SIZE))}>Show {Math.min(DISCORD_CATALOG_BATCH_SIZE, matchingTools.length - visibleTools.length)} more tools <span>({visibleTools.length}/{matchingTools.length})</span></button>}
       <ToolFaq items={getNishDiscordToolSeo("").jsonLd["@graph"].at(-1).mainEntity.map(item => [item.name, item.acceptedAnswer.text])} />
     </main> : <main className="ndx-discord-main ndx-discord-detail">
       <section className="ndx-discord-workspace-intro"><p className="ndx-discord-eyebrow">{tool.category} · TOOL {String(tool.number).padStart(2, "0")}</p><h1>{tool.title}</h1><p>{tool.description}</p><div><span>100% client-side</span><span>Local examples</span><span>Copy-ready output</span></div></section>
