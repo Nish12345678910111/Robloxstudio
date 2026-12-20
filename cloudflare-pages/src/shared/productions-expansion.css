@@ -11,9 +11,9 @@
 .productions-expansion-page .production-card{min-height:230px}
 .productions-expansion-page .production-card-badge.is-new{border-color:rgba(184,164,255,.28);background:rgba(119,100,208,.14);color:#c1b5ff}
 .productions-expansion-page .production-card-description{font-size:10px}
-.productions-expansion-more{display:flex;align-items:center;justify-content:center;gap:8px;min-height:43px;margin:20px auto 0;padding:9px 15px;border:1px solid rgba(154,143,245,.28);border-radius:10px;background:rgba(103,92,190,.13);color:#d6d1ff;font-size:9px;font-weight:850;cursor:pointer}
-.productions-expansion-more:hover{border-color:rgba(170,159,255,.58);background:rgba(119,106,218,.22)}
-.productions-expansion-more span{color:#909ab1;font-weight:700}
+.productions-expansion-hub-links{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.productions-expansion-hub-links a{color:#b7c3d9;text-decoration:none}
+.productions-expansion-hub-links a:hover{color:#fff}
 .productions-expansion-howto h2{margin:0;color:#eef0fc;font-size:19px;letter-spacing:-.03em}
 .productions-expansion-howto h3{margin:16px 0 0;color:#e3e7f3;font-size:12px}
 .productions-expansion-howto .production-faq-grid{margin-top:8px}

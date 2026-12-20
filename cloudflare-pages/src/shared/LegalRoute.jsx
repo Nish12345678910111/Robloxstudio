@@ -1,9 +1,14 @@
+"use client";
+
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+import { usePageMeta } from "./usePageMeta.js";
+import { getLegalSeo } from "./legal-seo.js";
 
 const PRODUCTS = "Cloud Phone, Nish Chat, Nish AI Chat, Nish DevTools, Nish Discord Tools, BloxForge, PDF Studio, production suites, and browser-based tools";
 
 export default function LegalRoute({ privacy = false }) {
   const title = privacy ? "Privacy Policy" : "Terms of Service";
+  usePageMeta(getLegalSeo(privacy));
   return (
     <main className="wrap legal" id="top">
       <div className="logo" aria-hidden="true">n</div>

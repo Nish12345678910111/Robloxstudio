@@ -18,6 +18,7 @@ const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
 const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
 const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
 const ProductionsDirectoryPage = lazy(() => import("./shared/ProductionsDirectoryPage.jsx"));
+const ProductionsExpansionCatalog = lazy(() => import("./shared/ProductionsExpansionCatalog.jsx"));
 const ProductionsExpansionTool = lazy(() => import("./shared/ProductionsExpansionTool.jsx"));
 const ProductionSuitePage = lazy(() => import("./shared/ProductionSuitePage.jsx"));
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
@@ -44,7 +45,7 @@ class BrowserToolErrorBoundary extends React.Component {
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
     if (!this.state.failed) return this.props.children;
-    return <main className="wrap"><div className="notFound"><div className="nfIcon">⚠</div><h1>{this.props.title || "Browser tool"} could not load</h1><p className="muted">This tool is isolated from the rest of the catalog. You can retry the page or return to the browser tools directory.</p><button className="primary" type="button" onClick={() => window.location.reload()}>Retry this tool</button><p><a href="/home#browser-tools">Browse other tools</a> · <a href="/nishdevtools">Open DevTools directory</a></p></div></main>;
+    return <main className="wrap"><div className="notFound"><div className="nfIcon">⚠</div><h1>{this.props.title || "Browser tool"} could not load</h1><p className="muted">This tool is isolated from the rest of the catalog. You can retry the page or return to the browser tools directory.</p><button className="primary" type="button" onClick={() => window.location.reload()}>Retry this tool</button><p><a href={PRODUCTIONS_MORE_HUB_PATH}>Browse other tools</a> · <a href="/nishdevtools">Open DevTools directory</a></p></div></main>;
   }
 }
 
@@ -129,8 +130,11 @@ function RouteContent() {
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <AccountPortalRedirect mode="login" defaultNext="/home" />;
   if (path === "/home") return <PublicHome presence={presence} />;
-  if (lowerPath === PRODUCTIONS_MORE_BASE_PATH.toLowerCase() || lowerPath === PRODUCTIONS_MORE_HUB_PATH.toLowerCase()) {
-    return <RouteRedirect to={`${HOME_PRODUCTIONS_PATH}${window.location.search}${window.location.hash}`} text="Opening All Productions…" />;
+  if (lowerPath === PRODUCTIONS_MORE_BASE_PATH.toLowerCase()) {
+    return <RouteRedirect to={`${PRODUCTIONS_MORE_HUB_PATH}${window.location.search}${window.location.hash}`} text="Opening More Productions…" />;
+  }
+  if (lowerPath === PRODUCTIONS_MORE_HUB_PATH.toLowerCase()) {
+    return <BrowserToolErrorBoundary key={PRODUCTIONS_MORE_HUB_PATH} title="More Productions"><Suspense fallback={<Loading text="Loading More Productions…" />}><ProductionsExpansionCatalog /></Suspense></BrowserToolErrorBoundary>;
   }
   const productionsMoreTool = getProductionsMoreToolByPath(path);
   if (productionsMoreTool) return <BrowserToolErrorBoundary key={productionsMoreTool.path} title={productionsMoreTool.title}><Suspense fallback={<Loading text={`Loading ${productionsMoreTool.shortTitle}…`} />}><ProductionsExpansionTool pathname={productionsMoreTool.path} /></Suspense></BrowserToolErrorBoundary>;
@@ -145,7 +149,7 @@ function RouteContent() {
         ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><ProductionSuitePage suiteSlug={browserToolRoute.source.suiteSlug} toolSlug={browserToolRoute.source.toolSlug} /></Suspense>
         : browserToolRoute.source.type === "custom" && browserToolRoute.source.key === "luau-auditor"
           ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><LuauAuditorTool route={browserToolRoute} /></Suspense>
-          : <main className="wrap"><div className="notFound"><h1>Tool route not configured</h1><p className="muted">This browser tool does not have a registered client-side workspace yet.</p><a href="/home#browser-tools">Browse tools</a></div></main>;
+          : <main className="wrap"><div className="notFound"><h1>Tool route not configured</h1><p className="muted">This browser tool does not have a registered client-side workspace yet.</p><a href={PRODUCTIONS_MORE_HUB_PATH}>Browse tools</a></div></main>;
     return <BrowserToolErrorBoundary key={browserToolRoute.path} title={browserToolRoute.title}>{routeContent}</BrowserToolErrorBoundary>;
   }
   if (path === "/home/account" || path === "/home/account/login") return <AccountPortalRoute initialMode="login" />;

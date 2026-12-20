@@ -1,5 +1,6 @@
 User-agent: *
 Allow: /
+Allow: /home/productions/more/all
 Allow: /nishaichat/free_ai/web
 Allow: /nishaichat/free_ai/web/documents
 Allow: /nishaichat/free_ai/web/documents/models
