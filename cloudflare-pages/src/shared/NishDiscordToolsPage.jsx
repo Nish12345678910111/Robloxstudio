@@ -532,7 +532,7 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
       <a className="ndx-discord-brand" href="/home" aria-label="Nish Productions home"><span>n</span><b>Nish Productions</b></a>
       <nav aria-label="Discord Tools navigation"><a href="/home">Home</a><i>/</i><a href="/nishdiscordtools">Discord Tools</a>{tool && <><i>/</i><span>{tool.shortTitle}</span></>}</nav>
       <a className="ndx-discord-devtools-link" href="/devtools">Explore DevTools <span aria-hidden="true">↗</span></a>
-      <GuidedTour tourId={`discord-${tool?.slug || "hub"}`} steps={tourSteps} />
+      <GuidedTour tourId={`discord-${tool?.slug || "hub"}`} steps={tourSteps} subject={tool ? "this Discord utility" : "the Discord directory"} label={tool ? "Utility guide" : "Directory guide"} />
     </header>
 
     {!tool ? <main className="ndx-discord-main">

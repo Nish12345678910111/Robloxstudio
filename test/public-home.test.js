@@ -89,6 +89,15 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.doesNotMatch(legalPage, /GitHub|Cloudflare|Vercel|pages\.dev/i);
 });
 
+test("public home and All Productions do not show an unrelated guided-tour widget", () => {
+  const directory = read("../cloudflare-pages/src/shared/ProductionsDirectoryPage.jsx");
+  assert.doesNotMatch(home, /GuidedTour|home-productions/);
+  assert.doesNotMatch(directory, /GuidedTour|productions-directory|guided-tour/);
+  assert.doesNotMatch(homeStyles, /\.np-site-header \.guided-tour-trigger/);
+  assert.match(directory, /Start with a suite/);
+  assert.match(directory, /focused workspace, clear instructions, helpful examples/);
+});
+
 test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Google verification tag", () => {
   const seo = CLOUDFLARE_HOME_SEO;
   const seoModule = read("../cloudflare-pages/src/shared/public-home-seo.js");
