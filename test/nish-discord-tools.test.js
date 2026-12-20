@@ -63,7 +63,7 @@ test("poll presets strip webhook URLs on save and clean secrets from older local
   assert.deepEqual(sanitizeNishDiscordPresets("not-an-array"), []);
 });
 
-test("Discord aliases, homepage discovery, sitemap generation, and static SEO output are wired", () => {
+test("Discord aliases, separate-catalog discovery, sitemap generation, and static SEO output are wired", () => {
   const routes = read("../cloudflare-pages/src/main.jsx");
   const page = read("../cloudflare-pages/src/shared/NishDiscordToolsPage.jsx");
   const toolUtils = read("../cloudflare-pages/src/shared/nish-discord-tools-utils.js");
@@ -87,11 +87,12 @@ test("Discord aliases, homepage discovery, sitemap generation, and static SEO ou
   assert.match(page, /fetch\(url\.href, \{ method: "GET", mode: "cors", credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer"/);
   assert.match(page, /The webhook URL is never stored/);
   assert.match(page, /<input type="search" aria-label="Search Discord tools"/);
-  assert.match(home, /name: "Nish Discord Tools"/);
-  assert.match(home, /href: cloudflareHref\("\/nishdiscordtools\/", deployment\)/);
-  assert.match(home, /Discord Tools/);
-  assert.ok(homeSeo.includes("NISH_DISCORD_TOOLS.length"));
-  assert.ok(homeSeo.includes("Nish Discord Tools"));
+  assert.doesNotMatch(home, /name: "Nish Discord Tools"/);
+  assert.doesNotMatch(home, /href: cloudflareHref\("\/nishdiscordtools\/", deployment\)/);
+  assert.doesNotMatch(home, /Discord Tools/);
+  assert.ok(homeSeo.includes("Nish Cloud Phone"));
+  assert.ok(homeSeo.includes("Nish AI Chat"));
+  assert.doesNotMatch(homeSeo, /NISH_DISCORD_TOOLS|Nish Discord Tools/);
   assert.ok(sitemap.includes("NISH_DISCORD_TOOLS"));
   assert.ok(sitemap.includes("getNishDiscordToolPath"));
   assert.ok(vite.includes("renderDiscordHubFallback"));

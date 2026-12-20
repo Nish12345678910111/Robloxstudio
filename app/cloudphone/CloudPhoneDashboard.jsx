@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import Dashboard from "../../cloudflare-pages/src/shared/Dashboard.jsx";
+import ProductionAccessDenied from "../../cloudflare-pages/src/shared/ProductionAccessDenied.jsx";
 import { COOKIE, parseSession, tokenConfigured } from "../../functions/_lib/auth.js";
 import { findUserById } from "../../functions/_lib/db.js";
 
@@ -12,5 +13,6 @@ export default async function CloudPhoneDashboard({ returnTo = "/cloudphone" }) 
     redirect(`/cloudphone/login?next=${encodeURIComponent(returnTo)}`);
   }
   const { session_version: _sessionVersion, ...account } = user;
+  if (account.role !== "admin") return <ProductionAccessDenied product="Cloud Phone" />;
   return <Dashboard user={account} tokenReady={tokenConfigured(env)} />;
 }

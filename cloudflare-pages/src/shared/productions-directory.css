@@ -3,3 +3,6 @@
 .production-more-link:hover{transform:translateY(-1px);border-color:rgba(143,230,204,.54);background:linear-gradient(120deg,rgba(123,107,228,.42),rgba(54,158,139,.28));box-shadow:0 10px 24px rgba(55,48,129,.24);color:#fff}
 .production-more-link:focus-visible{outline:2px solid #a99aff;outline-offset:3px}
 @media(max-width:450px){.production-more-link{min-height:36px;padding:0 10px;font-size:8px}}
+.production-card-badge.is-locked{border-color:rgba(255,174,132,.3);background:rgba(138,67,37,.14);color:#ffc39f}
+.production-launch.is-locked{border-color:rgba(255,174,132,.35);background:rgba(120,58,34,.18);color:#ffd0b4}
+.production-launch.is-locked:hover{background:rgba(154,73,40,.3);color:#fff}

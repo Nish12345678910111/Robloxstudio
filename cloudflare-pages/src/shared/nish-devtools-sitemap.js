@@ -59,7 +59,8 @@ function requireSlug(item, label) {
 
 /**
  * Build exactly one canonical URL per public page. Aliases such as /devtools,
- * trailing-slash redirects, sign-in pages, API routes, and the root redirect are
+ * trailing-slash redirects, sign-in pages, the protected /cloudphone and /chat
+ * apps, dynamic account/profile routes, API routes, and the root redirect are
  * intentionally excluded. Public guide pages, suite routes, and individual tools
  * are included from their registries so the sitemap stays synchronized.
  */
