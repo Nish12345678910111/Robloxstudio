@@ -902,7 +902,20 @@ test("database-manager API session and shared Bearer password never substitute f
       assert.equal(value, "AI_Database_1");
       return target;
     },
-    listAIDatabaseFilesImpl: async (_target, userId) => { owners.push(userId); return { files: [], fileCount: 0, storageBytes: 0, maxFiles: 50, maxStorageBytes: target.maxStorageBytes, fileStorageRemainingBytes: target.maxStorageBytes }; },
+    listAIDatabaseFilesImpl: async (_target, userId) => {
+      owners.push(userId);
+      return {
+        files: [{
+          id: FILE_A, filename: "private.txt", extension: ".txt", mediaType: "text/plain", size: 12,
+          sha256: "private-checksum-marker", extractionMode: "private-parser-marker", extractionStatus: "ready",
+          extractedCharacters: 8, createdAt: "2026-12-01T00:00:00.000Z", storageBytes: 900, isPinned: true,
+        }],
+        fileCount: 1, storageBytes: 900, maxFiles: 50, maxStorageBytes: target.maxStorageBytes,
+        fileStorageRemainingBytes: target.maxStorageBytes - 900,
+        databaseSizeBytes: 5_000_000, storageLimitSource: "private-config-marker",
+        storageMigration: { status: "pending", pendingSources: [{ source: "private-table-marker", reason: "private-schema-marker" }] },
+      };
+    },
     listAIDatabaseMemoryNotesImpl: async (_target, userId) => { owners.push(userId); return [{ note: "Database-specific fact." }]; },
     addAIDatabaseMemoryNoteImpl: async (_target, userId, note) => { owners.push(userId); return { added: true, notes: [note] }; },
     deleteAIDatabaseMemoryNoteImpl: async (_target, userId, note) => { owners.push(userId); return note === "Database-specific fact."; },
@@ -919,16 +932,34 @@ test("database-manager API session and shared Bearer password never substitute f
   assert.equal(databaseMetadata.fileMaxBytes, 16 * 1024 * 1024);
   assert.equal(databaseMetadata.directUploadMaxBytes, 4 * 1024 * 1024);
   assert.equal(databaseMetadata.uploadChunkBytes, 3 * 1024 * 1024);
+  assert.deepEqual(databaseMetadata.databases.map(({ id, label }) => [id, label]), [["vault-01", "File Vault 01"]]);
+  assert.doesNotMatch(databasesText, /AI_Database|DATABASE_URL|connection variable/i, "browser-facing manager metadata uses generic vault references");
 
-  const filesResponse = await handlers.listFiles(apiRequest("/files?database=AI_Database_1", { cookie }), env);
+  const filesResponse = await handlers.listFiles(apiRequest("/files?database=vault-01", { cookie }), env);
   assert.equal(filesResponse.status, 200);
-  const memoryResponse = await handlers.listMemory(apiRequest("/memory?database=AI_Database_1", { cookie }), env);
+  const fileListing = await filesResponse.json();
+  assert.deepEqual(fileListing.files[0], {
+    id: FILE_A,
+    filename: "private.txt",
+    extension: ".txt",
+    mediaType: "text/plain",
+    size: 12,
+    searchable: true,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    isPinned: true,
+  });
+  assert.equal(fileListing.olderFilesUnavailable, true, "only a generic partial-availability flag is exposed");
+  assert.equal(fileListing.databaseSizeBytes, undefined);
+  assert.equal(fileListing.storageLimitSource, undefined);
+  assert.equal(fileListing.storageMigration, undefined);
+  assert.doesNotMatch(JSON.stringify(fileListing), /AI_Database|private-checksum-marker|private-parser-marker|private-config-marker|private-table-marker|private-schema-marker|sha256|extractionMode|databaseSizeBytes|storageLimitSource|storageMigration|pendingSources/i);
+  const memoryResponse = await handlers.listMemory(apiRequest("/memory?database=vault-01", { cookie }), env);
   assert.deepEqual((await memoryResponse.json()).notes, ["Database-specific fact."]);
-  const saveResponse = await handlers.addMemory(apiRequest("/memory", { method: "POST", cookie, body: { database: "AI_Database_1", note: "A bounded private note." } }), env);
+  const saveResponse = await handlers.addMemory(apiRequest("/memory", { method: "POST", cookie, body: { database: "vault-01", note: "A bounded private note." } }), env);
   assert.equal(saveResponse.status, 200);
-  const removeResponse = await handlers.deleteMemory(apiRequest("/memory?database=AI_Database_1&note=Database-specific%20fact.", { method: "DELETE", cookie }), env);
+  const removeResponse = await handlers.deleteMemory(apiRequest("/memory?database=vault-01&note=Database-specific%20fact.", { method: "DELETE", cookie }), env);
   assert.equal(removeResponse.status, 200);
-  const clearResponse = await handlers.deleteMemory(apiRequest("/memory?database=AI_Database_1", { method: "DELETE", cookie }), env);
+  const clearResponse = await handlers.deleteMemory(apiRequest("/memory?database=vault-01", { method: "DELETE", cookie }), env);
   assert.equal(clearResponse.status, 200);
   assert.deepEqual(owners, [OWNER_A, OWNER_A, OWNER_A, OWNER_A, OWNER_A]);
 
@@ -948,7 +979,38 @@ test("database-manager API session and shared Bearer password never substitute f
   assert.equal(databaseReads, 0);
 });
 
-test("database-manager API hides raw PostgreSQL protocol codes from public errors", async () => {
+test("protected download URLs omit vault identifiers and resolve an owner-scoped file by ID", async () => {
+  const secret = "test-only-session-secret";
+  const now = Date.now();
+  const targets = [
+    { id: "AI_Database_1", index: 1, url: postgresUrl("download-one"), maxFiles: 50, maxStorageBytes: 1_000 },
+    { id: "AI_Database_3", index: 3, url: postgresUrl("download-three"), maxFiles: 50, maxStorageBytes: 1_000 },
+  ];
+  const fileId = "123e4567-e89b-42d3-a456-426614174000";
+  const lookups = [];
+  const handlers = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
+    listAIDatabaseTargetsImpl: () => targets,
+    getAIDatabaseFileImpl: async (target, id, userId) => {
+      lookups.push([target.id, id, userId]);
+      if (target.id !== "AI_Database_3" || id !== fileId || userId !== OWNER_A) return null;
+      return { id, filename: "private-report.pdf", bytes: new Uint8Array([80, 68, 70]) };
+    },
+  });
+  const response = await handlers.getFile(apiRequest(`/files/${fileId}/content`, {
+    cookie: sessionCookie(secret, now),
+  }), { SESSION_SECRET: secret }, fileId, { download: true });
+  assert.equal(response.status, 200);
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [80, 68, 70]);
+  assert.deepEqual(lookups, [
+    ["AI_Database_1", fileId, OWNER_A],
+    ["AI_Database_3", fileId, OWNER_A],
+  ]);
+  assert.doesNotMatch(response.headers.get("content-disposition"), /AI_Database|database=/i);
+});
+
+test("database-manager API hides PostgreSQL errors and internal schema diagnostics", async () => {
   const secret = "test-only-session-secret";
   const now = Date.now();
   const target = { id: "AI_Database_1", index: 1, url: postgresUrl("protocol-error-api"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024 };
@@ -964,7 +1026,23 @@ test("database-manager API hides raw PostgreSQL protocol codes from public error
   const result = await response.json();
   assert.equal(response.status, 503);
   assert.equal(result.code, "AI_DATABASE_UNAVAILABLE");
-  assert.doesNotMatch(JSON.stringify(result), /08P01|private PostgreSQL protocol detail/);
+  assert.doesNotMatch(JSON.stringify(result), /08P01|private PostgreSQL protocol detail|AI_Database_1|postgres/i);
+
+  const schemaHandlers = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
+    getAIDatabaseTargetImpl: () => target,
+    listAIDatabaseFilesImpl: async () => {
+      throw Object.assign(new Error("private schema migration detail"), { code: "AI_DATABASE_SCHEMA_CONFLICT", status: 409 });
+    },
+  });
+  const schemaResponse = await schemaHandlers.listFiles(apiRequest("/files?database=vault-01", {
+    cookie: sessionCookie(secret, now),
+  }), { SESSION_SECRET: secret });
+  const schemaResult = await schemaResponse.json();
+  assert.equal(schemaResponse.status, 409);
+  assert.equal(schemaResult.code, "AI_DATABASE_REQUEST_INVALID");
+  assert.doesNotMatch(JSON.stringify(schemaResult), /AI_DATABASE_SCHEMA_CONFLICT|private schema migration detail|schema|migration|AI_Database_1/i);
 });
 
 test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered chunk requests", async () => {
@@ -1001,13 +1079,13 @@ test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered 
   });
   const env = { SESSION_SECRET: secret };
   const tooLarge = await handlers.startFileUpload(apiRequest("/files/uploads", {
-    method: "POST", cookie, body: { database: target.id, filename: "too-large.txt", size: AI_DATABASE_MAX_FILE_BYTES + 1 },
+    method: "POST", cookie, body: { database: "vault-01", filename: "too-large.txt", size: AI_DATABASE_MAX_FILE_BYTES + 1 },
   }), env);
   assert.equal(tooLarge.status, 413);
   assert.equal(startedUploads.length, 0);
 
   const started = await handlers.startFileUpload(apiRequest("/files/uploads", {
-    method: "POST", cookie, body: { database: target.id, filename: "large.txt", size: 5 * 1024 * 1024 },
+    method: "POST", cookie, body: { database: "vault-01", filename: "large.txt", size: 5 * 1024 * 1024 },
   }), env);
   assert.equal(started.status, 200);
   const startBody = await started.json();
@@ -1026,7 +1104,7 @@ test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered 
   const directRejected = await handlers.uploadFile(directRequest, env);
   assert.equal(directRejected.status, 413, "the direct API path remains capped at 4 MiB even though chunk sessions allow 16 MiB");
 
-  const request = new Request(`https://nish.test/api/ai-database/files/uploads/${uploadId}?database=${target.id}`, {
+  const request = new Request(`https://nish.test/api/ai-database/files/uploads/${uploadId}?database=vault-01`, {
     method: "PUT",
     headers: {
       origin: "https://nish.test", cookie,
@@ -1041,12 +1119,14 @@ test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered 
   assert.equal(appended[0].owner, OWNER_A);
   assert.equal(appended[0].id, uploadId);
   assert.deepEqual([...appended[0].chunk.bytes], [1, 2, 3, 4]);
-  const statusResponse = await handlers.getFileUpload(apiRequest(`/files/uploads/${uploadId}?database=${target.id}`, { cookie }), env, uploadId);
-  assert.deepEqual(await statusResponse.json(), {
-    ok: true, database: target.id, uploadId, filename: "large.txt", receivedBytes: 4, totalBytes: 8, expiresInSeconds: 1_800,
+  const statusResponse = await handlers.getFileUpload(apiRequest(`/files/uploads/${uploadId}?database=vault-01`, { cookie }), env, uploadId);
+  const uploadStatus = await statusResponse.json();
+  assert.deepEqual(uploadStatus, {
+    ok: true, uploadId, filename: "large.txt", receivedBytes: 4, totalBytes: 8, expiresInSeconds: 1_800,
   });
+  assert.doesNotMatch(JSON.stringify(uploadStatus), /AI_Database|database=/i);
 
-  const invalidRange = new Request(`https://nish.test/api/ai-database/files/uploads/${uploadId}?database=${target.id}`, {
+  const invalidRange = new Request(`https://nish.test/api/ai-database/files/uploads/${uploadId}?database=vault-01`, {
     method: "PUT",
     headers: { origin: "https://nish.test", cookie, "content-type": "application/octet-stream", "content-range": "bytes 0-3/8" },
     body: new Uint8Array([1, 2, 3]),
@@ -1077,16 +1157,23 @@ test("numbered database completion extracts text from files larger than the shar
       assert.equal(owner, OWNER_A);
       assert.equal(options.uploadId, uploadId);
       savedFile = file;
-      return { id: file.id, filename: file.filename, size: file.bytes.byteLength, sha256: file.sha256 };
+      return { id: file.id, filename: file.filename, size: file.bytes.byteLength, sha256: file.sha256, extractionStatus: file.extractionStatus };
     },
     listAIDatabaseFilesImpl: async () => null,
   });
-  const response = await handlers.completeFileUpload(apiRequest(`/files/uploads/${uploadId}/complete?database=AI_Database_1`, {
+  const response = await handlers.completeFileUpload(apiRequest(`/files/uploads/${uploadId}/complete?database=vault-01`, {
     method: "POST", cookie,
   }), { SESSION_SECRET: secret }, uploadId);
   assert.equal(response.status, 201);
   const result = await response.json();
   assert.equal(result.file.size, 5 * 1024 * 1024);
+  assert.equal(result.file.searchable, true);
+  assert.equal(result.file.sha256, undefined);
+  assert.equal(result.file.extractionMode, undefined);
+  assert.equal(result.file.storageBytes, undefined);
+  assert.equal(result.extraction, undefined);
+  assert.equal(result.capability, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /AI_Database|sha256|extractionMode|storageBytes|private-parser/i);
   assert.equal(savedFile.extractionStatus, "ready");
   assert.equal(savedFile.extractionMode, "direct-text");
   assert.ok(new TextEncoder().encode(savedFile.extractedText).byteLength <= 128 * 1024);
@@ -1153,7 +1240,7 @@ test("direct Bearer chat remains temporary-only, while a signed-in selected acco
     request: chatRequest({
       messages: [{ role: "user", content: "Use the selected project's notes." }],
       memoryNotes: ["Browser-local chat note."],
-      selectedAIDatabase: "AI_Database_1",
+      selectedFileVault: "vault-01",
     }),
     env,
     getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
@@ -1202,7 +1289,7 @@ test("selected database memory reaches provider context as a separate untrusted 
   assert.equal(response.status, 200);
   await response.text();
   assert.ok(providerMessages.some(message => message.role === "system" && message.content.includes("Account-wide fact.")));
-  assert.ok(providerMessages.some(message => message.role === "system" && message.content.includes("Per-database memory") && message.content.includes("This project's default currency is INR.")));
+  assert.ok(providerMessages.some(message => message.role === "system" && message.content.includes("selected file vault") && message.content.includes("This project's default currency is INR.")));
   await assert.rejects(() => createAIStreamResponse({
     messages: [{ role: "user", content: "No private database." }],
     databaseMemoryNotes: ["Must be rejected without a selection."],

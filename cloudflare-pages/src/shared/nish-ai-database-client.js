@@ -6,24 +6,32 @@ const AI_DATABASE_UPLOAD_SESSION_KEY_PREFIX = "nish-ai-database-upload-v1:";
 const AI_DATABASE_API = "/api/ai-database";
 const AI_DATABASE_FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function normalizeFileVaultId(value) {
+  const raw = String(value || "").trim();
+  const alias = raw.match(/^vault[-_ ]*0*([1-9]\d*)$/i);
+  const legacy = raw.match(/^AI_Database_([1-9]\d*)$/i);
+  const match = alias || legacy;
+  if (!match || !Number.isSafeInteger(Number(match[1]))) return "";
+  return `vault-${String(Number(match[1])).padStart(2, "0")}`;
+}
+
 export function normalizeAIDatabaseDownloadCards(value, limit = 12) {
   if (!Array.isArray(value)) return [];
   const safeLimit = Math.max(0, Math.min(12, Math.floor(Number(limit) || 12)));
   const seen = new Set();
   return value.slice(0, 24).flatMap(card => {
     if (!card || typeof card !== "object" || !AI_DATABASE_FILE_ID_RE.test(String(card.id || ""))) return [];
-    const database = String(card.database || "").trim();
-    const databaseMatch = database.match(/^AI_Database_([1-9][0-9]*)$/);
-    if (!databaseMatch || !Number.isSafeInteger(Number(databaseMatch[1]))) return [];
+    const vaultId = normalizeFileVaultId(card.vaultId || card.database);
+    if (!vaultId) return [];
     const filename = String(card.filename || "").replaceAll("\\", "_").replaceAll("/", "_").replace(/[\u0000-\u001f\u007f]/g, "_").replace(/[. ]+$/g, "").slice(0, 180);
     if (!filename || filename === "." || filename === "..") return [];
-    const key = `${database}:${card.id}`;
+    const key = `${vaultId}:${card.id}`;
     if (seen.has(key)) return [];
     seen.add(key);
     const size = Number(card.size);
     return [{
       id: String(card.id),
-      database,
+      vaultId,
       filename,
       mediaType: String(card.mediaType || "application/octet-stream").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 80) || "application/octet-stream",
       size: Number.isSafeInteger(size) && size >= 0 ? size : 0,
@@ -32,12 +40,11 @@ export function normalizeAIDatabaseDownloadCards(value, limit = 12) {
   }).slice(0, safeLimit);
 }
 
-export function aiDatabaseFileDownloadUrl(database, fileId) {
-  const target = String(database || "").trim();
-  if (!/^AI_Database_[1-9][0-9]*$/.test(target) || !Number.isSafeInteger(Number(target.slice("AI_Database_".length))) || !AI_DATABASE_FILE_ID_RE.test(String(fileId || ""))) {
-    throw new Error("Invalid protected AI database file reference.");
+export function aiDatabaseFileDownloadUrl(vaultId, fileId) {
+  if (!normalizeFileVaultId(vaultId) || !AI_DATABASE_FILE_ID_RE.test(String(fileId || ""))) {
+    throw new Error("Invalid protected file reference.");
   }
-  return `${AI_DATABASE_API}/files/${encodeURIComponent(fileId)}/content?database=${encodeURIComponent(target)}`;
+  return `${AI_DATABASE_API}/files/${encodeURIComponent(fileId)}/content`;
 }
 
 export function formatAIDatabaseBytes(value) {
@@ -81,15 +88,10 @@ function safeUploadFilename(value) {
   return cleaned;
 }
 
-export function formatAIDatabaseError(result, fallback) {
-  const detail = String(result?.data?.error || "").trim();
-  const code = String(result?.data?.code || "").trim();
-  const safeCode = code && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(code) ? code : "";
-  const status = Number(result?.response?.status);
-  const safeStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
-  const message = detail || `${fallback}${safeStatus ? ` (HTTP ${safeStatus})` : ""}.`;
-  const diagnostics = [detail && safeStatus ? `HTTP ${safeStatus}` : "", safeCode ? `code ${safeCode}` : ""].filter(Boolean);
-  return diagnostics.length ? `${message} (${diagnostics.join("; ")})` : message;
+export function formatAIDatabaseError(_result, fallback) {
+  return String(fallback || "This request could not be completed. Please try again.")
+    .replace(/\bAI\s+database\b/gi, "file vault")
+    .replace(/\bdatabase\b/gi, "file vault");
 }
 
 function uploadFailure(result, fallback) {
@@ -103,11 +105,11 @@ async function fileSha256(file) {
   return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
 }
 
-export async function uploadAIDatabaseFile(file, database, { onProgress = () => {} } = {}) {
-  const target = String(database || "").trim();
-  if (!target || !/^AI_Database_[1-9]\d*$/.test(target)) throw new Error("Select a configured AI database before uploading.");
+export async function uploadAIDatabaseFile(file, vaultId, { onProgress = () => {} } = {}) {
+  const target = normalizeFileVaultId(vaultId);
+  if (!target) throw new Error("Select a file vault before uploading.");
   if (!file || !Number.isSafeInteger(Number(file.size)) || Number(file.size) < 1) throw new Error("Choose a non-empty file.");
-  if (Number(file.size) > AI_DATABASE_MAX_FILE_BYTES) throw new Error(`AI database files are limited to ${formatByteLimit(AI_DATABASE_MAX_FILE_BYTES)} each. Choose a smaller file.`);
+  if (Number(file.size) > AI_DATABASE_MAX_FILE_BYTES) throw new Error(`Files are limited to ${formatByteLimit(AI_DATABASE_MAX_FILE_BYTES)} each. Choose a smaller file.`);
 
   if (Number(file.size) <= AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES) {
     const form = new FormData();
@@ -223,14 +225,16 @@ export async function uploadAIDatabaseFile(file, database, { onProgress = () => 
 
 export function getSelectedAIDatabase() {
   try {
-    const value = sessionStorage.getItem(AI_DATABASE_SELECTION_KEY) || "";
-    return /^AI_Database_[1-9]\d*$/.test(value) ? value : "";
+    const value = normalizeFileVaultId(sessionStorage.getItem(AI_DATABASE_SELECTION_KEY));
+    if (!value) return "";
+    sessionStorage.setItem(AI_DATABASE_SELECTION_KEY, value);
+    return value;
   } catch { return ""; }
 }
 
 export function setSelectedAIDatabase(value) {
-  const id = String(value || "").trim();
-  if (!/^AI_Database_[1-9]\d*$/.test(id)) return false;
-  try { sessionStorage.setItem(AI_DATABASE_SELECTION_KEY, id); return true; }
+  const vaultId = normalizeFileVaultId(value);
+  if (!vaultId) return false;
+  try { sessionStorage.setItem(AI_DATABASE_SELECTION_KEY, vaultId); return true; }
   catch { return false; }
 }

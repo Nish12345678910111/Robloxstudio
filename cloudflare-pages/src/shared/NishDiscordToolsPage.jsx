@@ -23,6 +23,7 @@ import {
   normalizeDiscordWebhookUrl,
 } from "./discord-webhook-utils.js";
 import "./nish-discord-tools.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const PRESETS_KEY = "nish.discord-tools.presets.v1";
 const SHORTCUTS_KEY = "nish.discord-tools.shortcuts.v1";
@@ -226,7 +227,7 @@ function ToolHowTo({ tool }) {
   const steps = tool?.guide || [
     `Choose ${tool?.shortTitle || "a Discord tool"} and enter the values you want to process.`,
     "Review the local preview, validate the output, and check any tool-specific privacy notes.",
-    "Copy or download the result. Optional provider requests are sent directly only when you choose them.",
+    "Copy or download the result. Optional external requests are sent directly only when you choose them.",
   ];
   return <section className="ndx-discord-howto" aria-labelledby="ndx-discord-howto-title">
     <p className="ndx-discord-eyebrow">STEP-BY-STEP GUIDE</p><h2 id="ndx-discord-howto-title">How to use {tool.shortTitle}</h2>
@@ -305,7 +306,7 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
     { title: `Start with ${tool.shortTitle}`, body: tool.description, selector: ".ndx-discord-workspace-intro" },
     { title: "Enter your settings", body: "Use the local controls below. Load the example first if you want a safe starting point.", selector: ".ndx-discord-input-card" },
     { title: "Inspect the preview", body: "The preview updates in this browser. It is a local guide, not a guarantee that Discord will render every client identically.", selector: ".ndx-discord-preview-card" },
-    { title: "Copy or download", body: "Validate the result, then copy text or save a local file. Web requests, when available, are sent directly to their provider.", selector: ".ndx-discord-result-card" },
+    { title: "Copy or download", body: "Validate the result, then copy text or save a local file. Web requests, when available, are sent directly to the selected service.", selector: ".ndx-discord-result-card" },
   ] : [
     { title: "Welcome to Nish Discord Tools", body: "Build Discord messages and community assets with responsive browser-only utilities.", selector: ".ndx-discord-hero" },
     { title: "Search and filter", body: "Find a tool by name or category. Search and category filters stay in this browser.", selector: ".ndx-discord-search" },
@@ -624,7 +625,7 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
           </section>
 
           <section className="ndx-discord-card ndx-discord-result-card"><div className="ndx-discord-card-heading"><div><span>RESULT</span><h2>Copy-ready output</h2></div>{result && <span className="ndx-discord-local-badge">LOCAL</span>}</div>
-            {busy && <p className="ndx-discord-working"><i /> Working locally or requesting the provider…</p>}
+            {busy && <p className="ndx-discord-working"><i /> Working locally or contacting an external service…</p>}
             {!result && !busy && <div className="ndx-discord-result-empty"><span>⌘</span><b>Your result appears here</b><small>Load a sample, check the fields, then generate or inspect a result.</small></div>}
             {result && <><div className="ndx-discord-result-meta"><b>{result.filename}</b>{result.mediaType && <span>{result.mediaType}</span>}</div>
               {result.blob && previewUrl && <img className="ndx-discord-output-image" src={previewUrl} alt="Locally resized image result" />}
@@ -656,6 +657,6 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
       <ToolFaq items={tool.faqs} />
     </main>}
 
-    <footer className="ndx-discord-footer"><a href="/home">← Nish Productions</a><span>Browser-only tools · Optional provider calls stay direct</span><a href="/privacy">Privacy</a></footer>
+    <footer className="ndx-discord-footer"><a href="/home">← Nish Productions</a><span>Browser-only tools · Optional external requests stay direct</span><LegalPolicyLinks /></footer>
   </div>;
 }

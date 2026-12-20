@@ -85,6 +85,9 @@ test("homepage gains only the requested More Productions entry without changing 
   assert.match(home, /<div className="np-project-grid" id="featured-project-cards">\{featuredProjects\.map\(\(project, index\) => <ProjectCard key=\{project\.name\} project=\{project\} index=\{index\} presence=\{deployment === "cloudflare" \? presence : null\} \/>\)\}<\/div>/);
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
   assert.doesNotMatch(home, /np-project-grid[^\n]*More Productions/);
+  assert.doesNotMatch(home, /BrowserToolsCatalog|browser-tools-catalog/, "the home page ends its production list at More Productions instead of rendering another tools catalog below it");
+  assert.ok(home.indexOf("np-more-productions-link") < home.indexOf('<footer className="np-site-footer">'));
+  assert.match(home, /Footer policies[\s\S]*Terms of Service[\s\S]*Privacy Policy/);
 });
 
 test("catalog routing is lazy, client redirects normalize the base path, and tool routes have isolated boundaries", () => {

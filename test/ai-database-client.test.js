@@ -4,7 +4,11 @@ import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES,
   AI_DATABASE_MAX_FILE_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
+  aiDatabaseFileDownloadUrl,
   formatAIDatabaseError,
+  getSelectedAIDatabase,
+  normalizeAIDatabaseDownloadCards,
+  setSelectedAIDatabase,
   uploadAIDatabaseFile,
 } from "../cloudflare-pages/src/shared/nish-ai-database-client.js";
 
@@ -37,15 +41,38 @@ function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-test("database client surfaces safe server error codes without echoing arbitrary code values", () => {
+test("database client exposes only a generic file-vault fallback for server errors", () => {
   assert.equal(formatAIDatabaseError({
     response: { status: 503 },
-    data: { error: "Could not load this AI database.", code: "ETIMEDOUT" },
-  }, "Fallback"), "Could not load this AI database. (HTTP 503; code ETIMEDOUT)");
+    data: { error: "Could not load PostgreSQL table public.ai_database.", code: "ETIMEDOUT" },
+  }, "Fallback"), "Fallback");
   assert.equal(formatAIDatabaseError({
     response: { status: 503 },
     data: { code: "postgres://private-user:private-password@db.example" },
-  }, "Could not load this AI database."), "Could not load this AI database. (HTTP 503).");
+  }, "Could not load this AI database."), "Could not load this file vault.");
+});
+
+test("private file cards and download URLs use generic vault references", () => {
+  const fileId = "123e4567-e89b-42d3-a456-426614174000";
+  const browser = installBrowserMocks({ fetchImpl: async () => jsonResponse({ ok: true }) });
+  try {
+    assert.equal(setSelectedAIDatabase("AI_Database_3"), true, "legacy selections remain readable during the transition");
+    assert.equal(getSelectedAIDatabase(), "vault-03");
+    const cards = normalizeAIDatabaseDownloadCards([
+      { id: fileId, database: "AI_Database_1", filename: "report.pdf", mediaType: "application/pdf", size: 42 },
+      { id: fileId, vaultId: "vault-01", filename: "report.pdf", mediaType: "application/pdf", size: 42 },
+    ]);
+    assert.deepEqual(cards, [{
+      id: fileId,
+      vaultId: "vault-01",
+      filename: "report.pdf",
+      mediaType: "application/pdf",
+      size: 42,
+    }]);
+    assert.equal(aiDatabaseFileDownloadUrl("vault-01", fileId), `/api/ai-database/files/${fileId}/content`);
+    assert.doesNotMatch(aiDatabaseFileDownloadUrl("vault-01", fileId), /AI_Database|database=/i);
+    assert.deepEqual(normalizeAIDatabaseDownloadCards([{ id: fileId, filename: "report.pdf" }]), []);
+  } finally { browser.restore(); }
 });
 
 test("numbered database client keeps small uploads direct and blocks files above 16 MiB before sending", async () => {
@@ -68,9 +95,9 @@ test("numbered database client keeps small uploads direct and blocks files above
     const result = await uploadAIDatabaseFile(small, "AI_Database_1");
     assert.equal(result.file.filename, "small.txt");
     assert.ok(receivedForm instanceof FormData);
-    assert.equal(receivedForm.get("database"), "AI_Database_1");
+    assert.equal(receivedForm.get("database"), "vault-01");
     assert.equal(receivedForm.get("file").name, "small.txt");
-    await assert.rejects(() => uploadAIDatabaseFile({ name: "too-large.bin", size: AI_DATABASE_MAX_FILE_BYTES + 1 }, "AI_Database_1"), /16 MiB/);
+    await assert.rejects(() => uploadAIDatabaseFile({ name: "too-large.bin", size: AI_DATABASE_MAX_FILE_BYTES + 1 }, "vault-01"), /16 MiB/);
     assert.equal(calls, 1);
   } finally { browser.restore(); }
 });
@@ -92,7 +119,7 @@ test("large numbered-database uploads resume from the server-acknowledged chunk 
       if (parsed.pathname === "/api/ai-database/files/uploads" && method === "POST") {
         startCalls++;
         const payload = JSON.parse(options.body);
-        assert.equal(payload.database, "AI_Database_1");
+        assert.equal(payload.database, "vault-01");
         assert.equal(payload.filename, file.name);
         assert.equal(payload.size, file.size);
         return jsonResponse({ ok: true, uploadId, receivedBytes: 0, totalBytes: file.size, chunkBytes: AI_DATABASE_UPLOAD_CHUNK_BYTES });
@@ -127,7 +154,7 @@ test("large numbered-database uploads resume from the server-acknowledged chunk 
   });
   try {
     const progress = [];
-    await assert.rejects(() => uploadAIDatabaseFile(file, "AI_Database_1"), /Temporary chunk relay failure/);
+    await assert.rejects(() => uploadAIDatabaseFile(file, "AI_Database_1"), /An upload chunk failed/);
     assert.equal(startCalls, 1);
     assert.equal(browser.storage.length, 1, "the upload-session reference remains available for a retry");
 

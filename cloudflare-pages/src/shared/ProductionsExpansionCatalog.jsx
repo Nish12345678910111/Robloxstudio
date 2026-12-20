@@ -3,6 +3,7 @@ import { PRODUCTIONS_MORE_CATALOG_ITEMS, PRODUCTIONS_MORE_CATEGORIES, PRODUCTION
 import { usePageMeta } from "./usePageMeta.js";
 import "./production-workspaces.css";
 import "./productions-expansion.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const BATCH_SIZE = 18;
 const SORT_OPTIONS = Object.freeze([
@@ -91,6 +92,6 @@ export default function ProductionsExpansionCatalog() {
         <div className="production-faq-grid">{HUB_METADATA.faqs.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}</div>
       </section>
     </main>
-    <footer className="production-footer"><a href="/home/productions">← All Productions</a><span>{PRODUCTIONS_MORE_CATALOG_ITEMS.length} searchable suites and tools</span><a href="/privacy">Privacy</a></footer>
+    <footer className="production-footer"><a href="/home/productions">← All Productions</a><span>{PRODUCTIONS_MORE_CATALOG_ITEMS.length} searchable suites and tools</span><LegalPolicyLinks /></footer>
   </div>;
 }

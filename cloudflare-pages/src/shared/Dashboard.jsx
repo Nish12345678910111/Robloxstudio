@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import UsersChat from "./UsersChat.jsx";
 import AccountMenu from "./AccountMenu.jsx";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 const fmt = t => t ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 async function embedUrl(p) {
   if (!p.viewerUrl || !p.password) return p.viewerUrl;
@@ -107,7 +108,6 @@ function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
 export default function Dashboard({ user, tokenReady, adSlot = null, initialUserId = null }) {
   const [phones, setPhones] = useState([]), [creating, setCreating] = useState(false);
   const [phoneEdition, setPhoneEdition] = useState("android11");
-  const [health, setHealth] = useState(null);
   const [toasts, setToasts] = useState([]);
   const toastId = useRef(0);
   const pushToast = useCallback((kind, text) => {
@@ -139,18 +139,6 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", ping); };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const check = async () => {
-      const response = await fetch("/api/keys", { cache: "no-store" }).catch(() => null);
-      if (!response?.ok) return;
-      const data = await response.json().catch(() => null);
-      if (active && data) setHealth(data);
-    };
-    check();
-    const interval = setInterval(() => { if (!document.hidden) check(); }, 45000);
-    return () => { active = false; clearInterval(interval); };
-  }, []);
   // Poll fast (6s) while anything is starting/running so state changes -
   // especially errors - appear almost instantly; slow (20s) when idle.
   useEffect(() => { const active = phones.some(x => !x.conclusion && x.status !== "completed");
@@ -255,10 +243,6 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
       <button className="primary wide" onClick={create} disabled={creating || !tokenReady}>{creating ? "Creating…" : "＋ New Cloud Phone"}</button>
       <button className="ghost wide" onClick={logout}>Log out</button>
       <button className="danger wide" onClick={delAccount}>🗑 Delete my account</button>
-      {health && <div className="health"><b>🔌 Connection</b>
-        <span>Database: {health.db ? "🟢 connected" : `🔴 not connected${health.dbCode ? ` (${health.dbCode})` : ""}`}</span>
-        {(health.keys || []).filter(key => key.configured).map(key => <span key={key.name}>{key.name}: {key.ok ? (key.active ? "🟢 active" : "🟢 working") : `🔴 unavailable${key.status ? ` (HTTP ${key.status})` : ""}`}</span>)}
-      </div>}
       <p className="sideNote">🔒 Your phones are private — only you can see them{user.role === "admin" ? ", except you as admin see everyone's" : ""}. Max 5 active phones at once.</p>
     </aside>
     <main className="wrap">
@@ -274,5 +258,6 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
         : <div className="grid">{visible.map(p => <PhoneCard key={p.phoneId || p.runId} p={p} user={user} onStop={stop} onDelete={del} onToast={pushToast} deleting={deletingPhones.has(String(p.phoneId || p.runId))} />)}</div>}
       <button className="fab" onClick={create} disabled={creating || !tokenReady} title="New Cloud Phone">{creating ? "…" : "＋"}</button>
     </>}
+      <LegalPolicyLinks className="dashboard-legal-links" />
     </main></div>);
 }

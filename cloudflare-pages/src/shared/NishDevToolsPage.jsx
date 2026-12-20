@@ -16,6 +16,7 @@ import { createNishDevToolRoutePayload } from "./nish-devtools-output-routing.js
 import { matchesFileAccept } from "./nish-devtools-expanded-utils.js";
 import { REPLACEMENT_TOOL_SLUGS } from "./nish-devtools-replacement-slugs.js";
 import "./nishdevtools.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const ROOT_PATH = "/nishdevtools";
 const loadDevToolsWorkspaces = () => import("./NishDevToolsWorkspaces.jsx");
@@ -1019,7 +1020,7 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
         {toolBrowserRoute && <BrowserToolGuidance route={toolBrowserRoute} />}
       </section>}
 
-      <footer className="nd-footer"><span>Your files stay in this browser. Nothing is uploaded.</span><a href="/home">← Back to projects</a></footer>
+      <footer className="nd-footer"><span>Your files stay in this browser. Nothing is uploaded.</span><LegalPolicyLinks /><a href="/home">← Back to projects</a></footer>
     </main>
   </div>;
 }

@@ -5,7 +5,7 @@ export const FREE_AI_MODEL_CATALOG = Object.freeze([
   Object.freeze({
     id: "auto:free",
     label: "Automatic free route",
-    description: "A provider-managed free route. Its upstream model can change with availability.",
+    description: "An automatic free model choice. The model used can change with availability.",
     random: true,
   }),
   Object.freeze({
@@ -17,7 +17,7 @@ export const FREE_AI_MODEL_CATALOG = Object.freeze([
   Object.freeze({
     id: "flash-lite",
     label: "Flash-Lite 3.1",
-    description: "A fast, lightweight model for concise answers. Access and free-tier limits depend on the configured account.",
+    description: "A fast, lightweight model for concise answers. Access and free-tier limits may vary.",
     random: true,
   }),
 ]);
@@ -55,6 +55,6 @@ export const FREE_AI_DOCUMENTS = Object.freeze([
   Object.freeze({
     title: "Privacy and availability",
     href: `${FREE_AI_PAGE_PATH}#privacy`,
-    description: "What the app retains, abuse limits, upstream processing, and capacity caveats.",
+    description: "What the app retains, abuse limits, external processing, and capacity caveats.",
   }),
 ]);

@@ -202,7 +202,9 @@ test("public DNS mode discloses a fixed, minimal request and blocks local hostna
     assert.equal(new URL(request.url).searchParams.get("type"), "A");
     assert.equal(request.init.credentials, "omit");
     assert.equal(request.init.referrerPolicy, "no-referrer");
-    assert.equal(JSON.parse(output.text).dnsLookup.answers[0].data, "203.0.113.10");
+    const dnsResult = JSON.parse(output.text);
+    assert.equal(dnsResult.dnsLookup.answers[0].data, "203.0.113.10");
+    assert.equal(Object.hasOwn(dnsResult.dnsLookup, "provider"), false, "DNS lookup output keeps the result but hides infrastructure identity");
     assert.doesNotMatch(request.url, /private|token|fragment|not-sent/i);
     for (const value of ["http://127.0.0.1/", "http://[::1]/", "http://printer.local/", "https://router.internal/"]) {
       await assert.rejects(() => runExpandedNishDevTool("url-dns-inspector", value, [], { lookup: "Query public DNS", recordType: "A" }), /Only public DNS hostnames/);
@@ -212,7 +214,8 @@ test("public DNS mode discloses a fixed, minimal request and blocks local hostna
     globalThis.fetch = originalFetch;
   }
   const workspace = read("../cloudflare-pages/src/shared/NishDevToolsExpandedWorkspaces.jsx");
-  assert.match(workspace, /Only the hostname and record type are sent to Cloudflare's public DNS-over-HTTPS service/i);
+  assert.match(workspace, /Only the hostname and record type are sent to a public DNS-over-HTTPS service/i);
+  assert.doesNotMatch(workspace, /Cloudflare.*DNS/i, "the UI explains the external DNS request without naming an infrastructure provider");
   assert.match(workspace, /Public DNS request/);
 });
 

@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import AccountMenu from "./AccountMenu.jsx";
 import ProductionAccessDenied from "./ProductionAccessDenied.jsx";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
 
@@ -69,5 +70,6 @@ export default function PhoneRoute({ phoneId }) {
     <div className="phonePageBox">{screen
       ? <iframe src={screen} title="Cloud Phone" allow="fullscreen; clipboard-read; clipboard-write" />
       : <div className="phoneWait"><div className="spin" /><p>Cloud phone starting… refresh in a minute</p></div>}</div>
+    <LegalPolicyLinks className="dashboard-legal-links" />
   </main>;
 }

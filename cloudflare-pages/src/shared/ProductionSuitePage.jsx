@@ -4,6 +4,7 @@ import { usePageMeta } from "./usePageMeta.js";
 import { getProductionPath, getProductionSeo, PRODUCTIONS_BY_SLUG } from "./productionsRegistry.ts";
 import ProductionToolWorkspace from "./ProductionToolWorkspace.jsx";
 import "./production-workspaces.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 function ProductionSuiteHub({ suite }) {
   const [search, setSearch] = useState("");
@@ -23,7 +24,7 @@ function ProductionSuiteHub({ suite }) {
       {!tools.length && <p className="production-empty">No tools match that search.</p>}
       <section className="production-privacy-note"><b>Privacy by design</b><p>Inputs and selected files stay in this browser tab. Any direct external media preview is a browser request to its public source; this suite does not use a Nish backend proxy.</p></section>
     </main>
-    <footer className="production-footer"><a href="/home/productions">← All Productions</a><span>{suite.tools.length} client-side tools</span><a href="/privacy">Privacy</a></footer>
+    <footer className="production-footer"><a href="/home/productions">← All Productions</a><span>{suite.tools.length} client-side tools</span><LegalPolicyLinks /></footer>
   </>;
 }
 

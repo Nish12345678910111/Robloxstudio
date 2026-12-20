@@ -2,6 +2,7 @@ import { usePageMeta } from "./usePageMeta.js";
 import { FREE_AI_DOCUMENTS, FREE_AI_PAGE_PATH } from "./free-ai-models.js";
 import { FREE_AI_DOCUMENTS_META } from "./free-ai-seo.js";
 import "./free-ai.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 export default function FreeAIDocumentsPage() {
   usePageMeta(FREE_AI_DOCUMENTS_META);
@@ -24,6 +25,6 @@ export default function FreeAIDocumentsPage() {
       </div>
       <a className="free-ai-button" href={FREE_AI_PAGE_PATH}>Back to Free AI <span aria-hidden="true">↗</span></a>
     </section>
-    <footer className="free-ai-footer"><a href="/home">Nish Productions</a><span>Free AI · Documentation</span><a href="#top">Back to top ↑</a></footer>
+    <footer className="free-ai-footer"><a href="/home">Nish Productions</a><span>Free AI · Documentation</span><LegalPolicyLinks /><a href="#top">Back to top ↑</a></footer>
   </main>;
 }

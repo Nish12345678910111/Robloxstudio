@@ -118,7 +118,7 @@ async function dnsLookup(values, deps) {
   const endpoint = new URL("https://cloudflare-dns.com/dns-query");
   endpoint.search = new URLSearchParams({ name: hostname, type }).toString();
   const { response, text: raw } = await boundedFetch(endpoint.href, { signal: deps.signal, fetchImpl: deps.fetchImpl, headers: { accept: "application/dns-json" }, maxBytes: 80_000 });
-  if (!response.ok) throw new Error(`Cloudflare DNS-over-HTTPS returned HTTP ${response.status}.`);
+  if (!response.ok) throw new Error(`Public DNS lookup returned HTTP ${response.status}.`);
   let result;
   try { result = JSON.parse(raw); } catch { throw new Error("The DNS service returned invalid JSON."); }
   const answers = Array.isArray(result.Answer) ? result.Answer : [];

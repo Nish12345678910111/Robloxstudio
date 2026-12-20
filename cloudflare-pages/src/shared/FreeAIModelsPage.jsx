@@ -2,6 +2,7 @@ import { usePageMeta } from "./usePageMeta.js";
 import { FREE_AI_MODEL_CATALOG, FREE_AI_DOCUMENTS_PATH, FREE_AI_PAGE_PATH, FREE_AI_RANDOM_MODEL } from "./free-ai-models.js";
 import { FREE_AI_MODELS_META } from "./free-ai-seo.js";
 import "./free-ai.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 export default function FreeAIModelsPage() {
   usePageMeta(FREE_AI_MODELS_META);
@@ -17,7 +18,7 @@ export default function FreeAIModelsPage() {
     <section className="free-ai-models-content" aria-labelledby="free-ai-models-heading">
       <span className="free-ai-kicker">MODEL DOCUMENTATION</span>
       <h1 id="free-ai-models-heading">Available model IDs</h1>
-      <p>Use one of these provider-neutral aliases with the Free AI API. Set <code>model</code> for a single choice, or pass up to four ordered IDs in <code>models</code>; the API tries explicit choices in order. A route may be unavailable when its server-side provider is not configured or has no capacity.</p>
+      <p>Use one of these public aliases with the Free AI API. Set <code>model</code> for a single choice, or pass up to four ordered IDs in <code>models</code>; the API tries explicit choices in order. A model may be temporarily unavailable or at capacity.</p>
       <ul className="free-ai-model-list">
         {FREE_AI_MODEL_CATALOG.map(model => <li key={model.id}>
           <code>{model.id}</code>
@@ -26,9 +27,9 @@ export default function FreeAIModelsPage() {
           <small>{model.random ? `Included in ${FREE_AI_RANDOM_MODEL}` : "Explicit selection only"}</small>
         </li>)}
       </ul>
-      <p className="free-ai-model-note">Set <code>model</code> to <code>{FREE_AI_RANDOM_MODEL}</code> or omit it to let the API choose from currently configured routes. These aliases are not upstream provider model names; upstream availability, quotas, billing, and service terms can change.</p>
+      <p className="free-ai-model-note">Set <code>model</code> to <code>{FREE_AI_RANDOM_MODEL}</code> or omit it to let the API choose an available model. These are public model aliases; availability, quotas, billing, and service terms can change.</p>
       <a className="free-ai-button" href={`${FREE_AI_PAGE_PATH}#api`}>Back to the API guide <span aria-hidden="true">↗</span></a>
     </section>
-    <footer className="free-ai-footer"><a href="/home">Nish Productions</a><span>Provider-neutral model IDs</span><a href="#top">Back to top ↑</a></footer>
+    <footer className="free-ai-footer"><a href="/home">Nish Productions</a><span>Public model IDs</span><LegalPolicyLinks /><a href="#top">Back to top ↑</a></footer>
   </main>;
 }

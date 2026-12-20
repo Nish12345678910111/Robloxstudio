@@ -6,7 +6,6 @@ const DEFAULT_VERCEL_AI_URL = "https://nishcloudphone.vercel.app/api/ai-chat";
 const VERCEL_AI_PATH = "/api/ai-chat";
 const MAX_REQUEST_BYTES = MAX_AI_CHAT_REQUEST_BYTES;
 const VERCEL_RESPONSE_HEADERS_TIMEOUT_MS = 20_000;
-const VERCEL_HEALTH_TIMEOUT_MS = 8_000;
 const VERCEL_CHAT_RESPONSE_TIMEOUT_MS = 285_000;
 const VERCEL_SUMMARY_RESPONSE_TIMEOUT_MS = 270_000;
 const REQUEST_WINDOW_MS = 60_000;
@@ -18,8 +17,6 @@ const FALLBACK_AUTH_DISTRIBUTED_FAILURE_LIMIT = 25;
 const FALLBACK_AUTH_BUCKET_LIMIT = 4_000;
 const PRODUCTION_ORIGIN = "https://nishproductions.pages.dev";
 const encoder = new TextEncoder();
-const SAFE_PROVIDER_NAMES = new Set(["groq", "cloudflare_workers_ai", "bazaarlink"]);
-const SAFE_PROVIDER_STATES = new Set(["not_checked", "healthy", "degraded", "cooldown"]);
 const requestBuckets = new Map();
 const summaryBuckets = new Map();
 const fallbackAuthBuckets = new Map();
@@ -177,12 +174,11 @@ function rateLimitedResponse(request, retryAfterSeconds, message = "Too many req
   }, 429, { "retry-after": String(retryAfterSeconds) });
 }
 
-function unavailableResponse(request, status = 503, relayDiagnostics = null) {
+function unavailableResponse(request, status = 503) {
   return apiJson(request, {
     ok: false,
     error: "Nish AI Chat is temporarily unavailable. Please try again.",
     code: "AI_PROVIDER_FAILURE",
-    ...(relayDiagnostics ? { relay_diagnostics: relayDiagnostics } : {}),
   }, status);
 }
 
@@ -275,12 +271,13 @@ function createUpstreamSignal(request, initialTimeoutMs) {
 async function fetchVercelAI({ request, env, body, fetchImpl }) {
   const endpoint = resolveVercelAIUrl(env);
   if (!endpoint || !String(env?.DATABASE_CONNECTION_KEY || "").trim()) return {};
+  const { debugProviderFailures: _debugProviderFailures, ...safeBody } = body;
   const upstreamSignal = createUpstreamSignal(request, VERCEL_RESPONSE_HEADERS_TIMEOUT_MS);
   try {
     const response = await fetchImpl(endpoint, {
       method: "POST",
-      headers: createVercelHeaders(request, env, endpoint, body),
-      body: JSON.stringify(body),
+      headers: createVercelHeaders(request, env, endpoint, safeBody),
+      body: JSON.stringify(safeBody),
       redirect: "manual",
       signal: upstreamSignal.signal,
     });
@@ -327,90 +324,6 @@ async function readResponseText(response, maxBytes = MAX_REQUEST_BYTES) {
   return new TextDecoder().decode(bytes);
 }
 
-function safeProviderCount(value, maximum = 1_000_000_000_000) {
-  return Number.isSafeInteger(value) && value >= 0 && value <= maximum ? value : null;
-}
-
-function safeProviderRateLimit(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const group = source => ({
-    limit: safeProviderCount(source?.limit),
-    remaining: safeProviderCount(source?.remaining),
-    resetSeconds: safeProviderCount(source?.resetSeconds, 31_536_000),
-  });
-  const requests = group(value.requests);
-  const tokens = group(value.tokens);
-  if (![...Object.values(requests), ...Object.values(tokens)].some(item => item !== null)) return null;
-  let observedAt = null;
-  if (typeof value.observedAt === "string" && value.observedAt.length <= 40) {
-    const timestamp = Date.parse(value.observedAt);
-    if (Number.isFinite(timestamp)) observedAt = new Date(timestamp).toISOString();
-  }
-  return { requests, tokens, observedAt };
-}
-
-function sanitizeProviderStatuses(value) {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set();
-  return value
-    .filter(provider => provider && typeof provider === "object" && !Array.isArray(provider) && SAFE_PROVIDER_NAMES.has(provider.name))
-    .slice(0, SAFE_PROVIDER_NAMES.size)
-    .flatMap(provider => {
-      if (seen.has(provider.name)) return [];
-      seen.add(provider.name);
-      const models = Array.isArray(provider.models) ? [...new Set(provider.models
-        .filter(model => typeof model === "string" && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model)))].slice(0, 8) : [];
-      const lastChecked = typeof provider.lastCheckedAt === "string" && provider.lastCheckedAt.length <= 40 ? Date.parse(provider.lastCheckedAt) : NaN;
-      return [{
-        name: provider.name,
-        models,
-        status: SAFE_PROVIDER_STATES.has(provider.status) ? provider.status : "not_checked",
-        eligibleNow: provider.eligibleNow === true,
-        cooldownSeconds: safeProviderCount(provider.cooldownSeconds, 31_536_000) ?? 0,
-        lastHttpStatus: Number.isSafeInteger(provider.lastHttpStatus) && provider.lastHttpStatus >= 100 && provider.lastHttpStatus <= 599 ? provider.lastHttpStatus : null,
-        lastCheckedAt: Number.isFinite(lastChecked) ? new Date(lastChecked).toISOString() : null,
-        successfulRequests: safeProviderCount(provider.successfulRequests, 1_000) ?? 0,
-        recentFailures: safeProviderCount(provider.recentFailures, 12) ?? 0,
-        firstByteLatencyMs: safeProviderCount(provider.firstByteLatencyMs, 120_000),
-        rateLimit: safeProviderRateLimit(provider.rateLimit),
-      }];
-    });
-}
-
-async function fetchVercelProviderHealth(env, fetchImpl) {
-  const endpoint = resolveVercelAIUrl(env);
-  const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
-  if (!endpoint || !connectionKey) return { connected: false, providers: [], statuses: [] };
-
-  const headers = new Headers({
-    accept: "application/json",
-    origin: new URL(endpoint).origin,
-    "x-ncp-api-proxy": "cloudflare-pages",
-    "x-ncp-tempaichat-proxy": "bearer-api",
-    "x-database-connection-key": connectionKey,
-  });
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), VERCEL_HEALTH_TIMEOUT_MS);
-  try {
-    const response = await fetchImpl(endpoint, { method: "GET", headers, redirect: "manual", signal: controller.signal });
-    if (!response.ok) {
-      await cancelQuietly(response.body);
-      return { connected: false, providers: [], statuses: [] };
-    }
-    const payload = JSON.parse(await readResponseText(response, 16_384));
-    if (payload?.ok !== true || !Array.isArray(payload.configuredProviders)) {
-      return { connected: false, providers: [], statuses: [] };
-    }
-    const providers = [...new Set(payload.configuredProviders
-      .filter(name => typeof name === "string" && SAFE_PROVIDER_NAMES.has(name)))];
-    return { connected: true, providers, statuses: sanitizeProviderStatuses(payload.providers) };
-  } catch {
-    return { connected: false, providers: [], statuses: [] };
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 function relayVercelStream({ request, response, cleanup }) {
   let reader;
   let finished = false;
@@ -439,10 +352,20 @@ function relayVercelStream({ request, response, cleanup }) {
           emitSseEvent(controller, safeStreamError());
           return true;
         }
+        if (parsed.payload?.type === "provider_diagnostics") return false;
         if (parsed.payload?.type === "handoff") handedOff = true;
         if (parsed.payload?.type === "done" || parsed.data === "[DONE]") completed = true;
-        if (parsed.payload) emitSseEvent(controller, parsed.payload);
-        else controller.enqueue(encoder.encode(`${block}${separator}`));
+        if (parsed.payload) {
+          const { database: _database, ...safePayload } = parsed.payload;
+          if (Array.isArray(safePayload.cards)) {
+            safePayload.cards = safePayload.cards.map(card => {
+              if (!card || typeof card !== "object" || Array.isArray(card)) return card;
+              const { database: _cardDatabase, ...safeCard } = card;
+              return safeCard;
+            });
+          }
+          emitSseEvent(controller, safePayload);
+        } else controller.enqueue(encoder.encode(`${block}${separator}`));
         return false;
       };
 
@@ -532,24 +455,10 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
   }
   if (webPasswordCheck) return apiJson(request, { ok: true, purpose: "web-login" });
   if (method === "GET") {
-    const vercelConfigured = Boolean(resolveVercelAIUrl(env));
-    const vercelHealth = vercelConfigured
-      ? await fetchVercelProviderHealth(env, fetchImpl)
-      : { connected: false, providers: [], statuses: [] };
-    const providerSummary = {
-      configuredCount: vercelHealth.providers.length,
-      eligibleCount: vercelHealth.statuses.filter(provider => provider.eligibleNow).length,
-      configuredModelCount: vercelHealth.statuses.reduce((total, provider) => total + provider.models.length, 0),
-    };
     return apiJson(request, {
       ok: true,
-      configuredProviders: vercelHealth.providers,
-      providersByRuntime: { vercel: vercelHealth.providers, pages: [] },
-      providerSummary,
-      providers: vercelHealth.statuses,
-      quotaNote: "Only recent upstream rate-limit headers are shown; provider billing credits, exact free-tier balances, and unreported quotas are not exposed.",
-      vercelConnected: vercelHealth.connected,
-      vercelReferences: vercelConfigured ? 1 : 0,
+      reachable: true,
+      message: "The authenticated API endpoint is reachable. Individual requests may still be temporarily unavailable.",
     });
   }
   if (method !== "POST") {
@@ -583,10 +492,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
 
   const upstream = await fetchVercelAI({ request, env, body, fetchImpl });
   if (request.signal.aborted) return new Response(null, { status: 499 });
-  const debugRelayFailure = body.debugProviderFailures === true;
-  if (!upstream.response) return unavailableResponse(request, 502, debugRelayFailure
-    ? { stage: "vercel_relay", reason: "no_response" }
-    : null);
+  if (!upstream.response) return unavailableResponse(request, 502);
 
   const response = upstream.response;
   if (!response.ok) {
@@ -607,9 +513,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
         code: "AI_REQUEST_TOO_LARGE",
       }, 413);
     }
-    return unavailableResponse(request, 502, debugRelayFailure
-      ? { stage: "vercel_response", reason: "http_error", status: upstreamStatus }
-      : null);
+    return unavailableResponse(request, 502);
   }
 
   if (body.action === "summarize") {
@@ -617,9 +521,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
       if (!String(response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
         await cancelQuietly(response.body);
         upstream.cleanup();
-        return unavailableResponse(request, 502, debugRelayFailure
-          ? { stage: "vercel_response", reason: "unexpected_content_type" }
-          : null);
+        return unavailableResponse(request, 502);
       }
       const raw = await readResponseText(response);
       let payload;
@@ -639,9 +541,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
   if (!String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
     await cancelQuietly(response.body);
     upstream.cleanup();
-    return unavailableResponse(request, 502, debugRelayFailure
-      ? { stage: "vercel_response", reason: "unexpected_content_type" }
-      : null);
+    return unavailableResponse(request, 502);
   }
   return relayVercelStream({ request, response, cleanup: upstream.cleanup });
 }

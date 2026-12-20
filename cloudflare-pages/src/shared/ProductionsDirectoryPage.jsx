@@ -3,6 +3,7 @@ import { usePageMeta } from "./usePageMeta.js";
 import { getProductionsDirectorySeo, DIRECTORY_ITEMS } from "./productionsDirectoryData.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_CATEGORIES } from "./productionsRegistry.ts";
 import "./production-workspaces.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 export default function ProductionsDirectoryPage() {
   const [category, setCategory] = useState("All");
@@ -22,6 +23,6 @@ export default function ProductionsDirectoryPage() {
       {!visible.length && <p className="production-empty">No productions match that search. Try a shorter phrase.</p>}
       <section className="production-directory-note"><b>Start with a suite</b><p>Open a suite to find a focused workspace, clear instructions, helpful examples, and answers to common questions. Use <kbd>Ctrl</kbd> or <kbd>⌘</kbd> + <kbd>K</kbd> anywhere to search the whole site.</p></section>
     </main>
-    <footer className="production-footer"><a href="/home">← Nish Productions</a><span>Client-side tools stay in the browser</span><a href="/privacy">Privacy</a></footer>
+    <footer className="production-footer"><a href="/home">← Nish Productions</a><span>Client-side tools stay in the browser</span><LegalPolicyLinks /></footer>
   </div>;
 }

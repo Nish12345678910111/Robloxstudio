@@ -75,7 +75,7 @@ test("every requested leaf route has unique index metadata and FAQ/HowTo data", 
     assert.equal(metadata.canonical, `${BROWSER_TOOLS_ORIGIN}${route.path}`);
     assert.ok(metadata.keywords.length >= 4, `${route.path} has search keywords`);
     const breadcrumb = metadata.jsonLd["@graph"].find(node => node["@type"] === "BreadcrumbList");
-    const expectedParent = route.family === "nishdiscordtools" ? `${BROWSER_TOOLS_ORIGIN}/nishdiscordtools` : route.family === "devtools" ? `${BROWSER_TOOLS_ORIGIN}/nishdevtools` : `${BROWSER_TOOLS_ORIGIN}/home#browser-tools`;
+    const expectedParent = route.family === "nishdiscordtools" ? `${BROWSER_TOOLS_ORIGIN}/nishdiscordtools` : route.family === "devtools" ? `${BROWSER_TOOLS_ORIGIN}/nishdevtools` : `${BROWSER_TOOLS_ORIGIN}/home/productions/more/all`;
     assert.equal(breadcrumb.itemListElement[1].item, expectedParent, `${route.path} has a live canonical parent breadcrumb`);
     assert.ok(metadata.jsonLd["@graph"].some(node => node["@type"] === "SoftwareApplication"), `${route.path} has software metadata`);
     assert.ok(metadata.jsonLd["@graph"].some(node => node["@type"] === "FAQPage"), `${route.path} has FAQ schema`);
@@ -161,8 +161,8 @@ test("the catalog and individual workspaces are lazy, progressive, responsive, a
   const luauCss = read("../cloudflare-pages/src/shared/luau-auditor.css");
   const shell = read("../cloudflare-pages/index.html");
 
-  assert.match(home, /lazy\(\(\) => import\("\.\/BrowserToolsCatalog\.jsx"\)\)/);
-  assert.match(home, /<Suspense/);
+  assert.doesNotMatch(home, /BrowserToolsCatalog|browser-tools-catalog|<Suspense/, "the extra tools catalog is no longer rendered below More Productions on the home page");
+  assert.match(home, /np-more-productions-link/);
   assert.match(catalog, /BATCH_SIZE = 12/);
   assert.match(catalog, /role="progressbar"/);
   assert.match(catalog, /Search browser tools/);

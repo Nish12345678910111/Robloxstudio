@@ -5,6 +5,7 @@ import AccountMenu from "./AccountMenu.jsx";
 import { fetchVerifiedServerPdf, isServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
 import { MAX_PDF_BYTES, MAX_PDF_PAGES, buildPdfTextAttachments, extractPdfPages, parsePdfPageExpression, safePdfFilename } from "./nish-ai-pdf-studio.js";
 import "./ai-pdf-studio.css";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const PDF_STUDIO_CHAT_URL = "/api/ai-chat";
 let pdfjsPromise;
@@ -460,6 +461,6 @@ export default function AIPDFStudioPage() {
       </aside>
     </div>
 
-    <footer className="ai-pdf-footer"><a href="/nishaichat">← Back to chat</a><span>PDF text extraction and page edits run in your browser.</span></footer>
+    <footer className="ai-pdf-footer"><a href="/nishaichat">← Back to chat</a><span>PDF text extraction and page edits run in your browser.</span><LegalPolicyLinks /></footer>
   </main>;
 }

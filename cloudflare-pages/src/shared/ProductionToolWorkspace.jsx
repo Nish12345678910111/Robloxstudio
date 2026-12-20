@@ -4,6 +4,7 @@ import { runProductionProcessor } from "./production-tool-processors.js";
 import { getProductionPath } from "./productionsRegistry.ts";
 import { buildNishPromptHandoffHash, NISH_AI_PROMPT_HANDOFF_KEY, normalizeNishPromptHandoff } from "./nish-ai-prompt-handoff.js";
 import { makeProductionToolSampleFile, PRODUCTION_TOOL_SAMPLES } from "./production-tool-samples.js";
+import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const COLOR_NAMES = Object.freeze(["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"]);
 const Field = ({ label, hint, children, wide = false }) => <label className={`production-field${wide ? " is-wide" : ""}`}><span>{label}</span>{hint && <small>{hint}</small>}{children}</label>;
@@ -279,6 +280,6 @@ export default function ProductionToolWorkspace({ suite, tool, metadata }) {
       </div>}
       <section className="production-howto" aria-labelledby="production-howto-heading"><div className="production-panel-heading"><div><span>GET STARTED</span><h2 id="production-howto-heading">How to use {tool.shortTitle}</h2></div><button className="production-button production-button-secondary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("nish:replay-guided-tour", { detail: { id: `production-tool-${suite.slug}-${tool.slug}` } }))}>How to Use ↻</button></div><ol>{tool.guide.map((step, index) => <li key={index}>{step}</li>)}</ol><p className="production-note">This tool runs in your browser. It does not use a Nish server, backend proxy, or database. Review platform-specific limits before publishing generated output.</p><div className="production-faq-grid">{tool.faqs.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}</div></section>
     </main>
-    <footer className="production-footer"><a href={getProductionPath(suite.slug)}>← {suite.shortTitle}</a><span>Local processing · no Nish backend</span><a href="/privacy">Privacy</a></footer>
+    <footer className="production-footer"><a href={getProductionPath(suite.slug)}>← {suite.shortTitle}</a><span>Local processing · no Nish backend</span><LegalPolicyLinks /></footer>
   </>;
 }
