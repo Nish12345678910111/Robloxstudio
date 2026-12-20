@@ -647,7 +647,7 @@ export default function DiscordWebhookStudio() {
         <p className="dws-eyebrow"><span /> CLIENT-SIDE DISCORD WEBHOOK TOOL</p>
         <h1>Discord Webhook<br /><em>Sender &amp; Embed Builder</em></h1>
         <p className="dws-hero-lede">Inspect a webhook, compose messages and rich embeds, then send directly from this browser. Your request goes to Discord—never through a Nish Productions server.</p>
-        <div className="dws-hero-pills"><span>Native browser fetch</span><span>Live Discord preview</span><span>Local presets</span></div>
+        <div className="dws-hero-pills"><span>100% Browser</span><span>No Server</span><span>Native browser fetch</span><span>Live Discord preview</span><span>Local presets</span></div>
       </div>
       <aside className="dws-secret-callout" role="note"><span aria-hidden="true">◈</span><div><b>A webhook URL is a secret</b><p>Anyone with its token may post to the channel and can modify or delete messages. Only paste a URL you control, and do not save secrets on shared devices.</p></div></aside>
     </section>

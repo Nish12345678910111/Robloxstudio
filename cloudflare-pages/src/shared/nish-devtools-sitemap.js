@@ -1,6 +1,7 @@
 import { NISH_DEVTOOLS } from "./nish-devtools-catalog.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "./nish-devtools-documents.js";
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
+import { getBrowserToolRouteBySource, BROWSER_TOOL_ROUTES } from "./browser-tools-catalog.js";
 import { getNishDiscordToolPath, NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT } from "./nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "./free-ai-models.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-seo.js";
@@ -11,7 +12,7 @@ const STATIC_PAGES = Object.freeze([
   [HOME_PRODUCTIONS_PATH, "0.95"],
   ["/nishdevtools", "0.95"],
   ["/nishdevtools/tool-documents", "0.8"],
-  [NISH_DISCORD_TOOLS_ROOT, "0.9"],
+  [NISH_DISCORD_TOOLS_ROOT, "0.8"],
   [FREE_AI_PAGE_PATH, "0.85"],
   [FREE_AI_DOCUMENTS_PATH, "0.75"],
   [FREE_AI_MODEL_DOCUMENT_PATH, "0.7"],
@@ -72,19 +73,28 @@ export function getNishSitemapEntries({
 
   for (const tool of tools) {
     const slug = requireSlug(tool, "Nish DevTools tool");
-    entries.push({ url: routeUrl(canonicalOrigin, `/nishdevtools/${slug}`), priority: "0.7" });
+    const expansionRoute = getBrowserToolRouteBySource("devtool", { slug: tool.slug });
+    entries.push({ url: routeUrl(canonicalOrigin, expansionRoute?.path || `/nishdevtools/${slug}`), priority: expansionRoute ? "0.8" : "0.7" });
   }
   for (const tool of discordTools) {
     const route = getNishDiscordToolPath(tool?.slug);
     if (!route) throw new Error(`Unknown Discord tool slug: ${String(tool?.slug || "")}`);
-    entries.push({ url: routeUrl(canonicalOrigin, route), priority: "0.75" });
+    const expansionRoute = getBrowserToolRouteBySource("discord", { slug: tool?.slug });
+    entries.push({ url: routeUrl(canonicalOrigin, route), priority: expansionRoute ? "0.8" : "0.75" });
   }
   for (const document of documents) {
     const slug = requireSlug(document, "Nish DevTools document");
     entries.push({ url: routeUrl(canonicalOrigin, `/nishdevtools/tool-documents/${slug}`), priority: "0.6" });
   }
   for (const path of productionPaths) {
-    entries.push({ url: routeUrl(canonicalOrigin, path), priority: path.split("/").filter(Boolean).length === 1 ? "0.85" : "0.7" });
+    const segments = path.split("/").filter(Boolean);
+    const expansionRoute = segments.length === 2
+      ? getBrowserToolRouteBySource("production", { suiteSlug: segments[0], toolSlug: segments[1] })
+      : null;
+    entries.push({ url: routeUrl(canonicalOrigin, expansionRoute?.path || path), priority: expansionRoute ? "0.8" : segments.length === 1 ? "0.85" : "0.7" });
+  }
+  for (const item of BROWSER_TOOL_ROUTES) {
+    if (item.source.type === "custom") entries.push({ url: routeUrl(canonicalOrigin, item.path), priority: "0.8" });
   }
 
   const seen = new Set();

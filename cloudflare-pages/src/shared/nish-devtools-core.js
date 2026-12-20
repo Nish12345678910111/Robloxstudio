@@ -959,7 +959,7 @@ export async function runNishDevTool(slug, input = "", files = [], options = {})
     case "jwt-decoder": {
       const token = source.trim().replace(/^Bearer\s+/i, "").split(".");
       if (token.length !== 3) throw new Error("A JWT must have three dot-separated sections.");
-      const decodePart = value => JSON.parse(decodeTextByEncoding(base64ToBytes(value.replaceAll("-", "+").replaceAll("_", "/"))));
+      const decodePart = value => JSON.parse(decodeTextByEncoding(base64ToBytes(value.replaceAll("-", "+").replaceAll("_", "/")).bytes));
       const decoded = { header: decodePart(token[0]), payload: decodePart(token[1]), signatureBytes: base64ToBytes(token[2]).bytes.length, verified: false };
       return textResult(JSON.stringify(decoded, null, 2), "jwt-decoded.json", "application/json");
     }

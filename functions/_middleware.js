@@ -1,5 +1,6 @@
 import { json, readLimitedBody, sameOrigin } from "./_lib/http.js";
 import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
+import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
 import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
@@ -85,6 +86,8 @@ const FREE_AI_CANONICAL_ROUTES = new Map([
   ["/nishaichat/free_ai", "/nishaichat/free_ai/web"],
 ]);
 
+const PUBLIC_BROWSER_TOOL_PATHS = new Set(BROWSER_TOOL_PATHS);
+
 function canonicalFreeAIRoute(pathname) {
   const normalizedPath = String(pathname || "").replace(/\/+$/, "").toLowerCase() || "/";
   return FREE_AI_CANONICAL_ROUTES.get(normalizedPath) || null;
@@ -98,6 +101,7 @@ function isPublicIndexablePage(pathname) {
     || path === "/nishdevtools/tool-documents"
     || path === "/nishdiscordtools"
     || path === "/home/productions"
+    || PUBLIC_BROWSER_TOOL_PATHS.has(path)
     || /^\/(?:bloxforge|minecraft-tools|ai-prompts|creator-tools|security-tools|webcraft-tools|studylab-tools)(?:\/[a-z0-9-]+)?$/.test(path)
     || path === "/discord-webhook-sender"
     || /^\/nishdiscordtools\/[a-z0-9-]+$/.test(path)

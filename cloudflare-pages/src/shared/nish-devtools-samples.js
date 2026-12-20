@@ -3,7 +3,9 @@ const EXAMPLE_TEXT = Object.freeze({
   "srt-vtt-caption-editor": "1\n00:00:01,000 --> 00:00:03,000\nWelcome to the demo.\n\n2\n00:00:03,500 --> 00:00:05,000\nCaptions stay in this browser.",
   "srt-to-vtt-converter": "1\n00:00:01,000 --> 00:00:03,000\nA sample subtitle cue.",
   "json-path-explorer": "{\n  \"user\": { \"name\": \"Ada\", \"scores\": [92, 87] },\n  \"active\": true\n}",
+  "json-csv": "[{\"name\":\"Ada\",\"score\":92},{\"name\":\"Lin\",\"score\":87}]",
   "json-csv-converter": "[{\"name\":\"Ada\",\"score\":92},{\"name\":\"Lin\",\"score\":87}]",
+  "jwt-decoder": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzYW1wbGUtdXNlciIsIm5hbWUiOiJBZGEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MTg5MzQ1NjAwMH0.c2FtcGxlLXNpZ25hdHVyZQ",
   "json-schema-tool": "{\n  \"name\": \"Ada\",\n  \"score\": 92,\n  \"active\": true\n}",
   "json-to-ts-generator": "{\n  \"id\": 7,\n  \"name\": \"Ada\",\n  \"active\": true\n}",
   "json-formatter-validator": "{\"name\":\"Ada\",\"scores\":[92,87],\"active\":true}",
@@ -111,6 +113,10 @@ const SAMPLE_SVG = Object.freeze([
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#536dfe"/><stop offset="1" stop-color="#9b51e0"/></linearGradient></defs><rect width="320" height="200" rx="24" fill="url(#g)"/><circle cx="245" cy="58" r="30" fill="#ffcf70"/><path d="M48 142 112 73l48 50 31-34 81 78H48Z" fill="#f7fbff" fill-opacity=".92"/><text x="26" y="34" fill="white" font-family="sans-serif" font-size="17" font-weight="700">Local sample</text></svg>`,
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" rx="24" fill="#eaf1ff"/><circle cx="160" cy="88" r="48" fill="#ff7a59"/><path d="M38 175c22-42 51-62 85-62 42 0 55 38 84 38 25 0 39-19 75-49v98H38Z" fill="#536dfe"/><text x="22" y="30" fill="#1d2b53" font-family="sans-serif" font-size="16" font-weight="700">Second sample</text></svg>`,
 ]);
+const LOCAL_IMAGE_SAMPLE_SLUGS = new Set([
+  "image-base64", "svg-optimizer", "favicon-generator", "color-palette", "exif-remover", "image-compressor", "image-resizer", "image-converter",
+  "thumbnail-previewer", "image-blur-censor", "image-watermark", "meme-generator", "sprite-sheet-cutter", "image-collage", "color-blindness-sim", "ascii-image-art",
+]);
 
 function inferredSample(slug, group) {
   if (EXAMPLE_TEXT[slug] !== undefined) return EXAMPLE_TEXT[slug];
@@ -153,7 +159,7 @@ function inferSampleGroup(tool, slug) {
   if (tool.userToolGroup) return String(tool.userToolGroup);
   const category = String(tool.category || "").toLowerCase();
   if (/(^|[- ])(video|audio|caption|subtitle|chapter|motion|recorder)([- ]|$)/.test(`${slug} ${category}`)) return "video";
-  if (/(^|[- ])(image|photo|visual|svg|color|palette|icon|avatar|meme|chart|design|sprite|favicon)([- ]|$)/.test(`${slug} ${category}`)) return "design";
+  if (/(^|[- ])(images?|photos?|visual|thumbnails?|svg|colors?|palettes?|icons?|avatars?|memes?|charts?|design|sprites?|favicons?)([- ]|$)/.test(`${slug} ${category}`)) return "design";
   if (/(developer|coding|code|data|security|web|json|csv|yaml|xml|html|css|javascript|typescript|sql|api)/.test(`${slug} ${category}`)) return "developer";
   return "everyday";
 }
@@ -162,7 +168,8 @@ export function getNishDevToolSample(tool) {
   if (!tool || typeof tool !== "object") return { input: "", options: {}, sampleFiles: [], note: "Choose a tool to load its sample." };
   const slug = String(tool.userToolProcessor || tool.slug || "");
   const group = inferSampleGroup(tool, slug);
-  const needsLocalFile = Boolean(tool.filesRequired);
+  const acceptsLocalMedia = /(?:audio|video)\//i.test(String(tool.accept || ""));
+  const needsLocalFile = Boolean(tool.filesRequired) || LOCAL_IMAGE_SAMPLE_SLUGS.has(slug) || acceptsLocalMedia;
   const sampleFiles = needsLocalFile && group === "design"
     ? SAMPLE_SVG.slice(0, tool.multiple ? 2 : 1).map((text, index) => ({ name: `nish-sample-${index + 1}.svg`, type: "image/svg+xml", text }))
     : [];

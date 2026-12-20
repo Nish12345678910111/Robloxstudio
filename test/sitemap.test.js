@@ -8,6 +8,7 @@ import { FREE_AI_API_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH }
 import { FREE_AI_PAGE_PATH } from "../cloudflare-pages/src/shared/free-ai-seo.js";
 import { getNishDiscordToolPath, NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT } from "../cloudflare-pages/src/shared/nish-discord-tools-seo.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
+import { BROWSER_TOOL_ROUTES, getBrowserToolRouteBySource } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
 import { renderNishSitemapXml } from "../cloudflare-pages/src/shared/nish-devtools-sitemap.js";
 
 const readSitemap = () => readFileSync(new URL("../cloudflare-pages/public/sitemap.xml", import.meta.url), "utf8");
@@ -27,17 +28,21 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
   const documentsHub = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIDocumentsPage.jsx", import.meta.url), "utf8");
   const modelDocument = readFileSync(new URL("../cloudflare-pages/src/shared/FreeAIModelsPage.jsx", import.meta.url), "utf8");
   const robots = readFileSync(new URL("../cloudflare-pages/public/robots.txt", import.meta.url), "utf8");
-  const toolUrls = NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${encodeURIComponent(tool.slug)}`);
+  const toolUrls = NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}${getBrowserToolRouteBySource("devtool", { slug: tool.slug })?.path || `/nishdevtools/${encodeURIComponent(tool.slug)}`}`);
   const discordToolUrls = NISH_DISCORD_TOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}${getNishDiscordToolPath(tool.slug)}`);
   const documentUrls = NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${encodeURIComponent(document.slug)}`);
-  const productionUrls = PRODUCTION_ROUTE_PATHS.map(route => `${NISH_DEVTOOLS_SITE_ORIGIN}${route}`);
+  const productionUrls = PRODUCTION_ROUTE_PATHS.map(route => {
+    const [suiteSlug, toolSlug] = route.split("/").filter(Boolean);
+    return `${NISH_DEVTOOLS_SITE_ORIGIN}${getBrowserToolRouteBySource("production", { suiteSlug, toolSlug })?.path || route}`;
+  });
+  const customToolUrls = BROWSER_TOOL_ROUTES.filter(route => route.source.type === "custom").map(route => `${NISH_DEVTOOLS_SITE_ORIGIN}${route.path}`);
 
   assert.equal(NISH_DEVTOOLS.length, 800);
   assert.equal(NISH_DEVTOOL_DOCUMENTS.length, 800);
   assert.equal(PRODUCTION_SUITES.length, 7);
   assert.equal(PRODUCTION_ROUTE_PATHS.length, 81);
-  assert.equal(urls.length, publicPaths.length + toolUrls.length + discordToolUrls.length + documentUrls.length + productionUrls.length);
-  assert.equal(urls.length, 1_730);
+  assert.equal(urls.length, publicPaths.length + toolUrls.length + discordToolUrls.length + documentUrls.length + productionUrls.length + customToolUrls.length);
+  assert.equal(urls.length, 1_731);
   assert.ok(freeAIPage.includes('id="api"'), "the Free AI API guide is embedded in the canonical page listed in the sitemap");
   assert.ok(freeAIPage.includes("A simple streaming API"));
   assert.ok(freeAIPage.includes("random:free"));
@@ -63,7 +68,9 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
   assert.deepEqual(urls.slice(cursor, cursor += toolUrls.length), toolUrls);
   assert.deepEqual(urls.slice(cursor, cursor += discordToolUrls.length), discordToolUrls);
   assert.deepEqual(urls.slice(cursor, cursor += documentUrls.length), documentUrls);
-  assert.deepEqual(urls.slice(cursor), productionUrls);
+  assert.deepEqual(urls.slice(cursor, cursor += productionUrls.length), productionUrls);
+  assert.deepEqual(urls.slice(cursor), customToolUrls);
+  assert.ok(BROWSER_TOOL_ROUTES.every(route => urls.includes(`${NISH_DEVTOOLS_SITE_ORIGIN}${route.path}`)));
   assert.equal(xml, renderNishSitemapXml({ lastmod: currentSitemapDate(xml) }));
   assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
   assert.ok(xml.includes('xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'));
@@ -77,13 +84,21 @@ test("sitemap renderer supports a scoped catalogue and rejects duplicate canonic
   const selectedDocuments = NISH_DEVTOOL_DOCUMENTS.slice(0, 2);
   const xml = renderNishSitemapXml({ tools: selectedTools, documents: selectedDocuments, origin: "https://example.test", lastmod: "2026-12-12" });
   const urls = locations(xml);
-  assert.equal(urls.length, 10 + selectedTools.length + NISH_DISCORD_TOOLS.length + selectedDocuments.length + PRODUCTION_ROUTE_PATHS.length);
+  assert.equal(urls.length, 11 + selectedTools.length + NISH_DISCORD_TOOLS.length + selectedDocuments.length + PRODUCTION_ROUTE_PATHS.length);
   assert.ok(urls.includes(`https://example.test${NISH_DISCORD_TOOLS_ROOT}`));
   assert.ok(urls.includes("https://example.test/home/productions"));
-  for (const tool of selectedTools) assert.ok(urls.includes(`https://example.test/nishdevtools/${tool.slug}`));
+  for (const tool of selectedTools) {
+    const canonicalRoute = getBrowserToolRouteBySource("devtool", { slug: tool.slug })?.path || `/nishdevtools/${encodeURIComponent(tool.slug)}`;
+    assert.ok(urls.includes(`https://example.test${canonicalRoute}`));
+  }
   for (const document of selectedDocuments) assert.ok(urls.includes(`https://example.test/nishdevtools/tool-documents/${document.slug}`));
   for (const tool of NISH_DISCORD_TOOLS) assert.ok(urls.includes(`https://example.test${getNishDiscordToolPath(tool.slug)}`));
-  for (const route of PRODUCTION_ROUTE_PATHS) assert.ok(urls.includes(`https://example.test${route}`));
+  for (const route of PRODUCTION_ROUTE_PATHS) {
+    const [suiteSlug, toolSlug] = route.split("/").filter(Boolean);
+    const canonicalRoute = getBrowserToolRouteBySource("production", { suiteSlug, toolSlug })?.path || route;
+    assert.ok(urls.includes(`https://example.test${canonicalRoute}`));
+  }
+  for (const route of BROWSER_TOOL_ROUTES.filter(item => item.source.type === "custom")) assert.ok(urls.includes(`https://example.test${route.path}`));
   assert.ok(xml.includes("<lastmod>2026-12-12</lastmod>"));
   assert.throws(() => renderNishSitemapXml({ tools: [{ slug: "duplicate" }, { slug: "duplicate" }], documents: [], discordTools: [], productionPaths: [], origin: "https://example.test" }), /Duplicate sitemap URL/);
   assert.throws(() => renderNishSitemapXml({ origin: "http://example.test" }), /public HTTPS origin/);

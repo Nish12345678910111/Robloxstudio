@@ -1,9 +1,11 @@
 / /home 301
-/discord-webhook-sender /nishdiscordtools/webhook-sender 301
-/discord-webhook-sender/ /nishdiscordtools/webhook-sender 301
-/nishdiscordtools/discord-webhook-sender /nishdiscordtools/webhook-sender 301
-/nishdiscordtools/discord-webhook-sender/ /nishdiscordtools/webhook-sender 301
-/nishdiscordtools/webhook-sender/ /nishdiscordtools/webhook-sender 301
+/discord-webhook-sender /nishdiscordtools/webhook 301
+/discord-webhook-sender/ /nishdiscordtools/webhook 301
+/nishdiscordtools/discord-webhook-sender /nishdiscordtools/webhook 301
+/nishdiscordtools/discord-webhook-sender/ /nishdiscordtools/webhook 301
+/nishdiscordtools/webhook-sender /nishdiscordtools/webhook 301
+/nishdiscordtools/webhook-sender/ /nishdiscordtools/webhook 301
+/nishdiscordtools/webhook/ /nishdiscordtools/webhook 301
 /tempaichat /nishaichat 301
 /tempaichat/ /nishaichat/ 301
 /tempaichat/login /nishaichat/login 301

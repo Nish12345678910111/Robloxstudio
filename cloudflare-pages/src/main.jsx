@@ -23,16 +23,27 @@ const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 const NishDevToolsDocumentsPage = lazy(() => import("./shared/NishDevToolsDocumentsPage.jsx"));
 const NishDiscordToolsPage = lazy(() => import("./shared/NishDiscordToolsPage.jsx"));
 const DiscordWebhookStudio = lazy(() => import("./shared/DiscordWebhookStudio.jsx"));
+const LuauAuditorTool = lazy(() => import("./shared/LuauAuditorTool.jsx"));
 import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-routes.js";
 import { getNishDiscordToolPath, NISH_DISCORD_TOOL_BY_SLUG, NISH_DISCORD_TOOLS_ROOT, resolveNishDiscordToolSlug } from "./shared/nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
 import { HOME_PRODUCTIONS_PATH, resolveProductionRoute } from "./shared/productionsRegistry.ts";
+import { getBrowserToolRouteByPath } from "./shared/browser-tools-catalog.js";
 import "./shared/globals.css";
 
 const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
 
 function Loading({ text = "Loading your cloud phone…" }) {
   return <main className="wrap"><div className="notFound"><div className="spin" /><p className="muted">{text}</p></div></main>;
+}
+
+class BrowserToolErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { failed: false }; }
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <main className="wrap"><div className="notFound"><div className="nfIcon">⚠</div><h1>{this.props.title || "Browser tool"} could not load</h1><p className="muted">This tool is isolated from the rest of the catalog. You can retry the page or return to the browser tools directory.</p><button className="primary" type="button" onClick={() => window.location.reload()}>Retry this tool</button><p><a href="/home#browser-tools">Browse other tools</a> · <a href="/nishdevtools">Open DevTools directory</a></p></div></main>;
+  }
 }
 
 function RouteRedirect({ to, text = "Opening the requested page…" }) {
@@ -119,9 +130,20 @@ function RouteContent() {
   if (path === HOME_PRODUCTIONS_PATH) return <Suspense fallback={<Loading text="Loading all Productions…" />}><ProductionsDirectoryPage /></Suspense>;
   const productionRoute = resolveProductionRoute(path);
   if (productionRoute) return <Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} /></Suspense>;
+  const browserToolRoute = getBrowserToolRouteByPath(path);
+  if (browserToolRoute && browserToolRoute.family !== "nishdiscordtools") {
+    const routeContent = browserToolRoute.source.type === "devtool"
+      ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><NishDevToolsPage routeBase={`/${browserToolRoute.family}`} /></Suspense>
+      : browserToolRoute.source.type === "production"
+        ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><ProductionSuitePage suiteSlug={browserToolRoute.source.suiteSlug} toolSlug={browserToolRoute.source.toolSlug} /></Suspense>
+        : browserToolRoute.source.type === "custom" && browserToolRoute.source.key === "luau-auditor"
+          ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><LuauAuditorTool route={browserToolRoute} /></Suspense>
+          : <main className="wrap"><div className="notFound"><h1>Tool route not configured</h1><p className="muted">This browser tool does not have a registered client-side workspace yet.</p><a href="/home#browser-tools">Browse tools</a></div></main>;
+    return <BrowserToolErrorBoundary key={browserToolRoute.path} title={browserToolRoute.title}>{routeContent}</BrowserToolErrorBoundary>;
+  }
   if (path === "/home/account" || path === "/home/account/login") return <AccountPortalRoute initialMode="login" />;
   if (path === "/home/account/signup" || path === "/home/account/register") return <AccountPortalRoute initialMode="register" />;
-  if (path === "/discord-webhook-sender") return <Suspense fallback={<Loading text="Loading Discord Webhook Studio…" />}><DiscordWebhookStudio /></Suspense>;
+  if (path === "/discord-webhook-sender") return <RouteRedirect to={`/nishdiscordtools/webhook${window.location.search}`} text="Opening the canonical Discord Webhook Studio…" />;
   if (path === NISH_DISCORD_TOOLS_ROOT || path.startsWith(`${NISH_DISCORD_TOOLS_ROOT}/`)) {
     let discordSlug = "";
     try { discordSlug = decodeURIComponent(path.slice(NISH_DISCORD_TOOLS_ROOT.length).replace(/^\/+/, "")); } catch {}
@@ -131,7 +153,8 @@ function RouteContent() {
     if (discordTool) {
       const canonicalPath = getNishDiscordToolPath(resolvedSlug);
       if (path !== canonicalPath) return <RouteRedirect to={`${canonicalPath}${window.location.search}`} text="Opening the canonical Discord tool…" />;
-      if (resolvedSlug === "webhook-sender") return <Suspense fallback={<Loading text="Loading Discord Webhook Studio…" />}><DiscordWebhookStudio /></Suspense>;
+      if (resolvedSlug === "webhook-sender") return <BrowserToolErrorBoundary key={canonicalPath} title={discordTool.title}><Suspense fallback={<Loading text="Loading Discord Webhook Studio…" />}><DiscordWebhookStudio /></Suspense></BrowserToolErrorBoundary>;
+      return <BrowserToolErrorBoundary key={canonicalPath} title={discordTool.title}><Suspense fallback={<Loading text="Loading Nish Discord Tools…" />}><NishDiscordToolsPage slug={resolvedSlug} /></Suspense></BrowserToolErrorBoundary>;
     }
     return <Suspense fallback={<Loading text="Loading Nish Discord Tools…" />}><NishDiscordToolsPage slug={resolvedSlug} /></Suspense>;
   }
@@ -139,7 +162,8 @@ function RouteContent() {
     const canonicalDocsPath = path.replace(/^\/devtools(?=\/|$)/, "/nishdevtools");
     return <RouteRedirect to={`${canonicalDocsPath}${window.location.search}`} text="Opening DevTools guides…" />;
   }
-  if (path === "/devtools" || path.startsWith("/devtools/")) return <Suspense fallback={<Loading text="Loading DevTools…" />}><NishDevToolsPage routeBase="/devtools" /></Suspense>;
+  if (path === "/devtools") return <RouteRedirect to={`/nishdevtools${window.location.search}`} text="Opening the canonical DevTools directory…" />;
+  if (path.startsWith("/devtools/")) return <Suspense fallback={<Loading text="Loading DevTools…" />}><NishDevToolsPage routeBase="/devtools" /></Suspense>;
   if (path === "/nishdevtools" || path.startsWith("/nishdevtools/")) {
     const documentRoute = parseNishToolDocumentRoute(path);
     return <Suspense fallback={<Loading text="Loading Nish DevTools…" />}>

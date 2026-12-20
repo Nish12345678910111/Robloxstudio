@@ -1,4 +1,5 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
+import { getBrowserToolRouteByPath, getBrowserToolRouteBySource } from "./browser-tools-catalog.js";
 import { DISCORD_WEBHOOK_STUDIO_SEO } from "./discord-webhook-seo.js";
 import { DISCORD_ADDITIONAL_TOOLS } from "./discordToolsRegistry.ts";
 
@@ -91,13 +92,16 @@ const DISCORD_TOOL_ALIASES = Object.freeze({
 });
 export function resolveNishDiscordToolSlug(slug) {
   const value = String(slug || "").trim().replace(/^\/+|\/+$/g, "").toLowerCase();
+  const requestedRoute = getBrowserToolRouteByPath(`${NISH_DISCORD_TOOLS_ROOT}/${value}`);
+  if (requestedRoute?.source.type === "discord") return requestedRoute.source.slug;
   return DISCORD_TOOL_ALIASES[value] || value;
 }
 
 export function getNishDiscordToolPath(slug) {
   const resolved = resolveNishDiscordToolSlug(slug);
   if (!NISH_DISCORD_TOOL_BY_SLUG.has(resolved)) return null;
-  return `${NISH_DISCORD_TOOLS_ROOT}/${encodeURIComponent(resolved)}`;
+  const requestedRoute = getBrowserToolRouteBySource("discord", { slug: resolved });
+  return requestedRoute?.path || `${NISH_DISCORD_TOOLS_ROOT}/${encodeURIComponent(resolved)}`;
 }
 
 export const NISH_DISCORD_TOOL_CATEGORIES = Object.freeze(["All", ...new Set(NISH_DISCORD_TOOLS.map(tool => tool.category))]);

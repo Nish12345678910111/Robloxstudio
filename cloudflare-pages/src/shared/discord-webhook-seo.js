@@ -1,6 +1,7 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
+import { getBrowserToolRouteBySource } from "./browser-tools-catalog.js";
 
-export const DISCORD_WEBHOOK_STUDIO_PATH = "/nishdiscordtools/webhook-sender";
+export const DISCORD_WEBHOOK_STUDIO_PATH = getBrowserToolRouteBySource("discord", { slug: "webhook-sender" })?.path || "/nishdiscordtools/webhook-sender";
 
 export const DISCORD_WEBHOOK_STUDIO_SEO = Object.freeze({
   title: "Discord Webhook Sender & Embed Builder | Nish Productions",
@@ -43,7 +44,8 @@ export const DISCORD_WEBHOOK_STUDIO_SEO = Object.freeze({
         "@type": "BreadcrumbList",
         itemListElement: [
           { "@type": "ListItem", position: 1, name: "Nish Productions", item: `${NISH_DEVTOOLS_SITE_ORIGIN}/home` },
-          { "@type": "ListItem", position: 2, name: "Discord Webhook Sender & Embed Builder", item: `${NISH_DEVTOOLS_SITE_ORIGIN}${DISCORD_WEBHOOK_STUDIO_PATH}` },
+          { "@type": "ListItem", position: 2, name: "Discord Tools", item: `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdiscordtools` },
+          { "@type": "ListItem", position: 3, name: "Discord Webhook Sender & Embed Builder", item: `${NISH_DEVTOOLS_SITE_ORIGIN}${DISCORD_WEBHOOK_STUDIO_PATH}` },
         ],
       },
     ],

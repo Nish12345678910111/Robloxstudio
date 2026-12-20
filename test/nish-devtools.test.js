@@ -16,6 +16,7 @@ import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "../cloudfla
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "../cloudflare-pages/src/shared/free-ai-seo.js";
 import { REPLACEMENT_TOOL_SLUGS } from "../cloudflare-pages/src/shared/nish-devtools-replacement-processor.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
+import { BROWSER_TOOL_ROUTES, getBrowserToolRouteBySource } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
 import { REQUESTED_USER_DEVTOOLS, REQUESTED_USER_DEVTOOL_GROUPS } from "../cloudflare-pages/src/shared/nish-devtools-user-catalog.js";
 import { runExpandedNishDevTool } from "../cloudflare-pages/src/shared/nish-devtools-expanded-processor.js";
 import { byteLength, bytesToBase64, formatBytes, runNishDevTool, sizeDelta } from "../cloudflare-pages/src/shared/nish-devtools-core.js";
@@ -164,16 +165,24 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   const freeAIModels = read("../cloudflare-pages/src/shared/free-ai-models.js");
 
   const publicUrls = ["/home", HOME_PRODUCTIONS_PATH, "/nishdevtools", "/nishdevtools/tool-documents", NISH_DISCORD_TOOLS_ROOT, FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
-  const expectedUrls = 10 + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length + NISH_DEVTOOL_DOCUMENTS.length + PRODUCTION_ROUTE_PATHS.length;
+  const expectedDevtoolUrls = NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}${getBrowserToolRouteBySource("devtool", { slug: tool.slug })?.path || `/nishdevtools/${tool.slug}`}`);
+  const expectedProductionUrls = PRODUCTION_ROUTE_PATHS.map(path => {
+    const [suiteSlug, toolSlug] = path.split("/").filter(Boolean);
+    return `${NISH_DEVTOOLS_SITE_ORIGIN}${getBrowserToolRouteBySource("production", { suiteSlug, toolSlug })?.path || path}`;
+  });
+  const customUrls = BROWSER_TOOL_ROUTES.filter(route => route.source.type === "custom").map(route => `${NISH_DEVTOOLS_SITE_ORIGIN}${route.path}`);
+  const expectedUrls = 10 + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length + NISH_DEVTOOL_DOCUMENTS.length + PRODUCTION_ROUTE_PATHS.length + customUrls.length;
   assert.equal(urls.length, expectedUrls);
   assert.equal(new Set(urls).size, expectedUrls);
   assert.deepEqual(urls.slice(0, publicUrls.length), publicUrls);
   assert.equal(getNishDevToolSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools`);
-  assert.deepEqual(urls.slice(publicUrls.length, publicUrls.length + NISH_DEVTOOLS.length), NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`));
+  assert.deepEqual(urls.slice(publicUrls.length, publicUrls.length + NISH_DEVTOOLS.length), expectedDevtoolUrls);
   assert.deepEqual(urls.slice(publicUrls.length + NISH_DEVTOOLS.length, publicUrls.length + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length), NISH_DISCORD_TOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}${getNishDiscordToolPath(tool.slug)}`));
   const documentOffset = publicUrls.length + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length;
   assert.deepEqual(urls.slice(documentOffset, documentOffset + NISH_DEVTOOL_DOCUMENTS.length), NISH_DEVTOOL_DOCUMENTS.map(document => `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents/${document.slug}`));
-  assert.deepEqual(urls.slice(documentOffset + NISH_DEVTOOL_DOCUMENTS.length), PRODUCTION_ROUTE_PATHS.map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`));
+  assert.deepEqual(urls.slice(documentOffset + NISH_DEVTOOL_DOCUMENTS.length, documentOffset + NISH_DEVTOOL_DOCUMENTS.length + PRODUCTION_ROUTE_PATHS.length), expectedProductionUrls);
+  assert.deepEqual(urls.slice(-customUrls.length), customUrls);
+  assert.ok(BROWSER_TOOL_ROUTES.every(route => urls.includes(`${NISH_DEVTOOLS_SITE_ORIGIN}${route.path}`)));
   assert.equal(getNishDevToolDocumentSeo().canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/tool-documents`);
   const sitemapLastmod = sitemap.match(/<lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod>/)?.[1];
   assert.ok(sitemapLastmod && Number.isFinite(Date.parse(`${sitemapLastmod}T00:00:00Z`)));
@@ -235,7 +244,8 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
     assert.ok(!metadata.title.includes("Online Online"), `${tool.slug} should not repeat the word online`);
     assert.ok(metadata.description.length <= 160, `${tool.slug} description should be concise enough for search snippets`);
     assert.ok(metadata.keywords.length >= 4, `${tool.slug} needs several relevant search phrases`);
-    assert.equal(metadata.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}/nishdevtools/${tool.slug}`);
+    const browserRoute = getBrowserToolRouteBySource("devtool", { slug: tool.slug });
+    assert.equal(metadata.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${browserRoute?.path || `/nishdevtools/${tool.slug}`}`);
     assert.equal(metadata.jsonLd["@graph"][0]["@type"], "SoftwareApplication", `${tool.slug} needs software JSON-LD`);
   }
   for (const document of NISH_DEVTOOL_DOCUMENTS) {

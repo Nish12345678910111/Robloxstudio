@@ -1,8 +1,8 @@
 import { blobResult, csvParse, escapeHtml, escapeXml, option, randomBytes, resolveCsvDelimiter, rowsToCsv, safeFilename, textResult, toHex } from "./nish-devtools-expanded-utils.js";
 import { getEquationPlotPreview } from "./nish-devtools-expanded-design.js";
-import { EXPANDED_ROWS_D } from "./nish-devtools-expanded-rows-d.js";
+import { REPLACEMENT_TOOL_SLUGS } from "./nish-devtools-replacement-slugs.js";
 
-export const REPLACEMENT_TOOL_SLUGS = new Set(EXPANDED_ROWS_D.map(row => row.slug));
+export { REPLACEMENT_TOOL_SLUGS };
 const TEXT = new TextEncoder();
 const UTF8 = new TextDecoder();
 const num = (o, key, fallback = 0) => Number.isFinite(Number(o?.[key])) ? Number(o[key]) : fallback;

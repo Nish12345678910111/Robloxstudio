@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "./nish-devtools-catalog.js";
+import { getBrowserToolRouteByPath, getBrowserToolRouteBySource } from "./browser-tools-catalog.js";
+import BrowserToolGuidance from "./BrowserToolGuidance.jsx";
 import { NISH_DEVTOOL_DOCUMENT_BY_SLUG } from "./nish-devtools-documents.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
 import { getNishDevToolSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
@@ -7,18 +9,26 @@ import GuidedTour from "./GuidedTour.jsx";
 import { getNishDevToolSample } from "./nish-devtools-samples.js";
 import IsolatedSandboxFrame from "./IsolatedSandboxFrame.jsx";
 import { usePageMeta } from "./usePageMeta.js";
-import { CodeOutput, CodeWorkspace, DocumentWorkspace, MediaWorkspace, QrWorkspace, StyleGallery, VisualWorkspace } from "./NishDevToolsWorkspaces.jsx";
-import NishDevToolsExpandedWorkspace from "./NishDevToolsExpandedWorkspaces.jsx";
 import NishDevToolsToolGuide from "./NishDevToolsToolGuide.jsx";
-import NishDevToolsReplacementWorkspace from "./NishDevToolsReplacementWorkspace.jsx";
 import ToolSelectPopup from "./ToolSelectPopup.jsx";
 import ToolOutputRouter from "./ToolOutputRouter.jsx";
 import { createNishDevToolRoutePayload } from "./nish-devtools-output-routing.js";
 import { matchesFileAccept } from "./nish-devtools-expanded-utils.js";
-import { REPLACEMENT_TOOL_SLUGS } from "./nish-devtools-replacement-processor.js";
+import { REPLACEMENT_TOOL_SLUGS } from "./nish-devtools-replacement-slugs.js";
 import "./nishdevtools.css";
 
 const ROOT_PATH = "/nishdevtools";
+const loadDevToolsWorkspaces = () => import("./NishDevToolsWorkspaces.jsx");
+const CodeOutput = lazy(() => loadDevToolsWorkspaces().then(module => ({ default: module.CodeOutput })));
+const CodeWorkspace = lazy(() => loadDevToolsWorkspaces().then(module => ({ default: module.CodeWorkspace })));
+const DocumentWorkspace = lazy(() => loadDevToolsWorkspaces().then(module => ({ default: module.DocumentWorkspace })));
+const MediaWorkspace = lazy(() => loadDevToolsWorkspaces().then(module => ({ default: module.MediaWorkspace })));
+const QrWorkspace = lazy(() => loadDevToolsWorkspaces().then(module => ({ default: module.QrWorkspace })));
+const StyleGallery = lazy(() => loadDevToolsWorkspaces().then(module => ({ default: module.StyleGallery })));
+const VisualWorkspace = lazy(() => loadDevToolsWorkspaces().then(module => ({ default: module.VisualWorkspace })));
+const NishDevToolsExpandedWorkspace = lazy(() => import("./NishDevToolsExpandedWorkspaces.jsx"));
+const NishDevToolsReplacementWorkspace = lazy(() => import("./NishDevToolsReplacementWorkspace.jsx"));
+const CATALOG_BATCH_SIZE = 36;
 const textFileExtensions = new Set(["txt", "md", "markdown", "json", "csv", "js", "mjs", "cjs", "css", "html", "svg", "xml", "yaml", "yml", "toml", "sql", "sh", "lua", "luau", "py", "diff", "b64", "jwt"]);
 const TOOL_FILTERS = ["All", ...NISH_DEVTOOLS_CATEGORIES];
 const TOOL_SEARCH_PLACEHOLDER = `Search ${NISH_DEVTOOLS.length} tools (e.g. Base64, Gothic Fonts, Video FPS, JSON, PDF)...`;
@@ -36,6 +46,10 @@ function matchesToolFilter(item, filter) {
 function currentSlug(routeBase = ROOT_PATH) {
   const base = String(routeBase || ROOT_PATH).replace(/\/+$/, "") || ROOT_PATH;
   const pathname = String(window.location.pathname || "").replace(/\/+$/, "");
+  if (base === "/devtools" || base === "/tools") {
+    const requestedRoute = getBrowserToolRouteByPath(pathname);
+    if (requestedRoute?.source.type === "devtool") return requestedRoute.source.slug;
+  }
   if (!pathname.startsWith(`${base}/`)) return "";
   try { return decodeURIComponent(pathname.slice(base.length + 1)); }
   catch { return ""; }
@@ -49,7 +63,10 @@ function makeOptions(tool) {
 
 function toolHref(slug, routeBase = ROOT_PATH) {
   const base = String(routeBase || ROOT_PATH).replace(/\/+$/, "") || ROOT_PATH;
-  return slug ? `${base}/${encodeURIComponent(slug)}` : `${base}/`;
+  const requestedRoute = slug && (base === "/devtools" || base === "/tools")
+    ? getBrowserToolRouteBySource("devtool", { slug })
+    : null;
+  return slug ? requestedRoute?.path || `${base}/${encodeURIComponent(slug)}` : `${base}/`;
 }
 
 function documentHref(slug) {
@@ -523,6 +540,7 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
   const [working, setWorking] = useState(false);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All");
+  const [visibleCount, setVisibleCount] = useState(CATALOG_BATCH_SIZE);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -539,10 +557,13 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
   const pendingOutputRouteRef = useRef(null);
   const tool = NISH_DEVTOOL_BY_SLUG.get(slug) || null;
 
-  const visibleTools = useMemo(() => NISH_DEVTOOLS.filter(item => {
+  const matchingTools = useMemo(() => NISH_DEVTOOLS.filter(item => {
     const terms = `${item.title} ${item.slug} ${item.category} ${item.description}`.toLowerCase();
     return matchesToolFilter(item, category) && terms.includes(search.trim().toLowerCase());
   }), [category, search]);
+  const visibleTools = useMemo(() => matchingTools.slice(0, visibleCount), [matchingTools, visibleCount]);
+
+  useEffect(() => { setVisibleCount(CATALOG_BATCH_SIZE); }, [search, category]);
 
   useEffect(() => {
     const onPopState = () => { setSlug(currentSlug(routeBase)); setDrawerOpen(false); };
@@ -563,8 +584,9 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
   }, [drawerOpen]);
 
   const pageMetadata = useMemo(() => {
-    const metadata = { ...getNishDevToolSeo(tool), siteName: "Nish DevTools" };
-    if (routeBase !== ROOT_PATH) {
+    const browserRoute = tool ? getBrowserToolRouteBySource("devtool", { slug: tool.slug }) : null;
+    const metadata = { ...getNishDevToolSeo(tool), siteName: browserRoute ? "Nish Productions" : "Nish DevTools" };
+    if (routeBase !== ROOT_PATH && !browserRoute) {
       metadata.canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${tool ? `${routeBase}/${encodeURIComponent(tool.slug)}` : routeBase}`;
       const graph = metadata.jsonLd?.["@graph"] || [];
       metadata.jsonLd = { ...metadata.jsonLd, "@graph": graph.map(node => node["@type"] === "WebApplication"
@@ -899,6 +921,7 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
   const detailRoute = Boolean(tool);
   const toolNumber = tool ? NISH_DEVTOOLS.findIndex(item => item.slug === tool.slug) + 1 : 0;
   const toolDocument = tool ? NISH_DEVTOOL_DOCUMENT_BY_SLUG.get(tool.slug) : null;
+  const toolBrowserRoute = tool ? getBrowserToolRouteBySource("devtool", { slug: tool.slug }) : null;
   const isStyleTool = tool && STYLE_TOOL_SLUGS.has(tool.slug);
   const isVisualTool = tool && VISUAL_TOOL_SLUGS.has(tool.slug);
   const isDocumentTool = tool && DOCUMENT_TOOL_SLUGS.has(tool.slug);
@@ -928,7 +951,8 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
         {visibleTools.map(item => <a className={`nd-tool-nav-item${item.slug === slug ? " is-active" : ""}`} key={item.slug} href={toolHref(item.slug, routeBase)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
           <ToolIcon slug={item.slug} /><span><b>{item.title}</b><small>{item.description}</small></span>
         </a>)}
-        {!visibleTools.length && <p className="nd-no-results">No tools match that search. Try a shorter word.</p>}
+        {!matchingTools.length && <p className="nd-no-results">No tools match that search. Try a shorter word.</p>}
+        {visibleTools.length < matchingTools.length && <button type="button" className="nd-catalog-more" onClick={() => setVisibleCount(count => Math.min(matchingTools.length, count + CATALOG_BATCH_SIZE))}>Show more ({visibleTools.length}/{matchingTools.length})</button>}
       </nav>
       <p className="nd-drawer-note">Your files stay in this browser.</p>
     </aside>
@@ -954,15 +978,18 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
         <div className="nd-directory-heading"><p className="nd-eyebrow">NISH DEVTOOLS</p><h1>{NISH_DEVTOOLS.length} tools.<br /><em>Right in your browser.</em></h1><p>Choose a tool to convert, format, or create files. Your files stay on this device.</p></div>
         <label className="nd-directory-search"><span aria-hidden="true">⌕</span><input aria-label={`Search ${NISH_DEVTOOLS.length} tools`} placeholder={TOOL_SEARCH_PLACEHOLDER} value={search} onChange={event => setSearch(event.target.value)} /></label>
         <div className="nd-category-pills" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
-        <div className="nd-directory-summary"><span>{visibleTools.length} {visibleTools.length === 1 ? "tool" : "tools"}</span><span className="nd-browser-note"><i /> Runs in your browser</span></div>
+        <div className="nd-directory-summary"><span>Showing {visibleTools.length} of {matchingTools.length} tools</span><span className="nd-browser-note"><i /> Runs in your browser · No server</span></div>
+        <div className="nd-catalog-progress" role="progressbar" aria-label="Tool catalog reveal progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={matchingTools.length ? Math.round(visibleTools.length / matchingTools.length * 100) : 0}><i style={{ width: `${matchingTools.length ? Math.round(visibleTools.length / matchingTools.length * 100) : 0}%` }} /></div>
         <div className="nd-tool-cards">{visibleTools.map(item => <a className="nd-tool-card" key={item.slug} href={toolHref(item.slug, routeBase)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
           <div className="nd-tool-card-top"><ToolIcon slug={item.slug} /><span className="nd-tool-category">{item.category}</span></div><h2>{item.title}</h2><p>{item.description}</p><span className="nd-card-open">Open tool <ArrowIcon /></span>
         </a>)}</div>
-        {!visibleTools.length && <p className="nd-empty-search">No tools match your search. Try “Base64”, “video”, or “PDF”.</p>}
+        {!matchingTools.length && <p className="nd-empty-search">No tools match your search. Try “Base64”, “video”, or “PDF”.</p>}
+        {visibleTools.length < matchingTools.length && <button type="button" className="nd-catalog-more" onClick={() => setVisibleCount(count => Math.min(matchingTools.length, count + CATALOG_BATCH_SIZE))}>Show {Math.min(CATALOG_BATCH_SIZE, matchingTools.length - visibleTools.length)} more tools <span>({visibleTools.length}/{matchingTools.length})</span></button>}
       </section> : <section className="nd-workspace">
         <p className="nd-tool-description">{tool.description}</p>
         <div className="nd-tool-document-link"><span>Tool #{toolDocument?.number || toolNumber} · {tool.category}</span><a href={documentHref(tool.slug)}>Open Tool Document <ArrowIcon /></a></div>
         <NishDevToolsToolGuide tool={tool} onLoadSample={loadSample} sampleNote={sampleNote} disabled={working || recording} />
+        <Suspense fallback={<div className="nd-panel nd-workspace-loading" role="status"><span className="nd-spinner" /> Loading this tool’s workspace…</div>}>
         {tool.capture ? <div className="nd-workspace-grid nd-capture-workspace">
           <section className="nd-panel nd-input-panel"><div className="nd-panel-head"><div><span className="nd-step-label">Step 1</span><h2>{tool.capture === "screen" ? "Screen & tab recorder" : tool.capture === "camera" ? "Webcam recorder" : "Microphone recorder"}</h2></div><span className={`nd-live-indicator${recording ? " is-live" : ""}`}>{recording ? "Recording" : "Ready"}</span></div>
             <div className="nd-capture-guide"><p>{tool.capture === "screen" ? "Start recording, then choose a screen, window, or browser tab. The file is kept in this browser." : tool.capture === "camera" ? "Start to grant camera and microphone access. Preview and recording stay in this browser; stop when you are done." : "Start recording to allow microphone access. A live waveform appears while you speak."}</p>{tool.capture === "camera" && <video ref={cameraPreviewRef} className="nd-camera-preview" autoPlay muted playsInline aria-label="Local webcam preview" />}{["microphone", "camera"].includes(tool.capture) && <canvas ref={visualizerRef} className={`nd-visualizer${recording ? " is-live" : ""}`} width="700" height="110" aria-label="Microphone level visualizer" />}</div>
@@ -984,10 +1011,12 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
                   {outputPanel}
                 </div>
                   : <CodeWorkspace tool={tool} input={input} onInputChange={updateInput} files={files} inputRef={fileInputRef} acceptFiles={acceptFiles} removeFile={removeFile} moveFile={moveFile} controls={controls} result={result} error={error} working={working} onRun={() => void run()} onClear={clear} outputPanel={<CodeOutput tool={tool} result={result} previewUrl={previewUrl} onCopy={() => void copyOutput()} onDownload={downloadOutput} onSwap={swap} onRouteOutput={routeOutputToTool} disabled={working || recording} />} />}
+        </Suspense>
         {working && <p className="nd-progress-note"><span className="nd-spinner" /> Working in your browser…</p>}
         {error && !isStyleTool && tool.slug !== "qr-generator" && !isWidgetTool && <p className="nd-inline-message is-error" role="alert">{error}</p>}
         {notice && !error && <p className="nd-inline-message is-success" role="status">{notice}</p>}
         <div className="nd-tip" role="note"><b>Tip</b><p>{tool.notes}</p></div>
+        {toolBrowserRoute && <BrowserToolGuidance route={toolBrowserRoute} />}
       </section>}
 
       <footer className="nd-footer"><span>Your files stay in this browser. Nothing is uploaded.</span><a href="/home">← Back to projects</a></footer>
