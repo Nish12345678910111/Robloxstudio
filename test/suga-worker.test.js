@@ -15,6 +15,15 @@ import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/s
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
 
+function logFields(args) {
+  if (args?.[1] && typeof args[1] === "object") return args[1];
+  const line = String(args?.[0] || "").replace(/^\[[^\]]+\]\s*/, "");
+  try {
+    const fields = JSON.parse(line);
+    return fields && typeof fields === "object" && !Array.isArray(fields) ? fields : {};
+  } catch { return {}; }
+}
+
 function fakeRequest({ onEnd } = {}) {
   const request = new EventEmitter();
   request.end = () => onEnd?.(request);
@@ -157,7 +166,7 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
         { id: "55555555-5555-4555-8555-555555555555", targetUrl: "https://extra.example/health", method: "GET" },
       ];
     },
-    recordPingResult: async (target, id, result) => { records.push({ key: target.key, id, result }); },
+    recordPingResult: async (target, id, result) => { records.push({ key: target.key, id, result }); return true; },
   };
   let active = 0;
   let maxActive = 0;
@@ -184,6 +193,26 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
   assert.ok(records.every(item => item.key === "AIVEN_DATABASE_URL" && item.result.statusCode === 204));
   assert.doesNotMatch(JSON.stringify(logs), /account-db|secret|one\.example|two\.example/);
   assert.doesNotMatch(JSON.stringify(records), /targetUrl|one\.example/);
+});
+
+test("Suga does not report a claimed ping as completed when its result row was not updated", async () => {
+  const logs = [];
+  const scheduler = createSugaScheduler({
+    env: { AUTO_PINGER_REGION: "us" },
+    store: {
+      discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async () => [{ id: "11111111-1111-4111-8111-111111111111", targetUrl: "https://one.example/health", method: "GET" }],
+      recordPingResult: async () => false,
+    },
+    logger: { info() {}, warn: (...args) => logs.push(args) },
+    ping: async () => ({ result: "http_response", statusCode: 204, latencyMs: 9, checkedAt: "2026-06-01T00:00:00.000Z" }),
+  });
+
+  assert.deepEqual(await scheduler.tick(), { skipped: false, scannedDatabases: 1, claimed: 1, completed: 0 });
+  assert.deepEqual(logs.map(logFields), [{ event: "ping-result-save-failed" }]);
+  assert.ok(logs.every(args => args.length === 1 && /^\[suga\] \{/.test(args[0])));
+  assert.doesNotMatch(JSON.stringify(logs), /account-db|secret|one\.example/);
 });
 
 test("Suga will not treat legacy Neon shard bindings as a runtime storage fallback", async () => {
@@ -216,14 +245,15 @@ test("Suga reports a missing Aiven URL once instead of repeating legacy shard wa
       info: (...args) => logs.push(args),
       warn: (...args) => {
         logs.push(args);
-        if (args[1]?.event === "database-not-configured") controller.abort();
+        if (logFields(args).event === "database-not-configured") controller.abort();
       },
     },
   });
   const result = await scheduler.run({ signal: controller.signal });
-  const warnings = logs.filter(args => args[1]?.event === "database-not-configured");
+  const warnings = logs.filter(args => logFields(args).event === "database-not-configured");
   assert.deepEqual(result, { stopped: true });
-  assert.deepEqual(warnings.map(args => args[1]), [{ event: "database-not-configured", requiredVariable: "AIVEN_DATABASE_URL" }]);
+  assert.deepEqual(warnings.map(logFields), [{ event: "database-not-configured", requiredVariable: "AIVEN_DATABASE_URL" }]);
+  assert.ok(logs.every(args => args.length === 1 && /^\[suga\] \{/.test(args[0])));
   assert.doesNotMatch(JSON.stringify(logs), /no-available-shards|NEON_DATABASE_PINGER/);
 });
 
@@ -255,15 +285,16 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
   available = true;
   await scheduler.tick();
 
-  const failures = logs.filter(args => args[1]?.event === "database-scan-skipped");
-  const connected = logs.filter(args => args[1]?.event === "database-connected");
+  const failures = logs.filter(args => logFields(args).event === "database-scan-skipped");
+  const connected = logs.filter(args => logFields(args).event === "database-connected");
   assert.equal(failures.length, 1);
-  assert.deepEqual(failures[0][1], {
+  assert.deepEqual(logFields(failures[0]), {
     event: "database-scan-skipped",
     databaseKey: "AIVEN_DATABASE_URL",
     error: { name: "Error", code: "ECONNREFUSED" },
   });
-  assert.deepEqual(connected.map(args => args[1]), [{ event: "database-connected", databaseKey: "AIVEN_DATABASE_URL" }]);
+  assert.deepEqual(connected.map(logFields), [{ event: "database-connected", databaseKey: "AIVEN_DATABASE_URL" }]);
+  assert.ok(logs.every(args => args.length === 1 && /^\[suga\] \{/.test(args[0])));
   assert.equal(claims, 1);
   assert.doesNotMatch(JSON.stringify(logs), /secret|account-db\.aivencloud\.com|postgres:\/\//);
 });

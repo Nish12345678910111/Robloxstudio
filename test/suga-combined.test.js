@@ -134,14 +134,15 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
   assert.equal(calls[1].options.env.AIVEN_DATABASE_URL, undefined);
   assert.equal(supervisor.children.length, 2);
 
-  children[0].stdout.write("[suga] { event: 'worker-started' }\n");
-  children[0].stderr.write("[suga storage] { event: 'idle-pool-error' }\n");
+  children[0].stdout.write('[suga] {"event":"worker-started"}\n');
+  children[0].stderr.write('[suga storage] {"event":"idle-pool-error"}\n');
   children[1].stderr.write('{"level":"warn","msg":"telegram warning"}\n');
   await new Promise(resolve => setImmediate(resolve));
-  assert.ok(stdoutText.includes("[auto-pinger] { event: 'worker-started' }"));
-  assert.ok(stderrText.includes("[auto-pinger] { event: 'idle-pool-error' }"));
-  assert.ok(stderrText.includes('[telegram-bot] {"level":"warn","msg":"telegram warning"}'));
-  assert.doesNotMatch(stdoutText + stderrText, /\[suga(?: storage)?\]|suga combined/);
+  assert.equal(stdoutText, '[auto-pinger] {"event":"worker-started"}\n');
+  assert.ok(stderrText.includes('[auto-pinger] {"event":"idle-pool-error"}\n'));
+  assert.ok(stderrText.includes('[telegram-bot] {"level":"warn","msg":"telegram warning"}\n'));
+  assert.ok(stderrText.split("\n").filter(Boolean).every(line => !line.startsWith("[suga")));
+  assert.doesNotMatch(stdoutText + stderrText, /suga combined/);
 
   await supervisor.shutdown("SIGTERM");
   assert.deepEqual(children.map(child => child.signals), [["SIGTERM"], ["SIGTERM"]]);

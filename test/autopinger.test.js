@@ -134,7 +134,22 @@ test("the canonical dashboard has route-specific SEO, JSON-LD, sitemap, director
   assert.match(page, /auto-pinger-server/);
   assert.match(page, /LAST PINGED/);
   assert.match(page, /PING SERVER/);
+  assert.match(page, /serverConfigStatus === "loading"/);
+  assert.match(page, /Loading your saved monitors and available ping servers/);
+  assert.match(page, /serverConfigStatus === "ready" && !servers\.length/);
   assert.match(page, /No ping servers are configured/);
+});
+
+test("All Productions has a keyboard-friendly searchable selector on desktop and mobile", () => {
+  const page = read("../cloudflare-pages/src/shared/ProductionsDirectoryPage.jsx");
+  const styles = read("../cloudflare-pages/src/shared/productions-directory.css");
+  assert.match(page, /role="combobox"/);
+  assert.match(page, /aria-autocomplete="list"/);
+  assert.match(page, /role="listbox"/);
+  assert.match(page, /Use ↑ ↓ and Enter to select/);
+  assert.match(page, /DIRECTORY_ITEMS\.filter/);
+  assert.match(styles, /\.production-selection-results/);
+  assert.match(styles, /@media\(max-width:720px\)/);
 });
 
 test("unauthenticated monitor reads return a clean account gate without querying saved targets", async () => {

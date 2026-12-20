@@ -89,11 +89,12 @@ function isConnectionError(error) {
 }
 
 function safeLogError(logger, event, error) {
-  logger?.warn?.("[suga storage]", {
+  const fields = {
     event,
     name: String(error?.name || "Error").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 48),
     code: String(error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 36) || "unknown",
-  });
+  };
+  logger?.warn?.(`[suga storage] ${JSON.stringify(fields)}`);
 }
 
 function poolOptions(connectionString, applicationName) {

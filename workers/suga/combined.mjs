@@ -26,7 +26,7 @@ function safeToken(value, fallback = "unknown", maximum = 48) {
 }
 
 function safeLog(logger, level, service, fields) {
-  try { logger?.[level]?.(`[${service}]`, fields); } catch { /* Logging must not stop child shutdown. */ }
+  try { logger?.[level]?.(`[${service}] ${JSON.stringify(fields)}`); } catch { /* Logging must not stop child shutdown. */ }
 }
 
 function forwardChildOutput(child, service, stdout, stderr) {
