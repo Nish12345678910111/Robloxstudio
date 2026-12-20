@@ -15,6 +15,7 @@ import { getProductionPath, getProductionSeo, PRODUCTION_SUITES } from "./src/sh
 import { DIRECTORY_ITEMS, getProductionsDirectorySeo } from "./src/shared/productionsDirectoryData.js";
 import { BROWSER_TOOL_ROUTES, getBrowserToolSeo } from "./src/shared/browser-tools-catalog.js";
 import { HOME_PRODUCTIONS_PATH } from "./src/shared/productionsRegistry.ts";
+import { PRODUCTIONS_MORE_CATALOG_ITEMS, PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_TOOLS, getProductionsMoreSeo } from "./src/shared/productionsExpansionCatalog.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = path.resolve(root, "..");
@@ -155,6 +156,21 @@ function renderProductionToolFallback(suite, tool, metadata) {
   return `<noscript><main><p>${escapeHtml(suite.shortTitle)} · Browser-only tool</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><h2>How to use ${escapeHtml(tool.shortTitle)}</h2><ol>${steps}</ol><p>This tool runs in your browser. It does not use a Nish server, backend proxy, or database. Review platform-specific limits before publishing generated output.</p><h2>Frequently asked questions</h2>${faqs}<p><a href="${escapeHtml(getProductionPath(suite.slug))}">All ${escapeHtml(suite.shortTitle)} tools</a> · <a href="${HOME_PRODUCTIONS_PATH}">All Productions</a></p></main></noscript>`;
 }
 
+function renderMoreProductionsHubFallback() {
+  const entries = PRODUCTIONS_MORE_CATALOG_ITEMS.map(item => `<li><a href="${escapeHtml(item.path)}">${escapeHtml(item.title)}</a> · ${escapeHtml(item.category)} — ${escapeHtml(item.description)}</li>`).join("");
+  const metadata = getProductionsMoreSeo(PRODUCTIONS_MORE_HUB_PATH);
+  const steps = metadata.guide.map(step => `<li>${escapeHtml(step)}</li>`).join("");
+  const faqs = metadata.faqs.map(([question, answer]) => `<section><h2>${escapeHtml(question)}</h2><p>${escapeHtml(answer)}</p></section>`).join("");
+  return `<noscript><main><p>Nish Productions · Browser-only directory</p><h1>More Productions. Made for your browser.</h1><p>${escapeHtml(metadata.description)}</p><p>This directory catalogs existing suites and focused tools. The new utilities process local files and text in this browser without a Nish API, proxy, or database.</p><h2>Browse suites and tools</h2><ul>${entries}</ul><h2>How to use this directory</h2><ol>${steps}</ol><h2>Frequently asked questions</h2>${faqs}<p><a href="${PRODUCTIONS_MORE_HUB_PATH}">Open the searchable directory</a> · <a href="${HOME_PRODUCTIONS_PATH}">All Productions</a></p></main></noscript>`;
+}
+
+function renderMoreProductionsToolFallback(tool) {
+  const metadata = getProductionsMoreSeo(tool.path);
+  const steps = tool.guide.map(step => `<li>${escapeHtml(step)}</li>`).join("");
+  const faqs = tool.faqs.map(([question, answer]) => `<section><h2>${escapeHtml(question)}</h2><p>${escapeHtml(answer)}</p></section>`).join("");
+  return `<noscript><main><p>${escapeHtml(tool.category)} · 100% browser</p><h1>${escapeHtml(tool.title)}</h1><p>${escapeHtml(tool.description)}</p><p>This tool runs locally in your browser and does not use a Nish server, backend proxy, or database.</p><h2>How to use ${escapeHtml(tool.shortTitle)}</h2><ol>${steps}</ol><h2>Frequently asked questions</h2>${faqs}<p><a href="${PRODUCTIONS_MORE_HUB_PATH}">More Productions directory</a> · <a href="${HOME_PRODUCTIONS_PATH}">All Productions</a></p></main></noscript>`;
+}
+
 function staticToolSeoPages() {
   return {
     name: "nish-devtools-static-seo-pages",
@@ -168,6 +184,16 @@ function staticToolSeoPages() {
       await mkdir(path.dirname(productionsDirectoryPath), { recursive: true });
       const productionsDirectoryHtml = renderSeoHead(template, getProductionsDirectorySeo());
       await writeFile(productionsDirectoryPath, productionsDirectoryHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderProductionsDirectoryFallback()}`), "utf8");
+      const moreProductionsPath = path.join(outputDirectory, `${PRODUCTIONS_MORE_HUB_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(moreProductionsPath), { recursive: true });
+      const moreProductionsHtml = renderSeoHead(template, getProductionsMoreSeo(PRODUCTIONS_MORE_HUB_PATH));
+      await writeFile(moreProductionsPath, moreProductionsHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderMoreProductionsHubFallback()}`), "utf8");
+      for (const tool of PRODUCTIONS_MORE_TOOLS) {
+        const toolPath = path.join(outputDirectory, `${tool.path.slice(1)}.html`);
+        await mkdir(path.dirname(toolPath), { recursive: true });
+        const toolHtml = renderSeoHead(template, getProductionsMoreSeo(tool.path));
+        await writeFile(toolPath, toolHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderMoreProductionsToolFallback(tool)}`), "utf8");
+      }
       await writeFile(path.join(outputDirectory, "sitemap.xml"), renderNishSitemapXml({ lastmod: process.env.SITEMAP_LASTMOD || new Date() }), "utf8");
       const freeAIPath = path.join(outputDirectory, `${FREE_AI_PAGE_PATH.slice(1)}.html`);
       await mkdir(path.dirname(freeAIPath), { recursive: true });
@@ -243,6 +269,7 @@ export default defineConfig({
   plugins: [react(), staticToolSeoPages()],
   publicDir: path.join(root, "public"),
   server: { host: "0.0.0.0", fs: { allow: [repoRoot] } },
+  preview: { host: "0.0.0.0", allowedHosts: [".e2b.app"] },
   build: {
     outDir: outputDirectory,
     emptyOutDir: true,

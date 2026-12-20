@@ -2,7 +2,7 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: SAMEORIGIN
-  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Permissions-Policy: camera=(), microphone=(self), display-capture=(self), geolocation=()
   Strict-Transport-Security: max-age=63072000; includeSubDomains
 
 /sitemap.xml

@@ -1,6 +1,7 @@
 import { json, readLimitedBody, sameOrigin } from "./_lib/http.js";
 import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
+import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
 import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
@@ -73,7 +74,7 @@ const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "SAMEORIGIN",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Permissions-Policy": "camera=(), microphone=(self), display-capture=(self), geolocation=()",
   "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
 };
 const FREE_AI_CANONICAL_ROUTES = new Map([
@@ -87,6 +88,7 @@ const FREE_AI_CANONICAL_ROUTES = new Map([
 ]);
 
 const PUBLIC_BROWSER_TOOL_PATHS = new Set(BROWSER_TOOL_PATHS);
+const PUBLIC_PRODUCTIONS_MORE_PATHS = new Set([PRODUCTIONS_MORE_HUB_PATH, ...PRODUCTIONS_MORE_ROUTE_PATHS]);
 
 function canonicalFreeAIRoute(pathname) {
   const normalizedPath = String(pathname || "").replace(/\/+$/, "").toLowerCase() || "/";
@@ -102,6 +104,7 @@ function isPublicIndexablePage(pathname) {
     || path === "/nishdiscordtools"
     || path === "/home/productions"
     || PUBLIC_BROWSER_TOOL_PATHS.has(path)
+    || PUBLIC_PRODUCTIONS_MORE_PATHS.has(path)
     || /^\/(?:bloxforge|minecraft-tools|ai-prompts|creator-tools|security-tools|webcraft-tools|studylab-tools)(?:\/[a-z0-9-]+)?$/.test(path)
     || path === "/discord-webhook-sender"
     || /^\/nishdiscordtools\/[a-z0-9-]+$/.test(path)

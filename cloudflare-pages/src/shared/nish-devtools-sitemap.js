@@ -6,10 +6,12 @@ import { getNishDiscordToolPath, NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT } f
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "./free-ai-models.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-seo.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS } from "./productionsRegistry.ts";
+import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "./productionsExpansionCatalog.js";
 
 const STATIC_PAGES = Object.freeze([
   ["/home", "1.0"],
   [HOME_PRODUCTIONS_PATH, "0.95"],
+  [PRODUCTIONS_MORE_HUB_PATH, "0.8"],
   ["/nishdevtools", "0.95"],
   ["/nishdevtools/tool-documents", "0.8"],
   [NISH_DISCORD_TOOLS_ROOT, "0.8"],
@@ -96,6 +98,7 @@ export function getNishSitemapEntries({
   for (const item of BROWSER_TOOL_ROUTES) {
     if (item.source.type === "custom") entries.push({ url: routeUrl(canonicalOrigin, item.path), priority: "0.8" });
   }
+  for (const path of PRODUCTIONS_MORE_ROUTE_PATHS) entries.push({ url: routeUrl(canonicalOrigin, path), priority: "0.8" });
 
   const seen = new Set();
   for (const entry of entries) {
