@@ -71,13 +71,19 @@ export function createSugaScheduler({
   const config = sugaConfig(env);
   let ticking = false;
   let missingDatabaseLogged = false;
+  let databaseConnectedLogged = false;
+  let databaseFailureLogged = false;
 
   async function tick() {
     if (ticking) return { skipped: true, scannedDatabases: 0, claimed: 0, completed: 0 };
     ticking = true;
     try {
       const database = store.discoverDatabase(env);
-      if (!database) return { skipped: false, scannedDatabases: 0, claimed: 0, completed: 0 };
+      if (!database) {
+        databaseConnectedLogged = false;
+        databaseFailureLogged = false;
+        return { skipped: false, scannedDatabases: 0, claimed: 0, completed: 0 };
+      }
       let rows = [];
       let scannedDatabases = 1;
       try {
@@ -88,8 +94,13 @@ export function createSugaScheduler({
           random,
           region: config.region,
         });
+        if (!databaseConnectedLogged) safeLog(logger, "info", { event: "database-connected", databaseKey: database.key });
+        databaseConnectedLogged = true;
+        databaseFailureLogged = false;
       } catch (error) {
-        safeLog(logger, "warn", { event: "database-scan-skipped", error });
+        if (!databaseFailureLogged) safeLog(logger, "warn", { event: "database-scan-skipped", databaseKey: database.key, error });
+        databaseConnectedLogged = false;
+        databaseFailureLogged = true;
       }
       const due = Array.from(rows || []).slice(0, config.maxBufferedMonitors);
 

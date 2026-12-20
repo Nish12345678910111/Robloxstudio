@@ -41,6 +41,16 @@ test("Auto Pinger aliases redirect to the canonical dashboard while retaining qu
   assert.match(redirects, /^\/nish1\/autopinger\/bot\/ \/nish1\/autopinger\/bot 301$/m);
 });
 
+test("Suga deployment keeps the Auto Pinger worker and Telegram bot in separate direct Node services", () => {
+  const deployment = read("../docs/separate-services.md");
+  const workerReadme = read("../workers/suga/README.md");
+  const botReadme = read("../services/nish-ai-telegramme/README.md");
+  assert.match(deployment, /working directory `workers\/suga`[\s\S]{0,160}?start command `node index\.mjs`/);
+  assert.match(deployment, /working directory `services\/nish-ai-telegramme`[\s\S]{0,180}?start\s+command `node src\/index\.js`/);
+  assert.match(workerReadme, /start command to `node index\.mjs`/);
+  assert.match(botReadme, /start command to \*\*`node src\/index\.js`\*\*/);
+});
+
 test("ping-server options use configured regions and default to a US worker", () => {
   assert.equal(AUTO_PINGER_DEFAULT_REGION, "us");
   assert.deepEqual(getAutoPingerRegions({}), []);
@@ -428,7 +438,7 @@ test("API infrastructure failures are reduced to a sanitized client error and sa
   const response = await handlers.dispatch(request("/api/autopinger/monitors"), {}, ["monitors"], "GET");
   const text = await response.text();
   assert.equal(response.status, 503);
-  assert.match(text, /temporarily unavailable/i);
+  assert.equal(JSON.parse(text).error, "There was a server error. Please try again shortly.");
   assert.doesNotMatch(text, /postgres|neon|secret|password|production|stack|internal details/i);
   assert.doesNotMatch(JSON.stringify(logs), /postgres:\/\/|secret|password|production|internal details/i);
 });

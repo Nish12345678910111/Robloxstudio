@@ -73,7 +73,7 @@ function serverError(error, logger) {
   if (error?.code === "AUTOPINGER_STORAGE_FULL") {
     return json({ error: "Monitor storage is temporarily full. Your target was not saved; please try again later." }, 503);
   }
-  return json({ error: "Auto Pinger is temporarily unavailable. Please try again shortly." }, 503);
+  return json({ error: "There was a server error. Please try again shortly." }, 503);
 }
 
 function userSafeTargetError(error) {

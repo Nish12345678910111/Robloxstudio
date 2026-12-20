@@ -41,12 +41,17 @@ together in the single `public."AUTO_PINGER_DATA"` table.
    Verify its counts before retiring the Neon databases. These source variables
    are **not** needed in Cloudflare Pages or Suga after import.
 6. No storage-quota environment variables are required. Set `AUTO_PINGER_REGION`,
-   then install/run this service from `workers/suga` with `npm ci` and `npm start`
-   (Node.js 22.19+). The bounded worker defaults are a 10-second poll, two
-   concurrent pings, 25 buffered monitors, and a 30-second request timeout. The
-   startup message `.env not found` is expected on hosted Suga when values are set
-   in its dashboard. If logs show `database-not-configured`, check the Suga
-   `AIVEN_DATABASE_URL` secret.
+   then install this service from `workers/suga` with `npm ci` (Node.js 22.19+).
+   In Suga, set the start command to `node index.mjs` so the host signals Node
+   directly instead of making npm report normal restarts as command errors. Suga's
+   dashboard variables are available through `process.env`; a local `.env` file is
+   not needed in production. For local development, `npm start` still loads an
+   optional `.env` file. The bounded worker defaults are a 10-second poll, two
+   concurrent pings, 25 buffered monitors, and a 30-second request timeout. A
+   `database-connected` event confirms a schema/claim query succeeded. If logs show
+   `database-not-configured`, add the Suga `AIVEN_DATABASE_URL` secret; if they show
+   `database-scan-skipped`, check its safe error code for connectivity or database
+   permissions. The full URL and credentials are never logged.
 
 The scheduler and concurrency settings bound workload but are not hard RAM/CPU
 limits. Configure hard limits in Suga's service controls. See the

@@ -19,10 +19,11 @@ code and bot commands are left unchanged by the Auto Pinger integration.
    at the Auto Pinger Aiven database or use the bot volume for Auto Pinger data.
 2. **Deploy and verify the Auto Pinger worker first**, as requested. Create a Suga
    service from the repository with working directory `workers/suga`, Node 22.19+
-   and start command `npm start`. Set `AIVEN_DATABASE_URL` to the same writable
-   account-database URL as Cloudflare, and add the worker settings from
-   `workers/suga/.env.example` using Suga's environment/secret UI. The worker does
-   not need an inbound HTTP port or a bot token.
+   and start command `node index.mjs`. Running Node directly avoids npm reporting
+   Suga's normal SIGTERM restarts as command errors. Set `AIVEN_DATABASE_URL` to
+   the same writable account-database URL as Cloudflare, and add the worker settings
+   from `workers/suga/.env.example` using Suga's environment/secret UI. The worker
+   does not need an inbound HTTP port or a bot token.
 3. For the initial US choice, place that worker physically in a US region and set
    `AUTO_PINGER_REGION=us` on it. On the web API deployment, set
    `AUTO_PINGER_REGIONS=us`. Advertise only regions that have a corresponding live
@@ -41,8 +42,10 @@ code and bot commands are left unchanged by the Auto Pinger integration.
    dashboard.
 5. **Only after Auto Pinger is verified**, deploy the bot as a separate Suga service
    using working directory `services/nish-ai-telegramme`, Node 22.13+ and start
-   command `npm start`. Add that repository's required bot/upstream secrets. Mount a
-   different persistent volume at `/data`, or configure a dedicated bot database.
+   command `node src/index.js`. Running Node directly lets the bot handle Suga's
+   SIGTERM restarts without npm logging them as command errors. Add that repository's
+   required bot/upstream secrets. Mount a different persistent volume at `/data`, or
+   configure a dedicated bot database.
    Do not add `AUTO_PINGER_REGION`, `AUTO_PINGER_REGIONS`, or the Auto Pinger
    `AIVEN_DATABASE_URL` to the Telegram bot service. Those settings belong to the
    separate Auto Pinger service and Cloudflare Pages; do not share database URLs

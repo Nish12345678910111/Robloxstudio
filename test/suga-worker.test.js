@@ -227,6 +227,47 @@ test("Suga reports a missing Aiven URL once instead of repeating legacy shard wa
   assert.doesNotMatch(JSON.stringify(logs), /no-available-shards|NEON_DATABASE_PINGER/);
 });
 
+test("Suga confirms Aiven connectivity with safe logs and suppresses repeated connection warnings", async () => {
+  const database = {
+    key: "AIVEN_DATABASE_URL",
+    connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
+  };
+  const logs = [];
+  let available = false;
+  let claims = 0;
+  const scheduler = createSugaScheduler({
+    env: {},
+    store: {
+      discoverDatabase: () => database,
+      ensureDatabaseSchema: async () => {
+        if (!available) throw Object.assign(new Error("postgres://account:secret@account-db.aivencloud.com/accounts"), { code: "ECONNREFUSED" });
+      },
+      claimDueMonitors: async () => { claims++; return []; },
+    },
+    logger: {
+      info: (...args) => logs.push(args),
+      warn: (...args) => logs.push(args),
+    },
+  });
+
+  await scheduler.tick();
+  await scheduler.tick();
+  available = true;
+  await scheduler.tick();
+
+  const failures = logs.filter(args => args[1]?.event === "database-scan-skipped");
+  const connected = logs.filter(args => args[1]?.event === "database-connected");
+  assert.equal(failures.length, 1);
+  assert.deepEqual(failures[0][1], {
+    event: "database-scan-skipped",
+    databaseKey: "AIVEN_DATABASE_URL",
+    error: { name: "Error", code: "ECONNREFUSED" },
+  });
+  assert.deepEqual(connected.map(args => args[1]), [{ event: "database-connected", databaseKey: "AIVEN_DATABASE_URL" }]);
+  assert.equal(claims, 1);
+  assert.doesNotMatch(JSON.stringify(logs), /secret|account-db\.aivencloud\.com|postgres:\/\//);
+});
+
 test("regional worker claims only monitors assigned to its configured ping server", async () => {
   const statements = [];
   const poolFactory = options => ({
