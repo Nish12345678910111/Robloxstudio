@@ -1,8 +1,9 @@
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://juvenilechoice.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: blob:; connect-src 'self' https:; font-src 'self' data:; media-src 'self' data: blob: https:; frame-src 'self' blob: https:; worker-src 'self' blob: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: https: blob:; connect-src 'self' https:; font-src 'self' data:; media-src 'self' data: blob: https:; frame-src 'self' blob: https:; worker-src 'self' blob: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; upgrade-insecure-requests
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: SAMEORIGIN
+  X-Permitted-Cross-Domain-Policies: none
   Permissions-Policy: camera=(), microphone=(self), display-capture=(self), geolocation=()
   Strict-Transport-Security: max-age=63072000; includeSubDomains
 

@@ -6,6 +6,7 @@ import Login from "./shared/Login.jsx";
 import PhoneRoute from "./shared/PhoneRoute.jsx";
 import LegalRoute from "./shared/LegalRoute.jsx";
 import PublicHome from "./shared/PublicHome.jsx";
+import SiteAccessibilityFrame from "./shared/SiteAccessibilityFrame.jsx";
 import { useLivePresence } from "./shared/useLivePresence.js";
 import UsersChatPage from "./shared/UsersChatPage.jsx";
 import TempAIChatPage from "./shared/TempAIChatPage.jsx";
@@ -225,7 +226,7 @@ function RouteContent() {
 }
 
 function App() {
-  return <><RouteContent /><GlobalToolNavigator /></>;
+  return <><SiteAccessibilityFrame><RouteContent /></SiteAccessibilityFrame><GlobalToolNavigator /></>;
 }
 
 createRoot(document.getElementById("root")).render(<App />);

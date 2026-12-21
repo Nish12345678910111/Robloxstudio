@@ -5,6 +5,8 @@ import { onRequest } from "../functions/_middleware.js";
 
 const ORIGIN = "https://nishproductions.pages.dev";
 const sitemap = readFileSync(new URL("../cloudflare-pages/public/sitemap.xml", import.meta.url), "utf8");
+const staticCloudflareHeaders = readFileSync(new URL("../cloudflare-pages/public/_headers", import.meta.url), "utf8");
+const staticCloudflareCsp = staticCloudflareHeaders.match(/^\s+Content-Security-Policy:\s*(.+)$/m)?.[1]?.trim();
 const publishedPaths = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, url]) => new URL(url).pathname);
 const applicationPaths = [
   "/", "/home", "/login", "/cloudphone", "/cloudphone/login", "/cloudphone/signup",
@@ -24,6 +26,7 @@ function cspDirectives(value) {
 
 test("the required site-wide CSP is present on every sitemap and application page", async () => {
   assert.ok(publishedPaths.length > 100, "the sweep includes the published sitemap routes");
+  assert.ok(staticCloudflareCsp, "Cloudflare Pages _headers configures a static CSP for all routes");
   for (const pathname of pagePaths) {
     const response = await onRequest({
       request: new Request(new URL(pathname, ORIGIN)),
@@ -32,12 +35,17 @@ test("the required site-wide CSP is present on every sitemap and application pag
     });
     assert.equal(response.status, 200, pathname);
     assert.equal(response.headers.get("x-robots-tag"), indexablePaths.has(pathname) ? null : "noindex, nofollow, noarchive", pathname);
+    assert.equal(response.headers.get("x-permitted-cross-domain-policies"), "none", pathname);
     const header = response.headers.get("content-security-policy");
     assert.ok(header, `missing CSP for ${pathname}`);
     const directives = cspDirectives(header);
     assert.deepEqual(directives.get("default-src"), ["'self'"], pathname);
     assert.deepEqual(directives.get("script-src"), ["'self'", "https://cdn.jsdelivr.net", "https://juvenilechoice.com"], pathname);
-    assert.deepEqual(directives.get("style-src"), ["'self'", "'unsafe-inline'"], pathname);
+    assert.deepEqual(directives.get("script-src-attr"), ["'none'"], pathname);
+    assert.deepEqual(directives.get("style-src"), ["'self'"], pathname);
+    assert.deepEqual(directives.get("style-src-attr"), ["'unsafe-inline'"], pathname);
+    assert.ok(directives.has("upgrade-insecure-requests"), pathname);
+    assert.equal(header, staticCloudflareCsp, `static Cloudflare header policy matches Functions policy for ${pathname}`);
     assert.deepEqual(directives.get("img-src"), ["'self'", "data:", "https:", "blob:"], pathname);
     assert.deepEqual(directives.get("font-src"), ["'self'", "data:"], pathname);
     assert.deepEqual(directives.get("media-src"), ["'self'", "data:", "blob:", "https:"], pathname);

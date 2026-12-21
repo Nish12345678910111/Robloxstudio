@@ -1,4 +1,7 @@
 import "../cloudflare-pages/src/shared/globals.css";
+import SiteAccessibilityFrame from "../cloudflare-pages/src/shared/SiteAccessibilityFrame.jsx";
+
+export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: { default: "Nish Productions", template: "%s | Nish Productions" },
@@ -7,5 +10,5 @@ export const metadata = {
 };
 
 export default function RootLayout({ children }) {
-  return <html lang="en"><body>{children}</body></html>;
+  return <html lang="en"><body><SiteAccessibilityFrame>{children}</SiteAccessibilityFrame></body></html>;
 }
