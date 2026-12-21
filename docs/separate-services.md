@@ -141,8 +141,11 @@ In the existing Suga service, configure either two provider-specific JSON arrays
 `AUTO_PINGER_ASIA_PROXY_URLS` for verified Singapore exits) or the legacy
 `AUTO_PINGER_OXYLABS_PROXY_URL`. Each pool accepts up to 10 HTTPS proxy gateway URLs;
 requests retry another endpoint in the same region after proxy errors/timeouts, with a
-short cooldown for failed endpoints. Plain-HTTP proxy URLs and SOCKS URLs are rejected.
-The code does not fetch or validate public proxy lists; do not feed scraped anonymous
+short cooldown for failed endpoints. Configure at least two distinct,
+provider-approved URLs per region for actual gateway switching; a single URL (including
+the legacy single Oxylabs setting) has no alternate endpoint for application-level
+failover. Plain-HTTP proxy URLs and SOCKS URLs are rejected. The code does not fetch or
+validate public proxy lists; do not feed scraped anonymous
 endpoints into these settings. A proxy URL alone does not prove its exit country:
 verify each endpoint with its provider before enabling it. Keep all endpoints and
 credentials as Sensitive settings in Suga only. Redeploy Vercel after changing its
