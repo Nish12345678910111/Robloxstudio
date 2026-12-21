@@ -150,30 +150,49 @@ test("HTTP response status is recorded without following redirects or buffering 
   assert.ok(result.checkedAt);
 });
 
-test("standalone worker binds region-aware health and token-protected metrics routes on PORT", async () => {
+test("standalone worker authenticates health and metrics routes and fails closed without the shared key", async () => {
   assert.equal(createAutoPingerHealthServer({ env: { AUTO_PINGER_REGION: "us" } }), null);
-  const token = "a".repeat(64);
+  const authKey = "a".repeat(64);
+  let samples = 0;
   const health = createAutoPingerHealthServer({
-    env: { PORT: "0", HOST: "127.0.0.1", AUTO_PINGER_REGION: "us", AUTO_PINGER_METRICS_TOKEN: token },
+    env: { PORT: "0", HOST: "127.0.0.1", AUTO_PINGER_REGION: "us", AUTO_PINGER_AUTH_KEY: authKey },
     logger: { info() {} },
-    sampleResources: async () => ({ cpuPercent: 19.5, memoryPercent: 42.3 }),
+    sampleResources: async () => { samples++; return { cpuPercent: 19.5, memoryPercent: 42.3 }; },
   });
   assert.ok(health);
   const address = await health.listen();
   const origin = `http://127.0.0.1:${address.port}`;
   try {
     for (const path of ["/health/autopinger", "/health/autopingerupstream", "/us/health/autopinger"]) {
-      const response = await fetch(`${origin}${path}`);
+      assert.equal((await fetch(`${origin}${path}`)).status, 404, "health identity is private too");
+      const response = await fetch(`${origin}${path}`, { headers: { authorization: `Bearer ${authKey}` } });
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), { ok: true, service: "nish-auto-pinger", region: "us" });
     }
-    assert.equal((await fetch(`${origin}/eu/health/autopinger`)).status, 404);
-    assert.equal((await fetch(`${origin}/health/autopingerupstream/extra`)).status, 404);
+    assert.equal((await fetch(`${origin}/us/health/autopinger`, { headers: { authorization: `Bearer ${"b".repeat(64)}` } })).status, 404);
+    assert.equal((await fetch(`${origin}/eu/health/autopinger`, { headers: { authorization: `Bearer ${authKey}` } })).status, 404);
+    assert.equal((await fetch(`${origin}/health/autopingerupstream/extra`, { headers: { authorization: `Bearer ${authKey}` } })).status, 404);
     assert.equal((await fetch(`${origin}/us/health/autopinger/metrics`)).status, 404);
-    const metrics = await fetch(`${origin}/us/health/autopinger/metrics`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(samples, 0, "unauthorized health and metrics requests must not sample resources");
+    const metrics = await fetch(`${origin}/us/health/autopinger/metrics`, { headers: { authorization: `Bearer ${authKey}` } });
     assert.equal(metrics.status, 200);
     assert.deepEqual(await metrics.json(), { ok: true, service: "nish-auto-pinger", region: "us", cpuPercent: 19.5, memoryPercent: 42.3 });
+    assert.equal(samples, 1);
   } finally { await health.close(); }
+
+  let unconfiguredSamples = 0;
+  const unconfigured = createAutoPingerHealthServer({
+    env: { PORT: "0", HOST: "127.0.0.1", AUTO_PINGER_REGION: "us" },
+    logger: { info() {} },
+    sampleResources: async () => { unconfiguredSamples++; return { cpuPercent: 1, memoryPercent: 1 }; },
+  });
+  const unconfiguredAddress = await unconfigured.listen();
+  try {
+    const noKeyOrigin = `http://127.0.0.1:${unconfiguredAddress.port}`;
+    assert.equal((await fetch(`${noKeyOrigin}/health/autopinger`)).status, 404);
+    assert.equal((await fetch(`${noKeyOrigin}/health/autopinger/metrics`)).status, 404);
+    assert.equal(unconfiguredSamples, 0, "missing shared key must not expose health or resource data");
+  } finally { await unconfigured.close(); }
 
   const noRegion = createAutoPingerHealthServer({ env: { PORT: "0", HOST: "127.0.0.1" }, logger: { info() {} } });
   const noRegionAddress = await noRegion.listen();
@@ -181,9 +200,11 @@ test("standalone worker binds region-aware health and token-protected metrics ro
   finally { await noRegion.close(); }
 });
 
-test("server-health latency accepts only a bounded HTTPS response for the requested region", async () => {
+test("authenticated server-health latency accepts only a bounded HTTPS response for the requested region", async () => {
+  const authKey = "c".repeat(64);
   let requested;
   const healthy = await probeAutoPingerHealth("https://us-health.example/health/autopingerupstream", "us", {
+    authKey,
     timeoutMs: 1_000,
     lookupAll: PUBLIC_DNS,
     requestImpl: (url, options, onResponse) => {
@@ -205,8 +226,10 @@ test("server-health latency accepts only a bounded HTTPS response for the reques
   assert.ok(Number.isFinite(Date.parse(healthy.checkedAt)));
   assert.equal(requested.url, "https://us-health.example/health/autopingerupstream");
   assert.equal(requested.options.method, "GET");
+  assert.equal(requested.options.headers.authorization, `Bearer ${authKey}`);
 
   const mismatched = await probeAutoPingerHealth("https://us-health.example/health/autopinger", "us", {
+    authKey,
     lookupAll: PUBLIC_DNS,
     requestImpl: (_url, _options, onResponse) => fakeRequest({ onEnd: () => {
       const response = new EventEmitter();
@@ -220,19 +243,25 @@ test("server-health latency accepts only a bounded HTTPS response for the reques
 
   let probes = 0;
   for (const url of ["http://health.example/health/autopinger", "https://health.example/health/autopinger?token=secret", "https://health.example/health"]) {
-    const result = await probeAutoPingerHealth(url, "us", { requestImpl: () => { probes++; throw new Error("unexpected request"); } });
+    const result = await probeAutoPingerHealth(url, "us", { authKey, requestImpl: () => { probes++; throw new Error("unexpected request"); } });
     assert.equal(result.status, "unavailable");
     assert.equal(result.latencyMs, null);
   }
+  const missingKey = await probeAutoPingerHealth("https://health.example/health/autopinger", "us", {
+    requestImpl: () => { probes++; throw new Error("missing key must fail closed before network I/O"); },
+  });
+  assert.equal(missingKey.status, "unavailable");
   assert.equal(probes, 0);
 });
 
-test("health probes accept region-prefixed routes only for the matching worker identity", async () => {
+test("authenticated health probes accept region-prefixed routes only for the matching worker identity", async () => {
+  const authKey = "d".repeat(64);
   let requested;
   const result = await probeAutoPingerHealth("https://shared.example/eu/health/autopinger", "eu", {
+    authKey,
     lookupAll: PUBLIC_DNS,
-    requestImpl: (url, _options, onResponse) => fakeRequest({ onEnd: () => {
-      requested = url.href;
+    requestImpl: (url, options, onResponse) => fakeRequest({ onEnd: () => {
+      requested = { url: url.href, authorization: options.headers.authorization };
       const response = new EventEmitter();
       response.statusCode = 200;
       response.headers = { "content-type": "application/json" };
@@ -240,8 +269,12 @@ test("health probes accept region-prefixed routes only for the matching worker i
     } }),
   });
   assert.equal(result.status, "healthy");
-  assert.equal(requested, "https://shared.example/eu/health/autopinger");
+  assert.deepEqual(requested, {
+    url: "https://shared.example/eu/health/autopinger",
+    authorization: `Bearer ${authKey}`,
+  });
   const mismatchedPath = await probeAutoPingerHealth("https://shared.example/us/health/autopinger", "eu", {
+    authKey,
     requestImpl: () => { throw new Error("mismatched route must not be requested"); },
   });
   assert.equal(mismatchedPath.status, "unavailable");

@@ -8,10 +8,13 @@ import { loadConfig } from '../src/config.js';
 
 const businessFactory=async()=>({handle:async()=>false,context:()=>'',saveTurn(){},pause(){},start(){},close:async()=>{}});
 const env = { TELEGRAM_BOT_TOKEN:'fake-bot', TEMPAICHAT_API_TOKEN:'short_ok', VIRTUAL_CLI_API_TOKEN:'fake-cli', CLOUDFLARE_TUNNEL_TOKEN:'fake-tunnel', TELEGRAM_MODE:'webhook', TELEGRAM_WEBHOOK_URL:'https://example.test/telegram/webhook', TELEGRAM_WEBHOOK_SECRET:'fake_webhook' };
-it('requires authenticated webhooks, ignores old storage settings and accepts actual short API tokens',()=>{
+it('requires authenticated webhooks, ignores old storage settings and normalizes the shared Auto Pinger key',()=>{
   assert.throws(()=>loadConfig({...env, TELEGRAM_WEBHOOK_SECRET:''}));
-  const c=loadConfig({...env, DATABASE_URL:'postgres://unused', DATA_VOLUME_PATH:'/unused'});
+  const authKey='e'.repeat(64);
+  const c=loadConfig({...env, DATABASE_URL:'postgres://unused', DATA_VOLUME_PATH:'/unused',AUTO_PINGER_AUTH_KEY:authKey});
   assert.equal(c.databaseUrls,undefined);assert.equal(c.dataVolumePath,undefined);assert.equal(c.apiToken,'short_ok');
+  assert.equal(c.autoPingerAuthKey,authKey);
+  assert.equal(loadConfig({...env,AUTO_PINGER_AUTH_KEY:'short'}).autoPingerAuthKey,'');
 });
 it('normal startup starts internal services, ignores tunnel config and shutdown clears RAM',async()=>{
   let serverClosed=false, handler;
@@ -23,14 +26,15 @@ it('normal startup starts internal services, ignores tunnel config and shutdown 
   await app.shutdown();assert.equal(serverClosed,true);
   await handler.handleUpdate({message:{from:{id:1},chat:{id:1,type:'private'},text:'no response after shutdown'}});
 });
-it('binds the public health listener before Telegram auth and keeps it reachable when Telegram startup fails',async()=>{
+it('binds the health listener before Telegram auth and keeps authenticated Auto Pinger probes available when startup fails',async()=>{
   let appServer;
-  const app=await startApplication({...env,HOST:'127.0.0.1',PORT:'0',AUTO_PINGER_REGION:'us'},{businessFactory,
+  const authKey='a'.repeat(64);
+  const app=await startApplication({...env,HOST:'127.0.0.1',PORT:'0',AUTO_PINGER_REGION:'us',AUTO_PINGER_AUTH_KEY:authKey},{businessFactory,
     telegramFactory:()=>({
       getMe:async()=>{
         const address=appServer?.server.address();
         assert.ok(address,'HTTP listener must bind before the Telegram request');
-        const response=await fetch(`http://127.0.0.1:${address.port}/health/autopingerupstream`);
+        const response=await fetch(`http://127.0.0.1:${address.port}/health/autopingerupstream`,{headers:{authorization:`Bearer ${authKey}`}});
         assert.equal(response.status,200);
         assert.deepEqual(await response.json(),{ok:true,service:'nish-auto-pinger',region:'us'});
         throw Object.assign(new Error('private Telegram upstream detail'),{status:503});

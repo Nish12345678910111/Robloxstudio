@@ -42,12 +42,13 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-function hasAutoPingerMetricsAccess(req, expectedToken) {
-  if (typeof expectedToken !== "string" || expectedToken.length < 32 || expectedToken.length > 512) return false;
+function hasAutoPingerAuthAccess(req, expectedKey) {
+  if (typeof expectedKey !== "string" || expectedKey.length < 32 || expectedKey.length > 512
+      || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(expectedKey)) return false;
   const match = /^Bearer ([A-Za-z0-9._~+/-]+={0,2})$/.exec(String(req.headers?.authorization || ""));
   if (!match) return false;
   const provided = Buffer.from(match[1], "utf8");
-  const expected = Buffer.from(expectedToken, "utf8");
+  const expected = Buffer.from(expectedKey, "utf8");
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
@@ -86,12 +87,12 @@ export function createAppServer({
     const autoPingerRoute = parseAutoPingerHealthPath(pathname);
     if (method === "GET" && autoPingerRoute && config.autoPingerRegion
         && (!autoPingerRoute.region || autoPingerRoute.region === config.autoPingerRegion)) {
-      if (!autoPingerRoute.metrics) {
-        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: config.autoPingerRegion });
+      if (!hasAutoPingerAuthAccess(req, config.autoPingerAuthKey)) {
+        sendJson(res, 404, { ok: false, error: "Not found" });
         return;
       }
-      if (!hasAutoPingerMetricsAccess(req, config.autoPingerMetricsToken)) {
-        sendJson(res, 404, { ok: false, error: "Not found" });
+      if (!autoPingerRoute.metrics) {
+        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: config.autoPingerRegion });
         return;
       }
       try {

@@ -415,11 +415,12 @@ export async function pingTarget(monitor, {
 }
 
 /**
- * A bounded Vercel-to-worker probe. Only HTTPS health URLs are accepted, DNS is
- * revalidated at socket connect time, redirects are not followed, and the tiny
- * response must identify the expected Suga region before latency is reported.
+ * A bounded authenticated Vercel-to-worker probe. Only HTTPS health URLs are
+ * accepted, DNS is revalidated at socket connect time, redirects are not followed,
+ * and the tiny response must identify the expected region before latency is reported.
  */
 export async function probeAutoPingerHealth(value, expectedRegion, {
+  authKey = "",
   timeoutMs = 1_800,
   clock = Date.now,
   lookupAll = defaultLookupAll,
@@ -432,6 +433,8 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
     return new Date(Number.isFinite(valueNow) ? valueNow : Date.now()).toISOString();
   };
   const unavailable = () => ({ status: "unavailable", latencyMs: null, checkedAt: checkedAtNow() });
+  if (typeof authKey !== "string" || authKey.length < 32 || authKey.length > 512
+      || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) return unavailable();
   let url;
   try {
     url = parsePublicHttpUrl(value);
@@ -479,6 +482,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
           headers: {
             "user-agent": "Nish-Auto-Pinger-Health/1.0",
             accept: "application/json",
+            authorization: `Bearer ${authKey}`,
             "cache-control": "no-cache",
           },
         }, response => {
@@ -518,17 +522,17 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
 }
 
 /**
- * Fetch the worker's token-protected resource snapshot. The caller keeps the
- * bearer token server-side; only bounded percentages are returned to the API.
+ * Fetch the worker's authenticated resource snapshot. The caller keeps the
+ * bearer key server-side; only bounded percentages are returned to the API.
  */
-export async function probeAutoPingerMetrics(value, token, expectedRegion, {
+export async function probeAutoPingerMetrics(value, authKey, expectedRegion, {
   timeoutMs = 1_800,
   lookupAll = defaultLookupAll,
   requestImpl = defaultRequest,
   signal,
 } = {}) {
   const unavailable = () => ({ ok: false, cpuPercent: null, memoryPercent: null });
-  if (typeof token !== "string" || token.length < 32 || token.length > 512 || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(token)) return unavailable();
+  if (typeof authKey !== "string" || authKey.length < 32 || authKey.length > 512 || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) return unavailable();
   if (typeof expectedRegion !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(expectedRegion)) return unavailable();
   if (signal?.aborted) return unavailable();
 
@@ -577,7 +581,7 @@ export async function probeAutoPingerMetrics(value, token, expectedRegion, {
           headers: {
             "user-agent": "Nish-Auto-Pinger-Metrics/1.0",
             accept: "application/json",
-            authorization: `Bearer ${token}`,
+            authorization: `Bearer ${authKey}`,
             "cache-control": "no-cache",
           },
         }, response => {
