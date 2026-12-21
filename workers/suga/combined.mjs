@@ -58,9 +58,9 @@ export function combinedServiceEnvironments(source = process.env) {
   const telegram = Object.fromEntries(entries.filter(([key]) => key !== "AIVEN_DATABASE_URL" && !key.startsWith("AUTO_PINGER_")));
   const region = normalizeAutoPingerRegion(source?.AUTO_PINGER_REGION);
   if (region) telegram.AUTO_PINGER_REGION = region;
-  const metricsToken = String(source?.AUTO_PINGER_METRICS_TOKEN || "").trim();
-  if (metricsToken.length >= 32 && metricsToken.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(metricsToken)) {
-    telegram.AUTO_PINGER_METRICS_TOKEN = metricsToken;
+  const authKey = String(source?.AUTO_PINGER_AUTH_KEY || "").trim();
+  if (authKey.length >= 32 && authKey.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) {
+    telegram.AUTO_PINGER_AUTH_KEY = authKey;
   }
   const worker = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));

@@ -26,9 +26,9 @@ export function getAutoPingerRegionLabel(value) {
 }
 
 /**
- * The API only offers regions that the operator says have a worker deployed.
- * Set AUTO_PINGER_REGIONS only after each separate instance and public health
- * route are ready; the matching AUTO_PINGER_REGION identifies each worker.
+ * The API only offers regions that the operator says have verified execution.
+ * A region label or parsed path alone does not prove that routing reaches a
+ * distinct worker; configure only regions confirmed by real health probes.
  */
 export function getAutoPingerRegions(env = {}) {
   if (env.AUTO_PINGER_REGIONS == null) return [];

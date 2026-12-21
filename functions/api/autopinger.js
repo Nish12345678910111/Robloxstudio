@@ -169,15 +169,18 @@ export function createAutoPingerHandlers({
     if (parts.length === 2 && parts[0] === "servers" && parts[1] === "latency" && verb === "GET") {
       const servers = getAutoPingerRegions(env);
       const healthTargets = parseAutoPingerHealthTargets(env, servers);
-      const metricsToken = String(env.AUTO_PINGER_METRICS_TOKEN || "").trim();
-      const canReadMetrics = metricsToken.length >= 32 && metricsToken.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(metricsToken);
+      const authKey = String(env.AUTO_PINGER_AUTH_KEY || "").trim();
+      const canAccessHealth = authKey.length >= 32 && authKey.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey);
       const checks = await Promise.all(servers.map(async server => {
         const target = healthTargets.get(server.id);
         if (!target || target.status !== "configured") {
           return { id: server.id, status: target?.status || "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: null };
         }
+        if (!canAccessHealth) {
+          return { id: server.id, status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: null };
+        }
         let probe;
-        try { probe = await probeHealthImpl(target.url, server.id, { timeoutMs: 1_800, signal: request.signal }); }
+        try { probe = await probeHealthImpl(target.url, server.id, { authKey, timeoutMs: 1_800, signal: request.signal }); }
         catch { probe = null; }
         const healthy = probe?.status === "healthy" && Number.isFinite(probe.latencyMs) && probe.latencyMs >= 0 && probe.latencyMs <= 300_000;
         const checkedAt = typeof probe?.checkedAt === "string" && Number.isFinite(Date.parse(probe.checkedAt)) ? probe.checkedAt : new Date().toISOString();
@@ -185,10 +188,8 @@ export function createAutoPingerHandlers({
           return { id: server.id, status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt };
         }
         let metrics = null;
-        if (canReadMetrics) {
-          try { metrics = await probeMetricsImpl(target.url, metricsToken, server.id, { timeoutMs: 1_800, signal: request.signal }); }
-          catch { metrics = null; }
-        }
+        try { metrics = await probeMetricsImpl(target.url, authKey, server.id, { timeoutMs: 1_800, signal: request.signal }); }
+        catch { metrics = null; }
         const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
           ? Math.round(value * 10) / 10
           : null;

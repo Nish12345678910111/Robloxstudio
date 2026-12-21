@@ -27,7 +27,7 @@ const ENV = {
   AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/db?sslmode=require",
   AUTO_PINGER_REGION: "us",
   AUTO_PINGER_MAX_CONCURRENT_PINGS: "2",
-  AUTO_PINGER_METRICS_TOKEN: "e".repeat(64),
+  AUTO_PINGER_AUTH_KEY: "e".repeat(64),
   TELEGRAM_BOT_TOKEN: "telegram-secret",
   TEMPAICHAT_API_TOKEN: "upstream-secret",
   BOT_CHAT_PASSWORD: "private-password",
@@ -86,13 +86,13 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.PORT, "3000");
   assert.equal(telegram.AIVEN_DATABASE_URL, undefined);
   assert.equal(telegram.AUTO_PINGER_REGION, "us", "the health identity needs the operator-selected worker region");
-  assert.equal(telegram.AUTO_PINGER_METRICS_TOKEN, ENV.AUTO_PINGER_METRICS_TOKEN);
+  assert.equal(telegram.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
   assert.equal(telegram.AUTO_PINGER_MAX_CONCURRENT_PINGS, undefined);
 
   assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
   assert.equal(worker.AUTO_PINGER_REGION, "us");
   assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
-  assert.equal(worker.AUTO_PINGER_METRICS_TOKEN, undefined);
+  assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined);
   assert.equal(worker.PORT, undefined);
   assert.equal(worker.PATH, "/usr/bin");
   assert.equal(worker.HOME, "/home/suga");
@@ -134,7 +134,9 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
   assert.deepEqual(calls[0].options.stdio, ["inherit", "pipe", "pipe"]);
   assert.deepEqual(calls[1].options.stdio, ["inherit", "pipe", "pipe"]);
   assert.equal(calls[0].options.env.TELEGRAM_BOT_TOKEN, undefined);
+  assert.equal(calls[0].options.env.AUTO_PINGER_AUTH_KEY, undefined, "the scheduler child does not receive the listener's shared key");
   assert.equal(calls[1].options.env.AIVEN_DATABASE_URL, undefined);
+  assert.equal(calls[1].options.env.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
   assert.equal(supervisor.children.length, 2);
 
   children[0].stdout.write('[suga] {"event":"worker-started"}\n');
@@ -146,6 +148,7 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
   assert.ok(stderrText.includes('[telegram-bot] {"level":"warn","msg":"telegram warning"}\n'));
   assert.ok(stderrText.split("\n").filter(Boolean).every(line => !line.startsWith("[suga")));
   assert.doesNotMatch(stdoutText + stderrText, /suga combined/);
+  assert.equal(`${JSON.stringify(logs)}${stdoutText}${stderrText}`.includes(ENV.AUTO_PINGER_AUTH_KEY), false, "the shared key is never logged");
 
   await supervisor.shutdown("SIGTERM");
   assert.deepEqual(children.map(child => child.signals), [["SIGTERM"], ["SIGTERM"]]);

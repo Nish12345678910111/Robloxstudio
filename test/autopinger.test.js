@@ -43,31 +43,42 @@ test("Auto Pinger aliases redirect to the canonical dashboard while retaining qu
   assert.match(redirects, /^\/nish1\/autopinger\/bot\/ \/nish1\/autopinger\/bot 301$/m);
 });
 
-test("regional Auto Pinger deployment documents separate workers and private path/metrics configuration", () => {
+test("one-service Auto Pinger deployment documents private probes and unverified external routing", () => {
   const deployment = read("../docs/separate-services.md");
   const workerReadme = read("../workers/suga/README.md");
   const botReadme = read("../services/nish-ai-telegramme/README.md");
+  const rootEnvExample = read("../.env.example");
+  const sugaEnvExample = read("../workers/suga/.env.example");
+  const telegramEnvExample = read("../services/nish-ai-telegramme/.env.example");
   const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
   const apiRoute = read("../app/api/[[...path]]/route.js");
   const pagesMiddlewareSource = read("../functions/_middleware.js");
   assert.ok(deployment.includes("**Working directory:** keep the existing `workers/suga` setting"));
   assert.match(deployment, /npm ci --omit=dev/);
   assert.match(deployment, /node combined\.mjs/);
-  assert.match(deployment, /node index\.mjs/);
   assert.match(deployment, /bundled Telegram bot dependencies/);
   assert.match(deployment, /Vercel API Production/);
   assert.match(deployment, /per-region label such as/);
   assert.match(deployment, /\[us-auto-pinger\]/);
-  assert.match(deployment, /AUTO_PINGER_METRICS_TOKEN/);
-  assert.match(deployment, /<shared-suga-host>\/eu\/health\/autopinger/);
-  assert.match(deployment, /fronting router must dispatch/);
+  assert.match(deployment, /AUTO_PINGER_AUTH_KEY/);
+  for (const example of [rootEnvExample, sugaEnvExample, telegramEnvExample]) {
+    assert.match(example, /AUTO_PINGER_AUTH_KEY/);
+    assert.doesNotMatch(example, /AUTO_PINGER_METRICS_TOKEN/);
+  }
+  assert.match(deployment, /both the health identity and.*\/metrics` endpoint require/i);
+  assert.match(deployment, /path parsing is not proof of dispatch/i);
+  assert.match(deployment, /worker execution has not been verified/i);
+  assert.doesNotMatch(deployment, /<shared-suga-host>|Create two \*\*separate worker-only Suga services\*\*/);
   assert.match(deployment, /maximum five-hour lifetime/);
   assert.match(workerReadme, /Vercel Production API/);
   assert.match(workerReadme, /AUTO_PINGER_REGIONS/);
-  assert.match(workerReadme, /AUTO_PINGER_METRICS_TOKEN/);
+  assert.match(workerReadme, /AUTO_PINGER_AUTH_KEY/);
+  assert.match(workerReadme, /one Suga service/);
+  assert.doesNotMatch(workerReadme, /regional worker-only Suga services/);
   assert.match(botReadme, /node combined\.mjs/);
   assert.match(page, /Nish Servers are available right now/);
   assert.match(page, /ICMP checks require the selected Nish Server/);
+  assert.doesNotMatch(page, /AUTO_PINGER_AUTH_KEY/);
   assert.doesNotMatch(page, /Production API requests are served by|Suga host|Vercel Production API environment|the provider may block it/i);
   assert.match(apiRoute, /const env = process\.env/);
   assert.match(apiRoute, /dispatchAutoPingerRequest\(request, env/);
@@ -355,7 +366,8 @@ test("keyword and ICMP monitor types are authenticated, validated, and passed to
   }
 });
 
-test("authenticated server health route returns only configured real probe readings", async () => {
+test("authenticated server health route uses the shared key and returns only configured real probe readings", async () => {
+  const authKey = "f".repeat(64);
   const checked = [];
   const env = {
     AUTO_PINGER_REGIONS: "us,eu",
@@ -363,6 +375,7 @@ test("authenticated server health route returns only configured real probe readi
       us: "https://us-health.example.test/us/health/autopingerupstream",
       eu: "https://eu-health.example.test/health/autopinger?token=must-not-leak",
     }),
+    AUTO_PINGER_AUTH_KEY: authKey,
   };
   const targets = parseAutoPingerHealthTargets(env);
   assert.equal(targets.get("us").status, "configured");
@@ -372,13 +385,13 @@ test("authenticated server health route returns only configured real probe readi
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
     probeHealthImpl: async (url, region, options) => {
-      checked.push({ url, region, timeoutMs: options.timeoutMs });
+      checked.push({ url, region, authKey: options.authKey, timeoutMs: options.timeoutMs });
       return { status: "healthy", latencyMs: 24.4, checkedAt: "2026-12-12T00:00:00.000Z" };
     },
   });
   const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
   assert.equal(response.status, 200);
-  assert.deepEqual(checked, [{ url: "https://us-health.example.test/us/health/autopingerupstream", region: "us", timeoutMs: 1_800 }]);
+  assert.deepEqual(checked, [{ url: "https://us-health.example.test/us/health/autopingerupstream", region: "us", authKey, timeoutMs: 1_800 }]);
   assert.deepEqual(await response.json(), { servers: [
     { id: "us", status: "healthy", latencyMs: 24, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: "2026-12-12T00:00:00.000Z" },
     { id: "eu", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: null },
@@ -388,7 +401,29 @@ test("authenticated server health route returns only configured real probe readi
   assert.equal((await guest.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET")).status, 401);
 });
 
-test("authenticated server route keeps metrics tokens private and returns only bounded region readings", async () => {
+test("server latency checks fail closed when AUTO_PINGER_AUTH_KEY is missing or invalid", async () => {
+  const healthCalls = [];
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    probeHealthImpl: async (...args) => { healthCalls.push(args); throw new Error("must not probe without the shared key"); },
+    probeMetricsImpl: async (...args) => { healthCalls.push(args); throw new Error("must not probe metrics without the shared key"); },
+  });
+  for (const authKey of [undefined, "short", "contains whitespace" ]) {
+    const env = {
+      AUTO_PINGER_REGIONS: "us",
+      AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://us-health.example/health/autopinger" }),
+      ...(authKey === undefined ? {} : { AUTO_PINGER_AUTH_KEY: authKey }),
+    };
+    const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
+    assert.deepEqual(await response.json(), { servers: [{
+      id: "us", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null,
+      metricsAvailable: false, checkedAt: null,
+    }] });
+  }
+  assert.equal(healthCalls.length, 0, "no health or metrics network request occurs without a valid shared key");
+});
+
+test("authenticated server route keeps the shared auth key private and returns only bounded region readings", async () => {
   const token = "d".repeat(64);
   const metricsCalls = [];
   const env = {
@@ -398,11 +433,15 @@ test("authenticated server route keeps metrics tokens private and returns only b
       eu: "https://shared.example/eu/health/autopinger",
       asia: "https://shared.example/asia/health/autopinger",
     }),
-    AUTO_PINGER_METRICS_TOKEN: token,
+    AUTO_PINGER_AUTH_KEY: token,
   };
+  const healthCalls = [];
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
-    probeHealthImpl: async (_url, region) => ({ status: "healthy", latencyMs: region === "us" ? 20 : 30, checkedAt: "2026-12-12T00:00:00.000Z" }),
+    probeHealthImpl: async (url, region, options) => {
+      healthCalls.push({ url, authKey: options.authKey, region, timeoutMs: options.timeoutMs });
+      return { status: "healthy", latencyMs: region === "us" ? 20 : 30, checkedAt: "2026-12-12T00:00:00.000Z" };
+    },
     probeMetricsImpl: async (url, suppliedToken, region, options) => {
       metricsCalls.push({ url, token: suppliedToken, region, timeoutMs: options.timeoutMs });
       if (region === "asia") return { ok: true, cpuPercent: null, memoryPercent: 30 };
@@ -414,6 +453,11 @@ test("authenticated server route keeps metrics tokens private and returns only b
   const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
   const data = await response.json();
   assert.equal(response.status, 200);
+  assert.deepEqual(healthCalls, [
+    { url: "https://shared.example/us/health/autopinger", authKey: token, region: "us", timeoutMs: 1_800 },
+    { url: "https://shared.example/eu/health/autopinger", authKey: token, region: "eu", timeoutMs: 1_800 },
+    { url: "https://shared.example/asia/health/autopinger", authKey: token, region: "asia", timeoutMs: 1_800 },
+  ]);
   assert.deepEqual(metricsCalls.map(({ url, token: supplied, region, timeoutMs }) => ({ url, token: supplied, region, timeoutMs })), [
     { url: "https://shared.example/us/health/autopinger", token, region: "us", timeoutMs: 1_800 },
     { url: "https://shared.example/eu/health/autopinger", token, region: "eu", timeoutMs: 1_800 },
@@ -424,7 +468,8 @@ test("authenticated server route keeps metrics tokens private and returns only b
     { id: "eu", cpuPercent: 50, memoryPercent: 25, metricsAvailable: true },
     { id: "asia", cpuPercent: null, memoryPercent: 30, metricsAvailable: true },
   ]);
-  assert.doesNotMatch(JSON.stringify(data), /shared\.example|Bearer|d{16}/);
+  assert.equal(JSON.stringify(data).includes(token), false, "the shared key is never returned to the signed-in browser");
+  assert.doesNotMatch(JSON.stringify(data), /shared\.example|Bearer|AUTO_PINGER_AUTH_KEY|d{16}/);
 });
 
 test("storage changes an existing monitor's server region and queues its next ping", async () => {

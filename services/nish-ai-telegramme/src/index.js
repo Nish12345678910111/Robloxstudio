@@ -114,9 +114,9 @@ export async function startApplication(env = process.env, { telegramFactory = cr
       }
     }
 
-    // Bind the public health listener before contacting Telegram. Auto Pinger's
-    // region probe must not see a refused connection just because Telegram's
-    // upstream API is slow or temporarily unavailable during startup.
+    // Bind the HTTP listener before contacting Telegram. Auto Pinger's
+    // authenticated server-side health probe must not see a refused connection
+    // just because Telegram's upstream API is slow during startup.
     appServer = serverFactory({
       config:{...config,businessStorage:Boolean(business),storageStatus:()=>business.storageMode||'memory'},
       botHandler,

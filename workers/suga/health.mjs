@@ -16,20 +16,21 @@ function sendJson(response, status, payload) {
   response.end(JSON.stringify(payload));
 }
 
-function hasMetricsAccess(request, expectedToken) {
-  if (typeof expectedToken !== "string" || expectedToken.length < 32 || expectedToken.length > 512) return false;
+function hasAutoPingerAuthAccess(request, expectedKey) {
+  if (typeof expectedKey !== "string" || expectedKey.length < 32 || expectedKey.length > 512
+      || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(expectedKey)) return false;
   const match = /^Bearer ([A-Za-z0-9._~+/-]+={0,2})$/.exec(String(request.headers?.authorization || ""));
   if (!match) return false;
   const provided = Buffer.from(match[1], "utf8");
-  const expected = Buffer.from(expectedToken, "utf8");
+  const expected = Buffer.from(expectedKey, "utf8");
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
 /**
- * Expose a minimal public reachability check and a token-protected resource
- * snapshot when the hosting runtime supplies PORT. The Vercel API is the only
- * component that should call the metrics route; raw metrics and tokens never
- * appear in browser-facing response payloads or logs.
+ * Expose server-to-server health identity and resource snapshots when the
+ * hosting runtime supplies PORT. Both routes require AUTO_PINGER_AUTH_KEY;
+ * only the Vercel API should call them. Raw metrics and keys never appear in
+ * browser-facing responses or logs.
  */
 export function createAutoPingerHealthServer({
   env = process.env,
@@ -54,12 +55,12 @@ export function createAutoPingerHealthServer({
       sendJson(response, 404, { ok: false, error: "Not found" });
       return;
     }
-    if (!route.metrics) {
-      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region });
+    if (!hasAutoPingerAuthAccess(request, env?.AUTO_PINGER_AUTH_KEY)) {
+      sendJson(response, 404, { ok: false, error: "Not found" });
       return;
     }
-    if (!hasMetricsAccess(request, env?.AUTO_PINGER_METRICS_TOKEN)) {
-      sendJson(response, 404, { ok: false, error: "Not found" });
+    if (!route.metrics) {
+      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region });
       return;
     }
     Promise.resolve().then(() => sampleResources()).then(usage => {
