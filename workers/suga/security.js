@@ -6,7 +6,12 @@ import http from "node:http";
 import https from "node:https";
 import ipaddr from "ipaddr.js";
 import { getAutoPingerMetricsPath, isAutoPingerHealthPath } from "./health-paths.js";
-import { createOxylabsProxyAgent, getOxylabsProxyUrl } from "./regional-proxy.js";
+import {
+  createHttpProxyAgent,
+  createRegionalProxyFailover,
+  getOxylabsProxyUrl,
+  parseAutoPingerProxyUrl,
+} from "./regional-proxy.js";
 import { normalizeAutoPingerRegion } from "./regions.js";
 
 export const AUTO_PINGER_MAX_URL_LENGTH = 2_048;
@@ -195,6 +200,13 @@ function defaultRequest(url, options, onResponse) {
   return transport.request(url, options, onResponse);
 }
 
+function isProxyGatewayFailure(statusCode, headers = {}) {
+  if (statusCode === 407) return true;
+  if (![502, 503, 504].includes(statusCode)) return false;
+  const names = new Set(Object.keys(headers || {}).map(name => String(name).toLowerCase()));
+  return ["proxy-status", "proxy-authenticate", "x-proxy-error", "x-squid-error"].some(name => names.has(name));
+}
+
 function elapsedSince(start, clock) {
   return Math.min(300_000, Math.max(0, Math.round(Number(clock()) - start)));
 }
@@ -305,13 +317,14 @@ export async function pingIcmpTarget(monitor, {
 }
 
 /** One bounded HTTP(S) request. Redirects are intentionally not followed. */
-export async function pingTarget(monitor, {
+async function pingTargetViaProxy(monitor, {
   timeoutMs = 8_000,
   clock = Date.now,
   lookupAll = defaultLookupAll,
   requestImpl = defaultRequest,
-  proxyAgentFactory = createOxylabsProxyAgent,
+  proxyAgentFactory = createHttpProxyAgent,
   oxylabsProxyUrl = "",
+  proxyUrl,
   region: regionValue,
   spawnImpl = spawnProcess,
   platform = process.platform,
@@ -351,7 +364,9 @@ export async function pingTarget(monitor, {
   }
 
   const isRegionalProxy = region !== "us";
-  const regionalProxyUrl = isRegionalProxy ? getOxylabsProxyUrl(oxylabsProxyUrl, region) : "";
+  const regionalProxyUrl = !isRegionalProxy ? "" : proxyUrl !== undefined
+    ? parseAutoPingerProxyUrl(proxyUrl)
+    : getOxylabsProxyUrl(oxylabsProxyUrl, region);
   if (isRegionalProxy && !regionalProxyUrl) return safeRequestResult("proxy_unavailable", clock);
 
   const controller = new AbortController();
@@ -442,7 +457,7 @@ export async function pingTarget(monitor, {
             try { response?.destroy?.(); } catch {}
             return;
           }
-          if (isRegionalProxy && statusCode === 407) {
+          if (isRegionalProxy && isProxyGatewayFailure(statusCode, response?.headers)) {
             finish("proxy_error");
             try { response?.destroy?.(); } catch {}
             return;
@@ -503,6 +518,56 @@ export async function pingTarget(monitor, {
     clearTimeout(timer);
     try { proxyAgent?.destroy?.(); } catch {}
   }
+}
+
+const defaultRegionalProxyFailover = createRegionalProxyFailover();
+const REGIONAL_PROXY_RETRY_RESULTS = new Set(["proxy_unavailable", "proxy_error", "timeout"]);
+
+/** Route regional checks through configured endpoints, retrying only proxy/timeout failures. */
+export async function pingTarget(monitor, options = {}) {
+  const region = normalizeAutoPingerRegion(options.region ?? monitor?.serverRegion ?? "us") || "";
+  const monitorType = String(monitor?.monitorType ?? monitor?.type ?? "http").trim().toLowerCase();
+  if (region === "us" || monitorType === "icmp" || !Array.isArray(options.proxyUrls)) {
+    return pingTargetViaProxy(monitor, options);
+  }
+
+  const configured = [...new Set(options.proxyUrls.map(parseAutoPingerProxyUrl).filter(Boolean))];
+  if (!configured.length) {
+    return pingTargetViaProxy(monitor, { ...options, proxyUrl: "", oxylabsProxyUrl: "" });
+  }
+  const failover = options.proxyFailover && typeof options.proxyFailover.order === "function"
+    && typeof options.proxyFailover.report === "function"
+    ? options.proxyFailover
+    : defaultRegionalProxyFailover;
+  const ordered = failover.order(region, configured);
+  if (!ordered.length) return pingTargetViaProxy(monitor, { ...options, proxyUrl: "", oxylabsProxyUrl: "" });
+
+  const configuredTimeout = Math.min(30_000, Math.max(250, Math.floor(Number(options.timeoutMs) || 8_000)));
+  const maxAttempts = Math.min(3, ordered.length, Math.max(1, Math.floor(configuredTimeout / 250)));
+  const attemptTimeoutMs = Math.max(250, Math.floor(configuredTimeout / maxAttempts));
+  const clock = typeof options.clock === "function" ? options.clock : Date.now;
+  const startedAt = Number(clock());
+  let lastResult = null;
+  let attempts = 0;
+  for (const proxyUrl of ordered.slice(0, maxAttempts)) {
+    attempts++;
+    const result = await pingTargetViaProxy(monitor, {
+      ...options,
+      timeoutMs: attemptTimeoutMs,
+      proxyUrl,
+      proxyUrls: undefined,
+      oxylabsProxyUrl: "",
+    });
+    const proxyFailed = REGIONAL_PROXY_RETRY_RESULTS.has(result?.result);
+    failover.report(region, proxyUrl, !proxyFailed, configured);
+    if (!proxyFailed || options.signal?.aborted) {
+      return attempts > 1 ? { ...result, latencyMs: elapsedSince(startedAt, clock), proxyAttempts: attempts } : result;
+    }
+    lastResult = result;
+  }
+  return lastResult
+    ? { ...lastResult, latencyMs: elapsedSince(startedAt, clock), proxyAttempts: attempts }
+    : pingTargetViaProxy(monitor, { ...options, proxyUrl: "", oxylabsProxyUrl: "" });
 }
 
 function safeRequestResult(result, clock = Date.now, latencyMs = null) {

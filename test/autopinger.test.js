@@ -72,7 +72,9 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   assert.match(deployment, /\[us-auto-pinger\]/);
   assert.match(deployment, /AUTO_PINGER_AUTH_KEY/);
   assert.match(deployment, /AUTO_PINGER_OXYLABS_PROXY_URL/);
-  assert.match(deployment, /only new operator-set regional-egress variable/);
+  assert.match(deployment, /AUTO_PINGER_EU_PROXY_URLS/);
+  assert.match(deployment, /AUTO_PINGER_ASIA_PROXY_URLS/);
+  assert.match(deployment, /retry another endpoint in the same region/);
   for (const example of [rootEnvExample, sugaEnvExample, telegramEnvExample]) {
     assert.match(example, /AUTO_PINGER_AUTH_KEY/);
     assert.doesNotMatch(example, /AUTO_PINGER_METRICS_TOKEN/);
@@ -82,6 +84,8 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   assert.match(deployment, /live regional egress remains unverified/i);
   assert.doesNotMatch(deployment, /<shared-suga-host>|Create two \*\*separate worker-only Suga services\*\*/);
   assert.match(deployment, /maximum five-hour lifetime/);
+  assert.match(deployment, /API pool is for serverless\s+isolates/);
+  assert.match(deployment, /closes idle clients after five\s+seconds/);
   assert.match(deployment, /`53300` means `too_many_connections`/);
   assert.match(workerReadme, /`53300` means too many connections/);
   assert.match(workerReadme, /CAP_NET_RAW/);
@@ -905,8 +909,8 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
   assert.deepEqual(insertedHosts, ["account-db.aivencloud.com"]);
   assert.deepEqual(poolOptionsSeen.map(options => new URL(options.connectionString).hostname), ["account-db.aivencloud.com"]);
   assert.equal(poolOptionsSeen[0].max, 1);
-  assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 0);
-  assert.equal(poolOptionsSeen[0].maxLifetimeSeconds, 5 * 60 * 60);
+  assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 5_000);
+  assert.equal(poolOptionsSeen[0].maxLifetimeSeconds, undefined);
   assert.equal(poolOptionsSeen[0].options, undefined);
   assert.ok(queries.every(call => call.hostname === "account-db.aivencloud.com"));
   assert.ok(queries.some(call => call.sql.includes(`public.${AUTO_PINGER_DATA_TABLE}`)));

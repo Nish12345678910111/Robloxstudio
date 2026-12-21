@@ -131,7 +131,7 @@ function safeLogError(logger, event, error) {
   logger?.warn?.(`[suga storage] ${JSON.stringify(fields)}`);
 }
 
-function poolOptions(connectionString, applicationName) {
+function poolOptions(connectionString, applicationName, worker = false) {
   let normalized = connectionString;
   let ssl;
   try {
@@ -160,10 +160,16 @@ function poolOptions(connectionString, applicationName) {
     connectionString: normalized,
     ...(ssl === false ? { ssl: false } : ssl ? { ssl } : {}),
     max: 1,
-    // Keep the sole client across scans and ping batches; expire it at five hours.
-    // pg-pool retires expired clients after active work releases them.
-    idleTimeoutMillis: 0,
-    maxLifetimeSeconds: 5 * 60 * 60,
+    ...(worker ? {
+      // Keep the long-running worker's sole client across scans and ping batches,
+      // then rotate it after five hours once active work releases it.
+      idleTimeoutMillis: 0,
+      maxLifetimeSeconds: 5 * 60 * 60,
+    } : {
+      // Serverless API pools should not retain sockets across warm requests longer
+      // than necessary; the Suga worker uses a separate long-lived pool below.
+      idleTimeoutMillis: 5_000,
+    }),
     connectionTimeoutMillis: 5_000,
     query_timeout: 8_000,
     application_name: applicationName,
@@ -219,7 +225,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
   function poolFor(database, worker = false) {
     const target = databaseTarget(database);
     if (pools.has(target.connectionString)) return pools.get(target.connectionString);
-    const instance = poolFactory(poolOptions(target.connectionString, worker ? "nish-suga-autopinger" : "nish-autopinger-api"));
+    const instance = poolFactory(poolOptions(target.connectionString, worker ? "nish-suga-autopinger" : "nish-autopinger-api", worker));
     instance?.on?.("error", error => safeLogError(logger, "idle-pool-error", error));
     pools.set(target.connectionString, instance);
     return instance;

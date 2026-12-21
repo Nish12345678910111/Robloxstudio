@@ -29,6 +29,8 @@ const ENV = {
   AUTO_PINGER_MAX_CONCURRENT_PINGS: "2",
   AUTO_PINGER_AUTH_KEY: "e".repeat(64),
   AUTO_PINGER_OXYLABS_PROXY_URL: "https://customer-test-user:proxy-test-password@pr.oxylabs.io:7777",
+  AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(["https://eu-user:eu-password@eu-proxy.example:443"]),
+  AUTO_PINGER_ASIA_PROXY_URLS: JSON.stringify(["https://asia-user:asia-password@asia-proxy.example:443"]),
   TELEGRAM_BOT_TOKEN: "telegram-secret",
   TEMPAICHAT_API_TOKEN: "upstream-secret",
   BOT_CHAT_PASSWORD: "private-password",
@@ -90,10 +92,15 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
   assert.equal(telegram.AUTO_PINGER_PROXY_REGIONS, "eu,asia", "the health listener receives only the configured region IDs, not proxy credentials");
   assert.equal(telegram.AUTO_PINGER_OXYLABS_PROXY_URL, undefined);
+  assert.equal(telegram.AUTO_PINGER_EU_PROXY_URLS, undefined);
+  assert.equal(telegram.AUTO_PINGER_ASIA_PROXY_URLS, undefined);
   assert.equal(telegram.AUTO_PINGER_MAX_CONCURRENT_PINGS, undefined);
+  assert.doesNotMatch(JSON.stringify(telegram), /eu-password|asia-password|proxy-test-password/);
 
   assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
   assert.equal(worker.AUTO_PINGER_OXYLABS_PROXY_URL, ENV.AUTO_PINGER_OXYLABS_PROXY_URL);
+  assert.equal(worker.AUTO_PINGER_EU_PROXY_URLS, ENV.AUTO_PINGER_EU_PROXY_URLS);
+  assert.equal(worker.AUTO_PINGER_ASIA_PROXY_URLS, ENV.AUTO_PINGER_ASIA_PROXY_URLS);
   assert.equal(worker.AUTO_PINGER_REGION, "us");
   assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
   assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined);

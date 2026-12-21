@@ -1,6 +1,7 @@
 import { createAutoPingerStore } from "./storage.js";
 import { pingTarget } from "./security.js";
 import { getAutoPingerWorkerRegion } from "./regions.js";
+import { getAutoPingerProxyUrls } from "./regional-proxy.js";
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number(value);
@@ -74,6 +75,10 @@ export function createSugaScheduler({
 } = {}) {
   const config = sugaConfig(env);
   const oxylabsProxyUrl = String(env?.AUTO_PINGER_OXYLABS_PROXY_URL || "").trim();
+  const regionalProxyUrls = Object.freeze({
+    eu: getAutoPingerProxyUrls(env, "eu"),
+    asia: getAutoPingerProxyUrls(env, "asia"),
+  });
   const log = (level, fields) => safeLog(logger, level, fields, config.region);
   let ticking = false;
   let missingDatabaseLogged = false;
@@ -119,9 +124,13 @@ export function createSugaScheduler({
             clock,
             region: monitor.serverRegion || "us",
             oxylabsProxyUrl,
+            proxyUrls: regionalProxyUrls[monitor.serverRegion] || [],
           });
         } catch {
           result = failedPingResult(clock);
+        }
+        if (Number.isInteger(result?.proxyAttempts) && result.proxyAttempts > 1) {
+          log("info", { event: "regional-proxy-failover", region: monitor.serverRegion || "unknown", attempts: result.proxyAttempts });
         }
         try {
           const saved = await store.recordPingResult(database, monitor.id, result);
