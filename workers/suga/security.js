@@ -11,6 +11,7 @@ import {
   createRegionalProxyFailover,
   getOxylabsProxyUrl,
   parseAutoPingerProxyUrl,
+  parseAutoPingerPublicProxyUrl,
 } from "./regional-proxy.js";
 import { normalizeAutoPingerRegion } from "./regions.js";
 
@@ -366,9 +367,12 @@ async function pingTargetViaProxy(monitor, {
 
   const isRegionalProxy = region !== "us";
   const regionalProxyUrl = !isRegionalProxy ? "" : proxyUrl !== undefined
-    ? parseAutoPingerProxyUrl(proxyUrl)
+    ? parseAutoPingerProxyUrl(proxyUrl) || parseAutoPingerPublicProxyUrl(proxyUrl)
     : getOxylabsProxyUrl(oxylabsProxyUrl, region);
   if (isRegionalProxy && !regionalProxyUrl) return safeRequestResult("proxy_unavailable", clock);
+  if (isRegionalProxy && parseAutoPingerPublicProxyUrl(regionalProxyUrl) && url.protocol !== "https:") {
+    return safeRequestResult("proxy_unavailable", clock);
+  }
 
   const controller = new AbortController();
   const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -572,7 +576,10 @@ export async function pingTarget(monitor, options = {}) {
     return pingTargetViaProxy(monitor, options);
   }
 
-  const configured = [...new Set(options.proxyUrls.map(parseAutoPingerProxyUrl).filter(Boolean))];
+  const isHttpsTarget = String(monitor?.targetUrl || "").trim().toLowerCase().startsWith("https://");
+  const configured = [...new Set(options.proxyUrls.map(value =>
+    parseAutoPingerProxyUrl(value) || (isHttpsTarget ? parseAutoPingerPublicProxyUrl(value) : "")
+  ).filter(Boolean))];
   if (!configured.length) {
     return pingTargetViaProxy(monitor, { ...options, proxyUrl: "", oxylabsProxyUrl: "" });
   }

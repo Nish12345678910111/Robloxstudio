@@ -28,6 +28,8 @@ const ENV = {
   AUTO_PINGER_REGION: "us",
   AUTO_PINGER_MAX_CONCURRENT_PINGS: "2",
   AUTO_PINGER_PROXY_SLOW_CONNECT_MS: "5000",
+  AUTO_PINGER_PUBLIC_PROXY_FEEDS: "false",
+  AUTO_PINGER_PUBLIC_PROXY_CACHE_MS: "300000",
   AUTO_PINGER_AUTH_KEY: "e".repeat(64),
   AUTO_PINGER_OXYLABS_PROXY_URL: "https://customer-test-user:proxy-test-password@pr.oxylabs.io:7777",
   AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(["https://eu-user:eu-password@eu-proxy.example:443"]),
@@ -96,6 +98,8 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.AUTO_PINGER_EU_PROXY_URLS, undefined);
   assert.equal(telegram.AUTO_PINGER_ASIA_PROXY_URLS, undefined);
   assert.equal(telegram.AUTO_PINGER_PROXY_SLOW_CONNECT_MS, undefined);
+  assert.equal(telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS, undefined);
+  assert.equal(telegram.AUTO_PINGER_PUBLIC_PROXY_CACHE_MS, undefined);
   assert.equal(telegram.AUTO_PINGER_MAX_CONCURRENT_PINGS, undefined);
   assert.doesNotMatch(JSON.stringify(telegram), /eu-password|asia-password|proxy-test-password/);
 
@@ -106,6 +110,8 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(worker.AUTO_PINGER_REGION, "us");
   assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
   assert.equal(worker.AUTO_PINGER_PROXY_SLOW_CONNECT_MS, "5000");
+  assert.equal(worker.AUTO_PINGER_PUBLIC_PROXY_FEEDS, "false");
+  assert.equal(worker.AUTO_PINGER_PUBLIC_PROXY_CACHE_MS, "300000");
   assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined);
   assert.equal(worker.PORT, undefined);
   assert.equal(worker.PATH, "/usr/bin");
