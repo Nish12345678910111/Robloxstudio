@@ -3,11 +3,14 @@
 The combined Suga service runs the Telegram bot and Auto Pinger as **two supervised
 Node processes in one deployment**. It is not one shared application process: the
 launcher in [`workers/suga/combined.mjs`](../workers/suga/combined.mjs) starts both,
-prefixes each output line with `[telegram-bot]` or `[auto-pinger]` in the shared Suga
-log stream, and shuts them down together. It emits no routine combined-startup lines;
-errors are labeled with the affected child. The Telegram child does not receive
-`AIVEN_DATABASE_URL` or `AUTO_PINGER_*`; the worker child receives only its
-database/region settings and basic runtime variables.
+prefixes each output line with `[telegram-bot]` or a per-region label such as
+`[us-auto-pinger]` in the shared Suga log stream, and shuts them down together. It emits no routine combined-startup lines;
+errors are labeled with the affected child and regional worker logs use labels such
+as `[us-auto-pinger]`. The Telegram child receives only its region identity and the
+optional metrics secret for its small health listener; it does not receive the Auto
+Pinger database URL or scheduler settings. The worker child receives the database URL,
+its region and bounded scheduler settings, but not the metrics secret or API health-URL
+map.
 
 ## Suga deployment settings
 
@@ -29,7 +32,10 @@ Configure the existing Suga service as follows:
 - **Networking:** preserve the existing Suga port mapping (shown as port 80 in the
   shared dashboard screenshot). The Telegram app listens on `0.0.0.0` and defaults
   to `PORT=3000`; set `PORT` to the port Suga routes to, or adjust the internal
-  target port to match. The Auto Pinger worker itself has no inbound HTTP server.
+  target port to match. The combined deployment's existing public listener serves
+  minimal region health and token-protected resource-metrics routes. A standalone
+  worker deployment (`node index.mjs`) exposes the same routes on its configured
+  `PORT`.
 
 The launcher passes all child stdout/stderr through to Suga. A healthy worker logs
 `worker-started` and, after a successful schema/claim query, one
@@ -51,6 +57,7 @@ TEMPAICHAT_API_TOKEN=<the exact Nish/Pages upstream token>
 BOT_CHAT_PASSWORD=<strong private-chat password>
 AIVEN_DATABASE_URL=<writable SSL-enabled Aiven PostgreSQL URL>
 AUTO_PINGER_REGION=us
+AUTO_PINGER_METRICS_TOKEN=<same high-entropy secret used by the Vercel API>
 BUSINESS_DB_PATH=/data/nish-business.sqlite
 HOST=0.0.0.0
 PORT=<the internal port routed by Suga, commonly 3000>
@@ -58,9 +65,11 @@ PORT=<the internal port routed by Suga, commonly 3000>
 
 `TEMPAICHAT_API_URL` is optional if the bot's built-in default is correct. Other bot
 options are documented in [`services/nish-ai-telegramme/.env.example`](../services/nish-ai-telegramme/.env.example).
-The launcher deliberately removes `AIVEN_DATABASE_URL` and `AUTO_PINGER_*` from the
-Telegram child, and does not pass Telegram secrets or bot `DATABASE_URL` values to the
-worker child. Do not set custom variables with the reserved `SUGA_` prefix.
+The launcher passes only `AUTO_PINGER_REGION` and the validated
+`AUTO_PINGER_METRICS_TOKEN` to the Telegram health listener. It does not pass
+`AIVEN_DATABASE_URL` or scheduler settings to that child. Telegram secrets and bot
+`DATABASE_URL` values are not passed to the Auto Pinger worker. Do not set custom
+variables with the reserved `SUGA_` prefix.
 
 ### Vercel API Production (behind Cloudflare Pages)
 
@@ -71,26 +80,70 @@ variables to that API. Configure these values in the **Vercel Production** envir
 for the API project:
 
 ```text
-AIVEN_DATABASE_URL=<the exact same writable SSL-enabled Aiven URL>
-AUTO_PINGER_REGIONS=us
-AUTO_PINGER_HEALTH_URLS={"us":"https://<public-suga-host>/health/autopinger"}
+AIVEN_DATABASE_URL=<the exact same writable SSL-enabled database URL>
+AUTO_PINGER_REGIONS=us,eu,asia
+AUTO_PINGER_HEALTH_URLS={"us":"https://<shared-suga-host>/us/health/autopinger","eu":"https://<shared-suga-host>/eu/health/autopinger","asia":"https://<shared-suga-host>/asia/health/autopinger"}
+AUTO_PINGER_METRICS_TOKEN=<the same high-entropy secret used by every regional instance>
 ```
 
-`AUTO_PINGER_HEALTH_URLS` is a JSON object mapping each configured region to its
-public HTTPS Suga health URL. Both `/health/autopinger` and
-`/health/autopingerupstream` are accepted. The response verifies only that the
-listener is reachable and identifies the configured region; it does not prove Aiven
-connectivity or upstream-provider availability.
+This is the **target example only**. Do not add `eu` or `asia` to
+`AUTO_PINGER_REGIONS` until each separate instance is deployed, its health URL
+returns that region's identity, and its path routing is working. This variable is the
+public Nish Server list; adding an unready region would advertise an unavailable
+server.
 
-Use the plural `AUTO_PINGER_REGIONS` on the Vercel API and singular
-`AUTO_PINGER_REGION` on the Suga worker. Set `us` only when the worker is deployed in
-the matching physical US region. Redeploy the Vercel API after changing its variables.
-If the dashboard says “No ping servers are configured,” the API is returning an empty
-region list; check `AUTO_PINGER_REGIONS` in the Vercel **Production** environment and
-the latest API deployment. Setting it only in Cloudflare Pages will not change the
-production API response. If testing a preview that runs the Pages Functions directly
-instead of proxying to Vercel, configure the corresponding API variables in that
-preview's Pages environment as well.
+`AUTO_PINGER_HEALTH_URLS` is a JSON object mapping each live region to a public HTTPS
+health URL. Root paths (`/health/autopinger` or `/health/autopingerupstream`) and
+region-prefixed paths (`/<region>/health/autopinger` or
+`/<region>/health/autopingerupstream`) are accepted. With a shared hostname, the
+fronting router must dispatch `/us/*`, `/eu/*`, and `/asia/*` to the corresponding
+separate instance. The application accepts these paths but does not create that
+routing; Suga's path-routing capability and a hostname have not been supplied or
+verified. If Suga cannot route those paths, use a distinct public HTTPS hostname per
+instance and map each to its root health path instead. Do not configure a placeholder
+host as a live endpoint.
+
+The metrics probe uses the matching `/health/autopinger/metrics` or
+`/<region>/health/autopinger/metrics` path and sends `Authorization: Bearer ...` only
+from the Vercel API. The token is never returned to
+the browser or written to logs. Generate a random 32-byte hex value (for example,
+`openssl rand -hex 32`), then store the same secret in Vercel Production and each
+regional service. The health response verifies reachability and region identity; it
+does not prove database connectivity or any unrelated service's health. CPU/RAM
+percentages come from cgroup resource limits where exposed; unavailable readings are
+shown as unavailable rather than inferred from host totals.
+
+Set plural `AUTO_PINGER_REGIONS` and `AUTO_PINGER_HEALTH_URLS` in the Vercel
+**Production API** environment. Set singular `AUTO_PINGER_REGION` on every distinct
+worker instance (`us`, `eu`, or `asia`) and place it in the matching physical region.
+For the existing combined US service, the Telegram HTTP listener serves its health
+route. Additional worker-only instances can start with `node index.mjs` and must have
+a public listener on the port Suga routes. Redeploy the Vercel API after changing its
+variables. Setting them only in Cloudflare Pages does not change production API
+behavior. For Pages previews that execute their Functions instead of proxying to
+Vercel, configure the equivalent API variables in that preview environment.
+
+### Separate Europe and Asia-Pacific worker services
+
+Keep the existing combined bot/worker service as the US instance if it is physically
+in the US. Create two **separate worker-only Suga services** for the selected `eu` and
+`asia` regions, each with the same `workers/suga` working directory, Node 22.19+,
+`npm ci --omit=dev`, and start command `node index.mjs` (not `node combined.mjs`, which
+would start a second Telegram bot). Each service needs:
+
+```text
+AIVEN_DATABASE_URL=<same writable SSL-enabled database URL>
+AUTO_PINGER_REGION=eu                  # use asia in the Asia-Pacific service
+AUTO_PINGER_METRICS_TOKEN=<same secret as Vercel and the US instance>
+HOST=0.0.0.0
+PORT=<the internal port routed by that service>
+```
+
+The two instances share monitor storage but claim only their own region's queued
+checks. The worker-only listener binds `HOST:PORT` and supports both root health paths
+and its own `/<region>/health/...` paths. `AUTO_PINGER_HEALTH_URLS` remains Vercel-only.
+Do not add `eu` or `asia` to `AUTO_PINGER_REGIONS` until their listeners are public,
+region-identity probes succeed, and any shared-host routing is confirmed.
 
 The same writable, SSL-enabled Aiven URL must be present in Vercel and Suga and allow
 connections from both. The runtime creates/upgrades the single

@@ -10,12 +10,14 @@ import {
   pingIcmpTarget,
   pingTarget,
   probeAutoPingerHealth,
+  probeAutoPingerMetrics,
   resolvePublicHost,
   validateIcmpTarget,
   validateTargetUrl,
 } from "../workers/suga/security.js";
 import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
 import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
+import { createAutoPingerResourceSampler } from "../services/nish-ai-telegramme/src/resourceMetrics.js";
 import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/storage.js";
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
@@ -148,19 +150,29 @@ test("HTTP response status is recorded without following redirects or buffering 
   assert.ok(result.checkedAt);
 });
 
-test("standalone Suga worker binds a minimal region health listener on PORT", async () => {
+test("standalone worker binds region-aware health and token-protected metrics routes on PORT", async () => {
   assert.equal(createAutoPingerHealthServer({ env: { AUTO_PINGER_REGION: "us" } }), null);
-  const health = createAutoPingerHealthServer({ env: { PORT: "0", HOST: "127.0.0.1", AUTO_PINGER_REGION: "us" }, logger: { info() {} } });
+  const token = "a".repeat(64);
+  const health = createAutoPingerHealthServer({
+    env: { PORT: "0", HOST: "127.0.0.1", AUTO_PINGER_REGION: "us", AUTO_PINGER_METRICS_TOKEN: token },
+    logger: { info() {} },
+    sampleResources: async () => ({ cpuPercent: 19.5, memoryPercent: 42.3 }),
+  });
   assert.ok(health);
   const address = await health.listen();
   const origin = `http://127.0.0.1:${address.port}`;
   try {
-    for (const path of ["/health/autopinger", "/health/autopingerupstream"]) {
+    for (const path of ["/health/autopinger", "/health/autopingerupstream", "/us/health/autopinger"]) {
       const response = await fetch(`${origin}${path}`);
       assert.equal(response.status, 200);
-      assert.deepEqual(await response.json(), { ok: true, service: "suga-auto-pinger", region: "us" });
+      assert.deepEqual(await response.json(), { ok: true, service: "nish-auto-pinger", region: "us" });
     }
+    assert.equal((await fetch(`${origin}/eu/health/autopinger`)).status, 404);
     assert.equal((await fetch(`${origin}/health/autopingerupstream/extra`)).status, 404);
+    assert.equal((await fetch(`${origin}/us/health/autopinger/metrics`)).status, 404);
+    const metrics = await fetch(`${origin}/us/health/autopinger/metrics`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(metrics.status, 200);
+    assert.deepEqual(await metrics.json(), { ok: true, service: "nish-auto-pinger", region: "us", cpuPercent: 19.5, memoryPercent: 42.3 });
   } finally { await health.close(); }
 
   const noRegion = createAutoPingerHealthServer({ env: { PORT: "0", HOST: "127.0.0.1" }, logger: { info() {} } });
@@ -182,7 +194,7 @@ test("server-health latency accepts only a bounded HTTPS response for the reques
         response.headers = { "content-type": "application/json; charset=utf-8" };
         setImmediate(() => {
           onResponse(response);
-          response.emit("data", Buffer.from(JSON.stringify({ ok: true, service: "suga-auto-pinger", region: "us" })));
+          response.emit("data", Buffer.from(JSON.stringify({ ok: true, service: "nish-auto-pinger", region: "us" })));
           response.emit("end");
         });
       } });
@@ -200,7 +212,7 @@ test("server-health latency accepts only a bounded HTTPS response for the reques
       const response = new EventEmitter();
       response.statusCode = 200;
       response.headers = { "content-type": "application/json" };
-      setImmediate(() => { onResponse(response); response.emit("data", Buffer.from('{"ok":true,"service":"suga-auto-pinger","region":"eu"}')); response.emit("end"); });
+      setImmediate(() => { onResponse(response); response.emit("data", Buffer.from('{"ok":true,"service":"nish-auto-pinger","region":"eu"}')); response.emit("end"); });
     } }),
   });
   assert.deepEqual(mismatched, { status: "unavailable", latencyMs: null, checkedAt: mismatched.checkedAt });
@@ -213,6 +225,84 @@ test("server-health latency accepts only a bounded HTTPS response for the reques
     assert.equal(result.latencyMs, null);
   }
   assert.equal(probes, 0);
+});
+
+test("health probes accept region-prefixed routes only for the matching worker identity", async () => {
+  let requested;
+  const result = await probeAutoPingerHealth("https://shared.example/eu/health/autopinger", "eu", {
+    lookupAll: PUBLIC_DNS,
+    requestImpl: (url, _options, onResponse) => fakeRequest({ onEnd: () => {
+      requested = url.href;
+      const response = new EventEmitter();
+      response.statusCode = 200;
+      response.headers = { "content-type": "application/json" };
+      setImmediate(() => { onResponse(response); response.emit("data", Buffer.from('{"ok":true,"service":"nish-auto-pinger","region":"eu"}')); response.emit("end"); });
+    } }),
+  });
+  assert.equal(result.status, "healthy");
+  assert.equal(requested, "https://shared.example/eu/health/autopinger");
+  const mismatchedPath = await probeAutoPingerHealth("https://shared.example/us/health/autopinger", "eu", {
+    requestImpl: () => { throw new Error("mismatched route must not be requested"); },
+  });
+  assert.equal(mismatchedPath.status, "unavailable");
+});
+
+test("resource metrics probe uses a region-matched HTTPS path and a private bearer header", async () => {
+  const token = "b".repeat(64);
+  let requested;
+  const metrics = await probeAutoPingerMetrics("https://shared.example/eu/health/autopingerupstream", token, "eu", {
+    lookupAll: PUBLIC_DNS,
+    requestImpl: (url, options, onResponse) => {
+      requested = { url: url.href, authorization: options.headers.authorization };
+      return fakeRequest({ onEnd: () => {
+        const response = new EventEmitter();
+        response.statusCode = 200;
+        response.headers = { "content-type": "application/json; charset=utf-8" };
+        setImmediate(() => {
+          onResponse(response);
+          response.emit("data", Buffer.from('{"ok":true,"service":"nish-auto-pinger","region":"eu","cpuPercent":28.4,"memoryPercent":61.9}'));
+          response.emit("end");
+        });
+      } });
+    },
+  });
+  assert.deepEqual(metrics, { ok: true, cpuPercent: 28.4, memoryPercent: 61.9 });
+  assert.deepEqual(requested, {
+    url: "https://shared.example/eu/health/autopinger/metrics",
+    authorization: `Bearer ${token}`,
+  });
+
+  let calls = 0;
+  const invalid = await probeAutoPingerMetrics("http://shared.example/eu/health/autopinger", token, "eu", {
+    requestImpl: () => { calls++; throw new Error("must not request an invalid URL"); },
+  });
+  assert.deepEqual(invalid, { ok: false, cpuPercent: null, memoryPercent: null });
+  assert.equal(calls, 0);
+});
+
+test("cgroup resource sampler returns bounded RAM and interval CPU percentages without host-wide guesses", async () => {
+  let now = 1_000;
+  let cpuUsage = 1_000_000;
+  let memoryUsage = 536_870_912;
+  const files = {
+    "/sys/fs/cgroup/cpu.max": "50000 100000",
+    "/sys/fs/cgroup/memory.max": "1073741824",
+  };
+  const sampler = createAutoPingerResourceSampler({
+    readFileImpl: async path => {
+      if (path === "/sys/fs/cgroup/cpu.stat") return `usage_usec ${cpuUsage}`;
+      if (path === "/sys/fs/cgroup/memory.current") return String(memoryUsage);
+      if (Object.hasOwn(files, path)) return files[path];
+      throw Object.assign(new Error("missing cgroup file"), { code: "ENOENT" });
+    },
+    clock: () => now,
+    parallelismImpl: () => 4,
+  });
+  assert.deepEqual(await sampler(), { cpuPercent: null, memoryPercent: 50 });
+  now += 1_000;
+  cpuUsage += 250_000;
+  memoryUsage = 805_306_368;
+  assert.deepEqual(await sampler(), { cpuPercent: 50, memoryPercent: 75 });
 });
 
 test("ICMP targets are bare public hosts, resolve safely, and never accept private or URL-form targets", async () => {
@@ -393,7 +483,7 @@ test("Suga does not report a claimed ping as completed when its result row was n
 
   assert.deepEqual(await scheduler.tick(), { skipped: false, scannedDatabases: 1, claimed: 1, completed: 0 });
   assert.deepEqual(logs.map(logFields), [{ event: "ping-result-save-failed" }]);
-  assert.ok(logs.every(args => args.length === 1 && /^\[suga\] \{/.test(args[0])));
+  assert.ok(logs.every(args => args.length === 1 && /^\[us-auto-pinger\] \{/.test(args[0])));
   assert.doesNotMatch(JSON.stringify(logs), /account-db|secret|one\.example/);
 });
 
@@ -435,7 +525,7 @@ test("Suga reports a missing Aiven URL once instead of repeating legacy shard wa
   const warnings = logs.filter(args => logFields(args).event === "database-not-configured");
   assert.deepEqual(result, { stopped: true });
   assert.deepEqual(warnings.map(logFields), [{ event: "database-not-configured", requiredVariable: "AIVEN_DATABASE_URL" }]);
-  assert.ok(logs.every(args => args.length === 1 && /^\[suga\] \{/.test(args[0])));
+  assert.ok(logs.every(args => args.length === 1 && /^\[us-auto-pinger\] \{/.test(args[0])));
   assert.doesNotMatch(JSON.stringify(logs), /no-available-shards|NEON_DATABASE_PINGER/);
 });
 
@@ -476,7 +566,7 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
     error: { name: "Error", code: "ECONNREFUSED" },
   });
   assert.deepEqual(connected.map(logFields), [{ event: "database-connected", databaseKey: "AIVEN_DATABASE_URL" }]);
-  assert.ok(logs.every(args => args.length === 1 && /^\[suga\] \{/.test(args[0])));
+  assert.ok(logs.every(args => args.length === 1 && /^\[us-auto-pinger\] \{/.test(args[0])));
   assert.equal(claims, 1);
   assert.doesNotMatch(JSON.stringify(logs), /secret|account-db\.aivencloud\.com|postgres:\/\//);
 });

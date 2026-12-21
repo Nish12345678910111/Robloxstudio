@@ -2,14 +2,17 @@ import { pathToFileURL } from "node:url";
 import { createAutoPingerStore } from "./storage.js";
 import { createSugaScheduler } from "./scheduler.js";
 import { createAutoPingerHealthServer } from "./health.mjs";
+import { getAutoPingerWorkerRegion } from "./regions.js";
 
 export { createSugaScheduler, sugaConfig } from "./scheduler.js";
 export { createAutoPingerStore, discoverAutoPingerDatabase } from "./storage.js";
 export { AUTO_PINGER_HEALTH_PATHS, createAutoPingerHealthServer } from "./health.mjs";
-export { AutoPingerTargetError, parsePublicHttpUrl, parsePublicIcmpHost, pingIcmpTarget, pingTarget, probeAutoPingerHealth, resolvePublicHost, validateIcmpTarget, validateTargetUrl } from "./security.js";
+export { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
+export { AutoPingerTargetError, parsePublicHttpUrl, parsePublicIcmpHost, pingIcmpTarget, pingTarget, probeAutoPingerHealth, probeAutoPingerMetrics, resolvePublicHost, validateIcmpTarget, validateTargetUrl } from "./security.js";
 export { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, normalizeAutoPingerRegion } from "./regions.js";
 
 export async function runSugaWorker({ env = process.env, logger = console } = {}) {
+  const region = getAutoPingerWorkerRegion(env);
   const stop = new AbortController();
   const handleStop = () => stop.abort();
   process.once("SIGINT", handleStop);
@@ -19,7 +22,13 @@ export async function runSugaWorker({ env = process.env, logger = console } = {}
   try {
     healthServer = createAutoPingerHealthServer({ env, logger });
     if (healthServer) await healthServer.listen();
-    store = createAutoPingerStore({ logger });
+    const storageLogger = {
+      warn(...args) {
+        const message = String(args[0] || "").replace(/^\[suga storage\]\s*/, "");
+        logger?.warn?.(`[${region}-auto-pinger] ${message}`, ...args.slice(1));
+      },
+    };
+    store = createAutoPingerStore({ logger: storageLogger });
     const scheduler = createSugaScheduler({ env, store, logger });
     return await scheduler.run({ signal: stop.signal });
   } finally {
@@ -33,7 +42,7 @@ const invokedPath = process.argv[1] ? pathToFileURL(process.argv[1]).href : "";
 if (invokedPath && invokedPath === import.meta.url) {
   runSugaWorker().catch(error => {
     // Only classify the failure. Never serialize the raw URL, message, or stack.
-    console.error(`[suga] ${JSON.stringify({
+    console.error(`[${getAutoPingerWorkerRegion(process.env)}-auto-pinger] ${JSON.stringify({
       event: "worker-exited",
       name: String(error?.name || "Error").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 48),
       code: String(error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 36) || "unknown",

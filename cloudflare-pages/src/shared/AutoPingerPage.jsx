@@ -282,15 +282,23 @@ export default function AutoPingerPage() {
         for (const id of ids) {
           const check = returned.find(item => item?.id === id);
           const validStatus = ["healthy", "unavailable", "not_configured", "misconfigured"].includes(check?.status);
+          const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
+            ? Math.round(value * 10) / 10
+            : null;
+          const cpuPercent = validStatus && check.status === "healthy" ? validPercent(check.cpuPercent) : null;
+          const memoryPercent = validStatus && check.status === "healthy" ? validPercent(check.memoryPercent) : null;
+          const metricsAvailable = check?.metricsAvailable === true && (cpuPercent != null || memoryPercent != null);
           next[id] = validStatus ? {
             status: check.status,
             latencyMs: check.status === "healthy" && Number.isFinite(check.latencyMs) && check.latencyMs >= 0
               ? check.latencyMs
               : null,
+            cpuPercent: metricsAvailable ? cpuPercent : null,
+            memoryPercent: metricsAvailable ? memoryPercent : null,
             ...(typeof check.checkedAt === "string" && Number.isFinite(Date.parse(check.checkedAt))
               ? { checkedAt: check.checkedAt }
               : {}),
-          } : { status: "unavailable", latencyMs: null };
+          } : { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null };
         }
         setServerLatencies(next);
       } catch {
@@ -323,8 +331,8 @@ export default function AutoPingerPage() {
     event.preventDefault();
     if (serverConfigStatus !== "ready" || !servers.some(server => server.id === serverRegion)) {
       setPageError(serverConfigStatus === "failed"
-        ? "Ping server settings are unavailable. Refresh the list and try again."
-        : "Choose one of the available ping servers before saving.");
+        ? "Nish Server settings are unavailable. Refresh the list and try again."
+        : "Choose an available Nish Server before saving.");
       return;
     }
     setBusyKey("create");
@@ -458,7 +466,7 @@ export default function AutoPingerPage() {
         <p><a href={loginUrl}>Open account sign-in</a></p>
       </section>}
 
-      {access === "signed-in" && serverConfigStatus === "loading" && <section className="auto-pinger-state" role="status" aria-live="polite"><span className="auto-pinger-spinner" /><h2>Loading Auto Pinger</h2><p>Loading your saved monitors and available ping servers…</p></section>}
+      {access === "signed-in" && serverConfigStatus === "loading" && <section className="auto-pinger-state" role="status" aria-live="polite"><span className="auto-pinger-spinner" /><h2>Loading Auto Pinger</h2><p>Loading your saved monitors and Nish Servers…</p></section>}
 
       {access === "signed-in" && serverConfigStatus !== "loading" && <>
         <section className="auto-pinger-dashboard-head">
@@ -476,12 +484,12 @@ export default function AutoPingerPage() {
             <div className="auto-pinger-controls">
               <ServerSelectionList
                 id="auto-pinger-server"
-                label="Ping server"
+                label="Nish Server"
                 servers={servers}
                 value={serverRegion}
                 onChange={setServerRegion}
                 disabled={serverConfigStatus !== "ready" || !servers.length}
-                emptyText={serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}
+                emptyText={serverConfigStatus === "failed" ? "Nish Servers unavailable" : "No Nish Server configured"}
                 latencies={serverLatencies}
               />
               <label className="auto-pinger-field" htmlFor="auto-pinger-type"><span>Monitor type</span><select id="auto-pinger-type" value={monitorType} onChange={event => { const type = event.target.value; setMonitorType(type); if (type !== "http") setMethod("GET"); }}><option value="http">HTTP status</option><option value="keyword">GET keyword check</option><option value="icmp">ICMP ping</option></select></label>
@@ -491,9 +499,9 @@ export default function AutoPingerPage() {
               <button type="submit" className="auto-pinger-primary auto-pinger-save" disabled={busyKey === "create" || monitors.length >= limit || serverConfigStatus !== "ready" || !servers.length || !serverRegion}>{busyKey === "create" ? "Saving…" : "Save monitor"}<span aria-hidden="true">↗</span></button>
             </div>
           </form>
-          {serverConfigStatus === "ready" && !servers.length && <p className="auto-pinger-alert" role="status">No ping servers are configured. Production API requests are served by Vercel behind Cloudflare Pages. Set <code>AUTO_PINGER_REGIONS</code> in the Vercel Production API environment to the IDs of live Suga workers (for example, us), give each worker the matching <code>AUTO_PINGER_REGION</code>, then redeploy the API.</p>}
-          {serverConfigStatus === "failed" && !servers.length && <p className="auto-pinger-alert" role="status">Ping server settings could not be loaded. Refresh the list before adding a monitor.</p>}
-          <p className="auto-pinger-privacy-note"><b>Safety &amp; privacy:</b> HTTP(S) checks and ICMP pings accept public hosts only. Local, private, reserved, and cloud metadata addresses are blocked. URLs with embedded login details or credential-like query parameters are rejected. Keyword checks use GET, compare response text case-insensitively, and inspect at most 64 KiB. ICMP requires the Suga host to provide the native ping utility and allow ICMP egress; the provider may block it. Custom headers, passwords, and request bodies are not supported or saved.</p>
+          {serverConfigStatus === "ready" && !servers.length && <p className="auto-pinger-alert" role="status">No Nish Servers are available right now. Please try again later. If this continues, contact support.</p>}
+          {serverConfigStatus === "failed" && !servers.length && <p className="auto-pinger-alert" role="status">Nish Server settings could not be loaded. Refresh the list before adding a monitor.</p>}
+          <p className="auto-pinger-privacy-note"><b>Safety &amp; privacy:</b> HTTP(S) checks and ICMP pings accept public hosts only. Local, private, reserved, and cloud metadata addresses are blocked. URLs with embedded login details or credential-like query parameters are rejected. Keyword checks use GET, compare response text case-insensitively, and inspect at most 64 KiB. ICMP checks require the selected Nish Server to support outbound ICMP; some network routes may block it. Custom headers, passwords, and request bodies are not supported or saved.</p>
         </section>
 
         <section className="auto-pinger-monitor-list" aria-label="Saved monitors">
@@ -510,12 +518,12 @@ export default function AutoPingerPage() {
                 <div className="auto-pinger-controls">
                   <ServerSelectionList
                     id={`edit-server-${monitor.id}`}
-                    label="Ping server"
+                    label="Nish Server"
                     servers={servers}
                     value={editDraft.serverRegion}
                     onChange={serverRegion => setEditDraft(current => ({ ...current, serverRegion }))}
                     disabled={serverConfigStatus !== "ready" || !servers.length || busyKey === monitor.id}
-                    emptyText={serverConfigStatus === "failed" ? "Ping servers unavailable" : "No ping server configured"}
+                    emptyText={serverConfigStatus === "failed" ? "Nish Servers unavailable" : "No Nish Server configured"}
                     latencies={serverLatencies}
                   />
                   <label className="auto-pinger-field" htmlFor={`edit-type-${monitor.id}`}><span>Monitor type</span><select id={`edit-type-${monitor.id}`} value={editDraft.monitorType} onChange={event => { const type = event.target.value; setEditDraft(current => ({ ...current, monitorType: type, method: type === "http" ? current.method : "GET" })); }}><option value="http">HTTP status</option><option value="keyword">GET keyword check</option><option value="icmp">ICMP ping</option></select></label>
@@ -530,7 +538,7 @@ export default function AutoPingerPage() {
                 <div className={`auto-pinger-result ${statusTone(monitor)}`}><span>LAST STATUS</span><b>{pendingPings.has(monitor.id) ? "PING QUEUED" : statusLabel(monitor)}</b></div>
                 <div><span>LATENCY</span><b>{monitor.lastLatencyMs == null ? "—" : `${monitor.lastLatencyMs} ms`}</b></div>
                 <div><span>LAST PINGED</span><b>{formatTime(monitor.lastCheckedAt)}</b></div>
-                <div><span>PING SERVER</span><b>{serverLabel(monitor.serverRegion || AUTO_PINGER_DEFAULT_REGION, servers)}</b></div>
+                <div><span>NISH SERVER</span><b>{serverLabel(monitor.serverRegion || AUTO_PINGER_DEFAULT_REGION, servers)}</b></div>
                 <div><span>SCHEDULE</span><b>{monitor.enabled ? INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds}s` : "Paused"}</b></div>
               </div>
               <div className="auto-pinger-monitor-actions">

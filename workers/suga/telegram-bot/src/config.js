@@ -34,6 +34,11 @@ function normalizeHealthRegion(raw) {
   return /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(value) ? value : "";
 }
 
+function normalizeAutoPingerMetricsToken(raw) {
+  const value = String(raw || "").trim();
+  return value.length >= 32 && value.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(value) ? value : "";
+}
+
 function parseBoundedInt(raw, fallback, min, max, name) {
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
   const parsed = Number.parseInt(String(raw).trim(), 10);
@@ -109,6 +114,7 @@ export function loadConfig(env = process.env) {
     tunnelConfigured: Boolean(env.CLOUDFLARE_TUNNEL_TOKEN),
     telegramBotToken,
     autoPingerRegion: normalizeHealthRegion(env.AUTO_PINGER_REGION),
+    autoPingerMetricsToken: normalizeAutoPingerMetricsToken(env.AUTO_PINGER_METRICS_TOKEN),
     telegramApiBase: String(env.TELEGRAM_API_BASE || "https://api.telegram.org").replace(/\/+$/, ""),
     telegramMode: modeRaw,
     telegramWebhookUrl: webhookUrl,

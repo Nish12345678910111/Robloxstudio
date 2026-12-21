@@ -21,6 +21,14 @@ const WORKER_BASE_ENV = new Set([
   "NODE_OPTIONS",
   "NODE_EXTRA_CA_CERTS",
 ]);
+const WORKER_AUTO_PINGER_ENV = new Set([
+  "AUTO_PINGER_REGION",
+  "AUTO_PINGER_POLL_INTERVAL_MS",
+  "AUTO_PINGER_MAX_CONCURRENT_PINGS",
+  "AUTO_PINGER_MAX_BUFFERED_MONITORS",
+  "AUTO_PINGER_REQUEST_TIMEOUT_MS",
+  "AUTO_PINGER_JITTER_PERCENT",
+]);
 
 function safeToken(value, fallback = "unknown", maximum = 48) {
   return String(value || fallback).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, maximum) || fallback;
@@ -37,8 +45,8 @@ function forwardChildOutput(child, service, stdout, stderr) {
     lines.on("line", line => {
       if (!line.trim()) return;
       // Collapse the worker's internal labels into the one source label exposed by Suga.
-      const message = service === "auto-pinger"
-        ? line.replace(/^\[(?:suga(?: storage)?|auto-pinger)\]\s*/, "")
+      const message = service.endsWith("-auto-pinger")
+        ? line.replace(/^\[(?:suga(?: storage)?|(?:[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?-)?auto-pinger)\]\s*/i, "")
         : line;
       try { destination.write(`[${service}] ${message}\n`); } catch { /* Child logging must not affect supervision. */ }
     });
@@ -50,7 +58,12 @@ export function combinedServiceEnvironments(source = process.env) {
   const telegram = Object.fromEntries(entries.filter(([key]) => key !== "AIVEN_DATABASE_URL" && !key.startsWith("AUTO_PINGER_")));
   const region = normalizeAutoPingerRegion(source?.AUTO_PINGER_REGION);
   if (region) telegram.AUTO_PINGER_REGION = region;
-  const worker = Object.fromEntries(entries.filter(([key]) => WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || key.startsWith("AUTO_PINGER_")));
+  const metricsToken = String(source?.AUTO_PINGER_METRICS_TOKEN || "").trim();
+  if (metricsToken.length >= 32 && metricsToken.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(metricsToken)) {
+    telegram.AUTO_PINGER_METRICS_TOKEN = metricsToken;
+  }
+  const worker = Object.fromEntries(entries.filter(([key]) =>
+    WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));
   return Object.freeze({ telegram: Object.freeze(telegram), worker: Object.freeze(worker) });
 }
 
@@ -119,8 +132,9 @@ export function startCombinedSugaService({
     void shutdown("SIGTERM", true);
   }
 
+  const workerRegion = normalizeAutoPingerRegion(childEnvs.worker.AUTO_PINGER_REGION) || "us";
   const specifications = [
-    { service: "auto-pinger", args: ["index.mjs"], cwd: workerDirectory, env: childEnvs.worker },
+    { service: `${workerRegion}-auto-pinger`, args: ["index.mjs"], cwd: workerDirectory, env: childEnvs.worker },
     { service: "telegram-bot", args: ["src/index.js"], cwd: telegramDirectory, env: childEnvs.telegram },
   ];
 

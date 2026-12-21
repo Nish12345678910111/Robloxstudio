@@ -27,6 +27,7 @@ const ENV = {
   AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/db?sslmode=require",
   AUTO_PINGER_REGION: "us",
   AUTO_PINGER_MAX_CONCURRENT_PINGS: "2",
+  AUTO_PINGER_METRICS_TOKEN: "e".repeat(64),
   TELEGRAM_BOT_TOKEN: "telegram-secret",
   TEMPAICHAT_API_TOKEN: "upstream-secret",
   BOT_CHAT_PASSWORD: "private-password",
@@ -85,17 +86,19 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.PORT, "3000");
   assert.equal(telegram.AIVEN_DATABASE_URL, undefined);
   assert.equal(telegram.AUTO_PINGER_REGION, "us", "the health identity needs the operator-selected worker region");
+  assert.equal(telegram.AUTO_PINGER_METRICS_TOKEN, ENV.AUTO_PINGER_METRICS_TOKEN);
   assert.equal(telegram.AUTO_PINGER_MAX_CONCURRENT_PINGS, undefined);
 
   assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
   assert.equal(worker.AUTO_PINGER_REGION, "us");
   assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
+  assert.equal(worker.AUTO_PINGER_METRICS_TOKEN, undefined);
+  assert.equal(worker.PORT, undefined);
   assert.equal(worker.PATH, "/usr/bin");
   assert.equal(worker.HOME, "/home/suga");
   assert.equal(worker.TELEGRAM_BOT_TOKEN, undefined);
   assert.equal(worker.BOT_CHAT_PASSWORD, undefined);
   assert.equal(worker.DATABASE_URL, undefined);
-  assert.equal(worker.PORT, undefined);
 });
 
 test("combined Suga launcher starts both apps directly and forwards graceful shutdown", async () => {
@@ -135,11 +138,11 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
   assert.equal(supervisor.children.length, 2);
 
   children[0].stdout.write('[suga] {"event":"worker-started"}\n');
-  children[0].stderr.write('[suga storage] {"event":"idle-pool-error"}\n');
+  children[0].stderr.write('[us-auto-pinger] {"event":"idle-pool-error"}\n');
   children[1].stderr.write('{"level":"warn","msg":"telegram warning"}\n');
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(stdoutText, '[auto-pinger] {"event":"worker-started"}\n');
-  assert.ok(stderrText.includes('[auto-pinger] {"event":"idle-pool-error"}\n'));
+  assert.equal(stdoutText, '[us-auto-pinger] {"event":"worker-started"}\n');
+  assert.ok(stderrText.includes('[us-auto-pinger] {"event":"idle-pool-error"}\n'));
   assert.ok(stderrText.includes('[telegram-bot] {"level":"warn","msg":"telegram warning"}\n'));
   assert.ok(stderrText.split("\n").filter(Boolean).every(line => !line.startsWith("[suga")));
   assert.doesNotMatch(stdoutText + stderrText, /suga combined/);

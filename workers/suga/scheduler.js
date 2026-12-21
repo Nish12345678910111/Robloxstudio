@@ -19,7 +19,7 @@ export function sugaConfig(env = {}) {
   });
 }
 
-function safeLog(logger, level, fields) {
+function safeLog(logger, level, fields, region) {
   const safe = { ...fields };
   if (safe.error) {
     safe.error = {
@@ -27,7 +27,10 @@ function safeLog(logger, level, fields) {
       code: String(safe.error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 36) || "unknown",
     };
   }
-  logger?.[level]?.(`[suga] ${JSON.stringify(safe)}`);
+  const prefix = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(String(region || ""))
+    ? `[${region}-auto-pinger]`
+    : "[auto-pinger]";
+  logger?.[level]?.(`${prefix} ${JSON.stringify(safe)}`);
 }
 
 async function mapConcurrent(values, concurrency, operation) {
@@ -69,6 +72,7 @@ export function createSugaScheduler({
   random = Math.random,
 } = {}) {
   const config = sugaConfig(env);
+  const log = (level, fields) => safeLog(logger, level, fields, config.region);
   let ticking = false;
   let missingDatabaseLogged = false;
   let databaseConnectedLogged = false;
@@ -94,11 +98,11 @@ export function createSugaScheduler({
           random,
           region: config.region,
         });
-        if (!databaseConnectedLogged) safeLog(logger, "info", { event: "database-connected", databaseKey: database.key });
+        if (!databaseConnectedLogged) log("info", { event: "database-connected", databaseKey: database.key });
         databaseConnectedLogged = true;
         databaseFailureLogged = false;
       } catch (error) {
-        if (!databaseFailureLogged) safeLog(logger, "warn", { event: "database-scan-skipped", databaseKey: database.key, error });
+        if (!databaseFailureLogged) log("warn", { event: "database-scan-skipped", databaseKey: database.key, error });
         databaseConnectedLogged = false;
         databaseFailureLogged = true;
       }
@@ -118,9 +122,9 @@ export function createSugaScheduler({
         try {
           const saved = await store.recordPingResult(database, monitor.id, result);
           if (saved) completed++;
-          else safeLog(logger, "warn", { event: "ping-result-save-failed" });
+          else log("warn", { event: "ping-result-save-failed" });
         } catch (error) {
-          safeLog(logger, "warn", { event: "ping-result-save-failed", error });
+          log("warn", { event: "ping-result-save-failed", error });
         }
       });
       return { skipped: false, scannedDatabases, claimed: due.length, completed };
@@ -128,7 +132,7 @@ export function createSugaScheduler({
   }
 
   async function run({ signal } = {}) {
-    safeLog(logger, "info", {
+    log("info", {
       event: "worker-started",
       pingRegion: config.region,
       pollIntervalMs: config.pollIntervalMs,
@@ -141,12 +145,12 @@ export function createSugaScheduler({
       const result = await tick();
       if (result.scannedDatabases === 0) {
         if (!missingDatabaseLogged) {
-          safeLog(logger, "warn", { event: "database-not-configured", requiredVariable: "AIVEN_DATABASE_URL" });
+          log("warn", { event: "database-not-configured", requiredVariable: "AIVEN_DATABASE_URL" });
         }
         missingDatabaseLogged = true;
       } else {
         missingDatabaseLogged = false;
-        if (result.claimed) safeLog(logger, "info", { event: "batch-complete", ...result });
+        if (result.claimed) log("info", { event: "batch-complete", ...result });
       }
       const elapsed = Math.max(0, Number(clock()) - startedAt);
       await waitFor(Math.max(0, config.pollIntervalMs - elapsed), signal);

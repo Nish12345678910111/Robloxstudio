@@ -13,6 +13,7 @@ import { discoverLegacyAutoPingerSources, migrateLegacyAutoPingerData } from "..
 import { AUTO_PINGER_PAGE_PATH, getAutoPingerCanonicalRedirect } from "../cloudflare-pages/src/shared/autopinger-routes.js";
 import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegions } from "../workers/suga/regions.js";
 import { AUTO_PINGER_PAGE_META } from "../cloudflare-pages/src/shared/autopinger-seo.js";
+import { recommendedAutoPingerServerId } from "../cloudflare-pages/src/shared/auto-pinger-server-selection.js";
 import { getNishSitemapEntries } from "../cloudflare-pages/src/shared/nish-devtools-sitemap.js";
 import { DIRECTORY_ITEMS } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
 import { onRequest as pagesMiddleware } from "../functions/_middleware.js";
@@ -42,7 +43,7 @@ test("Auto Pinger aliases redirect to the canonical dashboard while retaining qu
   assert.match(redirects, /^\/nish1\/autopinger\/bot\/ \/nish1\/autopinger\/bot 301$/m);
 });
 
-test("combined Suga deployment preserves the worker directory and identifies the Vercel API region setting", () => {
+test("regional Auto Pinger deployment documents separate workers and private path/metrics configuration", () => {
   const deployment = read("../docs/separate-services.md");
   const workerReadme = read("../workers/suga/README.md");
   const botReadme = read("../services/nish-ai-telegramme/README.md");
@@ -52,15 +53,22 @@ test("combined Suga deployment preserves the worker directory and identifies the
   assert.ok(deployment.includes("**Working directory:** keep the existing `workers/suga` setting"));
   assert.match(deployment, /npm ci --omit=dev/);
   assert.match(deployment, /node combined\.mjs/);
+  assert.match(deployment, /node index\.mjs/);
   assert.match(deployment, /bundled Telegram bot dependencies/);
   assert.match(deployment, /Vercel API Production/);
-  assert.match(deployment, /prefixes each output line with `\[telegram-bot\]` or `\[auto-pinger\]`/);
+  assert.match(deployment, /per-region label such as/);
+  assert.match(deployment, /\[us-auto-pinger\]/);
+  assert.match(deployment, /AUTO_PINGER_METRICS_TOKEN/);
+  assert.match(deployment, /<shared-suga-host>\/eu\/health\/autopinger/);
+  assert.match(deployment, /fronting router must dispatch/);
   assert.match(deployment, /maximum five-hour lifetime/);
   assert.match(workerReadme, /Vercel Production API/);
+  assert.match(workerReadme, /AUTO_PINGER_REGIONS/);
+  assert.match(workerReadme, /AUTO_PINGER_METRICS_TOKEN/);
   assert.match(botReadme, /node combined\.mjs/);
-  assert.match(page, /AUTO_PINGER_REGIONS/);
-  assert.match(page, /Vercel Production API environment/);
-  assert.doesNotMatch(page, /AUTO_PINGER_REGIONS<\/code> in Cloudflare Pages Production/);
+  assert.match(page, /Nish Servers are available right now/);
+  assert.match(page, /ICMP checks require the selected Nish Server/);
+  assert.doesNotMatch(page, /Production API requests are served by|Suga host|Vercel Production API environment|the provider may block it/i);
   assert.match(apiRoute, /const env = process\.env/);
   assert.match(apiRoute, /dispatchAutoPingerRequest\(request, env/);
   assert.match(pagesMiddlewareSource, /const VERCEL_API_ORIGIN = "https:\/\/nishcloudphone\.vercel\.app"/);
@@ -100,18 +108,37 @@ test("production Pages proxies Auto Pinger requests to Vercel without forwarding
   }
 });
 
-test("ping-server options use configured regions and default to a US worker", () => {
+test("Nish Server options use only configured regions and include the selected Europe and Asia-Pacific locations", () => {
   assert.equal(AUTO_PINGER_DEFAULT_REGION, "us");
   assert.deepEqual(getAutoPingerRegions({}), []);
   assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "" }), []);
-  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us" }), [{ id: "us", label: "US server · United States" }]);
-  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us,eu,us,not a region" }), [
-    { id: "us", label: "US server · United States" },
-    { id: "eu", label: "Europe server" },
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us" }), [{ id: "us", label: "Nish Server · United States" }]);
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us,eu,asia,us,not a region" }), [
+    { id: "us", label: "Nish Server · United States" },
+    { id: "eu", label: "Nish Server · Europe" },
+    { id: "asia", label: "Nish Server · Asia-Pacific" },
   ]);
   assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "constructor" }), [
-    { id: "constructor", label: "CONSTRUCTOR server" },
+    { id: "constructor", label: "Nish Server · CONSTRUCTOR" },
   ]);
+});
+
+test("server recommendations require both secure usage readings and rank by load then latency", () => {
+  const servers = [{ id: "us" }, { id: "eu" }, { id: "asia" }, { id: "partial" }, { id: "unhealthy" }];
+  const checks = {
+    us: { status: "healthy", cpuPercent: 35, memoryPercent: 38, latencyMs: 40 },
+    eu: { status: "healthy", cpuPercent: 40, memoryPercent: 45, latencyMs: 90 },
+    asia: { status: "healthy", cpuPercent: 45, memoryPercent: 35, latencyMs: 60 },
+    partial: { status: "healthy", cpuPercent: 0, memoryPercent: null, latencyMs: 1 },
+    unhealthy: { status: "unavailable", cpuPercent: 0, memoryPercent: 0, latencyMs: 1 },
+  };
+  assert.equal(recommendedAutoPingerServerId(servers, checks), "us", "lowest maximum CPU/RAM load wins");
+  checks.us = { ...checks.us, cpuPercent: 50, memoryPercent: 50, latencyMs: 30 };
+  checks.eu = { ...checks.eu, cpuPercent: 50, memoryPercent: 50, latencyMs: 20 };
+  checks.asia = { ...checks.asia, cpuPercent: 50, memoryPercent: 50, latencyMs: 10 };
+  assert.equal(recommendedAutoPingerServerId(servers, checks), "asia", "latency breaks equal-load ties");
+  checks.asia.latencyMs = checks.eu.latencyMs;
+  assert.equal(recommendedAutoPingerServerId(servers, checks), "eu", "configured list order breaks remaining ties");
 });
 
 test("Auto Pinger uses a compact server list with Select buttons and real two-second latency polling", () => {
@@ -127,8 +154,13 @@ test("Auto Pinger uses a compact server list with Select buttons and real two-se
   assert.ok(list.includes("Select ${server.label}"));
   assert.ok(list.includes("Latency"));
   assert.ok(list.includes("Not configured"));
+  assert.ok(list.includes("cpuPercent"));
+  assert.ok(list.includes("memoryPercent"));
+  assert.ok(list.includes("most headroom"));
+  assert.ok(list.includes("both secure readings available"));
+  assert.ok(list.includes("role=\"meter\""));
   assert.ok(styles.includes(".auto-pinger-server-row"));
-  assert.ok(styles.includes("grid-template-columns:minmax(0,1fr) minmax(118px,auto) auto"));
+  assert.ok(styles.includes("grid-template-columns:minmax(0,1fr) minmax(128px,168px) minmax(108px,auto) auto"));
   assert.ok(styles.includes("@media(max-width:480px)"));
 });
 
@@ -152,11 +184,11 @@ test("the canonical dashboard has route-specific SEO, JSON-LD, sitemap, director
   assert.match(buildConfig, /renderAutoPingerFallback/);
   assert.match(page, /auto-pinger-server/);
   assert.match(page, /LAST PINGED/);
-  assert.match(page, /PING SERVER/);
+  assert.match(page, /NISH SERVER/);
   assert.match(page, /serverConfigStatus === "loading"/);
-  assert.match(page, /Loading your saved monitors and available ping servers/);
+  assert.match(page, /Loading your saved monitors and Nish Servers/);
   assert.match(page, /serverConfigStatus === "ready" && !servers\.length/);
-  assert.match(page, /No ping servers are configured/);
+  assert.match(page, /No Nish Servers are available right now/);
 });
 
 test("All Productions has a keyboard-friendly searchable selector on desktop and mobile", () => {
@@ -251,8 +283,8 @@ test("monitor server choices are returned from configuration and unavailable reg
   const get = await handlers.dispatch(request("/api/autopinger/monitors"), env, ["monitors"], "GET");
   const listing = await get.json();
   assert.deepEqual(listing.servers, [
-    { id: "us", label: "US server · United States" },
-    { id: "eu", label: "Europe server" },
+    { id: "us", label: "Nish Server · United States" },
+    { id: "eu", label: "Nish Server · Europe" },
   ]);
   assert.equal(listing.defaultServerRegion, "us");
 
@@ -274,7 +306,7 @@ test("monitor server choices are returned from configuration and unavailable reg
     body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "asia" },
   }), env, ["monitors"], "POST");
   assert.equal(rejected.status, 400);
-  assert.match(await rejected.text(), /available ping servers/i);
+  assert.match(await rejected.text(), /available Nish Servers/i);
 });
 
 test("keyword and ICMP monitor types are authenticated, validated, and passed to persistence distinctly", async () => {
@@ -328,7 +360,7 @@ test("authenticated server health route returns only configured real probe readi
   const env = {
     AUTO_PINGER_REGIONS: "us,eu",
     AUTO_PINGER_HEALTH_URLS: JSON.stringify({
-      us: "https://us-health.example.test/health/autopingerupstream",
+      us: "https://us-health.example.test/us/health/autopingerupstream",
       eu: "https://eu-health.example.test/health/autopinger?token=must-not-leak",
     }),
   };
@@ -346,14 +378,53 @@ test("authenticated server health route returns only configured real probe readi
   });
   const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
   assert.equal(response.status, 200);
-  assert.deepEqual(checked, [{ url: "https://us-health.example.test/health/autopingerupstream", region: "us", timeoutMs: 1_800 }]);
+  assert.deepEqual(checked, [{ url: "https://us-health.example.test/us/health/autopingerupstream", region: "us", timeoutMs: 1_800 }]);
   assert.deepEqual(await response.json(), { servers: [
-    { id: "us", status: "healthy", latencyMs: 24, checkedAt: "2026-12-12T00:00:00.000Z" },
-    { id: "eu", status: "misconfigured", latencyMs: null, checkedAt: null },
+    { id: "us", status: "healthy", latencyMs: 24, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: "2026-12-12T00:00:00.000Z" },
+    { id: "eu", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: null },
   ] });
 
   const guest = createAutoPingerHandlers({ getUserImpl: async () => null, probeHealthImpl: async () => { throw new Error("must not probe for guests"); } });
   assert.equal((await guest.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET")).status, 401);
+});
+
+test("authenticated server route keeps metrics tokens private and returns only bounded region readings", async () => {
+  const token = "d".repeat(64);
+  const metricsCalls = [];
+  const env = {
+    AUTO_PINGER_REGIONS: "us,eu,asia",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({
+      us: "https://shared.example/us/health/autopinger",
+      eu: "https://shared.example/eu/health/autopinger",
+      asia: "https://shared.example/asia/health/autopinger",
+    }),
+    AUTO_PINGER_METRICS_TOKEN: token,
+  };
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    probeHealthImpl: async (_url, region) => ({ status: "healthy", latencyMs: region === "us" ? 20 : 30, checkedAt: "2026-12-12T00:00:00.000Z" }),
+    probeMetricsImpl: async (url, suppliedToken, region, options) => {
+      metricsCalls.push({ url, token: suppliedToken, region, timeoutMs: options.timeoutMs });
+      if (region === "asia") return { ok: true, cpuPercent: null, memoryPercent: 30 };
+      return region === "eu"
+        ? { ok: true, cpuPercent: 50, memoryPercent: 25 }
+        : { ok: true, cpuPercent: 20, memoryPercent: 40 };
+    },
+  });
+  const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
+  const data = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(metricsCalls.map(({ url, token: supplied, region, timeoutMs }) => ({ url, token: supplied, region, timeoutMs })), [
+    { url: "https://shared.example/us/health/autopinger", token, region: "us", timeoutMs: 1_800 },
+    { url: "https://shared.example/eu/health/autopinger", token, region: "eu", timeoutMs: 1_800 },
+    { url: "https://shared.example/asia/health/autopinger", token, region: "asia", timeoutMs: 1_800 },
+  ]);
+  assert.deepEqual(data.servers.map(({ id, cpuPercent, memoryPercent, metricsAvailable }) => ({ id, cpuPercent, memoryPercent, metricsAvailable })), [
+    { id: "us", cpuPercent: 20, memoryPercent: 40, metricsAvailable: true },
+    { id: "eu", cpuPercent: 50, memoryPercent: 25, metricsAvailable: true },
+    { id: "asia", cpuPercent: null, memoryPercent: 30, metricsAvailable: true },
+  ]);
+  assert.doesNotMatch(JSON.stringify(data), /shared\.example|Bearer|d{16}/);
 });
 
 test("storage changes an existing monitor's server region and queues its next ping", async () => {

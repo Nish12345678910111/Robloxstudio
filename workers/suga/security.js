@@ -5,7 +5,7 @@ import { domainToASCII } from "node:url";
 import http from "node:http";
 import https from "node:https";
 import ipaddr from "ipaddr.js";
-import { AUTO_PINGER_HEALTH_PATHS } from "./health-paths.js";
+import { getAutoPingerMetricsPath, isAutoPingerHealthPath } from "./health-paths.js";
 
 export const AUTO_PINGER_MAX_URL_LENGTH = 2_048;
 export const AUTO_PINGER_MAX_KEYWORD_LENGTH = 200;
@@ -325,7 +325,7 @@ export async function pingTarget(monitor, {
     agent: false,
     maxHeaderSize: 16_384,
     headers: {
-      "user-agent": "Suga-Auto-Pinger/1.0",
+      "user-agent": "Nish-Auto-Pinger/1.0",
       accept: "*/*",
       "accept-encoding": "identity",
       "cache-control": "no-cache",
@@ -435,7 +435,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
   let url;
   try {
     url = parsePublicHttpUrl(value);
-    if (url.protocol !== "https:" || !AUTO_PINGER_HEALTH_PATHS.includes(url.pathname) || url.search || url.hash || url.port) return unavailable();
+    if (url.protocol !== "https:" || !isAutoPingerHealthPath(url.pathname, expectedRegion) || url.search || url.hash || url.port) return unavailable();
   } catch {
     return unavailable();
   }
@@ -477,7 +477,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
           agent: false,
           maxHeaderSize: 4_096,
           headers: {
-            "user-agent": "Suga-Auto-Pinger-Health/1.0",
+            "user-agent": "Nish-Auto-Pinger-Health/1.0",
             accept: "application/json",
             "cache-control": "no-cache",
           },
@@ -500,7 +500,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
             if (Number(response?.statusCode) !== 200 || contentType !== "application/json") { finish(false); return; }
             try {
               const payload = JSON.parse(body);
-              finish(payload?.ok === true && payload?.service === "suga-auto-pinger" && payload?.region === expectedRegion);
+              finish(payload?.ok === true && payload?.service === "nish-auto-pinger" && payload?.region === expectedRegion);
             } catch { finish(false); }
           });
         });
@@ -511,6 +511,117 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
       request?.on?.("error", () => finish(false));
       try { request?.end?.(); }
       catch { finish(false); }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch the worker's token-protected resource snapshot. The caller keeps the
+ * bearer token server-side; only bounded percentages are returned to the API.
+ */
+export async function probeAutoPingerMetrics(value, token, expectedRegion, {
+  timeoutMs = 1_800,
+  lookupAll = defaultLookupAll,
+  requestImpl = defaultRequest,
+  signal,
+} = {}) {
+  const unavailable = () => ({ ok: false, cpuPercent: null, memoryPercent: null });
+  if (typeof token !== "string" || token.length < 32 || token.length > 512 || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(token)) return unavailable();
+  if (typeof expectedRegion !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(expectedRegion)) return unavailable();
+  if (signal?.aborted) return unavailable();
+
+  let url;
+  let metricsPath;
+  try {
+    url = parsePublicHttpUrl(value);
+    metricsPath = getAutoPingerMetricsPath(url.pathname);
+    if (url.protocol !== "https:" || !isAutoPingerHealthPath(url.pathname, expectedRegion)
+        || !metricsPath || url.search || url.hash || url.port) return unavailable();
+  } catch {
+    return unavailable();
+  }
+  const metricsUrl = new URL(url.href);
+  metricsUrl.pathname = metricsPath;
+
+  const controller = new AbortController();
+  const boundedTimeout = Math.min(5_000, Math.max(250, Math.floor(Number(timeoutMs) || 1_800)));
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const timer = setTimeout(() => controller.abort(), boundedTimeout);
+  try {
+    return await new Promise(resolve => {
+      let settled = false;
+      let request;
+      const finish = result => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        requestSignal.removeEventListener("abort", onAbort);
+        resolve(result);
+      };
+      const onAbort = () => {
+        try { request?.destroy?.(Object.assign(new Error("Metrics probe aborted."), { code: "ABORT_ERR" })); }
+        catch { finish(unavailable()); }
+      };
+      requestSignal.addEventListener("abort", onAbort, { once: true });
+      if (requestSignal.aborted) { finish(unavailable()); return; }
+
+      try {
+        request = requestImpl(metricsUrl, {
+          method: "GET",
+          signal: requestSignal,
+          lookup: createPublicLookup(lookupAll),
+          agent: false,
+          maxHeaderSize: 4_096,
+          headers: {
+            "user-agent": "Nish-Auto-Pinger-Metrics/1.0",
+            accept: "application/json",
+            authorization: `Bearer ${token}`,
+            "cache-control": "no-cache",
+          },
+        }, response => {
+          const contentType = String(response?.headers?.["content-type"] || "").toLowerCase().split(";", 1)[0].trim();
+          let body = "";
+          let bytes = 0;
+          response?.on?.("data", chunk => {
+            if (settled) return;
+            const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            bytes += data.length;
+            if (bytes > 512) {
+              finish(unavailable());
+              try { request?.destroy?.(); } catch {}
+              return;
+            }
+            body += data.toString("utf8");
+          });
+          response?.on?.("error", () => finish(unavailable()));
+          response?.on?.("end", () => {
+            if (Number(response?.statusCode) !== 200 || contentType !== "application/json") { finish(unavailable()); return; }
+            try {
+              const payload = JSON.parse(body);
+              if (payload?.ok !== true || payload?.service !== "nish-auto-pinger" || payload?.region !== expectedRegion) {
+                finish(unavailable());
+                return;
+              }
+              const cpuPercent = Number.isFinite(payload.cpuPercent) && payload.cpuPercent >= 0 && payload.cpuPercent <= 100
+                ? Math.round(payload.cpuPercent * 10) / 10
+                : null;
+              const memoryPercent = Number.isFinite(payload.memoryPercent) && payload.memoryPercent >= 0 && payload.memoryPercent <= 100
+                ? Math.round(payload.memoryPercent * 10) / 10
+                : null;
+              if (cpuPercent == null && memoryPercent == null) { finish(unavailable()); return; }
+              finish({ ok: true, cpuPercent, memoryPercent });
+            } catch { finish(unavailable()); }
+          });
+        });
+      } catch {
+        finish(unavailable());
+        return;
+      }
+      request?.on?.("error", () => finish(unavailable()));
+      try { request?.end?.(); }
+      catch { finish(unavailable()); }
     });
   } finally {
     clearTimeout(timer);

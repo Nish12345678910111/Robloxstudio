@@ -1,5 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { parseAutoPingerHealthPath } from "./healthRoutes.js";
+import { createAutoPingerResourceSampler } from "./resourceMetrics.js";
 
 const MAX_WEBHOOK_BYTES = 262_144;
 
@@ -40,12 +42,28 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
+function hasAutoPingerMetricsAccess(req, expectedToken) {
+  if (typeof expectedToken !== "string" || expectedToken.length < 32 || expectedToken.length > 512) return false;
+  const match = /^Bearer ([A-Za-z0-9._~+/-]+={0,2})$/.exec(String(req.headers?.authorization || ""));
+  if (!match) return false;
+  const provided = Buffer.from(match[1], "utf8");
+  const expected = Buffer.from(expectedToken, "utf8");
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+
+function usagePercent(value) {
+  return Number.isFinite(value) && value >= 0 && value <= 100
+    ? Math.round(value * 10) / 10
+    : null;
+}
+
 export function createAppServer({
   config,
   botHandler,
   statelessApi,
   logger,
   webhookPath = "/telegram/webhook",
+  sampleResources = createAutoPingerResourceSampler(),
 }) {
   const normalizedWebhookPath = webhookPath.startsWith("/") ? webhookPath : `/${webhookPath}`;
 
@@ -65,9 +83,29 @@ export function createAppServer({
       await statelessApi.handle(req,res); return;
     }
 
-    if (method === "GET" && ["/health/autopinger", "/health/autopingerupstream"].includes(pathname)) {
-      if (!config.autoPingerRegion) { sendJson(res, 404, { ok: false, error: "Not found" }); return; }
-      sendJson(res, 200, { ok: true, service: "suga-auto-pinger", region: config.autoPingerRegion });
+    const autoPingerRoute = parseAutoPingerHealthPath(pathname);
+    if (method === "GET" && autoPingerRoute && config.autoPingerRegion
+        && (!autoPingerRoute.region || autoPingerRoute.region === config.autoPingerRegion)) {
+      if (!autoPingerRoute.metrics) {
+        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: config.autoPingerRegion });
+        return;
+      }
+      if (!hasAutoPingerMetricsAccess(req, config.autoPingerMetricsToken)) {
+        sendJson(res, 404, { ok: false, error: "Not found" });
+        return;
+      }
+      try {
+        const usage = await sampleResources();
+        const cpuPercent = usagePercent(usage?.cpuPercent);
+        const memoryPercent = usagePercent(usage?.memoryPercent);
+        if (cpuPercent == null && memoryPercent == null) {
+          sendJson(res, 503, { ok: false, error: "Usage data unavailable" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: config.autoPingerRegion, cpuPercent, memoryPercent });
+      } catch {
+        sendJson(res, 503, { ok: false, error: "Usage data unavailable" });
+      }
       return;
     }
 

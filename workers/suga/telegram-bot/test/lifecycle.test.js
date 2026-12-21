@@ -32,7 +32,7 @@ it('binds the public health listener before Telegram auth and keeps it reachable
         assert.ok(address,'HTTP listener must bind before the Telegram request');
         const response=await fetch(`http://127.0.0.1:${address.port}/health/autopingerupstream`);
         assert.equal(response.status,200);
-        assert.deepEqual(await response.json(),{ok:true,service:'suga-auto-pinger',region:'us'});
+        assert.deepEqual(await response.json(),{ok:true,service:'nish-auto-pinger',region:'us'});
         throw Object.assign(new Error('private Telegram upstream detail'),{status:503});
       },
       setMyCommands:async()=>{},
