@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeAutoPingerRegion } from "./regions.js";
-import { getOxylabsProxyRegions } from "./regional-proxy.js";
+import { getAutoPingerProxyRegions } from "./regional-proxy.js";
 
 const WORKER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const TELEGRAM_DIRECTORY = resolve(WORKER_DIRECTORY, "telegram-bot");
@@ -28,8 +28,11 @@ const WORKER_AUTO_PINGER_ENV = new Set([
   "AUTO_PINGER_MAX_CONCURRENT_PINGS",
   "AUTO_PINGER_MAX_BUFFERED_MONITORS",
   "AUTO_PINGER_REQUEST_TIMEOUT_MS",
+  "AUTO_PINGER_PROXY_SLOW_CONNECT_MS",
   "AUTO_PINGER_JITTER_PERCENT",
   "AUTO_PINGER_OXYLABS_PROXY_URL",
+  "AUTO_PINGER_EU_PROXY_URLS",
+  "AUTO_PINGER_ASIA_PROXY_URLS",
 ]);
 
 function safeToken(value, fallback = "unknown", maximum = 48) {
@@ -64,7 +67,7 @@ export function combinedServiceEnvironments(source = process.env) {
   if (authKey.length >= 32 && authKey.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) {
     telegram.AUTO_PINGER_AUTH_KEY = authKey;
   }
-  const proxyRegions = getOxylabsProxyRegions(source?.AUTO_PINGER_OXYLABS_PROXY_URL);
+  const proxyRegions = getAutoPingerProxyRegions(source);
   if (proxyRegions.length) telegram.AUTO_PINGER_PROXY_REGIONS = proxyRegions.join(",");
   const worker = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));

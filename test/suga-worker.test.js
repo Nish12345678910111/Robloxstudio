@@ -19,7 +19,15 @@ import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
 import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
 import { createAutoPingerResourceSampler } from "../services/nish-ai-telegramme/src/resourceMetrics.js";
 import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/storage.js";
-import { createOxylabsProxyAgent, getOxylabsProxyRegions, getOxylabsProxyUrl } from "../workers/suga/regional-proxy.js";
+import {
+  createOxylabsProxyAgent,
+  createRegionalProxyFailover,
+  getAutoPingerProxyRegions,
+  getAutoPingerProxyUrls,
+  getOxylabsProxyRegions,
+  getOxylabsProxyUrl,
+  parseAutoPingerProxyUrl,
+} from "../workers/suga/regional-proxy.js";
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
 const TEST_OXYLABS_PROXY_URL = "https://customer-unit-test:proxy-password@pr.oxylabs.io:7777";
@@ -53,6 +61,36 @@ test("Oxylabs proxy config accepts only the documented secure gateway and builds
   assert.throws(() => createOxylabsProxyAgent(TEST_OXYLABS_PROXY_URL, "ftp:"), TypeError);
   httpAgent.destroy();
   httpsAgent.destroy();
+});
+
+test("regional proxy pools accept only HTTPS gateways and remain isolated by EU/Asia", () => {
+  const europe = ["https://eu-a.example/", "https://user:pass@eu-b.example:8443/"];
+  const asia = ["https://sg-a.example/"];
+  const env = {
+    AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(europe),
+    AUTO_PINGER_ASIA_PROXY_URLS: JSON.stringify(asia),
+  };
+  assert.deepEqual(getAutoPingerProxyRegions(env), ["eu", "asia"]);
+  assert.deepEqual(getAutoPingerProxyUrls(env, "eu"), europe);
+  assert.deepEqual(getAutoPingerProxyUrls(env, "asia"), asia);
+  assert.deepEqual(getAutoPingerProxyUrls(env, "us"), []);
+  assert.equal(parseAutoPingerProxyUrl("http://proxy.example:8080"), "", "cleartext gateways are rejected");
+  assert.equal(parseAutoPingerProxyUrl("https://user@proxy.example:443"), "", "partial credentials are rejected");
+  assert.equal(parseAutoPingerProxyUrl("https://proxy.example:443/path"), "", "pathful gateway URLs are rejected");
+  assert.deepEqual(getAutoPingerProxyRegions({ AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(["http://proxy.example:8080"]) }), []);
+  assert.deepEqual(getAutoPingerProxyUrls({ AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(Array(11).fill("https://proxy.example:443")) }, "eu"), []);
+});
+
+test("regional proxy failover cools down a failed endpoint without crossing regions", () => {
+  let now = 1_000;
+  const failover = createRegionalProxyFailover({ cooldownMs: 5_000, clock: () => now });
+  const urls = ["https://de-one.example/", "https://de-two.example/"];
+  assert.deepEqual(failover.order("eu", urls), urls);
+  failover.report("eu", urls[0], false, urls);
+  assert.deepEqual(failover.order("eu", urls), [urls[1], urls[0]]);
+  assert.deepEqual(failover.order("asia", urls), urls, "EU failures do not affect the Asia pool");
+  now += 5_001;
+  assert.equal(failover.order("eu", urls).length, 2, "a cooled endpoint becomes eligible for a later probe");
 });
 
 function logFields(args) {
@@ -231,6 +269,159 @@ test("regional HTTP(S) checks pin the validated public address and use Oxylabs G
   assert.equal(routed[1].protocol, "https:");
   assert.equal(destroyedAgents, 2, "one proxy agent is closed after each bounded check");
   assert.doesNotMatch(JSON.stringify([httpResult, httpsResult]), /proxy-password|customer-unit-test/);
+});
+
+test("regional checks automatically fail over after a proxy disconnect and prefer the recovered route", async () => {
+  const proxyUrls = ["https://down-proxy.example:443", "https://backup-proxy.example:443"];
+  const failover = createRegionalProxyFailover();
+  const attempts = [];
+  const proxyAgentFactory = proxyUrl => ({ proxyUrl, destroy() {} });
+  const requestImpl = (_url, options, onResponse) => {
+    const host = new URL(options.agent.proxyUrl).hostname;
+    attempts.push(host);
+    return fakeRequest({ onEnd: request => setImmediate(() => {
+      if (host === "down-proxy.example") {
+        request.emit("error", Object.assign(new Error("socket reset"), { code: "ECONNRESET" }));
+      } else {
+        onResponse({ statusCode: 204, headers: {}, destroy() {} });
+      }
+    }) });
+  };
+  const monitor = { targetUrl: "https://status.example/health", serverRegion: "eu" };
+  const options = {
+    region: "eu",
+    proxyUrls,
+    proxyFailover: failover,
+    timeoutMs: 3_000,
+    lookupAll: PUBLIC_DNS,
+    proxyAgentFactory,
+    requestImpl,
+  };
+
+  const recovered = await pingTarget(monitor, options);
+  assert.equal(recovered.result, "http_response");
+  assert.equal(recovered.statusCode, 204);
+  assert.equal(recovered.proxyAttempts, 2);
+  assert.deepEqual(attempts, ["down-proxy.example", "backup-proxy.example"]);
+
+  attempts.length = 0;
+  const nextCheck = await pingTarget(monitor, options);
+  assert.equal(nextCheck.result, "http_response");
+  assert.deepEqual(attempts, ["backup-proxy.example"], "the disconnected proxy is skipped during its cooldown");
+  assert.doesNotMatch(JSON.stringify([recovered, nextCheck]), /down-proxy|backup-proxy|https:\/\//);
+});
+
+test("regional proxy-gateway errors retry, but ordinary target 503 responses do not", async () => {
+  const proxyUrls = ["https://gateway-one.example/", "https://gateway-two.example/"];
+  const attempts = [];
+  const ping = ({ urls = proxyUrls, connectStatusFor = () => 200, responseFor }) => pingTarget({ targetUrl: "https://status.example/health", serverRegion: "eu" }, {
+    region: "eu",
+    proxyUrls: urls,
+    proxyFailover: createRegionalProxyFailover(),
+    timeoutMs: 2_000,
+    lookupAll: PUBLIC_DNS,
+    proxyAgentFactory: proxyUrl => ({ proxyUrl, destroy() {} }),
+    requestImpl: (_url, options, onResponse) => {
+      const host = new URL(options.agent.proxyUrl).hostname;
+      attempts.push(host);
+      const response = responseFor(host);
+      return fakeRequest({ onEnd: request => {
+        request.emit("proxyConnect", { statusCode: connectStatusFor(host), socket: {} });
+        setImmediate(() => onResponse({ ...response, destroy() {} }));
+      } });
+    },
+  });
+
+  const gatewayFailure = await ping({
+    responseFor: host => host === "gateway-one.example"
+      ? { statusCode: 503, headers: { "proxy-status": "error=connection_refused" } }
+      : { statusCode: 200, headers: {} },
+  });
+  assert.equal(gatewayFailure.result, "http_response");
+  assert.equal(gatewayFailure.statusCode, 200);
+  assert.deepEqual(attempts.splice(0), ["gateway-one.example", "gateway-two.example"]);
+
+  const targetFailure = await ping({ urls: [proxyUrls[0]], responseFor: () => ({ statusCode: 503, headers: {} }) });
+  assert.equal(targetFailure.result, "http_error");
+  assert.equal(targetFailure.statusCode, 503);
+  assert.deepEqual(attempts.splice(0), ["gateway-one.example"], "an actual target response is not hidden by switching proxies");
+
+  const deniedConnect = await ping({
+    connectStatusFor: host => host === "gateway-one.example" ? 403 : 200,
+    responseFor: host => host === "gateway-one.example"
+      ? { statusCode: 403, headers: {} }
+      : { statusCode: 204, headers: {} },
+  });
+  assert.equal(deniedConnect.result, "http_response");
+  assert.equal(deniedConnect.statusCode, 204);
+  assert.deepEqual(attempts, ["gateway-one.example", "gateway-two.example"], "a denied proxy CONNECT retries but a target 403 does not");
+});
+
+test("regional failover switches after slow proxy TLS/CONNECT setup but preserves slow target latency", async () => {
+  const proxyUrls = ["https://slow-gateway.example:443", "https://backup-gateway.example:443"];
+  const attempts = [];
+  const options = {
+    region: "eu",
+    proxyUrls,
+    proxyFailover: createRegionalProxyFailover(),
+    timeoutMs: 2_000,
+    proxySlowConnectMs: 250,
+    lookupAll: PUBLIC_DNS,
+    proxyAgentFactory: proxyUrl => ({ proxyUrl, destroy() {} }),
+  };
+  const slowGatewayRequest = (_url, requestOptions, onResponse) => {
+    const host = new URL(requestOptions.agent.proxyUrl).hostname;
+    attempts.push(host);
+    let delayedHandshake;
+    const request = fakeRequest({
+      onEnd: current => {
+        const socket = new EventEmitter();
+        socket.encrypted = true;
+        socket.secureConnecting = host === "slow-gateway.example";
+        current.emit("proxyConnect", { socket });
+        if (socket.secureConnecting) {
+          delayedHandshake = setTimeout(() => {
+            socket.secureConnecting = false;
+            socket.emit("secureConnect");
+            onResponse({ statusCode: 204, headers: {}, destroy() {} });
+          }, 350);
+        } else {
+          setImmediate(() => onResponse({ statusCode: 204, headers: {}, destroy() {} }));
+        }
+      },
+    });
+    const destroy = request.destroy.bind(request);
+    request.destroy = error => {
+      clearTimeout(delayedHandshake);
+      return destroy(error);
+    };
+    return request;
+  };
+
+  const slowGateway = await pingTarget({ targetUrl: "http://status.example/health", serverRegion: "eu" }, {
+    ...options,
+    requestImpl: slowGatewayRequest,
+  });
+  assert.equal(slowGateway.result, "http_response");
+  assert.equal(slowGateway.statusCode, 204);
+  assert.equal(slowGateway.proxyAttempts, 2);
+  assert.deepEqual(attempts, ["slow-gateway.example", "backup-gateway.example"]);
+
+  attempts.length = 0;
+  const slowTarget = await pingTarget({ targetUrl: "https://status.example/health", serverRegion: "eu" }, {
+    ...options,
+    proxyFailover: createRegionalProxyFailover(),
+    requestImpl: (_url, requestOptions, onResponse) => {
+      attempts.push(new URL(requestOptions.agent.proxyUrl).hostname);
+      return fakeRequest({ onEnd: request => {
+        request.emit("proxyConnect", { socket: {} });
+        setTimeout(() => onResponse({ statusCode: 204, headers: {}, destroy() {} }), 350);
+      } });
+    },
+  });
+  assert.equal(slowTarget.result, "http_response");
+  assert.equal(slowTarget.statusCode, 204);
+  assert.deepEqual(attempts, ["slow-gateway.example"], "once proxy CONNECT is ready, target response time is not classified as proxy slowness");
 });
 
 test("regional DNS resolution is covered by the ping deadline", async () => {
@@ -714,7 +905,16 @@ test("one Suga scheduler dispatches each claimed monitor with its saved US, EU, 
     },
     logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
     ping: async (monitor, options) => {
-      dispatches.push({ monitorRegion: monitor.serverRegion, optionRegion: options.region, proxyUrl: options.oxylabsProxyUrl });
+      dispatches.push({
+        monitorRegion: monitor.serverRegion,
+        optionRegion: options.region,
+        proxyUrl: options.oxylabsProxyUrl,
+        proxySlowConnectMs: options.proxySlowConnectMs,
+        proxyCandidates: options.proxyUrls.map(value => {
+          const proxy = new URL(value);
+          return { hostname: proxy.hostname, username: decodeURIComponent(proxy.username) };
+        }),
+      });
       return { result: "http_response", statusCode: 200, latencyMs: 35, checkedAt: "2026-12-12T00:00:00.000Z" };
     },
   });
@@ -723,11 +923,49 @@ test("one Suga scheduler dispatches each claimed monitor with its saved US, EU, 
   assert.deepEqual(result, { skipped: false, scannedDatabases: 1, claimed: 3, completed: 3 });
   assert.deepEqual(claims.map(item => item.regions), [["us", "eu", "asia"]]);
   assert.deepEqual(dispatches, [
-    { monitorRegion: "us", optionRegion: "us", proxyUrl: TEST_OXYLABS_PROXY_URL },
-    { monitorRegion: "eu", optionRegion: "eu", proxyUrl: TEST_OXYLABS_PROXY_URL },
-    { monitorRegion: "asia", optionRegion: "asia", proxyUrl: TEST_OXYLABS_PROXY_URL },
+    { monitorRegion: "us", optionRegion: "us", proxyUrl: TEST_OXYLABS_PROXY_URL, proxySlowConnectMs: 5_000, proxyCandidates: [] },
+    { monitorRegion: "eu", optionRegion: "eu", proxyUrl: TEST_OXYLABS_PROXY_URL, proxySlowConnectMs: 5_000, proxyCandidates: [{ hostname: "pr.oxylabs.io", username: "customer-unit-test-cc-DE" }] },
+    { monitorRegion: "asia", optionRegion: "asia", proxyUrl: TEST_OXYLABS_PROXY_URL, proxySlowConnectMs: 5_000, proxyCandidates: [{ hostname: "pr.oxylabs.io", username: "customer-unit-test-cc-SG" }] },
   ]);
   assert.doesNotMatch(JSON.stringify(logs), /proxy-password|customer-unit-test/);
+});
+
+test("Suga dispatches and fails over only within each configured regional proxy pool", async () => {
+  const regional = [];
+  const logs = [];
+  const scheduler = createSugaScheduler({
+    env: {
+      AUTO_PINGER_REGION: "us",
+      AUTO_PINGER_EU_PROXY_URLS: JSON.stringify([
+        "https://eu-one:secret-one@proxy-eu-1.example:443",
+        "https://eu-two:secret-two@proxy-eu-2.example:443",
+      ]),
+      AUTO_PINGER_ASIA_PROXY_URLS: JSON.stringify(["https://asia-one:secret-asia@proxy-asia.example:443"]),
+    },
+    store: {
+      discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async () => [
+        { id: "11111111-1111-4111-8111-111111111111", targetUrl: "https://eu.example/health", serverRegion: "eu" },
+        { id: "22222222-2222-4222-8222-222222222222", targetUrl: "https://asia.example/health", serverRegion: "asia" },
+      ],
+      recordPingResult: async () => true,
+    },
+    logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
+    ping: async (monitor, options) => {
+      regional.push({ region: options.region, urls: options.proxyUrls.map(value => new URL(value).hostname) });
+      return { result: "http_response", statusCode: 200, latencyMs: 50, proxyAttempts: options.region === "eu" ? 2 : 1 };
+    },
+  });
+
+  const result = await scheduler.tick();
+  assert.equal(result.completed, 2);
+  assert.deepEqual(regional, [
+    { region: "eu", urls: ["proxy-eu-1.example", "proxy-eu-2.example"] },
+    { region: "asia", urls: ["proxy-asia.example"] },
+  ]);
+  assert.ok(logs.some(args => JSON.stringify(args).includes("regional-proxy-failover")));
+  assert.doesNotMatch(JSON.stringify(logs), /secret-one|secret-two|secret-asia|proxy-eu|proxy-asia/);
 });
 
 test("Suga does not report a claimed ping as completed when its result row was not updated", async () => {
@@ -896,22 +1134,26 @@ test("PostgreSQL connection exhaustion is not storage-full and failed claim clie
 
 test("one Suga service claims due monitors assigned to the US, EU, and Asia routes", async () => {
   const statements = [];
-  const poolFactory = options => ({
-    on() {},
-    async query(sql) { statements.push(String(sql)); return { rows: [] }; },
-    async connect() {
-      return {
-        async query(sqlValue, params = []) {
-          const sql = String(sqlValue);
-          statements.push({ sql, params: [...params] });
-          if (sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled")) return { rows: [] };
-          return { rows: [] };
-        },
-        release() {},
-      };
-    },
-    async end() {},
-  });
+  const poolOptionsSeen = [];
+  const poolFactory = options => {
+    poolOptionsSeen.push(options);
+    return {
+      on() {},
+      async query(sql) { statements.push(String(sql)); return { rows: [] }; },
+      async connect() {
+        return {
+          async query(sqlValue, params = []) {
+            const sql = String(sqlValue);
+            statements.push({ sql, params: [...params] });
+            if (sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled")) return { rows: [] };
+            return { rows: [] };
+          },
+          release() {},
+        };
+      },
+      async end() {},
+    };
+  };
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
   const database = {
     key: "AIVEN_DATABASE_URL",
@@ -921,6 +1163,10 @@ test("one Suga service claims due monitors assigned to the US, EU, and Asia rout
   const claim = statements.find(item => typeof item === "object" && item.sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled"));
   assert.match(claim.sql.replace(/\s+/g, " "), /WHERE ping_region=ANY\(\$1::text\[\]\) AND enabled IS TRUE AND next_ping_at IS NOT NULL AND next_ping_at <= \$2/);
   assert.deepEqual(claim.params, [["us", "eu", "asia"], new Date(Date.UTC(2026, 0, 1)), 7]);
+  assert.equal(poolOptionsSeen[0].max, 1);
+  assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 0);
+  assert.equal(poolOptionsSeen[0].maxLifetimeSeconds, 5 * 60 * 60);
+  assert.equal(poolOptionsSeen[0].options, undefined);
   assert.ok(statements.some(item => typeof item === "string" && item.includes("ADD COLUMN IF NOT EXISTS ping_region")));
   await store.close();
 });
@@ -1075,12 +1321,14 @@ test("worker scheduler configuration is bounded even when environment values are
     AUTO_PINGER_MAX_CONCURRENT_PINGS: "999",
     AUTO_PINGER_MAX_BUFFERED_MONITORS: "0",
     AUTO_PINGER_REQUEST_TIMEOUT_MS: "-4",
+    AUTO_PINGER_PROXY_SLOW_CONNECT_MS: "31",
     AUTO_PINGER_JITTER_PERCENT: "90",
   }), {
     pollIntervalMs: 10_000,
     maxConcurrentPings: 2,
     maxBufferedMonitors: 25,
     requestTimeoutMs: 30_000,
+    proxySlowConnectMs: 5_000,
     jitterFraction: 0.1,
     region: "us",
     claimRegions: ["us", "eu", "asia"],

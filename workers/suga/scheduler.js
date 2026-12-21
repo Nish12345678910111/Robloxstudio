@@ -1,6 +1,7 @@
 import { createAutoPingerStore } from "./storage.js";
 import { pingTarget } from "./security.js";
 import { getAutoPingerWorkerRegion } from "./regions.js";
+import { getAutoPingerProxyUrls } from "./regional-proxy.js";
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number(value);
@@ -14,6 +15,7 @@ export function sugaConfig(env = {}) {
     maxConcurrentPings: boundedInteger(env.AUTO_PINGER_MAX_CONCURRENT_PINGS, 2, 1, 20),
     maxBufferedMonitors: boundedInteger(env.AUTO_PINGER_MAX_BUFFERED_MONITORS, 25, 1, 200),
     requestTimeoutMs: boundedInteger(env.AUTO_PINGER_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
+    proxySlowConnectMs: boundedInteger(env.AUTO_PINGER_PROXY_SLOW_CONNECT_MS, 5_000, 250, 30_000),
     jitterFraction: Number.isFinite(jitterPercent) && jitterPercent >= 0 && jitterPercent <= 50 ? jitterPercent / 100 : 0.1,
     region: getAutoPingerWorkerRegion(env),
     claimRegions: Object.freeze(["us", "eu", "asia"]),
@@ -74,6 +76,10 @@ export function createSugaScheduler({
 } = {}) {
   const config = sugaConfig(env);
   const oxylabsProxyUrl = String(env?.AUTO_PINGER_OXYLABS_PROXY_URL || "").trim();
+  const regionalProxyUrls = Object.freeze({
+    eu: getAutoPingerProxyUrls(env, "eu"),
+    asia: getAutoPingerProxyUrls(env, "asia"),
+  });
   const log = (level, fields) => safeLog(logger, level, fields, config.region);
   let ticking = false;
   let missingDatabaseLogged = false;
@@ -116,12 +122,17 @@ export function createSugaScheduler({
         try {
           result = await ping({ targetUrl: monitor.targetUrl, monitorType: monitor.monitorType || "http", keyword: monitor.keyword ?? null, method: monitor.method, serverRegion: monitor.serverRegion || "us" }, {
             timeoutMs: config.requestTimeoutMs,
+            proxySlowConnectMs: config.proxySlowConnectMs,
             clock,
             region: monitor.serverRegion || "us",
             oxylabsProxyUrl,
+            proxyUrls: regionalProxyUrls[monitor.serverRegion] || [],
           });
         } catch {
           result = failedPingResult(clock);
+        }
+        if (Number.isInteger(result?.proxyAttempts) && result.proxyAttempts > 1) {
+          log("info", { event: "regional-proxy-failover", region: monitor.serverRegion || "unknown", attempts: result.proxyAttempts });
         }
         try {
           const saved = await store.recordPingResult(database, monitor.id, result);
@@ -143,6 +154,7 @@ export function createSugaScheduler({
       maxConcurrentPings: config.maxConcurrentPings,
       maxBufferedMonitors: config.maxBufferedMonitors,
       requestTimeoutMs: config.requestTimeoutMs,
+      proxySlowConnectMs: config.proxySlowConnectMs,
     });
     while (!signal?.aborted) {
       const startedAt = Number(clock());

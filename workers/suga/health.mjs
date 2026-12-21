@@ -3,7 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { normalizeAutoPingerRegion } from "./regions.js";
 import { AUTO_PINGER_HEALTH_PATHS, parseAutoPingerHealthPath } from "./health-paths.js";
 import { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
-import { getOxylabsProxyRegions } from "./regional-proxy.js";
+import { getAutoPingerProxyRegions } from "./regional-proxy.js";
 
 export { AUTO_PINGER_HEALTH_PATHS } from "./health-paths.js";
 
@@ -51,7 +51,7 @@ export function createAutoPingerHealthServer({
   }
   const host = String(env?.HOST || "0.0.0.0").trim() || "0.0.0.0";
   const region = normalizeAutoPingerRegion(env?.AUTO_PINGER_REGION);
-  const proxyRegions = getOxylabsProxyRegions(env?.AUTO_PINGER_OXYLABS_PROXY_URL);
+  const proxyRegions = getAutoPingerProxyRegions(env);
   // Establish the first CPU counter snapshot before the first authenticated
   // metrics request. Do not sample when this listener is not configured for use.
   if (region && hasValidAutoPingerAuthKey(env?.AUTO_PINGER_AUTH_KEY)) {
