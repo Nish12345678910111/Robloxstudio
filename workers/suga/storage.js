@@ -75,6 +75,8 @@ const RESULT_TYPES = new Set([
 ]);
 const MONITOR_TYPES = new Set(["http", "keyword", "icmp"]);
 const MAX_KEYWORD_CHARS = 200;
+const API_READ_ATTEMPTS = 2;
+const API_READ_RETRY_DELAY_MS = 250;
 
 function autoPingerError(code, message = "Auto Pinger storage is temporarily unavailable.") {
   return Object.assign(new Error(message), { name: "AutoPingerStorageError", code });
@@ -231,6 +233,28 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     return instance;
   }
 
+  async function resetPool(database) {
+    const key = databaseTarget(database).connectionString;
+    const previous = pools.get(key);
+    if (!previous) return;
+    pools.delete(key);
+    try { await previous.end?.(); } catch { /* A failed connection is already unusable. */ }
+  }
+
+  // Only idempotent reads use this recovery path. Mutations must not be replayed
+  // after a connection drops because the database may already have committed them.
+  async function retryApiRead(database, operation) {
+    for (let attempt = 0; attempt < API_READ_ATTEMPTS; attempt++) {
+      try { return await operation(); }
+      catch (error) {
+        if (!isConnectionError(error) || attempt + 1 >= API_READ_ATTEMPTS) throw error;
+        safeLogError(logger, "database-read-retry", error);
+        await resetPool(database);
+        await new Promise(resolve => setTimeout(resolve, API_READ_RETRY_DELAY_MS));
+      }
+    }
+  }
+
   async function prepareSchema(database, worker = false) {
     const target = databaseTarget(database);
     const key = target.connectionString;
@@ -254,19 +278,23 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
   }
 
   async function countOwnedRows(accountId, database) {
-    const { rows } = await poolFor(database).query(
-      `SELECT count(*)::integer AS monitor_count FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1`, [accountId]);
-    return Number(rows[0]?.monitor_count) || 0;
+    return retryApiRead(database, async () => {
+      const { rows } = await poolFor(database).query(
+        `SELECT count(*)::integer AS monitor_count FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1`, [accountId]);
+      return Number(rows[0]?.monitor_count) || 0;
+    });
   }
 
   async function listMonitors(accountId, env = {}) {
     const owner = assertAccountId(accountId);
     const database = requiredDatabase(env);
     try {
-      await prepareSchema(database);
-      const { rows } = await poolFor(database).query(
-        `SELECT ${PUBLIC_MONITOR_COLUMNS} FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1 ORDER BY created_at DESC,id DESC`, [owner]);
-      return rows.map(publicMonitorRecord);
+      return await retryApiRead(database, async () => {
+        await prepareSchema(database);
+        const { rows } = await poolFor(database).query(
+          `SELECT ${PUBLIC_MONITOR_COLUMNS} FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1 ORDER BY created_at DESC,id DESC`, [owner]);
+        return rows.map(publicMonitorRecord);
+      });
     } catch (error) {
       safeLogError(logger, "database-read-failed", error);
       throw autoPingerError("AUTOPINGER_READ_UNAVAILABLE");
@@ -313,10 +341,12 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     if (!id) return null;
     const database = requiredDatabase(env);
     try {
-      await prepareSchema(database);
-      const { rows } = await poolFor(database).query(
-        `SELECT ${PUBLIC_MONITOR_COLUMNS} FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1 AND id=$2 LIMIT 1`, [owner, id]);
-      return rows[0] ? publicMonitorRecord(rows[0]) : null;
+      return await retryApiRead(database, async () => {
+        await prepareSchema(database);
+        const { rows } = await poolFor(database).query(
+          `SELECT ${PUBLIC_MONITOR_COLUMNS} FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1 AND id=$2 LIMIT 1`, [owner, id]);
+        return rows[0] ? publicMonitorRecord(rows[0]) : null;
+      });
     } catch (error) {
       safeLogError(logger, "database-lookup-failed", error);
       throw autoPingerError("AUTOPINGER_READ_UNAVAILABLE");

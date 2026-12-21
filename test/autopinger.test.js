@@ -1014,6 +1014,71 @@ test("storage persists keyword settings and ICMP monitor types while keeping leg
   await store.close();
 });
 
+test("Auto Pinger monitor reads reset a stale database pool and retry without mutating saved targets", async () => {
+  const pools = [];
+  let failedFirstRead = false;
+  const row = {
+    id: MONITOR,
+    user_id: OWNER,
+    target_url: "https://status.example/health",
+    method: "GET",
+    monitor_type: "http",
+    keyword: null,
+    interval_seconds: 60,
+    ping_region: "us",
+    enabled: true,
+    next_ping_at: new Date("2026-01-01T00:00:00.000Z"),
+    last_result: "http_response",
+    last_status_code: 200,
+    last_latency_ms: 42,
+    last_checked_at: new Date("2026-01-01T00:00:00.000Z"),
+    created_at: new Date("2025-12-31T00:00:00.000Z"),
+    updated_at: new Date("2026-01-01T00:00:00.000Z"),
+  };
+  const poolFactory = () => {
+    const pool = {
+      statements: [],
+      endCalls: 0,
+      on() {},
+      async query(sqlValue) {
+        const sql = String(sqlValue).replace(/\s+/g, " ").trim();
+        pool.statements.push(sql);
+        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+        if (sql.startsWith("SELECT id,user_id,")) {
+          if (!failedFirstRead) {
+            failedFirstRead = true;
+            throw Object.assign(new Error("connection terminated"), { code: "08006" });
+          }
+          return { rows: [row] };
+        }
+        throw new Error(`Unexpected fake database query: ${sql}`);
+      },
+      async end() { pool.endCalls += 1; },
+    };
+    pools.push(pool);
+    return pool;
+  };
+  const logs = [];
+  const store = createAutoPingerStore({ poolFactory, logger: { warn: (...args) => logs.push(args) } });
+  const monitors = await store.listMonitors(OWNER, {
+    AIVEN_DATABASE_URL: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
+  });
+
+  assert.equal(monitors.length, 1);
+  assert.equal(monitors[0].id, MONITOR);
+  assert.equal(monitors[0].targetUrl, row.target_url);
+  assert.equal(pools.length, 2);
+  assert.equal(pools[0].endCalls, 1);
+  assert.equal(pools[0].statements.filter(sql => sql.startsWith("SELECT id,user_id,")).length, 1);
+  assert.equal(pools[1].statements.filter(sql => sql.startsWith("SELECT id,user_id,")).length, 1);
+  assert.ok(pools.every(pool => pool.statements.every(sql => !/^(INSERT|UPDATE|DELETE)\b/i.test(sql))));
+  assert.match(logs[0][0], /database-read-retry/);
+  assert.doesNotMatch(JSON.stringify(logs), /account-db|secret|password/i);
+
+  await store.close();
+  assert.equal(pools[1].endCalls, 1);
+});
+
 test("Suga saves the latest ping result back into the Aiven AUTO_PINGER_DATA row", async () => {
   const calls = [];
   const store = createAutoPingerStore({
