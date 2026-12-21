@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { createAutoPingerHandlers, parseAutoPingerHealthTargets } from "../functions/api/autopinger.js";
-import { probeAutoPingerHealth } from "../workers/suga/security.js";
+import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
+import { probeAutoPingerHealth, probeAutoPingerMetrics } from "../workers/suga/security.js";
 import {
   AUTO_PINGER_DATA_TABLE,
   AUTO_PINGER_MONITOR_SCHEMA_DDL,
@@ -298,6 +300,9 @@ test("monitor server choices are returned from configuration and unavailable reg
     },
     validateTargetImpl: async value => new URL(value).href,
   });
+  const usOnly = await handlers.dispatch(request("/api/autopinger/monitors"), { AUTO_PINGER_REGIONS: "us" }, ["monitors"], "GET");
+  assert.deepEqual((await usOnly.json()).servers, [{ id: "us", label: "Nish Server · United States" }]);
+
   const env = { AUTO_PINGER_REGIONS: "us,eu" };
   const get = await handlers.dispatch(request("/api/autopinger/monitors"), env, ["monitors"], "GET");
   const listing = await get.json();
@@ -530,6 +535,110 @@ test("authenticated server route uses the US probe for Oxylabs status and never 
   ]);
   assert.equal(JSON.stringify(data).includes(token), false, "the shared key is never returned to the signed-in browser");
   assert.doesNotMatch(JSON.stringify(data), /shared\.example|eu-only|asia-only|Bearer|AUTO_PINGER_AUTH_KEY|d{16}/);
+});
+
+test("local Suga health fixture reproduces an unavailable card on a rejected health response and recovers with matching auth", async () => {
+  const workerKey = "e".repeat(64);
+  const apiKey = "f".repeat(64);
+  const health = createAutoPingerHealthServer({
+    env: {
+      PORT: "0",
+      HOST: "127.0.0.1",
+      AUTO_PINGER_REGION: "us",
+      AUTO_PINGER_AUTH_KEY: workerKey,
+    },
+    logger: { info() {} },
+    sampleResources: async () => ({ cpuPercent: 23.4, memoryPercent: 51.2 }),
+  });
+  const address = await health.listen();
+  const localSugaOrigin = `http://127.0.0.1:${address.port}`;
+  const lookupAll = async () => [{ address: "8.8.8.8", family: 4 }];
+  const localSugaTransport = (url, options, onResponse) => {
+    const requestImpl = new EventEmitter();
+    requestImpl.destroy = error => {
+      if (error) queueMicrotask(() => requestImpl.emit("error", error));
+      return requestImpl;
+    };
+    requestImpl.end = () => {
+      void (async () => {
+        const upstream = await fetch(`${localSugaOrigin}${url.pathname}`, { headers: options.headers });
+        const body = Buffer.from(await upstream.arrayBuffer());
+        const response = new EventEmitter();
+        response.statusCode = upstream.status;
+        response.headers = { "content-type": upstream.headers.get("content-type") || "" };
+        onResponse(response);
+        if (body.length) response.emit("data", body);
+        response.emit("end");
+      })().catch(error => requestImpl.emit("error", error));
+    };
+    return requestImpl;
+  };
+  const logs = [];
+  let metricsCalls = 0;
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    probeHealthImpl: (url, region, options) => probeAutoPingerHealth(url, region, {
+      ...options,
+      lookupAll,
+      requestImpl: localSugaTransport,
+    }),
+    probeMetricsImpl: (url, token, region, options) => {
+      metricsCalls++;
+      return probeAutoPingerMetrics(url, token, region, {
+        ...options,
+        lookupAll,
+        requestImpl: localSugaTransport,
+      });
+    },
+    logger: {
+      info: (...args) => logs.push(["info", ...args]),
+      warn: (...args) => logs.push(["warn", ...args]),
+    },
+  });
+  const env = {
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://health.example.test/health/autopinger" }),
+    AUTO_PINGER_AUTH_KEY: apiKey,
+  };
+  try {
+    const failed = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
+    const unavailable = (await failed.json()).servers[0];
+    assert.equal(unavailable.id, "us");
+    assert.equal(unavailable.status, "unavailable");
+    assert.equal(unavailable.latencyMs, null);
+    assert.equal(unavailable.cpuPercent, null);
+    assert.equal(unavailable.memoryPercent, null);
+    assert.equal(metricsCalls, 0, "a rejected identity probe prevents the follow-up metrics request");
+
+    const failureLog = logs.find(([level, message]) => level === "warn" && message === "[autopinger api] health probe response");
+    assert.ok(failureLog);
+    assert.equal(failureLog[2].httpStatus, 404);
+    assert.equal(failureLog[2].contentType, "application/json");
+    assert.equal(failureLog[2].bodyShape.type, "object");
+    assert.deepEqual(failureLog[2].bodyShape.fields, { ok: "boolean", error: "string" });
+    assert.equal(failureLog[2].failure, "http_status");
+    assert.doesNotMatch(JSON.stringify(failureLog), /Not found|Bearer|eeee|ffff/);
+    assert.doesNotMatch(JSON.stringify(unavailable), /httpStatus|bodyShape|Not found/);
+
+    const recovered = await handlers.dispatch(request("/api/autopinger/servers/latency"), {
+      ...env,
+      AUTO_PINGER_AUTH_KEY: workerKey,
+    }, ["servers", "latency"], "GET");
+    const healthy = (await recovered.json()).servers[0];
+    assert.equal(healthy.status, "healthy");
+    assert.equal(healthy.cpuPercent, 23.4);
+    assert.equal(healthy.memoryPercent, 51.2);
+    assert.equal(healthy.metricsAvailable, true);
+    assert.ok(Number.isFinite(healthy.latencyMs));
+    assert.equal(metricsCalls, 1);
+    assert.ok(logs.some(([level, message, fields]) => level === "info"
+      && message === "[autopinger api] health probe response"
+      && fields.httpStatus === 200
+      && fields.bodyShape.fields.region === "string"));
+    assert.doesNotMatch(JSON.stringify(logs), /eeee|ffff|Bearer|private response|23\.4|51\.2/);
+  } finally {
+    await health.close();
+  }
 });
 
 test("storage changes an existing monitor's server region and queues its next ping", async () => {

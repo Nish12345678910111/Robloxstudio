@@ -515,6 +515,37 @@ function safeRequestResult(result, clock = Date.now, latencyMs = null) {
   };
 }
 
+const HEALTH_RESPONSE_SHAPE_FIELDS = Object.freeze(["ok", "service", "region", "proxyRegions", "error"]);
+
+function healthResponseBodyShape(body) {
+  if (!body) return { type: "empty" };
+  let payload;
+  try { payload = JSON.parse(body); }
+  catch { return { type: "invalid_json" }; }
+  if (payload === null) return { type: "null" };
+  if (Array.isArray(payload)) return { type: "array" };
+  if (typeof payload !== "object") return { type: typeof payload };
+
+  const fields = {};
+  for (const key of HEALTH_RESPONSE_SHAPE_FIELDS) {
+    if (!Object.hasOwn(payload, key)) continue;
+    const value = payload[key];
+    fields[key] = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+  }
+  const fieldCount = Object.keys(payload).length;
+  return {
+    type: "object",
+    fields,
+    fieldCount,
+    unknownFieldCount: Math.max(0, fieldCount - Object.keys(fields).length),
+  };
+}
+
+function safeHealthContentType(headers) {
+  const value = String(headers?.["content-type"] || "").toLowerCase().split(";", 1)[0].trim();
+  return value === "application/json" ? "application/json" : value ? "other" : "missing";
+}
+
 /**
  * A bounded authenticated Vercel-to-worker probe. Only HTTPS health URLs are
  * accepted, DNS is revalidated at socket connect time, redirects are not followed,
@@ -527,24 +558,60 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
   lookupAll = defaultLookupAll,
   requestImpl = defaultRequest,
   signal,
+  onDiagnostic,
 } = {}) {
   const startedAt = Number(clock());
   const checkedAtNow = () => {
     const valueNow = Number(clock());
     return new Date(Number.isFinite(valueNow) ? valueNow : Date.now()).toISOString();
   };
-  const unavailable = () => ({ status: "unavailable", latencyMs: null, checkedAt: checkedAtNow(), proxyRegions: [] });
+  const reportDiagnostic = diagnostic => {
+    if (typeof onDiagnostic !== "function") return;
+    try {
+      onDiagnostic(Object.freeze({
+        httpStatus: Number.isInteger(diagnostic.httpStatus) && diagnostic.httpStatus >= 100 && diagnostic.httpStatus <= 599
+          ? diagnostic.httpStatus
+          : null,
+        contentType: ["application/json", "other", "missing"].includes(diagnostic.contentType) ? diagnostic.contentType : "missing",
+        bodyBytes: Number.isInteger(diagnostic.bodyBytes) && diagnostic.bodyBytes >= 0 ? Math.min(diagnostic.bodyBytes, 513) : 0,
+        bodyShape: Object.freeze({ ...(diagnostic.bodyShape || { type: "no_response" }) }),
+        identity: Object.freeze({
+          okIsTrue: diagnostic.identity?.okIsTrue === true,
+          serviceMatches: diagnostic.identity?.serviceMatches === true,
+          regionMatches: diagnostic.identity?.regionMatches === true,
+        }),
+        accepted: diagnostic.accepted === true,
+        failure: diagnostic.accepted === true ? null : String(diagnostic.failure || "request_error"),
+      }));
+    } catch { /* Diagnostics must never affect the authenticated health probe. */ }
+  };
+  const unavailable = failure => {
+    reportDiagnostic({
+      httpStatus: null,
+      contentType: "missing",
+      bodyBytes: 0,
+      bodyShape: { type: "no_response" },
+      identity: null,
+      accepted: false,
+      failure,
+    });
+    return { status: "unavailable", latencyMs: null, checkedAt: checkedAtNow(), proxyRegions: [] };
+  };
   if (typeof authKey !== "string" || authKey.length < 32 || authKey.length > 512
-      || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) return unavailable();
+      || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) return unavailable("invalid_auth_key");
   let url;
   try {
     url = parsePublicHttpUrl(value);
-    if (url.protocol !== "https:" || !isAutoPingerHealthPath(url.pathname, expectedRegion) || url.search || url.hash || url.port) return unavailable();
+    if (url.protocol !== "https:" || !isAutoPingerHealthPath(url.pathname, expectedRegion) || url.search || url.hash || url.port) {
+      return unavailable("invalid_health_url");
+    }
   } catch {
-    return unavailable();
+    return unavailable("invalid_health_url");
   }
-  if (typeof expectedRegion !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(expectedRegion)) return unavailable();
-  if (signal?.aborted) return unavailable();
+  if (typeof expectedRegion !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(expectedRegion)) {
+    return unavailable("invalid_region");
+  }
+  if (signal?.aborted) return unavailable("request_aborted");
 
   const controller = new AbortController();
   const boundedTimeout = Math.min(5_000, Math.max(250, Math.floor(Number(timeoutMs) || 1_800)));
@@ -556,11 +623,19 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
       let settled = false;
       let request;
       let proxyRegions = [];
-      const finish = healthy => {
+      let diagnostic = {
+        httpStatus: null,
+        contentType: "missing",
+        bodyBytes: 0,
+        bodyShape: { type: "no_response" },
+        identity: null,
+      };
+      const finish = (healthy, failure = "request_error") => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         requestSignal.removeEventListener("abort", onAbort);
+        reportDiagnostic({ ...diagnostic, accepted: healthy, failure: healthy ? null : failure });
         resolve({
           status: healthy ? "healthy" : "unavailable",
           latencyMs: healthy ? elapsedSince(startedAt, clock) : null,
@@ -570,10 +645,11 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
       };
       const onAbort = () => {
         try { request?.destroy?.(Object.assign(new Error("Health probe aborted."), { code: "ABORT_ERR" })); }
-        catch { finish(false); }
+        catch { /* finish below even if the transport cannot be destroyed */ }
+        finish(false, "timeout");
       };
       requestSignal.addEventListener("abort", onAbort, { once: true });
-      if (requestSignal.aborted) { finish(false); return; }
+      if (requestSignal.aborted) { finish(false, "request_aborted"); return; }
 
       try {
         request = requestImpl(url, {
@@ -589,37 +665,61 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
             "cache-control": "no-cache",
           },
         }, response => {
-          const contentType = String(response?.headers?.["content-type"] || "").toLowerCase().split(";", 1)[0].trim();
+          const rawStatus = Number(response?.statusCode);
+          const contentType = safeHealthContentType(response?.headers);
+          diagnostic = {
+            httpStatus: Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null,
+            contentType,
+            bodyBytes: 0,
+            bodyShape: { type: "empty" },
+            identity: null,
+          };
           let body = "";
           let bytes = 0;
           response?.on?.("data", chunk => {
+            if (settled) return;
             const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             bytes += data.length;
+            diagnostic.bodyBytes = Math.min(bytes, 513);
             if (bytes > 512) {
-              finish(false);
+              diagnostic.bodyShape = { type: "truncated" };
+              finish(false, "body_too_large");
               try { request?.destroy?.(); } catch {}
               return;
             }
             body += data.toString("utf8");
           });
-          response?.on?.("error", () => finish(false));
+          response?.on?.("error", () => {
+            diagnostic.bodyShape = healthResponseBodyShape(body);
+            finish(false, "response_error");
+          });
           response?.on?.("end", () => {
-            if (Number(response?.statusCode) !== 200 || contentType !== "application/json") { finish(false); return; }
-            try {
-              const payload = JSON.parse(body);
-              const healthy = payload?.ok === true && payload?.service === "nish-auto-pinger" && payload?.region === expectedRegion;
-              if (healthy) proxyRegions = safeProxyRegionIds(payload?.proxyRegions);
-              finish(healthy);
-            } catch { finish(false); }
+            diagnostic.bodyBytes = Math.min(bytes, 513);
+            diagnostic.bodyShape = healthResponseBodyShape(body);
+            let payload = null;
+            let parsed = false;
+            try { payload = JSON.parse(body); parsed = true; }
+            catch { /* The shape and failure category are logged without body content. */ }
+            diagnostic.identity = {
+              okIsTrue: payload?.ok === true,
+              serviceMatches: payload?.service === "nish-auto-pinger",
+              regionMatches: payload?.region === expectedRegion,
+            };
+            if (diagnostic.httpStatus !== 200) { finish(false, "http_status"); return; }
+            if (contentType !== "application/json") { finish(false, "content_type"); return; }
+            if (!parsed) { finish(false, "invalid_json"); return; }
+            const healthy = diagnostic.identity.okIsTrue && diagnostic.identity.serviceMatches && diagnostic.identity.regionMatches;
+            if (healthy) proxyRegions = safeProxyRegionIds(payload?.proxyRegions);
+            finish(healthy, healthy ? null : "identity_mismatch");
           });
         });
       } catch {
-        finish(false);
+        finish(false, "request_error");
         return;
       }
-      request?.on?.("error", () => finish(false));
+      request?.on?.("error", error => finish(false, classifyRequestError(error, requestSignal.aborted)));
       try { request?.end?.(); }
-      catch { finish(false); }
+      catch { finish(false, "request_error"); }
     });
   } finally {
     clearTimeout(timer);
