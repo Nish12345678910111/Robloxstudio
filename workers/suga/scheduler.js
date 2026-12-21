@@ -15,6 +15,7 @@ export function sugaConfig(env = {}) {
     maxConcurrentPings: boundedInteger(env.AUTO_PINGER_MAX_CONCURRENT_PINGS, 2, 1, 20),
     maxBufferedMonitors: boundedInteger(env.AUTO_PINGER_MAX_BUFFERED_MONITORS, 25, 1, 200),
     requestTimeoutMs: boundedInteger(env.AUTO_PINGER_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
+    proxySlowConnectMs: boundedInteger(env.AUTO_PINGER_PROXY_SLOW_CONNECT_MS, 5_000, 250, 30_000),
     jitterFraction: Number.isFinite(jitterPercent) && jitterPercent >= 0 && jitterPercent <= 50 ? jitterPercent / 100 : 0.1,
     region: getAutoPingerWorkerRegion(env),
     claimRegions: Object.freeze(["us", "eu", "asia"]),
@@ -121,6 +122,7 @@ export function createSugaScheduler({
         try {
           result = await ping({ targetUrl: monitor.targetUrl, monitorType: monitor.monitorType || "http", keyword: monitor.keyword ?? null, method: monitor.method, serverRegion: monitor.serverRegion || "us" }, {
             timeoutMs: config.requestTimeoutMs,
+            proxySlowConnectMs: config.proxySlowConnectMs,
             clock,
             region: monitor.serverRegion || "us",
             oxylabsProxyUrl,
@@ -152,6 +154,7 @@ export function createSugaScheduler({
       maxConcurrentPings: config.maxConcurrentPings,
       maxBufferedMonitors: config.maxBufferedMonitors,
       requestTimeoutMs: config.requestTimeoutMs,
+      proxySlowConnectMs: config.proxySlowConnectMs,
     });
     while (!signal?.aborted) {
       const startedAt = Number(clock());

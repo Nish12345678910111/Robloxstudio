@@ -9,6 +9,10 @@ for `us`, `eu`, and `asia`; US requests leave directly, while EU and Asia HTTP(S
 checks use isolated, region-specific HTTPS proxy pools. Each pool can contain up to 10
 operator-configured gateways, or use the backward-compatible single Oxylabs route.
 Failover stays inside the saved region and never sends an EU check through Asia or US.
+When TLS/CONNECT setup to a gateway exceeds `AUTO_PINGER_PROXY_SLOW_CONNECT_MS` (5
+seconds by default), the worker tries the next endpoint; once the tunnel is ready,
+slow target response time remains part of the monitor result rather than triggering a
+proxy switch.
 The Telegram child receives the US health identity, shared auth key, and only
 allowlisted proxy-region IDs for status reporting. It does not receive proxy URLs or
 passwords, the database URL, or scheduler settings. A configured proxy is not a live
@@ -144,7 +148,12 @@ requests retry another endpoint in the same region after proxy errors/timeouts, 
 short cooldown for failed endpoints. Configure at least two distinct,
 provider-approved URLs per region for actual gateway switching; a single URL (including
 the legacy single Oxylabs setting) has no alternate endpoint for application-level
-failover. Plain-HTTP proxy URLs and SOCKS URLs are rejected. The code does not fetch or
+failover. Each pool may mix vendors if every URL is a TLS-enabled gateway with a
+provider-confirmed exit in that region. The default slow-connect threshold is 5 seconds
+and is tunable from 250 to
+30,000 ms with `AUTO_PINGER_PROXY_SLOW_CONNECT_MS`; it measures gateway TLS/CONNECT
+setup and does not include the target response. Plain-HTTP proxy URLs and SOCKS URLs
+are rejected. The code does not fetch or
 validate public proxy lists; do not feed scraped anonymous
 endpoints into these settings. A proxy URL alone does not prove its exit country:
 verify each endpoint with its provider before enabling it. Keep all endpoints and

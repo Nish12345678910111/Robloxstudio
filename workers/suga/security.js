@@ -202,7 +202,7 @@ function defaultRequest(url, options, onResponse) {
 
 function isProxyGatewayFailure(statusCode, headers = {}) {
   if (statusCode === 407) return true;
-  if (![502, 503, 504].includes(statusCode)) return false;
+  if (![403, 502, 503, 504].includes(statusCode)) return false;
   const names = new Set(Object.keys(headers || {}).map(name => String(name).toLowerCase()));
   return ["proxy-status", "proxy-authenticate", "x-proxy-error", "x-squid-error"].some(name => names.has(name));
 }
@@ -319,6 +319,7 @@ export async function pingIcmpTarget(monitor, {
 /** One bounded HTTP(S) request. Redirects are intentionally not followed. */
 async function pingTargetViaProxy(monitor, {
   timeoutMs = 8_000,
+  proxySlowConnectMs = 5_000,
   clock = Date.now,
   lookupAll = defaultLookupAll,
   requestImpl = defaultRequest,
@@ -372,6 +373,7 @@ async function pingTargetViaProxy(monitor, {
   const controller = new AbortController();
   const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const boundedTimeout = Math.min(30_000, Math.max(250, Math.floor(Number(timeoutMs) || 8_000)));
+  const boundedProxySlowConnectMs = Math.min(30_000, Math.max(250, Math.floor(Number(proxySlowConnectMs) || 5_000)));
   const timer = setTimeout(() => controller.abort(), boundedTimeout);
   let proxyAgent = null;
 
@@ -427,10 +429,38 @@ async function pingTargetViaProxy(monitor, {
     return await new Promise(resolve => {
       let settled = false;
       let request;
+      let proxyConnectTimer = null;
+      let proxyConnectionReady = false;
+      let proxyGatewayDenied = false;
+      const markProxyConnectionReady = () => {
+        if (settled || proxyConnectionReady) return;
+        proxyConnectionReady = true;
+        if (proxyConnectTimer) clearTimeout(proxyConnectTimer);
+        proxyConnectTimer = null;
+      };
+      const onProxyConnect = connection => {
+        const connectStatus = Number(connection?.statusCode);
+        if (Number.isInteger(connectStatus) && connectStatus !== 200) proxyGatewayDenied = true;
+        const socket = connection?.socket;
+        // HttpProxyAgent emits proxyConnect after TCP connects. For an HTTPS
+        // proxy carrying an HTTP target, also wait for TLS to the gateway.
+        if (url.protocol === "http:" && socket?.encrypted && socket.secureConnecting
+            && typeof socket.once === "function") {
+          const onSecureConnect = () => markProxyConnectionReady();
+          socket.once("secureConnect", onSecureConnect);
+          if (!socket.secureConnecting) onSecureConnect();
+          return;
+        }
+        // HttpsProxyAgent emits this after the proxy TLS session and CONNECT
+        // tunnel are ready; target response time is deliberately excluded.
+        markProxyConnectionReady();
+      };
       const finish = (result, statusCode = null) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (proxyConnectTimer) clearTimeout(proxyConnectTimer);
+        proxyConnectTimer = null;
         requestSignal.removeEventListener("abort", onAbort);
         resolve({
           result,
@@ -451,13 +481,14 @@ async function pingTargetViaProxy(monitor, {
 
       try {
         request = requestImpl(requestUrl, options, response => {
+          markProxyConnectionReady();
           const statusCode = Number(response?.statusCode);
           if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
             finish(proxyResult("request_error"));
             try { response?.destroy?.(); } catch {}
             return;
           }
-          if (isRegionalProxy && isProxyGatewayFailure(statusCode, response?.headers)) {
+          if (isRegionalProxy && (proxyGatewayDenied || isProxyGatewayFailure(statusCode, response?.headers))) {
             finish("proxy_error");
             try { response?.destroy?.(); } catch {}
             return;
@@ -510,7 +541,17 @@ async function pingTargetViaProxy(monitor, {
         finish(isRegionalProxy ? "proxy_error" : "request_error");
         return;
       }
+      request?.on?.("proxyConnect", onProxyConnect);
       request?.on?.("error", error => finish(proxyResult(classifyRequestError(error, requestSignal.aborted))));
+      if (isRegionalProxy && !proxyConnectionReady && !settled) {
+        proxyConnectTimer = setTimeout(() => {
+          if (settled || proxyConnectionReady) return;
+          finish("proxy_error");
+          try {
+            request?.destroy?.(Object.assign(new Error("Proxy connection setup was too slow."), { code: "AUTOPINGER_PROXY_SLOW_CONNECT" }));
+          } catch {}
+        }, boundedProxySlowConnectMs);
+      }
       try { request?.end?.(); }
       catch { finish(isRegionalProxy ? "proxy_error" : "request_error"); }
     });
