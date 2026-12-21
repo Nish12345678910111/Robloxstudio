@@ -477,6 +477,57 @@ test("regional HTTP(S) checks pin the validated public address and use Oxylabs G
   assert.doesNotMatch(JSON.stringify([httpResult, httpsResult]), /proxy-password|customer-unit-test/);
 });
 
+test("regional proxy diagnostics report start and failures without mistaking a rejected tunnel for a connection", async () => {
+  const events = [];
+  const failed = await pingTarget({ targetUrl: "https://status.example/health", serverRegion: "eu" }, {
+    region: "eu",
+    proxyUrls: ["https://eu-user:private-eu-secret@eu-gateway.private.example:443"],
+    lookupAll: PUBLIC_DNS,
+    proxyAgentFactory: proxyUrl => ({ proxyUrl, destroy() {} }),
+    requestImpl: () => fakeRequest({ onEnd: request => setImmediate(() => {
+      request.emit("error", Object.assign(new Error("private gateway details"), { code: "ECONNRESET" }));
+    }) }),
+    onProxyEvent: event => events.push(event),
+  });
+  assert.equal(failed.result, "proxy_error");
+  assert.ok(events.some(event => event.event === "proxy-connect-started" && event.region === "eu"));
+  assert.ok(events.some(event => event.event === "proxy-connect-failed" && event.errorClass === "connect_error"));
+  assert.deepEqual(events.find(event => event.event === "proxy-attempt-finished"), {
+    event: "proxy-attempt-finished",
+    region: "eu",
+    proxyType: "configured_gateway",
+    attempt: 1,
+    attemptLimit: 1,
+    connectionStarted: true,
+    connectionReady: false,
+    result: "proxy_error",
+    statusCode: null,
+    latencyMs: failed.latencyMs,
+  });
+  assert.doesNotMatch(JSON.stringify(events), /eu-user|private-eu-secret|eu-gateway|private gateway details/);
+
+  const rejectedEvents = [];
+  const rejected = await pingTarget({ targetUrl: "https://status.example/health", serverRegion: "asia" }, {
+    region: "asia",
+    proxyUrls: ["https://asia-user:private-asia-secret@asia-gateway.private.example:443"],
+    lookupAll: PUBLIC_DNS,
+    proxyAgentFactory: proxyUrl => ({ proxyUrl, destroy() {} }),
+    requestImpl: (_url, _options, onResponse) => fakeRequest({ onEnd: request => {
+      request.emit("proxyConnect", { statusCode: 407, socket: {} });
+      setImmediate(() => onResponse({ statusCode: 407, headers: {}, destroy() {} }));
+    } }),
+    onProxyEvent: event => rejectedEvents.push(event),
+  });
+  assert.equal(rejected.result, "proxy_error");
+  assert.ok(rejectedEvents.some(event => event.event === "proxy-connect-rejected" && event.statusCode === 407));
+  assert.equal(rejectedEvents.some(event => event.event === "proxy-connect-ready"), false, "a denied CONNECT must never be logged as ready");
+  const rejectedAttempt = rejectedEvents.find(event => event.event === "proxy-attempt-finished");
+  assert.equal(rejectedAttempt.connectionStarted, true);
+  assert.equal(rejectedAttempt.connectionReady, false);
+  assert.equal(rejectedAttempt.result, "proxy_error");
+  assert.doesNotMatch(JSON.stringify(rejectedEvents), /asia-user|private-asia-secret|asia-gateway/);
+});
+
 test("regional checks automatically fail over after a proxy disconnect and prefer the recovered route", async () => {
   const proxyUrls = ["https://down-proxy.example:443", "https://backup-proxy.example:443"];
   const failover = createRegionalProxyFailover();
@@ -646,12 +697,16 @@ test("regional DNS resolution is covered by the ping deadline", async () => {
 
 test("regional routing fails closed without valid proxy config, blocks private DNS answers, and rejects non-US ICMP", async () => {
   let networkCalls = 0;
+  const missingEvents = [];
   const missing = await pingTarget({ targetUrl: "https://status.example/health", serverRegion: "eu" }, {
     region: "eu",
+    proxyUrls: [],
     lookupAll: PUBLIC_DNS,
+    onProxyEvent: event => missingEvents.push(event),
     requestImpl: () => { networkCalls++; throw new Error("must not request without a proxy URL"); },
   });
   assert.equal(missing.result, "proxy_unavailable");
+  assert.ok(missingEvents.some(event => event.event === "proxy-attempt-skipped" && event.reason === "no_valid_endpoint"));
   assert.equal(missing.latencyMs, null);
   assert.equal(networkCalls, 0);
 
@@ -666,12 +721,15 @@ test("regional routing fails closed without valid proxy config, blocks private D
   assert.equal(blocked.statusCode, null);
   assert.equal(networkCalls, 0);
 
+  const icmpEvents = [];
   const unsupportedIcmp = await pingTarget({ monitorType: "icmp", targetUrl: "8.8.8.8", serverRegion: "asia" }, {
     region: "asia",
+    onProxyEvent: event => icmpEvents.push(event),
     lookupAll: () => { networkCalls++; throw new Error("ICMP proxy routes must not resolve or invoke ping"); },
     spawnImpl: () => { networkCalls++; throw new Error("ICMP proxy routes must not spawn ping"); },
   });
   assert.equal(unsupportedIcmp.result, "proxy_unsupported");
+  assert.ok(icmpEvents.some(event => event.event === "proxy-attempt-skipped" && event.reason === "icmp_unsupported"));
   assert.equal(unsupportedIcmp.latencyMs, null);
   assert.equal(networkCalls, 0);
 });
@@ -1175,6 +1233,52 @@ test("Suga requests public candidates only for saved HTTPS EU/Asia monitors and 
     { targetUrl: "https://eu.example/health", savedRegion: "eu", region: "eu", proxyUrls: ["http://8.8.8.8:8080/"] },
     { targetUrl: "https://us.example/health", savedRegion: "us", region: "us", proxyUrls: [] },
   ]);
+});
+
+test("Suga logs actual EU and Asia proxy connections and outcomes without endpoint data", async () => {
+  const monitors = [
+    { id: "11111111-1111-4111-8111-111111111111", targetUrl: "https://eu.example/health", method: "GET", serverRegion: "eu" },
+    { id: "22222222-2222-4222-8222-222222222222", targetUrl: "https://asia.example/health", method: "GET", serverRegion: "asia" },
+  ];
+  const logs = [];
+  const scheduler = createSugaScheduler({
+    env: {
+      AUTO_PINGER_REGION: "us",
+      AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(["https://eu-user:private-eu-secret@eu-gateway-do-not-log.example:443"]),
+      AUTO_PINGER_ASIA_PROXY_URLS: JSON.stringify(["https://asia-user:private-asia-secret@asia-gateway-do-not-log.example:443"]),
+    },
+    store: {
+      discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async () => monitors,
+      recordPingResult: async () => true,
+    },
+    logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
+    ping: (monitor, options) => pingTarget(monitor, {
+      ...options,
+      lookupAll: PUBLIC_DNS,
+      proxyAgentFactory: proxyUrl => ({ proxyUrl, destroy() {} }),
+      requestImpl: (_url, _requestOptions, onResponse) => fakeRequest({ onEnd: request => {
+        request.emit("proxyConnect", { statusCode: 200, socket: {} });
+        setImmediate(() => onResponse({ statusCode: 204, headers: {}, destroy() {} }));
+      } }),
+    }),
+  });
+
+  assert.deepEqual(await scheduler.tick(), { skipped: false, scannedDatabases: 1, claimed: 2, completed: 2 });
+  const proxyLogs = logs.map(logFields).filter(fields => String(fields.event || "").startsWith("proxy-"));
+  for (const region of ["eu", "asia"]) {
+    const regionLogs = proxyLogs.filter(fields => fields.region === region);
+    assert.ok(regionLogs.some(fields => fields.event === "proxy-connect-started" && fields.attempt === 1), `${region} logs the real connect start`);
+    assert.ok(regionLogs.some(fields => fields.event === "proxy-connect-ready"), `${region} logs proxy readiness only after CONNECT succeeds`);
+    const outcome = regionLogs.find(fields => fields.event === "proxy-attempt-finished");
+    assert.equal(outcome.proxyType, "configured_gateway");
+    assert.equal(outcome.connectionStarted, true);
+    assert.equal(outcome.connectionReady, true);
+    assert.equal(outcome.result, "http_response");
+    assert.equal(outcome.statusCode, 204);
+  }
+  assert.doesNotMatch(JSON.stringify(logs), /private-eu-secret|private-asia-secret|eu-user|asia-user|eu-gateway-do-not-log|asia-gateway-do-not-log|account-db/);
 });
 
 test("Suga dispatches and fails over only within each configured regional proxy pool", async () => {

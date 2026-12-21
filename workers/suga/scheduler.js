@@ -38,6 +38,44 @@ function safeLog(logger, level, fields, region) {
   logger?.[level]?.(`${prefix} ${JSON.stringify(safe)}`);
 }
 
+const SAFE_PROXY_LOG_EVENTS = new Set([
+  "proxy-attempt-skipped",
+  "proxy-connect-started",
+  "proxy-connect-ready",
+  "proxy-connect-rejected",
+  "proxy-connect-failed",
+  "proxy-request-failed",
+  "proxy-attempt-finished",
+]);
+const SAFE_PROXY_LOG_TYPES = new Set(["configured_gateway", "public_feed"]);
+const SAFE_PROXY_ERROR_CLASSES = new Set([
+  "timeout", "blocked_target", "dns_error", "tls_error", "connect_error", "request_error", "slow_connect_timeout",
+]);
+const SAFE_PROXY_RESULTS = new Set([
+  "http_response", "http_error", "keyword_match", "keyword_missing", "keyword_unverified",
+  "proxy_error", "proxy_unavailable", "timeout", "blocked_target", "dns_error", "request_error",
+]);
+const SAFE_PROXY_SKIP_REASONS = new Set([
+  "no_valid_endpoint", "no_ordered_endpoint", "public_proxy_requires_https", "icmp_unsupported",
+]);
+
+function safeProxyLogFields(details, monitorRegion) {
+  if (!details || !SAFE_PROXY_LOG_EVENTS.has(details.event)
+      || !["eu", "asia"].includes(monitorRegion) || details.region !== monitorRegion) return null;
+  const safe = { event: details.event, region: monitorRegion };
+  if (SAFE_PROXY_LOG_TYPES.has(details.proxyType)) safe.proxyType = details.proxyType;
+  if (Number.isInteger(details.attempt) && details.attempt >= 1 && details.attempt <= 3) safe.attempt = details.attempt;
+  if (Number.isInteger(details.attemptLimit) && details.attemptLimit >= 1 && details.attemptLimit <= 3) safe.attemptLimit = details.attemptLimit;
+  if (typeof details.connectionStarted === "boolean") safe.connectionStarted = details.connectionStarted;
+  if (typeof details.connectionReady === "boolean") safe.connectionReady = details.connectionReady;
+  if (SAFE_PROXY_RESULTS.has(details.result)) safe.result = details.result;
+  if (Number.isInteger(details.statusCode) && details.statusCode >= 100 && details.statusCode <= 599) safe.statusCode = details.statusCode;
+  if (Number.isFinite(details.latencyMs) && details.latencyMs >= 0) safe.latencyMs = Math.min(300_000, Math.round(details.latencyMs));
+  if (SAFE_PROXY_ERROR_CLASSES.has(details.errorClass)) safe.errorClass = details.errorClass;
+  if (SAFE_PROXY_SKIP_REASONS.has(details.reason)) safe.reason = details.reason;
+  return safe;
+}
+
 async function mapConcurrent(values, concurrency, operation) {
   const items = Array.from(values || []);
   let cursor = 0;
@@ -143,6 +181,10 @@ export function createSugaScheduler({
             region: monitorRegion,
             oxylabsProxyUrl,
             proxyUrls: [...configuredProxyUrls, ...publicProxyUrls],
+            onProxyEvent: details => {
+              const safeFields = safeProxyLogFields(details, monitorRegion);
+              if (safeFields) log("info", safeFields);
+            },
           });
         } catch {
           result = failedPingResult(clock);
