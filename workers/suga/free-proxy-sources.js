@@ -450,6 +450,7 @@ export function createAutoPingerPublicProxyPool({
   fetchImpl = globalThis.fetch,
   pingImpl = pingTarget,
   validateProxy,
+  onRefresh,
   clock = Date.now,
   cacheMs,
   enabled = isAutoPingerPublicProxyFeedsEnabled(env),
@@ -471,7 +472,16 @@ export function createAutoPingerPublicProxyPool({
       ? validateProxy
       : (url, targetRegion) => defaultProxyRegionProbe(url, targetRegion, pingImpl);
     const verified = await mapConcurrent(candidates, 3, async url => await verifier(url, region) ? url : null);
-    return Object.freeze(verified.filter(Boolean).slice(0, MAX_PUBLIC_PROXY_CANDIDATES_PER_REGION));
+    const countryVerifiedCandidates = Object.freeze(verified.filter(Boolean).slice(0, MAX_PUBLIC_PROXY_CANDIDATES_PER_REGION));
+    try {
+      onRefresh?.(Object.freeze({
+        region,
+        sourceCount: providerLists.filter(list => list.length > 0).length,
+        listedCandidateCount: candidates.length,
+        countryVerifiedCandidateCount: countryVerifiedCandidates.length,
+      }));
+    } catch { /* Diagnostics never affect candidate validation or use. */ }
+    return countryVerifiedCandidates;
   }
 
   async function getProxyUrls(regionValue) {

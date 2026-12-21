@@ -169,6 +169,7 @@ test("public feed parsers keep only public same-country HTTP proxies with HTTPS 
 test("public proxy pool fetches every feed, caches by region, and returns only validated candidates", async () => {
   const requests = [];
   const validations = [];
+  const refreshes = [];
   const freeProxyWorld = `<table><tr><td>64.6.64.6</td><td>8080</td><td>Germany</td><td>Berlin</td><td>200 ms</td><td>https</td><td>High</td></tr></table>`;
   const spysOne = `<table><tr><td>208.67.220.220:8080</td><td>HTTPS</td><td>HIA</td><td>DE Berlin</td></tr></table>`;
   const iproyal = "IP8.8.4.4 PORT8080 Protocolhttps CountryGermany CityBerlin";
@@ -199,6 +200,7 @@ test("public proxy pool fetches every feed, caches by region, and returns only v
       validations.push({ url, region });
       return region === "eu";
     },
+    onRefresh: summary => refreshes.push(summary),
   });
   const expected = [
     "http://8.8.8.8:3128/",
@@ -214,6 +216,8 @@ test("public proxy pool fetches every feed, caches by region, and returns only v
   assert.equal(requests.length, AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS.length);
   assert.deepEqual(validations.map(item => item.region), Array(expected.length).fill("eu"));
   assert.deepEqual(validations.map(item => item.url), expected);
+  assert.deepEqual(refreshes, [{ region: "eu", sourceCount: 7, listedCandidateCount: 7, countryVerifiedCandidateCount: 7 }]);
+  assert.doesNotMatch(JSON.stringify(refreshes), /8\.8\.8\.8|http:\/\//, "refresh diagnostics expose counts, never proxy endpoints");
   const byHost = new Map(requests.map(item => [item.url.hostname, item.url]));
   assert.equal(byHost.get("api.proxyscrape.com").searchParams.get("country"), "de");
   assert.equal(byHost.get("proxylist.geonode.com").searchParams.get("country"), "DE");
@@ -689,7 +693,7 @@ test("standalone worker authenticates health and metrics routes and fails closed
       assert.equal((await fetch(`${origin}${path}`)).status, 404, "health identity is private too");
       const response = await fetch(`${origin}${path}`, { headers: { authorization: `Bearer ${authKey}` } });
       assert.equal(response.status, 200);
-      assert.deepEqual(await response.json(), { ok: true, service: "nish-auto-pinger", region: "us", proxyRegions: ["eu", "asia"] });
+      assert.deepEqual(await response.json(), { ok: true, service: "nish-auto-pinger", region: "us", proxyRegions: ["eu", "asia"], publicProxyFeedsEnabled: true });
     }
     assert.equal((await fetch(`${origin}/us/health/autopinger`, { headers: { authorization: `Bearer ${"b".repeat(64)}` } })).status, 404);
     assert.equal((await fetch(`${origin}/eu/health/autopinger`, { headers: { authorization: `Bearer ${authKey}` } })).status, 404);
@@ -737,7 +741,7 @@ test("authenticated server-health latency accepts only a bounded HTTPS response 
         response.headers = { "content-type": "application/json; charset=utf-8" };
         setImmediate(() => {
           onResponse(response);
-          response.emit("data", Buffer.from(JSON.stringify({ ok: true, service: "nish-auto-pinger", region: "us", proxyRegions: ["us", "eu", "eu", "asia", "secret-region"] })));
+          response.emit("data", Buffer.from(JSON.stringify({ ok: true, service: "nish-auto-pinger", region: "us", proxyRegions: ["us", "eu", "eu", "asia", "secret-region"], publicProxyFeedsEnabled: true })));
           response.emit("end");
         });
       } });
@@ -745,6 +749,7 @@ test("authenticated server-health latency accepts only a bounded HTTPS response 
   });
   assert.equal(healthy.status, "healthy");
   assert.deepEqual(healthy.proxyRegions, ["eu", "asia"], "only allowlisted configured proxy IDs survive the authenticated health probe");
+  assert.equal(healthy.publicProxyFeedsEnabled, true, "the probe carries only the bounded feed-enabled health flag");
   assert.equal(typeof healthy.latencyMs, "number");
   assert.ok(Number.isFinite(Date.parse(healthy.checkedAt)));
   assert.equal(requested.url, "https://us-health.example/health/autopingerupstream");
@@ -761,7 +766,7 @@ test("authenticated server-health latency accepts only a bounded HTTPS response 
       setImmediate(() => { onResponse(response); response.emit("data", Buffer.from('{"ok":true,"service":"nish-auto-pinger","region":"eu"}')); response.emit("end"); });
     } }),
   });
-  assert.deepEqual(mismatched, { status: "unavailable", latencyMs: null, checkedAt: mismatched.checkedAt, proxyRegions: [] });
+  assert.deepEqual(mismatched, { status: "unavailable", latencyMs: null, checkedAt: mismatched.checkedAt, proxyRegions: [], publicProxyFeedsEnabled: false });
   assert.equal(Number.isFinite(Date.parse(mismatched.checkedAt)), true);
 
   let probes = 0;

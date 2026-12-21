@@ -285,7 +285,7 @@ export default function AutoPingerPage() {
         const next = {};
         for (const id of ids) {
           const check = returned.find(item => item?.id === id);
-          const validStatus = ["healthy", "unavailable", "not_configured", "misconfigured", "proxy_configured"].includes(check?.status);
+          const validStatus = ["healthy", "unavailable", "not_configured", "misconfigured", "proxy_configured", "public_fallback_enabled"].includes(check?.status);
           const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
             ? Math.round(value * 10) / 10
             : null;

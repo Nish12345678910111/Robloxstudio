@@ -628,7 +628,7 @@ function safeRequestResult(result, clock = Date.now, latencyMs = null) {
   };
 }
 
-const HEALTH_RESPONSE_SHAPE_FIELDS = Object.freeze(["ok", "service", "region", "proxyRegions", "error"]);
+const HEALTH_RESPONSE_SHAPE_FIELDS = Object.freeze(["ok", "service", "region", "proxyRegions", "publicProxyFeedsEnabled", "error"]);
 
 function healthResponseBodyShape(body) {
   if (!body) return { type: "empty" };
@@ -708,7 +708,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
       accepted: false,
       failure,
     });
-    return { status: "unavailable", latencyMs: null, checkedAt: checkedAtNow(), proxyRegions: [] };
+    return { status: "unavailable", latencyMs: null, checkedAt: checkedAtNow(), proxyRegions: [], publicProxyFeedsEnabled: false };
   };
   if (typeof authKey !== "string" || authKey.length < 32 || authKey.length > 512
       || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) return unavailable("invalid_auth_key");
@@ -736,6 +736,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
       let settled = false;
       let request;
       let proxyRegions = [];
+      let publicProxyFeedsEnabled = false;
       let diagnostic = {
         httpStatus: null,
         contentType: "missing",
@@ -754,6 +755,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
           latencyMs: healthy ? elapsedSince(startedAt, clock) : null,
           checkedAt: checkedAtNow(),
           proxyRegions: healthy ? proxyRegions : [],
+          publicProxyFeedsEnabled: healthy && publicProxyFeedsEnabled,
         });
       };
       const onAbort = () => {
@@ -822,7 +824,10 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
             if (contentType !== "application/json") { finish(false, "content_type"); return; }
             if (!parsed) { finish(false, "invalid_json"); return; }
             const healthy = diagnostic.identity.okIsTrue && diagnostic.identity.serviceMatches && diagnostic.identity.regionMatches;
-            if (healthy) proxyRegions = safeProxyRegionIds(payload?.proxyRegions);
+            if (healthy) {
+              proxyRegions = safeProxyRegionIds(payload?.proxyRegions);
+              publicProxyFeedsEnabled = payload?.publicProxyFeedsEnabled === true;
+            }
             finish(healthy, healthy ? null : "identity_mismatch");
           });
         });

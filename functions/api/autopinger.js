@@ -132,7 +132,7 @@ const HEALTH_PROBE_FAILURES = new Set([
 const HEALTH_PROBE_SHAPE_TYPES = new Set([
   "no_response", "empty", "invalid_json", "truncated", "null", "array", "object", "string", "number", "boolean",
 ]);
-const HEALTH_PROBE_FIELD_NAMES = new Set(["ok", "service", "region", "proxyRegions", "error"]);
+const HEALTH_PROBE_FIELD_NAMES = new Set(["ok", "service", "region", "proxyRegions", "publicProxyFeedsEnabled", "error"]);
 const HEALTH_PROBE_FIELD_TYPES = new Set(["string", "number", "boolean", "object", "array", "null", "undefined"]);
 
 function boundedCount(value) {
@@ -290,9 +290,12 @@ export function createAutoPingerHandlers({
         const checkedAt = typeof probe?.checkedAt === "string" && Number.isFinite(Date.parse(probe.checkedAt)) ? probe.checkedAt : new Date().toISOString();
         if (proxyRegion) {
           const proxyConfigured = healthy && Array.isArray(probe?.proxyRegions) && probe.proxyRegions.includes(server.id);
+          const publicFallbackEnabled = healthy && probe?.publicProxyFeedsEnabled === true;
           return {
             id: server.id,
-            status: healthy ? (proxyConfigured ? "proxy_configured" : "not_configured") : "unavailable",
+            status: healthy
+              ? proxyConfigured ? "proxy_configured" : publicFallbackEnabled ? "public_fallback_enabled" : "not_configured"
+              : "unavailable",
             latencyMs: null,
             cpuPercent: null,
             memoryPercent: null,

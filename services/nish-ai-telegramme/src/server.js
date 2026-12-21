@@ -101,7 +101,13 @@ export function createAppServer({
         return;
       }
       if (!autoPingerRoute.metrics) {
-        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: config.autoPingerRegion, proxyRegions });
+        sendJson(res, 200, {
+          ok: true,
+          service: "nish-auto-pinger",
+          region: config.autoPingerRegion,
+          proxyRegions,
+          publicProxyFeedsEnabled: config.autoPingerPublicProxyFeedsEnabled === true,
+        });
         return;
       }
       try {

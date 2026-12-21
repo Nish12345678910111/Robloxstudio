@@ -84,6 +84,8 @@ test("Suga workspace bundles the complete Telegram package and locks its product
 });
 
 test("combined Suga deployment passes each process only its own service variables", () => {
+  const enabledFeedEnvironments = combinedServiceEnvironments({ ...ENV, AUTO_PINGER_PUBLIC_PROXY_FEEDS: "true" });
+  assert.equal(enabledFeedEnvironments.telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED, "true");
   const { telegram, worker } = combinedServiceEnvironments(ENV);
   assert.equal(telegram.TELEGRAM_BOT_TOKEN, "telegram-secret");
   assert.equal(telegram.TEMPAICHAT_API_TOKEN, "upstream-secret");
@@ -94,6 +96,8 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.AUTO_PINGER_REGION, "us", "the health identity needs the operator-selected worker region");
   assert.equal(telegram.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
   assert.equal(telegram.AUTO_PINGER_PROXY_REGIONS, "eu,asia", "the health listener receives only the configured region IDs, not proxy credentials");
+  assert.equal(telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED, "false", "the health listener receives only the non-secret feed enablement flag");
+  assert.equal(telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS, undefined, "raw scheduler settings are not passed to the bot");
   assert.equal(telegram.AUTO_PINGER_OXYLABS_PROXY_URL, undefined);
   assert.equal(telegram.AUTO_PINGER_EU_PROXY_URLS, undefined);
   assert.equal(telegram.AUTO_PINGER_ASIA_PROXY_URLS, undefined);
