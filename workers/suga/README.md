@@ -1,22 +1,27 @@
 # Suga Auto Pinger worker
 
-The Auto Pinger scheduler runs as a background process inside the **one existing Suga
-service**, supervised beside the Telegram bot by [`combined.mjs`](./combined.mjs). The
-bot's HTTP listener exposes authenticated region-health and resource-metrics routes;
-both require the shared `AUTO_PINGER_AUTH_KEY`. Keep the existing Suga working
-directory at `workers/suga`; the `telegram-bot/` workspace bundle is included inside
-it. Run `npm ci --omit=dev` there and start with `node combined.mjs`.
+The Auto Pinger scheduler runs inside the **one existing Suga service**, supervised
+beside the Telegram bot by [`combined.mjs`](./combined.mjs). The worker claims due
+monitor rows for `us`, `eu`, and `asia`; US requests go directly from Suga, while EU
+and Asia HTTP(S) requests use the configured Oxylabs Residential Proxy route (Germany
+and Singapore, respectively). No regional Suga deployments are required.
+
+The combined launcher gives the proxy credential only to the scheduler process. The
+Telegram health listener receives only the validated region IDs used to report
+configuration; it never receives the proxy URL or password. Vercel probes the
+authenticated US health endpoint and reports proxy configuration separately from
+live regional egress. A “proxy configured” response means the Suga setting has a
+recognized shape, not that an exit location has been verified.
 
 When updating the canonical bot in `services/nish-ai-telegramme`, run
 `node scripts/sync-suga-telegram-bundle.mjs` from the repository root; this refreshes
 the in-worker workspace and its lockfile, and the combined tests check for bundle drift.
-The worker uses the single configured `AUTO_PINGER_REGION` and claims only monitors
-assigned to that region. Regional scheduler logs use neutral labels such as
-`[us-auto-pinger]`; the combined Suga log stream also keeps `[telegram-bot]` for bot
-output. Routine supervisor startup lines are suppressed. The worker polls the shared
-database, claims at most `AUTO_PINGER_MAX_BUFFERED_MONITORS` due targets, and runs no
-more than `AUTO_PINGER_MAX_CONCURRENT_PINGS` requests at once. Monitor definitions and
-the latest ping result, status, latency, and timestamp are stored in the single
+The worker uses neutral scheduler logs such as `[us-auto-pinger]`; the combined Suga
+log stream also keeps `[telegram-bot]` for bot output. Routine supervisor startup
+lines are suppressed. The worker polls the shared database, claims at most
+`AUTO_PINGER_MAX_BUFFERED_MONITORS` due targets, and runs no more than
+`AUTO_PINGER_MAX_CONCURRENT_PINGS` requests at once. Monitor definitions and the
+latest ping result, status, latency, and timestamp are stored in the single
 `public."AUTO_PINGER_DATA"` table.
 
 ## Configure and run
@@ -30,28 +35,36 @@ the latest ping result, status, latency, and timestamp are stored in the single
    The API and worker create/upgrade `public."AUTO_PINGER_DATA"`, save monitors,
    claim due checks, and update results. Use a writable account and allow connections
    from both runtimes.
-3. Keep this as **one Suga service** with one operator-verified
-   `AUTO_PINGER_REGION`. Set the Vercel `AUTO_PINGER_REGIONS` list only to regions
-   backed by verified execution. Do not create separate regional Suga service objects
-   or treat multiple path prefixes to the same process as separate ping origins.
-4. In Vercel Production, set `AUTO_PINGER_HEALTH_URLS` to a JSON map containing only
-   real, verified public HTTPS health URLs for the configured region(s). Root paths
-   (`/health/autopinger` or `/health/autopingerupstream`) and matching region-prefixed
-   paths are parsed by the app, but this repository contains no Suga router
-   configuration, hostname, or path-to-worker mapping. The selected single-host path
-   dispatch has not been verified to reach distinct regional workers. Do not configure
-   placeholder hosts or claim unverified regions.
-5. Set the exact same high-entropy `AUTO_PINGER_AUTH_KEY` as a Sensitive secret in
-   Vercel Production and the existing Suga service. Generate it locally (for example,
-   `openssl rand -hex 32`). Both the health-identity and metrics endpoints require
-   this key; the Vercel API sends it only server-to-server, and the existing signed-in
-   API session check remains required. Missing/invalid keys fail closed. Never put the
-   key in a browser bundle, source, `.env` example, URL, log, or response.
-6. Latency is measured by the authenticated server-side health probe. CPU and RAM
-   percentages are returned only when cgroup limits are available, clamped to 0–100%,
-   and unavailable readings remain unavailable. Recommendations require actual usage
-   measurements; host-wide guesses are not used. Health identity does not prove
-   database connectivity or unrelated service health.
+3. Keep one Suga service with `AUTO_PINGER_REGION=us` for the direct US health route.
+   The scheduler in that service claims the saved `us`, `eu`, and `asia` monitor rows.
+   Vercel's existing `AUTO_PINGER_REGIONS` setting controls which choices and cards
+   the dashboard shows. The authenticated US health response separately reports
+   whether each proxy route has a recognized configuration; an EU/Asia check still
+   fails closed if the proxy setting is missing or invalid.
+4. For real EU/Asia egress, set the single Suga-only
+   `AUTO_PINGER_OXYLABS_PROXY_URL` value to the account's HTTPS Residential Proxy
+   gateway URL. The expected form is
+   `https://customer-<proxy-username>:<proxy-password>@pr.oxylabs.io:7777`. Keep this
+   credential Sensitive and **only in Suga**; do not add it to Vercel, Cloudflare
+   Pages, the Telegram child, source, logs, or browser code. The worker appends the
+   verified `-cc-DE` tag for Germany and `-cc-SG` for Singapore. Do not put a country
+   or region tag in the base username. No live proxy credential is present in the repo,
+   and no live egress check has been performed.
+5. In Vercel Production, keep the existing public HTTPS health URL for the US Suga
+   listener in `AUTO_PINGER_HEALTH_URLS`. The API uses that authenticated US response
+   to report whether the EU/Asia proxy routes are configured; it does not probe
+   separate Suga hosts for those regions. Store the same high-entropy
+   `AUTO_PINGER_AUTH_KEY` as a Sensitive secret in Vercel Production and Suga. The
+   Telegram child receives the key only for its private health/metrics listener; the
+   scheduler child does not. Cloudflare Pages does not need this key for its proxy.
+   Its existing `DATABASE_CONNECTION_KEY` remains separate and is used only for the
+   Pages-to-Vercel proxy contract.
+6. Latency on a saved EU/Asia monitor includes the proxy hop. The regional server
+   cards do not show a synthetic round-trip time or Suga CPU/RAM for the proxy route;
+   proxy CPU/RAM is “not applicable.” US CPU/RAM is shown only when real cgroup
+   readings are available. The dashboard's “proxy configured” status does not prove
+   live egress. ICMP is supported only on the direct US route; EU/Asia ICMP is rejected
+   rather than simulated.
 7. The runtime applies the idempotent table/index schema automatically. Use the same
    Aiven role in Vercel and Suga, with permission to create/alter the schema and
    read, insert, update, and delete rows in `public."AUTO_PINGER_DATA"`.
@@ -81,26 +94,27 @@ the latest ping result, status, latency, and timestamp are stored in the single
    connection across scans and ping batches, then retires it after at most five hours.
    An active database operation finishes before the pool closes an expired connection;
    the next scan reconnects without restarting Suga. A monitor's `next_ping_at` is its
-   queue time; only due enabled rows for the worker's region are claimed, and the
-   latest check updates that same row's `last_result`, `last_status_code`,
-   `last_latency_ms`, and `last_checked_at`. The full URL and credentials are never
-   logged.
+   queue time; the single scheduler claims due enabled rows for all three supported
+   routes and writes each result back to that same row. Target URLs and credentials
+   are never logged.
 
-The scheduler and concurrency settings bound workload but are not hard RAM/CPU
-limits. Configure hard limits in Suga's service controls. See the
+## Safety and validation
+
+Regional checks require a valid public HTTP(S) target, and the worker validates all
+DNS answers as public before pinning the target address for the proxy request. Redirects
+are not followed, response bodies are not buffered except the bounded keyword-check
+snippet, and every request has a deadline. Missing/invalid proxy configuration,
+proxy failures, and unsupported ICMP routes have explicit result codes; they are not
+reported as successful target checks. The database constraint migration accepts those
+results without discarding existing monitor data.
+
+The repository has mocked routing and health-probe tests, but local tests cannot prove
+that the provider account accepts the credentials or returns a German/Singapore exit.
+Verify actual egress only after the operator-provided Suga setting is deployed, using
+an approved target and an external location check. Until then, regional execution is
+implemented but not live-verified.
+
+The scheduler's concurrency settings bound work but are not hard RAM/CPU limits.
+Configure any hard limits in Suga's service controls. See the
 [one-service deployment guide](../../docs/separate-services.md) for the rollout
 sequence and provider caveats.
-
-Each row stores an account UUID, a credential-free HTTP(S) target, method,
-interval, region, pause/schedule fields, and the most recent result/status/
-latency/timestamps. No username, password, custom header, request body, or response
-body is stored. Results are updated on the monitor row; this table does not keep a
-separate historical ping log. There is no TTL cleanup or automatic target deletion.
-A monitor is removed only by its signed-in owner using the explicit delete action.
-
-Suga rejects non-public, loopback, private, link-local, reserved, and cloud metadata
-addresses. It resolves every address and repeats the check in the socket lookup to
-reduce DNS-rebinding risk. Redirects are not followed, response bodies are not
-buffered, and each request has an `AbortController` timeout. Logs contain only
-bounded event names and sanitized error codes, never target URLs or connection
-strings.

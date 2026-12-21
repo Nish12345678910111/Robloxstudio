@@ -9,7 +9,8 @@ export { createAutoPingerStore, discoverAutoPingerDatabase } from "./storage.js"
 export { AUTO_PINGER_HEALTH_PATHS, createAutoPingerHealthServer } from "./health.mjs";
 export { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
 export { AutoPingerTargetError, parsePublicHttpUrl, parsePublicIcmpHost, pingIcmpTarget, pingTarget, probeAutoPingerHealth, probeAutoPingerMetrics, resolvePublicHost, validateIcmpTarget, validateTargetUrl } from "./security.js";
-export { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, normalizeAutoPingerRegion } from "./regions.js";
+export { AUTO_PINGER_DEFAULT_REGION, getAutoPingerProxyRegion, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, isAutoPingerProxyRegion, normalizeAutoPingerRegion } from "./regions.js";
+export { createOxylabsProxyAgent, getOxylabsProxyRegions, getOxylabsProxyUrl } from "./regional-proxy.js";
 
 export async function runSugaWorker({ env = process.env, logger = console } = {}) {
   const region = getAutoPingerWorkerRegion(env);

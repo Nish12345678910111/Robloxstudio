@@ -28,7 +28,7 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
     last_result TEXT CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
       'http_response','http_error','keyword_match','keyword_missing','keyword_unverified',
       'icmp_response','icmp_timeout','icmp_error','icmp_unavailable','timeout','dns_error',
-      'blocked_target','tls_error','connect_error','request_error')),
+      'blocked_target','tls_error','connect_error','request_error','proxy_unavailable','proxy_error','proxy_unsupported')),
     last_status_code SMALLINT CHECK (last_status_code IS NULL OR last_status_code BETWEEN 100 AND 599),
     last_latency_ms INTEGER CHECK (last_latency_ms IS NULL OR last_latency_ms BETWEEN 0 AND 300000),
     last_checked_at TIMESTAMPTZ,
@@ -39,16 +39,16 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
   `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS monitor_type TEXT NOT NULL DEFAULT 'http' CHECK (monitor_type IN ('http','keyword','icmp'))`,
   `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS keyword TEXT CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200)`,
   `DO $$ DECLARE item RECORD; BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND conname='auto_pinger_last_result_check') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND conname='auto_pinger_last_result_check_v2') THEN
       FOR item IN SELECT c.conname FROM pg_constraint c
         WHERE c.conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND c.contype='c'
           AND EXISTS (SELECT 1 FROM unnest(c.conkey) AS keynum(attnum)
             JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=keynum.attnum WHERE a.attname='last_result')
       LOOP EXECUTE format('ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} DROP CONSTRAINT %I',item.conname); END LOOP;
-      ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
+      ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD CONSTRAINT auto_pinger_last_result_check_v2 CHECK (last_result IS NULL OR last_result IN (
         'http_response','http_error','keyword_match','keyword_missing','keyword_unverified',
         'icmp_response','icmp_timeout','icmp_error','icmp_unavailable','timeout','dns_error',
-        'blocked_target','tls_error','connect_error','request_error'));
+        'blocked_target','tls_error','connect_error','request_error','proxy_unavailable','proxy_error','proxy_unsupported'));
     END IF;
   END; $$`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_owner_created_idx ON public.${AUTO_PINGER_DATA_TABLE}(user_id,created_at DESC,id DESC)`,
@@ -69,6 +69,7 @@ const RESULT_TYPES = new Set([
   "http_response", "http_error", "keyword_match", "keyword_missing", "keyword_unverified",
   "icmp_response", "icmp_timeout", "icmp_error", "icmp_unavailable",
   "timeout", "dns_error", "blocked_target", "tls_error", "connect_error", "request_error",
+  "proxy_unavailable", "proxy_error", "proxy_unsupported",
 ]);
 const MONITOR_TYPES = new Set(["http", "keyword", "icmp"]);
 const MAX_KEYWORD_CHARS = 200;
@@ -388,8 +389,15 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
   async function claimDueMonitors(databaseValue, limit = 50, options = {}) {
     const database = databaseTarget(databaseValue);
     const batchLimit = Math.min(200, Math.max(1, Math.floor(Number(limit) || 1)));
-    const pingRegion = normalizeAutoPingerRegion(options.region ?? AUTO_PINGER_DEFAULT_REGION);
-    if (!pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
+    const configuredRegions = Array.isArray(options.regions)
+      ? [...new Set(options.regions.map(normalizeAutoPingerRegion).filter(Boolean))].slice(0, 16)
+      : [];
+    const pingRegions = configuredRegions.length
+      ? configuredRegions
+      : [normalizeAutoPingerRegion(options.region ?? AUTO_PINGER_DEFAULT_REGION)].filter(Boolean);
+    if (!pingRegions.length) throw autoPingerError("AUTOPINGER_INVALID_REGION");
+    const regionCondition = pingRegions.length === 1 ? "ping_region=$1" : "ping_region=ANY($1::text[])";
+    const regionParameter = pingRegions.length === 1 ? pingRegions[0] : pingRegions;
     const nowMs = Number(options.now ?? Date.now());
     const nowDate = new Date(nowMs);
     if (!Number.isFinite(nowDate.getTime())) throw autoPingerError("AUTOPINGER_INVALID_SCHEDULER_TIME");
@@ -404,11 +412,11 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
       await client.query("BEGIN");
       transaction = true;
       const { rows } = await client.query(
-        `SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,enabled
+        `SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled
          FROM public.${AUTO_PINGER_DATA_TABLE}
-         WHERE ping_region=$1 AND enabled IS TRUE
+         WHERE ${regionCondition} AND enabled IS TRUE
            AND next_ping_at IS NOT NULL AND next_ping_at <= $2
-         ORDER BY next_ping_at,id LIMIT $3 FOR UPDATE SKIP LOCKED`, [pingRegion, nowDate, batchLimit]);
+         ORDER BY next_ping_at,id LIMIT $3 FOR UPDATE SKIP LOCKED`, [regionParameter, nowDate, batchLimit]);
       const claimed = [];
       for (const row of rows) {
         const intervalSeconds = Math.max(AUTO_PINGER_MIN_INTERVAL_SECONDS, Number(row.interval_seconds) || AUTO_PINGER_MIN_INTERVAL_SECONDS);
@@ -425,6 +433,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
           keyword: row.keyword == null ? null : String(row.keyword),
           method: String(row.method || "GET"),
           intervalSeconds,
+          serverRegion: normalizeAutoPingerRegion(row.ping_region) || AUTO_PINGER_DEFAULT_REGION,
           enabled: row.enabled !== false,
         });
       }

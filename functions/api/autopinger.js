@@ -7,7 +7,7 @@ import {
   createAutoPingerStore,
 } from "../../workers/suga/storage.js";
 import { parsePublicHttpUrl, probeAutoPingerHealth, probeAutoPingerMetrics, validateIcmpTarget, validateTargetUrl } from "../../workers/suga/security.js";
-import { getAutoPingerRegions, normalizeAutoPingerRegion } from "../../workers/suga/regions.js";
+import { getAutoPingerProxyRegion, getAutoPingerRegions, normalizeAutoPingerRegion } from "../../workers/suga/regions.js";
 import { isAutoPingerHealthPath } from "../../workers/suga/health-paths.js";
 
 const MAX_REQUEST_BYTES = 8_192;
@@ -15,6 +15,7 @@ const METHODS = new Set(["GET", "HEAD"]);
 const MONITOR_TYPES = new Set(["http", "keyword", "icmp"]);
 const MAX_KEYWORD_CHARS = 200;
 const DEFAULT_INTERVAL_SECONDS = 60;
+const PROXY_ICMP_UNAVAILABLE_MESSAGE = "ICMP checks run directly from the US Suga host only; EU and Asia proxy routes support HTTP status, GET, HEAD, and GET keyword checks instead.";
 const defaultStore = createAutoPingerStore();
 
 function badRequest(message = "Invalid Auto Pinger request.") {
@@ -168,24 +169,60 @@ export function createAutoPingerHandlers({
 
     if (parts.length === 2 && parts[0] === "servers" && parts[1] === "latency" && verb === "GET") {
       const servers = getAutoPingerRegions(env);
-      const healthTargets = parseAutoPingerHealthTargets(env, servers);
+      const healthServers = servers.some(server => server.id === "us") ? servers : [...servers, { id: "us" }];
+      const healthTargets = parseAutoPingerHealthTargets(env, healthServers);
       const authKey = String(env.AUTO_PINGER_AUTH_KEY || "").trim();
       const canAccessHealth = authKey.length >= 32 && authKey.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey);
+      const healthCache = new Map();
+      const runHealthProbe = (target, expectedRegion) => {
+        const key = `${expectedRegion}\u0000${target.url}`;
+        if (!healthCache.has(key)) {
+          healthCache.set(key, Promise.resolve().then(() => probeHealthImpl(target.url, expectedRegion, {
+            authKey, timeoutMs: 1_800, signal: request.signal,
+          })).catch(() => null));
+        }
+        return healthCache.get(key);
+      };
       const checks = await Promise.all(servers.map(async server => {
-        const target = healthTargets.get(server.id);
+        const proxyRegion = getAutoPingerProxyRegion(server.id);
+        // The one US Suga host reports only its own health and resource readings.
+        // Proxy-region cards are never populated with that host's CPU/RAM or RTT.
+        const healthRegion = proxyRegion ? "us" : server.id;
+        const metricsApplicable = !proxyRegion;
+        const target = healthTargets.get(healthRegion);
         if (!target || target.status !== "configured") {
-          return { id: server.id, status: target?.status || "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: null };
+          return {
+            id: server.id,
+            status: target?.status || "not_configured",
+            latencyMs: null,
+            cpuPercent: null,
+            memoryPercent: null,
+            metricsAvailable: false,
+            metricsApplicable,
+            checkedAt: null,
+          };
         }
         if (!canAccessHealth) {
-          return { id: server.id, status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: null };
+          return { id: server.id, status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable, checkedAt: null };
         }
-        let probe;
-        try { probe = await probeHealthImpl(target.url, server.id, { authKey, timeoutMs: 1_800, signal: request.signal }); }
-        catch { probe = null; }
+        const probe = await runHealthProbe(target, healthRegion);
         const healthy = probe?.status === "healthy" && Number.isFinite(probe.latencyMs) && probe.latencyMs >= 0 && probe.latencyMs <= 300_000;
         const checkedAt = typeof probe?.checkedAt === "string" && Number.isFinite(Date.parse(probe.checkedAt)) ? probe.checkedAt : new Date().toISOString();
+        if (proxyRegion) {
+          const proxyConfigured = healthy && Array.isArray(probe?.proxyRegions) && probe.proxyRegions.includes(server.id);
+          return {
+            id: server.id,
+            status: healthy ? (proxyConfigured ? "proxy_configured" : "not_configured") : "unavailable",
+            latencyMs: null,
+            cpuPercent: null,
+            memoryPercent: null,
+            metricsAvailable: false,
+            metricsApplicable: false,
+            checkedAt,
+          };
+        }
         if (!healthy) {
-          return { id: server.id, status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt };
+          return { id: server.id, status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt };
         }
         let metrics = null;
         try { metrics = await probeMetricsImpl(target.url, authKey, server.id, { timeoutMs: 1_800, signal: request.signal }); }
@@ -203,6 +240,7 @@ export function createAutoPingerHandlers({
           cpuPercent: metricsAvailable ? cpuPercent : null,
           memoryPercent: metricsAvailable ? memoryPercent : null,
           metricsAvailable,
+          metricsApplicable: true,
           checkedAt,
         };
       }));
@@ -239,6 +277,7 @@ export function createAutoPingerHandlers({
       if (monitorType !== "keyword" && body.keyword != null && String(body.keyword).trim()) return badRequest("Only keyword monitors accept expected response text.");
       if (intervalSeconds == null) return badRequest(`Choose an interval from ${AUTO_PINGER_MIN_INTERVAL_SECONDS} seconds to ${AUTO_PINGER_MAX_INTERVAL_SECONDS} seconds.`);
       if (!serverRegion) return badRequest("Choose one of the available Nish Servers.");
+      if (monitorType === "icmp" && serverRegion !== "us") return badRequest(PROXY_ICMP_UNAVAILABLE_MESSAGE);
       let targetUrl;
       try { targetUrl = monitorType === "icmp" ? await validateIcmpTargetImpl(target) : await validateTargetImpl(target); }
       catch (error) {
@@ -307,6 +346,17 @@ export function createAutoPingerHandlers({
       if (Object.hasOwn(body, "serverRegion")) {
         update.serverRegion = allowedServerRegion(body.serverRegion, env);
         if (!update.serverRegion) return badRequest("Choose one of the available Nish Servers.");
+      }
+      if (hasType || Object.hasOwn(body, "serverRegion") || Object.hasOwn(body, "targetUrl")) {
+        let existing = null;
+        const requiresExisting = !hasType || !Object.hasOwn(body, "serverRegion");
+        if (requiresExisting && typeof store.findMonitor === "function") {
+          try { existing = await store.findMonitor(user.id, parts[1], env); }
+          catch (error) { return serverError(error, logger); }
+        }
+        const effectiveType = monitorType || existing?.monitorType;
+        const effectiveRegion = update.serverRegion || existing?.serverRegion;
+        if (effectiveType === "icmp" && effectiveRegion !== "us") return badRequest(PROXY_ICMP_UNAVAILABLE_MESSAGE);
       }
       if (Object.hasOwn(body, "enabled")) {
         if (typeof body.enabled !== "boolean") return badRequest("The pause setting must be true or false.");

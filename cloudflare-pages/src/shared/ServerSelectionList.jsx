@@ -1,5 +1,6 @@
 import "./auto-pinger-server-list.css";
 import { recommendedAutoPingerServerId, validAutoPingerUsagePercent } from "./auto-pinger-server-selection.js";
+import { isAutoPingerProxyRegion } from "../../../workers/suga/regions.js";
 
 function checkedTime(value) {
   if (!value) return "Not checked yet";
@@ -9,8 +10,12 @@ function checkedTime(value) {
     : "Not checked yet";
 }
 
-function latencyLabel(check) {
+function latencyLabel(check, proxyRegion = false) {
   if (!check || check.status === "checking") return "Checking…";
+  if (proxyRegion && check.status === "proxy_configured") return "Proxy configured";
+  if (proxyRegion && check.status === "not_configured") return "Proxy not configured";
+  if (proxyRegion && check.status === "misconfigured") return "Setup needed";
+  if (proxyRegion) return "Status unavailable";
   if (check.status === "healthy" && Number.isFinite(check.latencyMs) && check.latencyMs >= 0) {
     return `${Math.round(check.latencyMs)} ms`;
   }
@@ -51,13 +56,15 @@ export default function ServerSelectionList({
     <legend>{label}</legend>
     {servers.length > 0
       ? <>
-        <p className="auto-pinger-server-list-caption">Latency refreshes every 2 seconds. The recommendation compares the highest CPU/RAM percentage among healthy servers with both secure readings available, then favors lower latency.</p>
+        <p className="auto-pinger-server-list-caption">Status refreshes every 2 seconds. US latency is the server health-check round trip. When enabled and configured, EU egress uses Germany and Asia-Pacific uses Singapore; saved-check latency includes the proxy hop. Proxy CPU/RAM is not applicable. “Proxy configured” confirms a valid proxy setting, not a live egress test. Headroom recommendations use measured CPU/RAM only for healthy direct servers.</p>
         <ul className="auto-pinger-server-list" id={listId} aria-label={`${label} options`}>
           {servers.map(server => {
             const selected = server.id === value;
             const check = latencies[server.id];
             const cpuPercent = validAutoPingerUsagePercent(check?.cpuPercent);
             const memoryPercent = validAutoPingerUsagePercent(check?.memoryPercent);
+            const proxyRegion = isAutoPingerProxyRegion(server.id);
+            const metricsApplicable = !proxyRegion && check?.metricsApplicable !== false;
             const hasUsage = cpuPercent != null || memoryPercent != null;
             const recommended = server.id === recommendation;
             return <li className={`auto-pinger-server-row${selected ? " is-selected" : ""}${recommended ? " is-recommended" : ""}`} key={server.id}>
@@ -70,16 +77,18 @@ export default function ServerSelectionList({
                 <small>{server.id}</small>
               </div>
               <div className="auto-pinger-server-usage" aria-label={`${server.label} resource usage`}>
-                {hasUsage
-                  ? <>
-                    <UsageMeter serverLabel={server.label} label="CPU" value={cpuPercent} />
-                    <UsageMeter serverLabel={server.label} label="RAM" value={memoryPercent} />
-                  </>
-                  : <div className="auto-pinger-server-usage-unavailable"><span>CPU / RAM</span><strong>Unavailable</strong></div>}
+                {!metricsApplicable
+                  ? <div className="auto-pinger-server-usage-unavailable"><span>CPU / RAM</span><strong>Not applicable</strong></div>
+                  : hasUsage
+                    ? <>
+                      <UsageMeter serverLabel={server.label} label="CPU" value={cpuPercent} />
+                      <UsageMeter serverLabel={server.label} label="RAM" value={memoryPercent} />
+                    </>
+                    : <div className="auto-pinger-server-usage-unavailable"><span>CPU / RAM</span><strong>Unavailable</strong></div>}
               </div>
-              <div className={`auto-pinger-server-latency is-${check?.status || "checking"}`} aria-label={`${server.label} latency: ${latencyLabel(check)}`}>
-                <span>Latency</span>
-                <strong>{latencyLabel(check)}</strong>
+              <div className={`auto-pinger-server-latency is-${check?.status || "checking"}`} aria-label={`${server.label} ${proxyRegion ? "proxy route status" : "latency"}: ${latencyLabel(check, proxyRegion)}`}>
+                <span>{proxyRegion ? "Proxy route" : "Latency"}</span>
+                <strong>{latencyLabel(check, proxyRegion)}</strong>
                 {check?.checkedAt && <small>{checkedTime(check.checkedAt)}</small>}
               </div>
               <button

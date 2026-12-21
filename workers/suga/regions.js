@@ -4,13 +4,27 @@ const REGION_LABELS = Object.freeze({
   us: "Nish Server · United States",
   "us-east": "Nish Server · US East",
   "us-west": "Nish Server · US West",
-  eu: "Nish Server · Europe",
+  eu: "Nish Server · Europe · Germany egress",
   "eu-west": "Nish Server · Europe West",
   "eu-central": "Nish Server · Europe Central",
-  asia: "Nish Server · Asia-Pacific",
+  asia: "Nish Server · Asia-Pacific · Singapore egress",
   "asia-south": "Nish Server · Asia South",
   "asia-east": "Nish Server · Asia East",
 });
+
+const PROXY_REGION_DETAILS = Object.freeze({
+  eu: Object.freeze({ countryCode: "DE", countryLabel: "Germany" }),
+  asia: Object.freeze({ countryCode: "SG", countryLabel: "Singapore" }),
+});
+
+export function getAutoPingerProxyRegion(value) {
+  const region = normalizeAutoPingerRegion(value);
+  return Object.hasOwn(PROXY_REGION_DETAILS, region) ? PROXY_REGION_DETAILS[region] : null;
+}
+
+export function isAutoPingerProxyRegion(value) {
+  return getAutoPingerProxyRegion(value) !== null;
+}
 
 export function normalizeAutoPingerRegion(value) {
   const region = String(value ?? "").trim().toLowerCase();

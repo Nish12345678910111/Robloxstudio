@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { normalizeAutoPingerRegion } from "./regions.js";
 import { AUTO_PINGER_HEALTH_PATHS, parseAutoPingerHealthPath } from "./health-paths.js";
 import { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
+import { getOxylabsProxyRegions } from "./regional-proxy.js";
 
 export { AUTO_PINGER_HEALTH_PATHS } from "./health-paths.js";
 
@@ -16,9 +17,13 @@ function sendJson(response, status, payload) {
   response.end(JSON.stringify(payload));
 }
 
+function hasValidAutoPingerAuthKey(expectedKey) {
+  return typeof expectedKey === "string" && expectedKey.length >= 32 && expectedKey.length <= 512
+    && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(expectedKey);
+}
+
 function hasAutoPingerAuthAccess(request, expectedKey) {
-  if (typeof expectedKey !== "string" || expectedKey.length < 32 || expectedKey.length > 512
-      || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(expectedKey)) return false;
+  if (!hasValidAutoPingerAuthKey(expectedKey)) return false;
   const match = /^Bearer ([A-Za-z0-9._~+/-]+={0,2})$/.exec(String(request.headers?.authorization || ""));
   if (!match) return false;
   const provided = Buffer.from(match[1], "utf8");
@@ -46,6 +51,13 @@ export function createAutoPingerHealthServer({
   }
   const host = String(env?.HOST || "0.0.0.0").trim() || "0.0.0.0";
   const region = normalizeAutoPingerRegion(env?.AUTO_PINGER_REGION);
+  const proxyRegions = getOxylabsProxyRegions(env?.AUTO_PINGER_OXYLABS_PROXY_URL);
+  // Establish the first CPU counter snapshot before the first authenticated
+  // metrics request. Do not sample when this listener is not configured for use.
+  if (region && hasValidAutoPingerAuthKey(env?.AUTO_PINGER_AUTH_KEY)) {
+    try { void Promise.resolve(sampleResources()).catch(() => {}); }
+    catch { /* Keep the health listener available if resource sampling fails. */ }
+  }
   const server = createServerImpl((request, response) => {
     let pathname = "";
     try { pathname = new URL(request.url || "/", "http://localhost").pathname; }
@@ -60,7 +72,7 @@ export function createAutoPingerHealthServer({
       return;
     }
     if (!route.metrics) {
-      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region });
+      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region, proxyRegions });
       return;
     }
     Promise.resolve().then(() => sampleResources()).then(usage => {
