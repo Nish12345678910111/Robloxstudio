@@ -123,6 +123,56 @@ function safeServerLog(logger, error) {
   });
 }
 
+const HEALTH_PROBE_LOG_INTERVAL_MS = 60_000;
+const HEALTH_PROBE_FAILURES = new Set([
+  "invalid_auth_key", "invalid_health_url", "invalid_region", "request_aborted", "body_too_large",
+  "http_status", "content_type", "invalid_json", "identity_mismatch", "response_error", "timeout",
+  "blocked_target", "dns_error", "tls_error", "connect_error", "request_error", "probe_error",
+]);
+const HEALTH_PROBE_SHAPE_TYPES = new Set([
+  "no_response", "empty", "invalid_json", "truncated", "null", "array", "object", "string", "number", "boolean",
+]);
+const HEALTH_PROBE_FIELD_NAMES = new Set(["ok", "service", "region", "proxyRegions", "error"]);
+const HEALTH_PROBE_FIELD_TYPES = new Set(["string", "number", "boolean", "object", "array", "null", "undefined"]);
+
+function boundedCount(value) {
+  return Number.isInteger(value) && value >= 0 ? Math.min(value, 512) : 0;
+}
+
+function healthProbeLogFields(region, diagnostic = {}) {
+  const rawShape = plainObject(diagnostic.bodyShape) ? diagnostic.bodyShape : {};
+  const rawFields = plainObject(rawShape.fields) ? rawShape.fields : {};
+  const fields = {};
+  for (const name of HEALTH_PROBE_FIELD_NAMES) {
+    if (HEALTH_PROBE_FIELD_TYPES.has(rawFields[name])) fields[name] = rawFields[name];
+  }
+  const shapeType = HEALTH_PROBE_SHAPE_TYPES.has(rawShape.type) ? rawShape.type : "unknown";
+  const accepted = diagnostic.accepted === true;
+  return {
+    region: normalizeAutoPingerRegion(region) || "unknown",
+    httpStatus: Number.isInteger(diagnostic.httpStatus) && diagnostic.httpStatus >= 100 && diagnostic.httpStatus <= 599
+      ? diagnostic.httpStatus
+      : null,
+    contentType: ["application/json", "other", "missing"].includes(diagnostic.contentType) ? diagnostic.contentType : "missing",
+    bodyBytes: boundedCount(diagnostic.bodyBytes),
+    bodyShape: {
+      type: shapeType,
+      ...(shapeType === "object" ? {
+        fields,
+        fieldCount: boundedCount(rawShape.fieldCount),
+        unknownFieldCount: boundedCount(rawShape.unknownFieldCount),
+      } : {}),
+    },
+    identity: {
+      okIsTrue: diagnostic.identity?.okIsTrue === true,
+      serviceMatches: diagnostic.identity?.serviceMatches === true,
+      regionMatches: diagnostic.identity?.regionMatches === true,
+    },
+    accepted,
+    failure: accepted ? null : (HEALTH_PROBE_FAILURES.has(diagnostic.failure) ? diagnostic.failure : "unknown"),
+  };
+}
+
 function serverError(error, logger) {
   safeServerLog(logger, error);
   if (error?.code === "AUTOPINGER_MONITOR_LIMIT") {
@@ -157,6 +207,23 @@ export function createAutoPingerHandlers({
   probeMetricsImpl = probeAutoPingerMetrics,
   logger = console,
 } = {}) {
+  const healthProbeLogState = new Map();
+  function logHealthProbeDiagnostic(region, diagnostic) {
+    const fields = healthProbeLogFields(region, diagnostic);
+    const key = fields.region;
+    const signature = JSON.stringify(fields);
+    const now = Date.now();
+    const previous = healthProbeLogState.get(key);
+    if (previous?.signature === signature && now - previous.loggedAt < HEALTH_PROBE_LOG_INTERVAL_MS) return;
+    healthProbeLogState.delete(key);
+    healthProbeLogState.set(key, { signature, loggedAt: now });
+    if (healthProbeLogState.size > 16) healthProbeLogState.delete(healthProbeLogState.keys().next().value);
+    try {
+      const level = fields.accepted ? "info" : "warn";
+      logger?.[level]?.("[autopinger api] health probe response", fields);
+    } catch { /* Health diagnostics must never affect server status responses. */ }
+  }
+
   async function dispatch(request, env = {}, path = [], method = request.method) {
     const verb = String(method || "GET").toUpperCase();
     const parts = Array.isArray(path) ? path.map(value => String(value || "")) : [];
@@ -178,8 +245,21 @@ export function createAutoPingerHandlers({
         const key = `${expectedRegion}\u0000${target.url}`;
         if (!healthCache.has(key)) {
           healthCache.set(key, Promise.resolve().then(() => probeHealthImpl(target.url, expectedRegion, {
-            authKey, timeoutMs: 1_800, signal: request.signal,
-          })).catch(() => null));
+            authKey,
+            timeoutMs: 1_800,
+            signal: request.signal,
+            onDiagnostic: diagnostic => logHealthProbeDiagnostic(expectedRegion, diagnostic),
+          })).catch(() => {
+            logHealthProbeDiagnostic(expectedRegion, {
+              httpStatus: null,
+              contentType: "missing",
+              bodyBytes: 0,
+              bodyShape: { type: "no_response" },
+              accepted: false,
+              failure: "probe_error",
+            });
+            return null;
+          }));
         }
         return healthCache.get(key);
       };

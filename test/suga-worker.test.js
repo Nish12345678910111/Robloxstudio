@@ -384,6 +384,68 @@ test("authenticated server-health latency accepts only a bounded HTTPS response 
   assert.equal(probes, 0);
 });
 
+test("health probe diagnostics report HTTP status and response shape without logging response values", async () => {
+  const authKey = "e".repeat(64);
+  const responseBody = JSON.stringify({
+    ok: false,
+    error: "private response message",
+    service: "private-service-name",
+    region: "private-region-value",
+    privateField: "private body value",
+  });
+  const diagnostics = [];
+  const result = await probeAutoPingerHealth("https://health.example/health/autopinger", "us", {
+    authKey,
+    lookupAll: PUBLIC_DNS,
+    onDiagnostic: diagnostic => diagnostics.push(diagnostic),
+    requestImpl: (_url, _options, onResponse) => fakeRequest({ onEnd: () => {
+      const response = new EventEmitter();
+      response.statusCode = 404;
+      response.headers = { "content-type": "application/json; charset=utf-8" };
+      setImmediate(() => {
+        onResponse(response);
+        response.emit("data", Buffer.from(responseBody));
+        response.emit("end");
+      });
+    } }),
+  });
+  assert.equal(result.status, "unavailable");
+  assert.deepEqual(diagnostics, [{
+    httpStatus: 404,
+    contentType: "application/json",
+    bodyBytes: Buffer.byteLength(responseBody),
+    bodyShape: {
+      type: "object",
+      fields: { ok: "boolean", service: "string", region: "string", error: "string" },
+      fieldCount: 5,
+      unknownFieldCount: 1,
+    },
+    identity: { okIsTrue: false, serviceMatches: false, regionMatches: false },
+    accepted: false,
+    failure: "http_status",
+  }]);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /private response message|private-service-name|private-region-value|private body value/);
+  assert.doesNotMatch(JSON.stringify(result), /httpStatus|bodyShape|private/);
+
+  const transportDiagnostics = [];
+  await probeAutoPingerHealth("https://health.example/health/autopinger", "us", {
+    authKey,
+    lookupAll: PUBLIC_DNS,
+    onDiagnostic: diagnostic => transportDiagnostics.push(diagnostic),
+    requestImpl: () => { throw new Error("sensitive transport error detail"); },
+  });
+  assert.deepEqual(transportDiagnostics, [{
+    httpStatus: null,
+    contentType: "missing",
+    bodyBytes: 0,
+    bodyShape: { type: "no_response" },
+    identity: { okIsTrue: false, serviceMatches: false, regionMatches: false },
+    accepted: false,
+    failure: "request_error",
+  }]);
+  assert.doesNotMatch(JSON.stringify(transportDiagnostics), /sensitive transport error detail/);
+});
+
 test("authenticated health probes accept region-prefixed routes only for the matching worker identity", async () => {
   const authKey = "d".repeat(64);
   let requested;
