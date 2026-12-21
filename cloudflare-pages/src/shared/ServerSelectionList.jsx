@@ -13,6 +13,7 @@ function checkedTime(value) {
 function latencyLabel(check, proxyRegion = false) {
   if (!check || check.status === "checking") return "Checking…";
   if (proxyRegion && check.status === "proxy_configured") return "Proxy configured";
+  if (proxyRegion && check.status === "public_fallback_enabled") return "Feed fallback enabled";
   if (proxyRegion && check.status === "not_configured") return "Proxy not configured";
   if (proxyRegion && check.status === "misconfigured") return "Setup needed";
   if (proxyRegion) return "Status unavailable";
@@ -56,7 +57,7 @@ export default function ServerSelectionList({
     <legend>{label}</legend>
     {servers.length > 0
       ? <>
-        <p className="auto-pinger-server-list-caption">Status refreshes every 2 seconds. US latency is the server health-check round trip. When enabled and configured, EU egress uses Germany and Asia-Pacific uses Singapore; saved-check latency includes the proxy hop. Proxy CPU/RAM is not applicable. “Proxy configured” confirms a valid proxy setting, not a live egress test. Headroom recommendations use measured CPU/RAM only for healthy direct servers.</p>
+        <p className="auto-pinger-server-list-caption">Status refreshes every 2 seconds. US latency is the server health-check round trip. EU egress targets Germany and Asia-Pacific targets Singapore; saved-check latency includes the proxy hop. “Proxy configured” means an explicit gateway is set. “Feed fallback enabled” means public candidates are fetched and country-checked only when a due EU/Asia HTTPS monitor runs; it does not confirm a usable candidate or proxy trust. Proxy CPU/RAM is not applicable. Headroom recommendations use measured CPU/RAM only for healthy direct servers.</p>
         <ul className="auto-pinger-server-list" id={listId} aria-label={`${label} options`}>
           {servers.map(server => {
             const selected = server.id === value;
@@ -89,7 +90,7 @@ export default function ServerSelectionList({
               <div className={`auto-pinger-server-latency is-${check?.status || "checking"}`} aria-label={`${server.label} ${proxyRegion ? "proxy route status" : "latency"}: ${latencyLabel(check, proxyRegion)}`}>
                 <span>{proxyRegion ? "Proxy route" : "Latency"}</span>
                 <strong>{latencyLabel(check, proxyRegion)}</strong>
-                {check?.checkedAt && <small>{checkedTime(check.checkedAt)}</small>}
+                {check?.checkedAt && check.status !== "public_fallback_enabled" && <small>{checkedTime(check.checkedAt)}</small>}
               </div>
               <button
                 className="auto-pinger-server-select"

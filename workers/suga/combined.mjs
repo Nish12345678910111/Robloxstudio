@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeAutoPingerRegion } from "./regions.js";
-import { getAutoPingerProxyRegions } from "./regional-proxy.js";
+import { getAutoPingerProxyRegions, isAutoPingerPublicProxyFeedsEnabled } from "./regional-proxy.js";
 
 const WORKER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const TELEGRAM_DIRECTORY = resolve(WORKER_DIRECTORY, "telegram-bot");
@@ -71,6 +71,8 @@ export function combinedServiceEnvironments(source = process.env) {
   }
   const proxyRegions = getAutoPingerProxyRegions(source);
   if (proxyRegions.length) telegram.AUTO_PINGER_PROXY_REGIONS = proxyRegions.join(",");
+  // Share only the non-secret fallback state needed for accurate health UI copy.
+  telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED = String(isAutoPingerPublicProxyFeedsEnabled(source));
   const worker = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));
   return Object.freeze({ telegram: Object.freeze(telegram), worker: Object.freeze(worker) });

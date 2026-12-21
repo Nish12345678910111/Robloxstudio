@@ -3,7 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { normalizeAutoPingerRegion } from "./regions.js";
 import { AUTO_PINGER_HEALTH_PATHS, parseAutoPingerHealthPath } from "./health-paths.js";
 import { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
-import { getAutoPingerProxyRegions } from "./regional-proxy.js";
+import { getAutoPingerProxyRegions, isAutoPingerPublicProxyFeedsEnabled } from "./regional-proxy.js";
 
 export { AUTO_PINGER_HEALTH_PATHS } from "./health-paths.js";
 
@@ -52,6 +52,7 @@ export function createAutoPingerHealthServer({
   const host = String(env?.HOST || "0.0.0.0").trim() || "0.0.0.0";
   const region = normalizeAutoPingerRegion(env?.AUTO_PINGER_REGION);
   const proxyRegions = getAutoPingerProxyRegions(env);
+  const publicProxyFeedsEnabled = isAutoPingerPublicProxyFeedsEnabled(env);
   // Establish the first CPU counter snapshot before the first authenticated
   // metrics request. Do not sample when this listener is not configured for use.
   if (region && hasValidAutoPingerAuthKey(env?.AUTO_PINGER_AUTH_KEY)) {
@@ -72,7 +73,7 @@ export function createAutoPingerHealthServer({
       return;
     }
     if (!route.metrics) {
-      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region, proxyRegions });
+      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region, proxyRegions, publicProxyFeedsEnabled });
       return;
     }
     Promise.resolve().then(() => sampleResources()).then(usage => {

@@ -44,6 +44,11 @@ function normalizeAutoPingerProxyRegions(raw) {
   return Object.freeze([...new Set(String(raw || "").split(",").map(normalizeHealthRegion).filter(region => supported.has(region)))]);
 }
 
+function normalizeAutoPingerPublicProxyFeedsEnabled(raw) {
+  const value = String(raw ?? "false").trim().toLowerCase();
+  return !["0", "false", "no", "off", "disabled"].includes(value);
+}
+
 function parseBoundedInt(raw, fallback, min, max, name) {
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
   const parsed = Number.parseInt(String(raw).trim(), 10);
@@ -121,6 +126,7 @@ export function loadConfig(env = process.env) {
     autoPingerRegion: normalizeHealthRegion(env.AUTO_PINGER_REGION),
     autoPingerAuthKey: normalizeAutoPingerAuthKey(env.AUTO_PINGER_AUTH_KEY),
     autoPingerProxyRegions: normalizeAutoPingerProxyRegions(env.AUTO_PINGER_PROXY_REGIONS),
+    autoPingerPublicProxyFeedsEnabled: normalizeAutoPingerPublicProxyFeedsEnabled(env.AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED),
     telegramApiBase: String(env.TELEGRAM_API_BASE || "https://api.telegram.org").replace(/\/+$/, ""),
     telegramMode: modeRaw,
     telegramWebhookUrl: webhookUrl,

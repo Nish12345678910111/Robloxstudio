@@ -54,7 +54,19 @@ export async function runSugaWorker({ env = process.env, logger = console } = {}
       },
     };
     store = createAutoPingerStore({ logger: storageLogger });
-    const publicProxyPool = createAutoPingerPublicProxyPool({ env });
+    const publicProxyPool = createAutoPingerPublicProxyPool({
+      env,
+      onRefresh: summary => {
+        const fields = {
+          event: "public-proxy-pool-refreshed",
+          region: summary.region,
+          sourceCount: summary.sourceCount,
+          listedCandidateCount: summary.listedCandidateCount,
+          countryVerifiedCandidateCount: summary.countryVerifiedCandidateCount,
+        };
+        logger?.info?.(`[${region}-auto-pinger] ${JSON.stringify(fields)}`);
+      },
+    });
     const scheduler = createSugaScheduler({ env, store, logger, publicProxyPool });
     return await scheduler.run({ signal: stop.signal });
   } finally {

@@ -16,13 +16,15 @@ configured URLs; the legacy single Oxylabs URL alone has no configured alternate
 No regional Suga deployments are required.
 
 The combined launcher gives the region-specific proxy pools only to the scheduler
-process. The Telegram health listener receives only allowlisted region IDs for
-configuration reporting; it never receives proxy URLs or passwords. Vercel probes the
-authenticated US health endpoint and reports operator-configured gateways separately
-from live regional egress. A “proxy configured” response means an explicit gateway
-setting has a recognized shape; it does not report public-feed candidate availability.
-Public candidates are returned only after a fresh HTTPS country-trace check, but this
-still cannot establish who operates them or whether they are safe.
+process. The Telegram health listener receives allowlisted configured-region IDs and a
+non-secret public-feed-enabled flag; it never receives proxy URLs or passwords. Vercel
+probes the authenticated US health endpoint and reports operator-configured gateways
+separately from live regional egress. “Proxy configured” means an explicit gateway
+setting has a recognized shape. “Feed fallback enabled” means discovery and a country
+trace will run only when a due EU/Asia HTTPS monitor is checked; it does not mean a
+candidate is currently available or trustworthy. A candidate is used only after a
+fresh HTTPS country-trace check, which still cannot establish who operates it or
+whether it is safe.
 
 When updating the canonical bot in `services/nish-ai-telegramme`, run
 `node scripts/sync-suga-telegram-bundle.mjs` from the repository root; this refreshes
@@ -80,11 +82,15 @@ latest ping result, status, latency, and timestamp are stored in the single
    to 60,000 ms (allowed range 15,000–900,000 ms). For EU/Asia HTTPS monitors, the
    worker fetches no-key public lists, keeps only public IP-literal HTTP proxies with
    HTTPS CONNECT support, then tests the expected `loc=DE` or `loc=SG` through the
-   candidate before use. It never applies a public candidate to a plaintext HTTP target.
-   This country probe checks location and basic CONNECT reachability at that moment; it
-   does not prove that the proxy operator is trustworthy, that it will stay online, or
-   that its exit-country metadata is accurate for other destinations. Treat this as a
-   best-effort fallback for non-sensitive checks, not an approved production proxy.
+   candidate before use. Feed requests are lazy: at least one due EU/Asia HTTPS monitor
+   must run; US-only monitors do not query the public lists. A refresh logs only the
+   region and aggregate source/listed/verified counts as `public-proxy-pool-refreshed`;
+   it never logs candidate addresses. It never applies a public candidate to a plaintext
+   HTTP target. This country probe checks location and basic CONNECT reachability at
+   that moment; it does not prove that the proxy operator is trustworthy, that it will
+   stay online, or that its exit-country metadata is accurate for other destinations.
+   Treat this as a best-effort fallback for non-sensitive checks, not an approved
+   production proxy.
 
 5. In Vercel Production, keep the existing public HTTPS health URL for the US Suga
    listener in `AUTO_PINGER_HEALTH_URLS`. The API uses that authenticated US response

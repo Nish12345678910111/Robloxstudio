@@ -54,6 +54,7 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   const sugaEnvExample = read("../workers/suga/.env.example");
   const telegramEnvExample = read("../services/nish-ai-telegramme/.env.example");
   const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
+  const serverSelection = read("../cloudflare-pages/src/shared/ServerSelectionList.jsx");
   const apiRoute = read("../app/api/[[...path]]/route.js");
   const pagesMiddlewareSource = read("../functions/_middleware.js");
   assert.ok(deployment.includes("**Working directory:** keep the existing `workers/suga` setting"));
@@ -75,12 +76,14 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   assert.match(deployment, /AUTO_PINGER_EU_PROXY_URLS/);
   assert.match(deployment, /AUTO_PINGER_ASIA_PROXY_URLS/);
   assert.match(deployment, /retry another endpoint in the same region/);
+  assert.match(deployment, /Feed fallback\s+enabled/);
+  assert.match(workerReadme, /public-proxy-pool-refreshed/);
   for (const example of [rootEnvExample, sugaEnvExample, telegramEnvExample]) {
     assert.match(example, /AUTO_PINGER_AUTH_KEY/);
     assert.doesNotMatch(example, /AUTO_PINGER_METRICS_TOKEN/);
   }
   assert.match(deployment, /both the health identity and.*\/metrics` endpoint require/i);
-  assert.match(deployment, /does not treat labels, URL path prefixes, or a parsed proxy URL as proof of/i);
+  assert.match(deployment, /does not treat labels, URL path\s+prefixes, or a parsed proxy URL as proof of live egress or candidate availability/i);
   assert.match(deployment, /live regional egress remains unverified/i);
   assert.doesNotMatch(deployment, /<shared-suga-host>|Create two \*\*separate worker-only Suga services\*\*/);
   assert.match(deployment, /maximum five-hour lifetime/);
@@ -96,6 +99,9 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   assert.doesNotMatch(workerReadme, /regional worker-only Suga services/);
   assert.match(botReadme, /node combined\.mjs/);
   assert.match(page, /Nish Servers are available right now/);
+  assert.match(page, /public_fallback_enabled/);
+  assert.match(serverSelection, /Feed fallback enabled/);
+  assert.match(serverSelection, /due EU\/Asia HTTPS monitor runs/);
   assert.match(page, /ICMP checks require the selected Nish Server/);
   assert.doesNotMatch(page, /AUTO_PINGER_AUTH_KEY/);
   assert.doesNotMatch(page, /Production API requests are served by|Suga host|Vercel Production API environment|the provider may block it/i);
@@ -550,6 +556,34 @@ test("authenticated server route uses the US probe for Oxylabs status and never 
   ]);
   assert.equal(JSON.stringify(data).includes(token), false, "the shared key is never returned to the signed-in browser");
   assert.doesNotMatch(JSON.stringify(data), /shared\.example|eu-only|asia-only|Bearer|AUTO_PINGER_AUTH_KEY|d{16}/);
+});
+
+test("server cards distinguish enabled public-feed fallback from explicit gateway configuration", async () => {
+  const token = "a".repeat(64);
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    probeHealthImpl: async () => ({
+      status: "healthy",
+      latencyMs: 20,
+      checkedAt: "2026-12-12T00:00:00.000Z",
+      proxyRegions: [],
+      publicProxyFeedsEnabled: true,
+    }),
+    probeMetricsImpl: async () => null,
+  });
+  const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), {
+    AUTO_PINGER_REGIONS: "us,eu,asia",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://shared.example/health/autopinger" }),
+    AUTO_PINGER_AUTH_KEY: token,
+  }, ["servers", "latency"], "GET");
+  const data = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(data.servers.map(server => [server.id, server.status]), [
+    ["us", "healthy"],
+    ["eu", "public_fallback_enabled"],
+    ["asia", "public_fallback_enabled"],
+  ]);
+  assert.equal(JSON.stringify(data).includes(token), false);
 });
 
 test("local Suga health fixture reproduces an unavailable card on a rejected health response and recovers with matching auth", async () => {
