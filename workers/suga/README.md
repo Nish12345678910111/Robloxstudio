@@ -131,6 +131,30 @@ Verify actual egress only after the operator-provided Suga setting is deployed, 
 an approved target and an external location check. Until then, regional execution is
 implemented but not live-verified.
 
+### Free-provider assessment (December 2026)
+
+No zero-cost provider has been selected for production. Webshare currently advertises
+10 shared free datacenter proxies with a 1 GB monthly allowance; its free-tier material
+lists HTTP/SOCKS5, while its datacenter product page places country selection on paid
+plans. That is suitable for a small setup test, but it does not establish Germany and
+Singapore exits or the TLS-to-proxy-gateway transport this worker requires. See
+[Webshare Free Proxy](https://www.webshare.io/features/free-proxy) and
+[datacenter proxy plans](https://www.webshare.io/features/datacenter-proxy).
+
+An approved Oxylabs trial is a stronger short-term validation candidate: its docs
+cover TLS to the gateway and username-based country targeting, but its free-proxy page
+directs users to request a trial and does not establish a perpetual free production
+quota. Trial eligibility, location access, and expiry must be confirmed with the
+provider. The existing legacy Oxylabs integration can be used for a trial after the
+operator configures its secret in Suga. See
+[Oxylabs free-proxy/trial information](https://oxylabs.io/products/free-proxies) and
+[proxy protocols](https://developers.oxylabs.io/products/proxies/residential-proxies/protocols).
+
+Do not use scraped anonymous proxy lists as a production pool. Their origin, country,
+TLS support, availability, and permission to relay monitor traffic are not verified.
+Until an operator supplies and validates suitable endpoints, regional checks remain
+fail-closed and live egress remains unverified.
+
 The scheduler's concurrency settings bound work but are not hard RAM/CPU limits.
 Configure any hard limits in Suga's service controls. See the
 [one-service deployment guide](../../docs/separate-services.md) for the rollout
