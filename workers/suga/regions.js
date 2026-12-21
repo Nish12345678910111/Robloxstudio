@@ -1,15 +1,15 @@
 export const AUTO_PINGER_DEFAULT_REGION = "us";
 const REGION_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const REGION_LABELS = Object.freeze({
-  us: "US server · United States",
-  "us-east": "US East server",
-  "us-west": "US West server",
-  eu: "Europe server",
-  "eu-west": "Europe West server",
-  "eu-central": "Europe Central server",
-  asia: "Asia Pacific server",
-  "asia-south": "Asia South server",
-  "asia-east": "Asia East server",
+  us: "Nish Server · United States",
+  "us-east": "Nish Server · US East",
+  "us-west": "Nish Server · US West",
+  eu: "Nish Server · Europe",
+  "eu-west": "Nish Server · Europe West",
+  "eu-central": "Nish Server · Europe Central",
+  asia: "Nish Server · Asia-Pacific",
+  "asia-south": "Nish Server · Asia South",
+  "asia-east": "Nish Server · Asia East",
 });
 
 export function normalizeAutoPingerRegion(value) {
@@ -19,15 +19,16 @@ export function normalizeAutoPingerRegion(value) {
 
 export function getAutoPingerRegionLabel(value) {
   const region = normalizeAutoPingerRegion(value);
-  if (!region) return "Unknown server";
+  if (!region) return "Nish Server · Unknown region";
   if (Object.hasOwn(REGION_LABELS, region)) return REGION_LABELS[region];
-  return `${region.split("-").map(part => part.toUpperCase()).join(" ")} server`;
+  const location = region.split("-").map(part => part.toUpperCase()).join(" ");
+  return `Nish Server · ${location}`;
 }
 
 /**
  * The API only offers regions that the operator says have a worker deployed.
- * Set AUTO_PINGER_REGIONS on the API and the matching AUTO_PINGER_REGION on
- * each worker; the hosting provider separately determines its physical region.
+ * Set AUTO_PINGER_REGIONS only after each separate instance and public health
+ * route are ready; the matching AUTO_PINGER_REGION identifies each worker.
  */
 export function getAutoPingerRegions(env = {}) {
   if (env.AUTO_PINGER_REGIONS == null) return [];

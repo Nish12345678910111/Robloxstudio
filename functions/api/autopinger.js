@@ -6,9 +6,9 @@ import {
   AUTO_PINGER_MIN_INTERVAL_SECONDS,
   createAutoPingerStore,
 } from "../../workers/suga/storage.js";
-import { parsePublicHttpUrl, probeAutoPingerHealth, validateIcmpTarget, validateTargetUrl } from "../../workers/suga/security.js";
+import { parsePublicHttpUrl, probeAutoPingerHealth, probeAutoPingerMetrics, validateIcmpTarget, validateTargetUrl } from "../../workers/suga/security.js";
 import { getAutoPingerRegions, normalizeAutoPingerRegion } from "../../workers/suga/regions.js";
-import { AUTO_PINGER_HEALTH_PATHS } from "../../workers/suga/health-paths.js";
+import { isAutoPingerHealthPath } from "../../workers/suga/health-paths.js";
 
 const MAX_REQUEST_BYTES = 8_192;
 const METHODS = new Set(["GET", "HEAD"]);
@@ -105,7 +105,7 @@ export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRe
     try {
       if (typeof value !== "string" || value.length > 2_048) throw new Error();
       const rawUrl = new URL(value);
-      if (rawUrl.protocol !== "https:" || !AUTO_PINGER_HEALTH_PATHS.includes(rawUrl.pathname) || rawUrl.search || rawUrl.hash || rawUrl.port) throw new Error();
+      if (rawUrl.protocol !== "https:" || !isAutoPingerHealthPath(rawUrl.pathname, server.id) || rawUrl.search || rawUrl.hash || rawUrl.port) throw new Error();
       const url = parsePublicHttpUrl(value);
       targets.set(server.id, { status: "configured", url: url.href });
     } catch {
@@ -153,6 +153,7 @@ export function createAutoPingerHandlers({
   validateTargetImpl = validateTargetUrl,
   validateIcmpTargetImpl = validateIcmpTarget,
   probeHealthImpl = probeAutoPingerHealth,
+  probeMetricsImpl = probeAutoPingerMetrics,
   logger = console,
 } = {}) {
   async function dispatch(request, env = {}, path = [], method = request.method) {
@@ -168,23 +169,41 @@ export function createAutoPingerHandlers({
     if (parts.length === 2 && parts[0] === "servers" && parts[1] === "latency" && verb === "GET") {
       const servers = getAutoPingerRegions(env);
       const healthTargets = parseAutoPingerHealthTargets(env, servers);
+      const metricsToken = String(env.AUTO_PINGER_METRICS_TOKEN || "").trim();
+      const canReadMetrics = metricsToken.length >= 32 && metricsToken.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(metricsToken);
       const checks = await Promise.all(servers.map(async server => {
         const target = healthTargets.get(server.id);
         if (!target || target.status !== "configured") {
-          return { id: server.id, status: target?.status || "not_configured", latencyMs: null, checkedAt: null };
+          return { id: server.id, status: target?.status || "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt: null };
         }
-        try {
-          const probe = await probeHealthImpl(target.url, server.id, { timeoutMs: 1_800, signal: request.signal });
-          const healthy = probe?.status === "healthy" && Number.isFinite(probe.latencyMs) && probe.latencyMs >= 0 && probe.latencyMs <= 300_000;
-          return {
-            id: server.id,
-            status: healthy ? "healthy" : "unavailable",
-            latencyMs: healthy ? Math.round(probe.latencyMs) : null,
-            checkedAt: typeof probe?.checkedAt === "string" && Number.isFinite(Date.parse(probe.checkedAt)) ? probe.checkedAt : null,
-          };
-        } catch {
-          return { id: server.id, status: "unavailable", latencyMs: null, checkedAt: new Date().toISOString() };
+        let probe;
+        try { probe = await probeHealthImpl(target.url, server.id, { timeoutMs: 1_800, signal: request.signal }); }
+        catch { probe = null; }
+        const healthy = probe?.status === "healthy" && Number.isFinite(probe.latencyMs) && probe.latencyMs >= 0 && probe.latencyMs <= 300_000;
+        const checkedAt = typeof probe?.checkedAt === "string" && Number.isFinite(Date.parse(probe.checkedAt)) ? probe.checkedAt : new Date().toISOString();
+        if (!healthy) {
+          return { id: server.id, status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, checkedAt };
         }
+        let metrics = null;
+        if (canReadMetrics) {
+          try { metrics = await probeMetricsImpl(target.url, metricsToken, server.id, { timeoutMs: 1_800, signal: request.signal }); }
+          catch { metrics = null; }
+        }
+        const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
+          ? Math.round(value * 10) / 10
+          : null;
+        const cpuPercent = validPercent(metrics?.cpuPercent);
+        const memoryPercent = validPercent(metrics?.memoryPercent);
+        const metricsAvailable = metrics?.ok === true && (cpuPercent != null || memoryPercent != null);
+        return {
+          id: server.id,
+          status: "healthy",
+          latencyMs: Math.round(probe.latencyMs),
+          cpuPercent: metricsAvailable ? cpuPercent : null,
+          memoryPercent: metricsAvailable ? memoryPercent : null,
+          metricsAvailable,
+          checkedAt,
+        };
       }));
       return json({ servers: checks });
     }
@@ -202,7 +221,7 @@ export function createAutoPingerHandlers({
       if (parsed.response) return parsed.response;
       const { body } = parsed;
       if (!allowedProperties(body, new Set(["targetUrl", "method", "monitorType", "keyword", "intervalSeconds", "serverRegion"]))) {
-        return badRequest("Use only a target, HTTP method, monitor type, keyword, interval, and available ping server. Custom credentials are not supported.");
+        return badRequest("Use only a target, HTTP method, monitor type, keyword, interval, and available Nish Server. Custom credentials are not supported.");
       }
       const target = String(body.targetUrl || "").trim();
       const monitorType = normalizeMonitorType(body.monitorType);
@@ -218,7 +237,7 @@ export function createAutoPingerHandlers({
       if (monitorType === "keyword" && !keyword) return badRequest(`Enter a keyword to look for (1–${MAX_KEYWORD_CHARS} characters).`);
       if (monitorType !== "keyword" && body.keyword != null && String(body.keyword).trim()) return badRequest("Only keyword monitors accept expected response text.");
       if (intervalSeconds == null) return badRequest(`Choose an interval from ${AUTO_PINGER_MIN_INTERVAL_SECONDS} seconds to ${AUTO_PINGER_MAX_INTERVAL_SECONDS} seconds.`);
-      if (!serverRegion) return badRequest("Choose one of the available ping servers.");
+      if (!serverRegion) return badRequest("Choose one of the available Nish Servers.");
       let targetUrl;
       try { targetUrl = monitorType === "icmp" ? await validateIcmpTargetImpl(target) : await validateTargetImpl(target); }
       catch (error) {
@@ -242,7 +261,7 @@ export function createAutoPingerHandlers({
       if (parsed.response) return parsed.response;
       const { body } = parsed;
       if (!allowedProperties(body, new Set(["targetUrl", "method", "monitorType", "keyword", "intervalSeconds", "enabled", "serverRegion"]))) {
-        return badRequest("Use only a target, HTTP method, monitor type, keyword, interval, pause setting, or available ping server. Custom credentials are not supported.");
+        return badRequest("Use only a target, HTTP method, monitor type, keyword, interval, pause setting, or available Nish Server. Custom credentials are not supported.");
       }
       if (!Object.keys(body).length) return badRequest();
       const hasType = Object.hasOwn(body, "monitorType");
@@ -286,7 +305,7 @@ export function createAutoPingerHandlers({
       }
       if (Object.hasOwn(body, "serverRegion")) {
         update.serverRegion = allowedServerRegion(body.serverRegion, env);
-        if (!update.serverRegion) return badRequest("Choose one of the available ping servers.");
+        if (!update.serverRegion) return badRequest("Choose one of the available Nish Servers.");
       }
       if (Object.hasOwn(body, "enabled")) {
         if (typeof body.enabled !== "boolean") return badRequest("The pause setting must be true or false.");

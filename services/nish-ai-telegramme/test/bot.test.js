@@ -84,10 +84,32 @@ it('publishes a region-specific Auto Pinger health identity only when configured
     const url = `http://127.0.0.1:${address.port}`;
     const response = await fetch(`${url}/health/autopinger`);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true, service: 'suga-auto-pinger', region: 'eu' });
+    assert.deepEqual(await response.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu' });
     const upstreamAlias = await fetch(`${url}/health/autopingerupstream`);
     assert.equal(upstreamAlias.status, 200);
-    assert.deepEqual(await upstreamAlias.json(), { ok: true, service: 'suga-auto-pinger', region: 'eu' });
+    assert.deepEqual(await upstreamAlias.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu' });
+  } finally { await app.close(); }
+});
+it('accepts matching region-prefixed paths and protects resource metrics with a bearer secret', async () => {
+  const token = 'c'.repeat(64);
+  let samples = 0;
+  const app = createAppServer({
+    config: { host: '127.0.0.1', port: 0, telegramMode: 'api', autoPingerRegion: 'eu', autoPingerMetricsToken: token },
+    sampleResources: async () => { samples++; return { cpuPercent: 12.5, memoryPercent: 48.2 }; },
+  });
+  const address = await app.listen();
+  try {
+    const url = `http://127.0.0.1:${address.port}`;
+    const health = await fetch(`${url}/eu/health/autopinger`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu' });
+    assert.equal((await fetch(`${url}/us/health/autopinger`)).status, 404);
+    assert.equal((await fetch(`${url}/eu/health/autopinger/metrics`)).status, 404);
+    assert.equal(samples, 0, 'unauthorized requests must not trigger a usage sample');
+    const metrics = await fetch(`${url}/eu/health/autopinger/metrics`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(metrics.status, 200);
+    assert.deepEqual(await metrics.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu', cpuPercent: 12.5, memoryPercent: 48.2 });
+    assert.equal(samples, 1);
   } finally { await app.close(); }
 });
 it('keeps uploaded contents for a follow-up, isolates other users and clears on shutdown', async () => {
