@@ -39,6 +39,11 @@ function normalizeAutoPingerAuthKey(raw) {
   return value.length >= 32 && value.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(value) ? value : "";
 }
 
+function normalizeAutoPingerProxyRegions(raw) {
+  const supported = new Set(["eu", "asia"]);
+  return Object.freeze([...new Set(String(raw || "").split(",").map(normalizeHealthRegion).filter(region => supported.has(region)))]);
+}
+
 function parseBoundedInt(raw, fallback, min, max, name) {
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
   const parsed = Number.parseInt(String(raw).trim(), 10);
@@ -115,6 +120,7 @@ export function loadConfig(env = process.env) {
     telegramBotToken,
     autoPingerRegion: normalizeHealthRegion(env.AUTO_PINGER_REGION),
     autoPingerAuthKey: normalizeAutoPingerAuthKey(env.AUTO_PINGER_AUTH_KEY),
+    autoPingerProxyRegions: normalizeAutoPingerProxyRegions(env.AUTO_PINGER_PROXY_REGIONS),
     telegramApiBase: String(env.TELEGRAM_API_BASE || "https://api.telegram.org").replace(/\/+$/, ""),
     telegramMode: modeRaw,
     telegramWebhookUrl: webhookUrl,

@@ -3,14 +3,15 @@
 The combined Suga service runs the Telegram bot and Auto Pinger as **two supervised
 Node processes in one deployment**. It is not one shared application process: the
 launcher in [`workers/suga/combined.mjs`](../workers/suga/combined.mjs) starts both,
-prefixes each output line with `[telegram-bot]` or a per-region label such as
-`[us-auto-pinger]` in the shared Suga log stream, and shuts them down together. It emits no routine combined-startup lines;
-errors are labeled with the affected child and regional worker logs use labels such
-as `[us-auto-pinger]`. The Telegram child receives its region identity and the shared
-auth key for the protected health and resource routes; if that key is missing or
-invalid, those routes fail closed. The Telegram child does not receive the Auto Pinger
-database URL or scheduler settings. The worker child receives the database URL, its
-region and bounded scheduler settings, but not the auth key or API health-URL map.
+prefixes each output line with `[telegram-bot]` or `[us-auto-pinger]` in the shared
+Suga log stream, and shuts them down together. The one scheduler claims due monitors
+for `us`, `eu`, and `asia`; US requests leave directly, while EU and Asia HTTP(S)
+checks use one Suga-only Oxylabs Residential Proxy URL, targeted to Germany and
+Singapore. The Telegram child receives the US health identity, shared auth key, and
+only allowlisted proxy-region IDs for status reporting. It does not receive the proxy
+URL or password, database URL, or scheduler settings. The worker child receives the
+database URL, bounded scheduler settings, and proxy credential, but not the auth key
+or API health-URL map. A reported proxy configuration is not a live egress test.
 
 ## Suga deployment settings
 
@@ -55,7 +56,8 @@ TELEGRAM_BOT_TOKEN=<BotFather token>
 TEMPAICHAT_API_TOKEN=<the exact Nish/Pages upstream token>
 BOT_CHAT_PASSWORD=<strong private-chat password>
 AIVEN_DATABASE_URL=<writable SSL-enabled Aiven PostgreSQL URL>
-AUTO_PINGER_REGION=<the one verified region for this Suga service>
+AUTO_PINGER_REGION=us
+AUTO_PINGER_OXYLABS_PROXY_URL=<Sensitive HTTPS Oxylabs Residential Proxy URL>
 AUTO_PINGER_AUTH_KEY=<same high-entropy secret used by the Vercel API>
 BUSINESS_DB_PATH=/data/nish-business.sqlite
 HOST=0.0.0.0
@@ -64,11 +66,14 @@ PORT=<the internal port routed by Suga, commonly 3000>
 
 `TEMPAICHAT_API_URL` is optional if the bot's built-in default is correct. Other bot
 options are documented in [`services/nish-ai-telegramme/.env.example`](../services/nish-ai-telegramme/.env.example).
-The launcher passes only `AUTO_PINGER_REGION` and the validated
-`AUTO_PINGER_AUTH_KEY` to the Telegram health listener. It does not pass
-`AIVEN_DATABASE_URL` or scheduler settings to that child. Telegram secrets and bot
+The launcher passes `AUTO_PINGER_REGION`, the validated `AUTO_PINGER_AUTH_KEY`,
+and derived allowlisted proxy-region IDs to the Telegram health listener. It does not
+pass the proxy URL/password, `AIVEN_DATABASE_URL`, or scheduler settings to that child.
+The worker receives the proxy URL but not the auth key. Telegram secrets and bot
 `DATABASE_URL` values are not passed to the Auto Pinger worker. Do not set custom
-variables with the reserved `SUGA_` prefix.
+variables with the reserved `SUGA_` prefix. `AUTO_PINGER_OXYLABS_PROXY_URL` is the
+only new operator-set regional-egress variable; the region IDs passed to the Telegram
+child are generated internally and require no separate configuration.
 
 ### Vercel API Production (behind Cloudflare Pages)
 
@@ -80,27 +85,23 @@ for the API project:
 
 ```text
 AIVEN_DATABASE_URL=<the exact same writable SSL-enabled database URL>
-AUTO_PINGER_REGIONS=<only the region this one Suga service is verified to serve>
-AUTO_PINGER_HEALTH_URLS=<JSON map to the verified public HTTPS health endpoint>
+AUTO_PINGER_REGIONS=us,eu,asia
+AUTO_PINGER_HEALTH_URLS=<JSON map containing the existing public US Suga health URL>
 AUTO_PINGER_AUTH_KEY=<same high-entropy secret configured in the Suga service>
 ```
 
 `AUTO_PINGER_REGIONS` controls the provider-neutral Nish Server choices shown in the
-signed-in dashboard. Keep it limited to verified, reachable execution regions. The
-current deployment constraint is **one Suga service**; do not create or document
-separate regional Suga service objects. A region is not verified merely because its
-name is accepted by the UI or a URL path parses.
+signed-in dashboard. Set it to `us,eu,asia` to expose the three supported routes; the
+EU and Asia options are still reported unavailable until the single Suga service has a
+valid proxy setting. Do not create separate regional Suga services.
 
-`AUTO_PINGER_HEALTH_URLS` is an operator-owned JSON object mapping each configured
-region to its real public HTTPS health URL. The route parser accepts root health paths
-(`/health/autopinger` and `/health/autopingerupstream`) and region-prefixed paths
-(`/<region>/health/autopinger` and `/<region>/health/autopingerupstream`). The selected
-single-host path-dispatch approach is external to this repository: no Suga router
-configuration, host, or path-to-worker mapping is present here, and distinct regional
-worker execution has not been verified. Path parsing is not proof of dispatch. Do not
-add unverified region IDs or placeholder endpoints to production configuration, and
-do not describe separate regional ping origins until the external routing and worker
-identity have been confirmed.
+`AUTO_PINGER_HEALTH_URLS` remains an operator-owned JSON object containing the
+existing public HTTPS health URL for the US Suga listener, for example a map with only
+the `us` entry. The Vercel API uses this authenticated US health response to read the
+allowlisted configured proxy-region IDs. It does not need per-region Suga health URLs,
+and it does not treat labels, URL path prefixes, or a parsed proxy URL as proof of
+live egress. The scheduler checks saved EU/Asia monitors through the same Suga service
+and the Oxylabs gateway configured there.
 
 Both the health identity and `/health/autopinger/metrics` endpoint require the same
 `AUTO_PINGER_AUTH_KEY` bearer value. The Vercel API validates the key before probing
@@ -112,20 +113,23 @@ returned in API payloads, or written to logs. Generate a high-entropy value loca
 in both Vercel Production and the existing Suga service. Do not put the value in a
 `.env` example, source file, commit, URL, or log.
 
-Latency is measured by the authenticated Vercel-to-Suga health probe. CPU/RAM
-percentages are returned only when the runtime exposes cgroup limits, remain bounded
-to 0–100%, and are not inferred from host-wide totals. Recommendations use real
-available measurements only: both CPU and RAM readings are required for load ranking,
-with latency as a tie-breaker. Health identity does not prove database connectivity or
-any unrelated service's health.
+The US server-card latency is the authenticated health-check round trip. Proxy-region
+cards deliberately show no synthetic host latency or CPU/RAM; CPU/RAM is not applicable
+for proxy routes. A saved EU/Asia check's recorded latency includes the proxy hop. CPU
+and RAM for the direct US runtime are returned only when cgroup limits are available,
+remain bounded to 0–100%, and are not inferred from host-wide totals. Recommendations
+use measured CPU/RAM only for healthy direct servers. Health identity and a configured
+proxy flag do not prove database connectivity, provider credentials, or a German/
+Singapore egress address.
 
-Set `AUTO_PINGER_REGIONS` and `AUTO_PINGER_HEALTH_URLS` in the Vercel **Production API**
-environment, and set one `AUTO_PINGER_REGION` on the single existing Suga service only
-after its actual execution region is confirmed. Redeploy the Vercel API after changing
-its variables. Setting them only in Cloudflare Pages does not change production API
-behavior. For Pages previews that execute their Functions instead of proxying to
-Vercel, configure the equivalent API variables in that preview environment, but never
-expose the shared auth key to client-side code.
+Set the existing `AUTO_PINGER_REGIONS` to `us,eu,asia` in the Vercel **Production API**
+environment and keep the existing US public health URL in `AUTO_PINGER_HEALTH_URLS`.
+Set `AUTO_PINGER_REGION=us` and, when a valid account URL is available, the single
+`AUTO_PINGER_OXYLABS_PROXY_URL` on the existing Suga service. Redeploy the Vercel API
+after changing its variables. Setting Vercel values only in Cloudflare Pages does not
+change production API behavior. For Pages previews that execute their Functions
+instead of proxying to Vercel, configure the equivalent API variables in that preview
+environment, but never expose the shared auth key to client-side code.
 
 The same writable, SSL-enabled Aiven URL must be present in Vercel and Suga and allow
 connections from both. The runtime creates/upgrades the single
@@ -163,17 +167,20 @@ wrapper but cannot prevent provider lifecycle logs.
 
 ## Monitoring behavior and checks
 
-Auto Pinger checks public HTTP(S) targets only. Private, loopback, reserved, and
-metadata addresses are rejected; DNS is checked again at connection time, redirects
-are not followed, and response bodies are not buffered. Each monitor is claimed only
-by the worker whose `AUTO_PINGER_REGION` matches its saved `serverRegion`.
+Auto Pinger accepts public HTTP(S) targets; private, loopback, reserved, and metadata
+addresses are rejected. Direct US requests revalidate DNS at connection time. For
+proxy routes, the worker validates every DNS answer as public, pins the request to a
+validated public IP, preserves the public hostname for HTTP Host/TLS SNI, and routes
+through the HTTPS Oxylabs gateway. Redirects are not followed, and response bodies
+are not buffered except for bounded keyword checks. ICMP uses native ping from US only;
+EU/Asia ICMP is rejected and is never simulated.
 
 `public."AUTO_PINGER_DATA"` is the only monitor/queue table. Each row's
-`next_ping_at` is its due time: the worker claims only rows whose time is due and whose
-region matches, then records the latest result, status, latency, and `last_checked_at`
-on that same row. It does not ping every row on every scan or create a separate
-request/history table. The scheduler scans every 10 seconds by default; each monitor
-keeps its own interval (30 seconds to 24 hours).
+`next_ping_at` is its due time: the one scheduler claims only due rows assigned to
+`us`, `eu`, or `asia`, then records the latest result, status, latency, and
+`last_checked_at` on that same row. It does not ping every row on every scan or create
+a separate request/history table. The scheduler scans every 10 seconds by default;
+each monitor keeps its own interval (30 seconds to 24 hours).
 
 The worker uses a single PostgreSQL pool connection and keeps it across scheduler
 scans and ping batches. The pool retires it after a maximum five-hour lifetime; an
@@ -200,9 +207,10 @@ npm test
 ```
 
 The combined-service test verifies process startup, one clear log label per child,
-and filtering of Auto Pinger secrets away from the bot process. The worker tests verify
-that only enabled, region-matched rows whose `next_ping_at` is due are pinged, that the
-latest result is written back to the same table row, and that the pool is configured
-for a five-hour maximum connection lifetime. Passing local tests does not verify live
-Suga settings, live Aiven credentials/network permissions, the worker's physical
-region, or provider quotas. Those require deployment-dashboard configuration.
+and filtering of Auto Pinger secrets away from the bot process. Worker tests verify
+mocked US/EU/Asia dispatch, due-row claims, proxy error handling, and that the latest
+result is written back to the same table row. Passing local tests does not verify
+Suga settings, Aiven credentials/network permissions, provider quotas, or the actual
+proxy exit address. No Oxylabs credential has been configured in this repository, so
+live regional egress remains unverified; do not claim Germany/Singapore execution
+until an authenticated deployment check confirms it.

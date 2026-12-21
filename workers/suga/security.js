@@ -6,6 +6,8 @@ import http from "node:http";
 import https from "node:https";
 import ipaddr from "ipaddr.js";
 import { getAutoPingerMetricsPath, isAutoPingerHealthPath } from "./health-paths.js";
+import { createOxylabsProxyAgent, getOxylabsProxyUrl } from "./regional-proxy.js";
+import { normalizeAutoPingerRegion } from "./regions.js";
 
 export const AUTO_PINGER_MAX_URL_LENGTH = 2_048;
 export const AUTO_PINGER_MAX_KEYWORD_LENGTH = 200;
@@ -25,6 +27,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
   "key", "password", "passwd", "pwd", "secret", "signature", "sig", "token", "accesstoken", "refreshtoken",
 ]);
 const SENSITIVE_QUERY_KEY_PATTERN = /(?:auth|token|secret|password|passwd|credential|api.?key|access.?key|signature)/;
+const SAFE_PROXY_REGION_IDS = new Set(["eu", "asia"]);
 
 export class AutoPingerTargetError extends Error {
   constructor(code = "AUTOPINGER_INVALID_TARGET") {
@@ -46,6 +49,11 @@ function hostWithoutBrackets(value) {
 }
 
 function targetError(code) { return new AutoPingerTargetError(code); }
+
+function safeProxyRegionIds(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map(normalizeAutoPingerRegion).filter(region => SAFE_PROXY_REGION_IDS.has(region)))];
+}
 
 export function isPublicAddress(value) {
   try {
@@ -191,6 +199,23 @@ function elapsedSince(start, clock) {
   return Math.min(300_000, Math.max(0, Math.round(Number(clock()) - start)));
 }
 
+function awaitWithAbort(value, signal) {
+  if (!signal) return Promise.resolve(value);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (done, result) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      done(result);
+    };
+    const onAbort = () => finish(reject, Object.assign(new Error("Operation timed out."), { name: "AbortError", code: "ABORT_ERR" }));
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    Promise.resolve(value).then(result => finish(resolve, result), error => finish(reject, error));
+  });
+}
+
 function safeIcmpResult(result, clock, latencyMs = null) {
   const now = Number(clock());
   return {
@@ -285,12 +310,20 @@ export async function pingTarget(monitor, {
   clock = Date.now,
   lookupAll = defaultLookupAll,
   requestImpl = defaultRequest,
+  proxyAgentFactory = createOxylabsProxyAgent,
+  oxylabsProxyUrl = "",
+  region: regionValue,
   spawnImpl = spawnProcess,
   platform = process.platform,
   signal,
 } = {}) {
   const monitorType = String(monitor?.monitorType ?? monitor?.type ?? "http").trim().toLowerCase();
-  if (monitorType === "icmp") return pingIcmpTarget(monitor, { timeoutMs, clock, lookupAll, spawnImpl, platform, signal });
+  const region = normalizeAutoPingerRegion(regionValue ?? monitor?.serverRegion ?? "us") || "";
+  if (monitorType === "icmp") {
+    if (region !== "us") return safeRequestResult("proxy_unsupported", clock);
+    return pingIcmpTarget(monitor, { timeoutMs, clock, lookupAll, spawnImpl, platform, signal });
+  }
+
   const keyword = monitorType === "keyword" && typeof monitor?.keyword === "string" ? monitor.keyword.trim() : "";
   const startedAt = Number(clock());
   const checkedAtNow = () => {
@@ -299,8 +332,9 @@ export async function pingTarget(monitor, {
   };
   let url;
   try {
-    // The socket-level lookup below resolves and checks every address under the
-    // same AbortController deadline as the HTTP request.
+    // Direct-US checks revalidate DNS at connect time below. Proxied checks
+    // resolve and pin every target to a public address before sending it to the
+    // provider, preventing the remote proxy from resolving a rebinding hostname.
     url = parsePublicHttpUrl(monitor?.targetUrl);
   } catch (error) {
     const result = error?.code === "AUTOPINGER_TARGET_BLOCKED"
@@ -315,103 +349,170 @@ export async function pingTarget(monitor, {
       || (monitorType === "keyword" && (method !== "GET" || !keywordValid))) {
     return { result: "request_error", statusCode: null, latencyMs: elapsedSince(startedAt, clock), checkedAt: checkedAtNow() };
   }
+
+  const isRegionalProxy = region !== "us";
+  const regionalProxyUrl = isRegionalProxy ? getOxylabsProxyUrl(oxylabsProxyUrl, region) : "";
+  if (isRegionalProxy && !regionalProxyUrl) return safeRequestResult("proxy_unavailable", clock);
+
   const controller = new AbortController();
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const boundedTimeout = Math.min(30_000, Math.max(250, Math.floor(Number(timeoutMs) || 8_000)));
   const timer = setTimeout(() => controller.abort(), boundedTimeout);
-  const options = {
-    method,
-    signal: controller.signal,
-    lookup: createPublicLookup(lookupAll),
-    agent: false,
-    maxHeaderSize: 16_384,
-    headers: {
+  let proxyAgent = null;
+
+  try {
+    if (requestSignal.aborted) return safeRequestResult("timeout", clock, elapsedSince(startedAt, clock));
+
+    let requestUrl = url;
+    if (isRegionalProxy) {
+      let addresses;
+      try { addresses = await awaitWithAbort(resolvePublicHost(url.hostname, { lookupAll }), requestSignal); }
+      catch (error) {
+        if (requestSignal.aborted || error?.name === "AbortError" || error?.code === "ABORT_ERR") {
+          return safeRequestResult("timeout", clock, elapsedSince(startedAt, clock));
+        }
+        const result = error?.code === "AUTOPINGER_TARGET_BLOCKED"
+          ? "blocked_target"
+          : error?.code === "AUTOPINGER_DNS_LOOKUP" ? "dns_error" : "request_error";
+        return safeRequestResult(result, clock, elapsedSince(startedAt, clock));
+      }
+      if (requestSignal.aborted) return safeRequestResult("timeout", clock, elapsedSince(startedAt, clock));
+      const targetAddress = addresses.find(item => item.family === 4) || addresses[0];
+      if (!targetAddress) return safeRequestResult("dns_error", clock, elapsedSince(startedAt, clock));
+
+      requestUrl = new URL(url.href);
+      const parsedAddress = ipaddr.process(targetAddress.address);
+      const pinnedHostname = parsedAddress.kind() === "ipv6" ? `[${parsedAddress.toString()}]` : parsedAddress.toString();
+      requestUrl.host = `${pinnedHostname}${url.port ? `:${url.port}` : ""}`;
+      try { proxyAgent = proxyAgentFactory(regionalProxyUrl, url.protocol); }
+      catch { return safeRequestResult("proxy_unavailable", clock, elapsedSince(startedAt, clock)); }
+      if (!proxyAgent || typeof proxyAgent !== "object") return safeRequestResult("proxy_unavailable", clock, elapsedSince(startedAt, clock));
+    }
+
+    const headers = {
       "user-agent": "Nish-Auto-Pinger/1.0",
       accept: "*/*",
       "accept-encoding": "identity",
       "cache-control": "no-cache",
-    },
-  };
-
-  return new Promise(resolve => {
-    let settled = false;
-    const finish = (result, statusCode = null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({
-        result,
-        statusCode: Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599 ? statusCode : null,
-        latencyMs: elapsedSince(startedAt, clock),
-        checkedAt: checkedAtNow(),
-      });
+      ...(isRegionalProxy ? { host: url.host } : {}),
+    };
+    const options = {
+      method,
+      signal: requestSignal,
+      lookup: createPublicLookup(lookupAll),
+      agent: proxyAgent || false,
+      maxHeaderSize: 16_384,
+      headers,
+      ...(isRegionalProxy && url.protocol === "http:" ? { path: requestUrl.href } : {}),
+      ...(isRegionalProxy && url.protocol === "https:" && !ipaddr.isValid(url.hostname)
+        ? { servername: url.hostname }
+        : {}),
     };
 
-    let request;
-    try {
-      request = requestImpl(url, options, response => {
-        const statusCode = Number(response?.statusCode);
-        if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
-          finish("request_error");
-          try { response?.destroy?.(); } catch {}
-          return;
-        }
-        if (statusCode >= 400) {
-          finish("http_error", statusCode);
-          try { response?.destroy?.(); } catch {}
-          return;
-        }
-        if (monitorType !== "keyword") {
-          // Status and headers are enough for a standard uptime check.
-          finish("http_response", statusCode);
-          try { response?.destroy?.(); } catch {}
-          return;
-        }
-        const encoding = String(response?.headers?.["content-encoding"] || "identity").toLowerCase();
-        if (encoding && encoding !== "identity") {
-          finish("keyword_unverified", statusCode);
-          try { response?.destroy?.(); } catch {}
-          return;
-        }
-        const decoder = new StringDecoder("utf8");
-        const expected = keyword.toLowerCase();
-        let body = "";
-        let bytes = 0;
-        response?.on?.("data", chunk => {
-          if (settled) return;
-          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          const slice = buffer.subarray(0, Math.max(0, AUTO_PINGER_MAX_KEYWORD_BODY_BYTES - bytes));
-          bytes += slice.length;
-          body += decoder.write(slice);
-          if (body.toLowerCase().includes(expected)) {
-            finish("keyword_match", statusCode);
+    return await new Promise(resolve => {
+      let settled = false;
+      let request;
+      const finish = (result, statusCode = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        requestSignal.removeEventListener("abort", onAbort);
+        resolve({
+          result,
+          statusCode: Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599 ? statusCode : null,
+          latencyMs: elapsedSince(startedAt, clock),
+          checkedAt: checkedAtNow(),
+        });
+      };
+      const proxyResult = result => isRegionalProxy && !["timeout", "blocked_target", "http_error"].includes(result)
+        ? "proxy_error"
+        : result;
+      const onAbort = () => {
+        try { request?.destroy?.(Object.assign(new Error("Request timed out."), { code: "ABORT_ERR" })); }
+        catch { finish("timeout"); }
+      };
+      requestSignal.addEventListener("abort", onAbort, { once: true });
+      if (requestSignal.aborted) { finish("timeout"); return; }
+
+      try {
+        request = requestImpl(requestUrl, options, response => {
+          const statusCode = Number(response?.statusCode);
+          if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
+            finish(proxyResult("request_error"));
             try { response?.destroy?.(); } catch {}
             return;
           }
-          if (slice.length < buffer.length) {
+          if (isRegionalProxy && statusCode === 407) {
+            finish("proxy_error");
+            try { response?.destroy?.(); } catch {}
+            return;
+          }
+          if (statusCode >= 400) {
+            finish("http_error", statusCode);
+            try { response?.destroy?.(); } catch {}
+            return;
+          }
+          if (monitorType !== "keyword") {
+            // Status and headers are enough for a standard uptime check.
+            finish("http_response", statusCode);
+            try { response?.destroy?.(); } catch {}
+            return;
+          }
+          const encoding = String(response?.headers?.["content-encoding"] || "identity").toLowerCase();
+          if (encoding && encoding !== "identity") {
             finish("keyword_unverified", statusCode);
             try { response?.destroy?.(); } catch {}
+            return;
           }
+          const decoder = new StringDecoder("utf8");
+          const expected = keyword.toLowerCase();
+          let body = "";
+          let bytes = 0;
+          response?.on?.("data", chunk => {
+            if (settled) return;
+            const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            const slice = buffer.subarray(0, Math.max(0, AUTO_PINGER_MAX_KEYWORD_BODY_BYTES - bytes));
+            bytes += slice.length;
+            body += decoder.write(slice);
+            if (body.toLowerCase().includes(expected)) {
+              finish("keyword_match", statusCode);
+              try { response?.destroy?.(); } catch {}
+              return;
+            }
+            if (slice.length < buffer.length) {
+              finish("keyword_unverified", statusCode);
+              try { response?.destroy?.(); } catch {}
+            }
+          });
+          response?.on?.("error", () => finish(proxyResult("request_error"), statusCode));
+          response?.on?.("end", () => {
+            if (settled) return;
+            body += decoder.end();
+            finish(body.toLowerCase().includes(expected) ? "keyword_match" : "keyword_missing", statusCode);
+          });
         });
-        response?.on?.("error", () => finish("request_error", statusCode));
-        response?.on?.("end", () => {
-          if (settled) return;
-          body += decoder.end();
-          finish(body.toLowerCase().includes(expected) ? "keyword_match" : "keyword_missing", statusCode);
-        });
-      });
-    } catch {
-      finish("request_error");
-      return;
-    }
-    controller.signal.addEventListener("abort", () => {
-      if (typeof request?.destroy !== "function") { finish("timeout"); return; }
-      try { request.destroy(Object.assign(new Error("Request timed out."), { code: "ABORT_ERR" })); }
-      catch { finish("timeout"); }
-    }, { once: true });
-    request?.on?.("error", error => finish(classifyRequestError(error, controller.signal.aborted)));
-    try { request?.end?.(); }
-    catch { finish("request_error"); }
-  }).finally(() => clearTimeout(timer));
+      } catch {
+        finish(isRegionalProxy ? "proxy_error" : "request_error");
+        return;
+      }
+      request?.on?.("error", error => finish(proxyResult(classifyRequestError(error, requestSignal.aborted))));
+      try { request?.end?.(); }
+      catch { finish(isRegionalProxy ? "proxy_error" : "request_error"); }
+    });
+  } finally {
+    clearTimeout(timer);
+    try { proxyAgent?.destroy?.(); } catch {}
+  }
+}
+
+function safeRequestResult(result, clock = Date.now, latencyMs = null) {
+  const now = Number(clock());
+  return {
+    result,
+    statusCode: null,
+    latencyMs: Number.isFinite(latencyMs) && latencyMs >= 0 ? Math.min(300_000, Math.round(latencyMs)) : null,
+    checkedAt: new Date(Number.isFinite(now) ? now : Date.now()).toISOString(),
+  };
 }
 
 /**
@@ -432,7 +533,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
     const valueNow = Number(clock());
     return new Date(Number.isFinite(valueNow) ? valueNow : Date.now()).toISOString();
   };
-  const unavailable = () => ({ status: "unavailable", latencyMs: null, checkedAt: checkedAtNow() });
+  const unavailable = () => ({ status: "unavailable", latencyMs: null, checkedAt: checkedAtNow(), proxyRegions: [] });
   if (typeof authKey !== "string" || authKey.length < 32 || authKey.length > 512
       || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) return unavailable();
   let url;
@@ -454,6 +555,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
     return await new Promise(resolve => {
       let settled = false;
       let request;
+      let proxyRegions = [];
       const finish = healthy => {
         if (settled) return;
         settled = true;
@@ -463,6 +565,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
           status: healthy ? "healthy" : "unavailable",
           latencyMs: healthy ? elapsedSince(startedAt, clock) : null,
           checkedAt: checkedAtNow(),
+          proxyRegions: healthy ? proxyRegions : [],
         });
       };
       const onAbort = () => {
@@ -504,7 +607,9 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
             if (Number(response?.statusCode) !== 200 || contentType !== "application/json") { finish(false); return; }
             try {
               const payload = JSON.parse(body);
-              finish(payload?.ok === true && payload?.service === "nish-auto-pinger" && payload?.region === expectedRegion);
+              const healthy = payload?.ok === true && payload?.service === "nish-auto-pinger" && payload?.region === expectedRegion;
+              if (healthy) proxyRegions = safeProxyRegionIds(payload?.proxyRegions);
+              finish(healthy);
             } catch { finish(false); }
           });
         });

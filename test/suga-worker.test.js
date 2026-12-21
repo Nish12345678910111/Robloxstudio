@@ -19,8 +19,41 @@ import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
 import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
 import { createAutoPingerResourceSampler } from "../services/nish-ai-telegramme/src/resourceMetrics.js";
 import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/storage.js";
+import { createOxylabsProxyAgent, getOxylabsProxyRegions, getOxylabsProxyUrl } from "../workers/suga/regional-proxy.js";
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
+const TEST_OXYLABS_PROXY_URL = "https://customer-unit-test:proxy-password@pr.oxylabs.io:7777";
+
+test("Oxylabs proxy config accepts only the documented secure gateway and builds the EU and Singapore routes", () => {
+  assert.deepEqual(getOxylabsProxyRegions(TEST_OXYLABS_PROXY_URL), ["eu", "asia"]);
+  for (const invalid of [
+    "http://customer-user:password@pr.oxylabs.io:7777",
+    "https://customer-user:password@proxy.example:7777",
+    "https://customer-user:password@pr.oxylabs.io:7778",
+    "https://customer-user-cc-DE:password@pr.oxylabs.io:7777",
+    "https://customer-user:password@pr.oxylabs.io:7777/?region=DE",
+    "https://pr.oxylabs.io:7777",
+  ]) {
+    assert.deepEqual(getOxylabsProxyRegions(invalid), [], invalid);
+  }
+
+  for (const [region, countryCode] of [["eu", "DE"], ["asia", "SG"]]) {
+    const route = new URL(getOxylabsProxyUrl(TEST_OXYLABS_PROXY_URL, region));
+    assert.equal(route.protocol, "https:");
+    assert.equal(route.hostname, "pr.oxylabs.io");
+    assert.equal(route.port, "7777");
+    assert.equal(decodeURIComponent(route.username), `customer-unit-test-cc-${countryCode}`);
+    assert.equal(decodeURIComponent(route.password), "proxy-password");
+  }
+  assert.equal(getOxylabsProxyUrl(TEST_OXYLABS_PROXY_URL, "us"), "");
+  const httpAgent = createOxylabsProxyAgent(getOxylabsProxyUrl(TEST_OXYLABS_PROXY_URL, "eu"), "http:");
+  const httpsAgent = createOxylabsProxyAgent(getOxylabsProxyUrl(TEST_OXYLABS_PROXY_URL, "asia"), "https:");
+  assert.equal(httpAgent.constructor.name, "HttpProxyAgent");
+  assert.equal(httpsAgent.constructor.name, "HttpsProxyAgent");
+  assert.throws(() => createOxylabsProxyAgent(TEST_OXYLABS_PROXY_URL, "ftp:"), TypeError);
+  httpAgent.destroy();
+  httpsAgent.destroy();
+});
 
 function logFields(args) {
   if (args?.[1] && typeof args[1] === "object") return args[1];
@@ -150,12 +183,108 @@ test("HTTP response status is recorded without following redirects or buffering 
   assert.ok(result.checkedAt);
 });
 
+test("regional HTTP(S) checks pin the validated public address and use Oxylabs Germany/Singapore routing", async () => {
+  const routed = [];
+  let destroyedAgents = 0;
+  const proxyAgentFactory = (proxyUrl, protocol) => {
+    const parsed = new URL(proxyUrl);
+    const agent = { protocol, destroy() { destroyedAgents++; } };
+    routed.push({ proxyUrl: parsed, protocol, agent });
+    return agent;
+  };
+  const requests = [];
+  const requestImpl = (url, options, onResponse) => {
+    requests.push({ url, options });
+    return fakeRequest({ onEnd: () => setImmediate(() => onResponse({ statusCode: 204, headers: {}, destroy() {} })) });
+  };
+
+  const httpResult = await pingTarget({ targetUrl: "http://status.example:8080/health?check=1", serverRegion: "eu" }, {
+    region: "eu",
+    oxylabsProxyUrl: TEST_OXYLABS_PROXY_URL,
+    lookupAll: PUBLIC_DNS,
+    proxyAgentFactory,
+    requestImpl,
+  });
+  assert.equal(httpResult.result, "http_response");
+  assert.equal(httpResult.statusCode, 204);
+  assert.equal(requests[0].url.href, "http://8.8.8.8:8080/health?check=1");
+  assert.equal(requests[0].options.path, "http://8.8.8.8:8080/health?check=1", "HTTP proxy absolute-form must retain the pinned IP instead of asking the proxy to resolve the target hostname again");
+  assert.equal(requests[0].options.headers.host, "status.example:8080");
+  assert.equal(requests[0].options.agent, routed[0].agent);
+  assert.equal(decodeURIComponent(routed[0].proxyUrl.username), "customer-unit-test-cc-DE");
+  assert.equal(routed[0].protocol, "http:");
+
+  const httpsResult = await pingTarget({ targetUrl: "https://status.example/ready", serverRegion: "asia" }, {
+    region: "asia",
+    oxylabsProxyUrl: TEST_OXYLABS_PROXY_URL,
+    lookupAll: PUBLIC_DNS,
+    proxyAgentFactory,
+    requestImpl,
+  });
+  assert.equal(httpsResult.result, "http_response");
+  assert.equal(httpsResult.statusCode, 204);
+  assert.equal(requests[1].url.href, "https://8.8.8.8/ready");
+  assert.equal(requests[1].options.headers.host, "status.example");
+  assert.equal(requests[1].options.servername, "status.example", "TLS SNI and certificate verification retain the original public hostname");
+  assert.equal(requests[1].options.agent, routed[1].agent);
+  assert.equal(decodeURIComponent(routed[1].proxyUrl.username), "customer-unit-test-cc-SG");
+  assert.equal(routed[1].protocol, "https:");
+  assert.equal(destroyedAgents, 2, "one proxy agent is closed after each bounded check");
+  assert.doesNotMatch(JSON.stringify([httpResult, httpsResult]), /proxy-password|customer-unit-test/);
+});
+
+test("regional DNS resolution is covered by the ping deadline", async () => {
+  const result = await pingTarget({ targetUrl: "https://status.example/health", serverRegion: "eu" }, {
+    region: "eu",
+    oxylabsProxyUrl: TEST_OXYLABS_PROXY_URL,
+    timeoutMs: 250,
+    lookupAll: () => new Promise(() => {}),
+    proxyAgentFactory: () => { throw new Error("A proxy should not be created after the request deadline"); },
+    requestImpl: () => { throw new Error("A request should not start after the request deadline"); },
+  });
+  assert.equal(result.result, "timeout");
+  assert.ok(result.latencyMs >= 200);
+  assert.ok(result.latencyMs <= 1_000);
+});
+
+test("regional routing fails closed without valid proxy config, blocks private DNS answers, and rejects non-US ICMP", async () => {
+  let networkCalls = 0;
+  const missing = await pingTarget({ targetUrl: "https://status.example/health", serverRegion: "eu" }, {
+    region: "eu",
+    lookupAll: PUBLIC_DNS,
+    requestImpl: () => { networkCalls++; throw new Error("must not request without a proxy URL"); },
+  });
+  assert.equal(missing.result, "proxy_unavailable");
+  assert.equal(missing.latencyMs, null);
+  assert.equal(networkCalls, 0);
+
+  const blocked = await pingTarget({ targetUrl: "https://status.example/health", serverRegion: "eu" }, {
+    region: "eu",
+    oxylabsProxyUrl: TEST_OXYLABS_PROXY_URL,
+    lookupAll: async () => [{ address: "8.8.8.8", family: 4 }, { address: "10.0.0.9", family: 4 }],
+    proxyAgentFactory: () => { networkCalls++; throw new Error("must not create a proxy for a private DNS answer"); },
+    requestImpl: () => { networkCalls++; throw new Error("must not send a private DNS answer"); },
+  });
+  assert.equal(blocked.result, "blocked_target");
+  assert.equal(blocked.statusCode, null);
+  assert.equal(networkCalls, 0);
+
+  const unsupportedIcmp = await pingTarget({ monitorType: "icmp", targetUrl: "8.8.8.8", serverRegion: "asia" }, {
+    region: "asia",
+    lookupAll: () => { networkCalls++; throw new Error("ICMP proxy routes must not resolve or invoke ping"); },
+    spawnImpl: () => { networkCalls++; throw new Error("ICMP proxy routes must not spawn ping"); },
+  });
+  assert.equal(unsupportedIcmp.result, "proxy_unsupported");
+  assert.equal(unsupportedIcmp.latencyMs, null);
+  assert.equal(networkCalls, 0);
+});
+
 test("standalone worker authenticates health and metrics routes and fails closed without the shared key", async () => {
   assert.equal(createAutoPingerHealthServer({ env: { AUTO_PINGER_REGION: "us" } }), null);
   const authKey = "a".repeat(64);
   let samples = 0;
   const health = createAutoPingerHealthServer({
-    env: { PORT: "0", HOST: "127.0.0.1", AUTO_PINGER_REGION: "us", AUTO_PINGER_AUTH_KEY: authKey },
+    env: { PORT: "0", HOST: "127.0.0.1", AUTO_PINGER_REGION: "us", AUTO_PINGER_AUTH_KEY: authKey, AUTO_PINGER_OXYLABS_PROXY_URL: TEST_OXYLABS_PROXY_URL },
     logger: { info() {} },
     sampleResources: async () => { samples++; return { cpuPercent: 19.5, memoryPercent: 42.3 }; },
   });
@@ -167,17 +296,17 @@ test("standalone worker authenticates health and metrics routes and fails closed
       assert.equal((await fetch(`${origin}${path}`)).status, 404, "health identity is private too");
       const response = await fetch(`${origin}${path}`, { headers: { authorization: `Bearer ${authKey}` } });
       assert.equal(response.status, 200);
-      assert.deepEqual(await response.json(), { ok: true, service: "nish-auto-pinger", region: "us" });
+      assert.deepEqual(await response.json(), { ok: true, service: "nish-auto-pinger", region: "us", proxyRegions: ["eu", "asia"] });
     }
     assert.equal((await fetch(`${origin}/us/health/autopinger`, { headers: { authorization: `Bearer ${"b".repeat(64)}` } })).status, 404);
     assert.equal((await fetch(`${origin}/eu/health/autopinger`, { headers: { authorization: `Bearer ${authKey}` } })).status, 404);
     assert.equal((await fetch(`${origin}/health/autopingerupstream/extra`, { headers: { authorization: `Bearer ${authKey}` } })).status, 404);
     assert.equal((await fetch(`${origin}/us/health/autopinger/metrics`)).status, 404);
-    assert.equal(samples, 0, "unauthorized health and metrics requests must not sample resources");
+    assert.equal(samples, 1, "the startup baseline is sampled once; unauthorized probes must not sample again");
     const metrics = await fetch(`${origin}/us/health/autopinger/metrics`, { headers: { authorization: `Bearer ${authKey}` } });
     assert.equal(metrics.status, 200);
     assert.deepEqual(await metrics.json(), { ok: true, service: "nish-auto-pinger", region: "us", cpuPercent: 19.5, memoryPercent: 42.3 });
-    assert.equal(samples, 1);
+    assert.equal(samples, 2, "one startup baseline plus one authorized metrics sample");
   } finally { await health.close(); }
 
   let unconfiguredSamples = 0;
@@ -215,13 +344,14 @@ test("authenticated server-health latency accepts only a bounded HTTPS response 
         response.headers = { "content-type": "application/json; charset=utf-8" };
         setImmediate(() => {
           onResponse(response);
-          response.emit("data", Buffer.from(JSON.stringify({ ok: true, service: "nish-auto-pinger", region: "us" })));
+          response.emit("data", Buffer.from(JSON.stringify({ ok: true, service: "nish-auto-pinger", region: "us", proxyRegions: ["us", "eu", "eu", "asia", "secret-region"] })));
           response.emit("end");
         });
       } });
     },
   });
   assert.equal(healthy.status, "healthy");
+  assert.deepEqual(healthy.proxyRegions, ["eu", "asia"], "only allowlisted configured proxy IDs survive the authenticated health probe");
   assert.equal(typeof healthy.latencyMs, "number");
   assert.ok(Number.isFinite(Date.parse(healthy.checkedAt)));
   assert.equal(requested.url, "https://us-health.example/health/autopingerupstream");
@@ -238,7 +368,7 @@ test("authenticated server-health latency accepts only a bounded HTTPS response 
       setImmediate(() => { onResponse(response); response.emit("data", Buffer.from('{"ok":true,"service":"nish-auto-pinger","region":"eu"}')); response.emit("end"); });
     } }),
   });
-  assert.deepEqual(mismatched, { status: "unavailable", latencyMs: null, checkedAt: mismatched.checkedAt });
+  assert.deepEqual(mismatched, { status: "unavailable", latencyMs: null, checkedAt: mismatched.checkedAt, proxyRegions: [] });
   assert.equal(Number.isFinite(Date.parse(mismatched.checkedAt)), true);
 
   let probes = 0;
@@ -434,7 +564,7 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
     claimDueMonitors: async (target, limit, options) => {
       assert.equal(target.key, "AIVEN_DATABASE_URL");
       assert.equal(limit, 2);
-      claimedRegions.push(options.region);
+      claimedRegions.push(options.regions);
       return [
         { id: monitorIds[0], targetUrl: "https://one.example/health", method: "GET" },
         { id: monitorIds[1], targetUrl: "https://two.example/health", method: "HEAD" },
@@ -446,7 +576,7 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
   let active = 0;
   let maxActive = 0;
   const scheduler = createSugaScheduler({
-    env: { AUTO_PINGER_REGION: "us-west", AUTO_PINGER_MAX_BUFFERED_MONITORS: "2", AUTO_PINGER_MAX_CONCURRENT_PINGS: "2", AUTO_PINGER_REQUEST_TIMEOUT_MS: "500" },
+    env: { AUTO_PINGER_REGION: "us", AUTO_PINGER_MAX_BUFFERED_MONITORS: "2", AUTO_PINGER_MAX_CONCURRENT_PINGS: "2", AUTO_PINGER_REQUEST_TIMEOUT_MS: "500" },
     store,
     logger: { warn: (...args) => logs.push(args), info: (...args) => logs.push(args) },
     ping: async monitor => {
@@ -462,7 +592,7 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
   assert.equal(result.completed, 2);
   assert.equal(result.scannedDatabases, 1);
   assert.deepEqual(schemaTargets, ["AIVEN_DATABASE_URL"]);
-  assert.deepEqual(claimedRegions, ["us-west"]);
+  assert.deepEqual(claimedRegions, [["us", "eu", "asia"]]);
   assert.ok(maxActive <= 2);
   assert.equal(records.length, 2);
   assert.ok(records.every(item => item.key === "AIVEN_DATABASE_URL" && item.result.statusCode === 204));
@@ -498,6 +628,44 @@ test("the scheduler routes persisted keyword and ICMP monitor settings to the pr
     { monitorType: "icmp", keyword: null, method: "GET", targetUrl: "8.8.8.8" },
   ]);
   assert.deepEqual(saved.map(item => item.result.result), ["keyword_match", "icmp_response"]);
+});
+
+test("one Suga scheduler dispatches each claimed monitor with its saved US, EU, or Asia route", async () => {
+  const ids = [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333",
+  ];
+  const monitors = ["us", "eu", "asia"].map((serverRegion, index) => ({
+    id: ids[index], targetUrl: `https://${serverRegion}.example/health`, method: "GET", serverRegion,
+  }));
+  const claims = [];
+  const dispatches = [];
+  const logs = [];
+  const scheduler = createSugaScheduler({
+    env: { AUTO_PINGER_REGION: "us", AUTO_PINGER_OXYLABS_PROXY_URL: TEST_OXYLABS_PROXY_URL },
+    store: {
+      discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async (_database, _limit, options) => { claims.push(options); return monitors; },
+      recordPingResult: async () => true,
+    },
+    logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
+    ping: async (monitor, options) => {
+      dispatches.push({ monitorRegion: monitor.serverRegion, optionRegion: options.region, proxyUrl: options.oxylabsProxyUrl });
+      return { result: "http_response", statusCode: 200, latencyMs: 35, checkedAt: "2026-12-12T00:00:00.000Z" };
+    },
+  });
+
+  const result = await scheduler.tick();
+  assert.deepEqual(result, { skipped: false, scannedDatabases: 1, claimed: 3, completed: 3 });
+  assert.deepEqual(claims.map(item => item.regions), [["us", "eu", "asia"]]);
+  assert.deepEqual(dispatches, [
+    { monitorRegion: "us", optionRegion: "us", proxyUrl: TEST_OXYLABS_PROXY_URL },
+    { monitorRegion: "eu", optionRegion: "eu", proxyUrl: TEST_OXYLABS_PROXY_URL },
+    { monitorRegion: "asia", optionRegion: "asia", proxyUrl: TEST_OXYLABS_PROXY_URL },
+  ]);
+  assert.doesNotMatch(JSON.stringify(logs), /proxy-password|customer-unit-test/);
 });
 
 test("Suga does not report a claimed ping as completed when its result row was not updated", async () => {
@@ -604,7 +772,7 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
   assert.doesNotMatch(JSON.stringify(logs), /secret|account-db\.aivencloud\.com|postgres:\/\//);
 });
 
-test("regional worker claims only monitors assigned to its configured ping server", async () => {
+test("one Suga service claims due monitors assigned to the US, EU, and Asia routes", async () => {
   const statements = [];
   const poolFactory = options => ({
     on() {},
@@ -614,7 +782,7 @@ test("regional worker claims only monitors assigned to its configured ping serve
         async query(sqlValue, params = []) {
           const sql = String(sqlValue);
           statements.push({ sql, params: [...params] });
-          if (sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,enabled")) return { rows: [] };
+          if (sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled")) return { rows: [] };
           return { rows: [] };
         },
         release() {},
@@ -627,10 +795,10 @@ test("regional worker claims only monitors assigned to its configured ping serve
     key: "AIVEN_DATABASE_URL",
     connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
   };
-  await store.claimDueMonitors(database, 7, { region: "us-west", now: Date.UTC(2026, 0, 1) });
-  const claim = statements.find(item => typeof item === "object" && item.sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,enabled"));
-  assert.match(claim.sql.replace(/\s+/g, " "), /WHERE ping_region=\$1 AND enabled IS TRUE AND next_ping_at IS NOT NULL AND next_ping_at <= \$2/);
-  assert.deepEqual(claim.params, ["us-west", new Date(Date.UTC(2026, 0, 1)), 7]);
+  await store.claimDueMonitors(database, 7, { regions: ["us", "eu", "asia"], now: Date.UTC(2026, 0, 1) });
+  const claim = statements.find(item => typeof item === "object" && item.sql.includes("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled"));
+  assert.match(claim.sql.replace(/\s+/g, " "), /WHERE ping_region=ANY\(\$1::text\[\]\) AND enabled IS TRUE AND next_ping_at IS NOT NULL AND next_ping_at <= \$2/);
+  assert.deepEqual(claim.params, [["us", "eu", "asia"], new Date(Date.UTC(2026, 0, 1)), 7]);
   assert.ok(statements.some(item => typeof item === "string" && item.includes("ADD COLUMN IF NOT EXISTS ping_region")));
   await store.close();
 });
@@ -690,14 +858,14 @@ test("worker pings only enabled rows that are due in the same table and saves ea
         async query(sqlValue, params = []) {
           const sql = String(sqlValue).replace(/\s+/g, " ").trim();
           if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
-          if (sql.startsWith("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,enabled")) {
-            const [region, dueAt, limit] = params;
+          if (sql.startsWith("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled")) {
+            const [regions, dueAt, limit] = params;
             const dueTime = new Date(dueAt).getTime();
             const claimed = [...rows.values()]
-              .filter(item => item.ping_region === region && item.enabled && item.next_ping_at && item.next_ping_at.getTime() <= dueTime)
+              .filter(item => regions.includes(item.ping_region) && item.enabled && item.next_ping_at && item.next_ping_at.getTime() <= dueTime)
               .sort((left, right) => left.next_ping_at - right.next_ping_at || left.id.localeCompare(right.id))
               .slice(0, limit)
-              .map(({ id, user_id, target_url, method, monitor_type, keyword, interval_seconds, enabled }) => ({ id, user_id, target_url, method, monitor_type, keyword, interval_seconds, enabled }));
+              .map(({ id, user_id, target_url, method, monitor_type, keyword, interval_seconds, ping_region, enabled }) => ({ id, user_id, target_url, method, monitor_type, keyword, interval_seconds, ping_region, enabled }));
             return { rows: claimed };
           }
           if (sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE} SET next_ping_at=$2`)) {
@@ -727,18 +895,20 @@ test("worker pings only enabled rows that are due in the same table and saves ea
     clock: () => nowMs,
     random: () => 0.5,
     ping: async (monitor, options) => {
-      pingCalls.push({ ...monitor, timeoutMs: options.timeoutMs });
+      pingCalls.push({ ...monitor, timeoutMs: options.timeoutMs, region: options.region, oxylabsProxyUrl: options.oxylabsProxyUrl });
       return { result: "http_response", statusCode: 204, latencyMs: 27, checkedAt };
     },
   });
 
   const result = await scheduler.tick();
-  assert.deepEqual(result, { skipped: false, scannedDatabases: 1, claimed: 2, completed: 2 });
-  assert.deepEqual(pingCalls, [
-    { targetUrl: "https://one.example/health", monitorType: "http", keyword: null, method: "GET", timeoutMs: 30_000 },
-    { targetUrl: "https://two.example/health", monitorType: "http", keyword: null, method: "HEAD", timeoutMs: 30_000 },
+  assert.deepEqual(result, { skipped: false, scannedDatabases: 1, claimed: 3, completed: 3 });
+  assert.deepEqual(pingCalls.map(({ targetUrl, monitorType, keyword, method, serverRegion, timeoutMs, region, oxylabsProxyUrl }) => ({ targetUrl, monitorType, keyword, method, serverRegion, timeoutMs, region, oxylabsProxyUrl }))
+    .sort((left, right) => left.targetUrl.localeCompare(right.targetUrl)), [
+    { targetUrl: "https://eu.example/health", monitorType: "http", keyword: null, method: "GET", serverRegion: "eu", timeoutMs: 30_000, region: "eu", oxylabsProxyUrl: "" },
+    { targetUrl: "https://one.example/health", monitorType: "http", keyword: null, method: "GET", serverRegion: "us", timeoutMs: 30_000, region: "us", oxylabsProxyUrl: "" },
+    { targetUrl: "https://two.example/health", monitorType: "http", keyword: null, method: "HEAD", serverRegion: "us", timeoutMs: 30_000, region: "us", oxylabsProxyUrl: "" },
   ]);
-  for (const [id, expectedInterval] of [[idOne, 60], [idTwo, 120]]) {
+  for (const [id, expectedInterval] of [[idOne, 60], [idTwo, 120], [idOtherRegion, 60]]) {
     const stored = rows.get(id);
     assert.equal(stored.last_result, "http_response");
     assert.equal(stored.last_status_code, 204);
@@ -746,7 +916,7 @@ test("worker pings only enabled rows that are due in the same table and saves ea
     assert.equal(stored.last_checked_at.toISOString(), checkedAt);
     assert.equal(stored.next_ping_at.getTime(), nowMs + expectedInterval * 1_000);
   }
-  for (const id of [idFuture, idOtherRegion, idDisabled]) {
+  for (const id of [idFuture, idDisabled]) {
     assert.equal(rows.get(id).last_result, null, `${id} must not be pinged`);
   }
   assert.equal(rows.get(idFuture).next_ping_at.getTime(), nowMs + 30_000);
@@ -791,5 +961,6 @@ test("worker scheduler configuration is bounded even when environment values are
     requestTimeoutMs: 30_000,
     jitterFraction: 0.1,
     region: "us",
+    claimRegions: ["us", "eu", "asia"],
   });
 });

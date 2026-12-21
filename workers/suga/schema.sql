@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS public."AUTO_PINGER_DATA" (
     last_result         TEXT CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
                             'http_response', 'http_error', 'keyword_match', 'keyword_missing', 'keyword_unverified',
                             'icmp_response', 'icmp_timeout', 'icmp_error', 'icmp_unavailable',
-                            'timeout', 'dns_error', 'blocked_target', 'tls_error', 'connect_error', 'request_error'
+                            'timeout', 'dns_error', 'blocked_target', 'tls_error', 'connect_error', 'request_error',
+                            'proxy_unavailable', 'proxy_error', 'proxy_unsupported'
                         )),
     last_status_code    SMALLINT CHECK (last_status_code IS NULL OR last_status_code BETWEEN 100 AND 599),
     last_latency_ms     INTEGER CHECK (last_latency_ms IS NULL OR last_latency_ms BETWEEN 0 AND 300000),
@@ -52,7 +53,7 @@ DO $$ DECLARE item RECORD; BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conrelid='public."AUTO_PINGER_DATA"'::regclass
-      AND conname='auto_pinger_last_result_check'
+      AND conname='auto_pinger_last_result_check_v2'
   ) THEN
     FOR item IN SELECT c.conname FROM pg_constraint c
       WHERE c.conrelid='public."AUTO_PINGER_DATA"'::regclass AND c.contype='c'
@@ -62,11 +63,12 @@ DO $$ DECLARE item RECORD; BEGIN
           WHERE a.attname='last_result'
         )
     LOOP EXECUTE format('ALTER TABLE public."AUTO_PINGER_DATA" DROP CONSTRAINT %I', item.conname); END LOOP;
-    ALTER TABLE public."AUTO_PINGER_DATA" ADD CONSTRAINT auto_pinger_last_result_check CHECK (
+    ALTER TABLE public."AUTO_PINGER_DATA" ADD CONSTRAINT auto_pinger_last_result_check_v2 CHECK (
       last_result IS NULL OR last_result IN (
         'http_response', 'http_error', 'keyword_match', 'keyword_missing', 'keyword_unverified',
         'icmp_response', 'icmp_timeout', 'icmp_error', 'icmp_unavailable', 'timeout', 'dns_error',
-        'blocked_target', 'tls_error', 'connect_error', 'request_error'
+        'blocked_target', 'tls_error', 'connect_error', 'request_error',
+        'proxy_unavailable', 'proxy_error', 'proxy_unsupported'
       )
     );
   END IF;

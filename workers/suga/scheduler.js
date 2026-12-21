@@ -16,6 +16,7 @@ export function sugaConfig(env = {}) {
     requestTimeoutMs: boundedInteger(env.AUTO_PINGER_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
     jitterFraction: Number.isFinite(jitterPercent) && jitterPercent >= 0 && jitterPercent <= 50 ? jitterPercent / 100 : 0.1,
     region: getAutoPingerWorkerRegion(env),
+    claimRegions: Object.freeze(["us", "eu", "asia"]),
   });
 }
 
@@ -60,7 +61,7 @@ function waitFor(ms, signal) {
 }
 
 function failedPingResult(clock) {
-  return { result: "request_error", statusCode: null, latencyMs: 0, checkedAt: new Date(clock()).toISOString() };
+  return { result: "request_error", statusCode: null, latencyMs: null, checkedAt: new Date(clock()).toISOString() };
 }
 
 export function createSugaScheduler({
@@ -72,6 +73,7 @@ export function createSugaScheduler({
   random = Math.random,
 } = {}) {
   const config = sugaConfig(env);
+  const oxylabsProxyUrl = String(env?.AUTO_PINGER_OXYLABS_PROXY_URL || "").trim();
   const log = (level, fields) => safeLog(logger, level, fields, config.region);
   let ticking = false;
   let missingDatabaseLogged = false;
@@ -96,7 +98,7 @@ export function createSugaScheduler({
           now: clock(),
           jitterFraction: config.jitterFraction,
           random,
-          region: config.region,
+          regions: config.claimRegions,
         });
         if (!databaseConnectedLogged) log("info", { event: "database-connected", databaseKey: database.key });
         databaseConnectedLogged = true;
@@ -112,9 +114,11 @@ export function createSugaScheduler({
       await mapConcurrent(due, config.maxConcurrentPings, async monitor => {
         let result;
         try {
-          result = await ping({ targetUrl: monitor.targetUrl, monitorType: monitor.monitorType || "http", keyword: monitor.keyword ?? null, method: monitor.method }, {
+          result = await ping({ targetUrl: monitor.targetUrl, monitorType: monitor.monitorType || "http", keyword: monitor.keyword ?? null, method: monitor.method, serverRegion: monitor.serverRegion || "us" }, {
             timeoutMs: config.requestTimeoutMs,
             clock,
+            region: monitor.serverRegion || "us",
+            oxylabsProxyUrl,
           });
         } catch {
           result = failedPingResult(clock);

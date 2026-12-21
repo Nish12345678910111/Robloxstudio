@@ -31,6 +31,7 @@ describe("Configuration Validation & Long-Polling Runner", () => {
     assert.equal(cfg.virtualCliIds,null);
     assert.equal(cfg.telegramMode, "polling");
     assert.equal(cfg.autoPingerRegion, "eu-1");
+    assert.deepEqual(loadConfig({ TELEGRAM_BOT_TOKEN: "123:abc", TEMPAICHAT_API_TOKEN: "short_token_ok", AUTO_PINGER_PROXY_REGIONS: "eu,asia,us,eu" }).autoPingerProxyRegions, ["eu", "asia"]);
     assert.equal(loadConfig({ TELEGRAM_BOT_TOKEN: "123:abc", TEMPAICHAT_API_TOKEN: "short_token_ok", AUTO_PINGER_REGION: "../../private" }).autoPingerRegion, "");
   });
 

@@ -87,17 +87,17 @@ it('publishes a region-specific Auto Pinger health identity only to authenticate
     const headers = { authorization: `Bearer ${authKey}` };
     const response = await fetch(`${url}/health/autopinger`, { headers });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu' });
+    assert.deepEqual(await response.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu', proxyRegions: [] });
     const upstreamAlias = await fetch(`${url}/health/autopingerupstream`, { headers });
     assert.equal(upstreamAlias.status, 200);
-    assert.deepEqual(await upstreamAlias.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu' });
+    assert.deepEqual(await upstreamAlias.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu', proxyRegions: [] });
   } finally { await app.close(); }
 });
 it('accepts matching region-prefixed paths and protects resource metrics with a bearer secret', async () => {
   const token = 'c'.repeat(64);
   let samples = 0;
   const app = createAppServer({
-    config: { host: '127.0.0.1', port: 0, telegramMode: 'api', autoPingerRegion: 'eu', autoPingerAuthKey: token },
+    config: { host: '127.0.0.1', port: 0, telegramMode: 'api', autoPingerRegion: 'eu', autoPingerAuthKey: token, autoPingerProxyRegions: ['eu', 'asia'] },
     sampleResources: async () => { samples++; return { cpuPercent: 12.5, memoryPercent: 48.2 }; },
   });
   const address = await app.listen();
@@ -107,14 +107,14 @@ it('accepts matching region-prefixed paths and protects resource metrics with a 
     const headers = { authorization: `Bearer ${token}` };
     const health = await fetch(`${url}/eu/health/autopinger`, { headers });
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu' });
+    assert.deepEqual(await health.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu', proxyRegions: ['eu', 'asia'] });
     assert.equal((await fetch(`${url}/us/health/autopinger`, { headers })).status, 404);
     assert.equal((await fetch(`${url}/eu/health/autopinger/metrics`)).status, 404);
-    assert.equal(samples, 0, 'unauthorized requests must not trigger a usage sample');
+    assert.equal(samples, 1, 'startup establishes one CPU baseline; unauthorized requests must not sample again');
     const metrics = await fetch(`${url}/eu/health/autopinger/metrics`, { headers });
     assert.equal(metrics.status, 200);
     assert.deepEqual(await metrics.json(), { ok: true, service: 'nish-auto-pinger', region: 'eu', cpuPercent: 12.5, memoryPercent: 48.2 });
-    assert.equal(samples, 1);
+    assert.equal(samples, 2, 'the authorized metrics read adds one sample after the startup baseline');
   } finally { await app.close(); }
 });
 it('keeps uploaded contents for a follow-up, isolates other users and clears on shutdown', async () => {
