@@ -3,21 +3,26 @@
 The Auto Pinger scheduler runs inside the **one existing Suga service**, supervised
 beside the Telegram bot by [`combined.mjs`](./combined.mjs). The worker claims due
 monitor rows for `us`, `eu`, and `asia`; US requests go directly from Suga, while EU
-and Asia HTTP(S) checks use region-specific HTTPS proxy pools (Germany and Singapore,
-respectively). Each pool fails over to its next configured endpoint after proxy errors,
-timeouts, or proxy TLS/CONNECT setup taking longer than
-`AUTO_PINGER_PROXY_SLOW_CONNECT_MS` (5 seconds by default); slow target responses after
-the proxy tunnel is ready remain visible as target latency. Failover never crosses
-regions. App-level gateway failover requires at least two distinct, provider-approved
-URLs in that region's pool; the legacy single Oxylabs URL remains supported but cannot
-provide an alternate gateway by itself. No regional Suga deployments are required.
+and Asia HTTP(S) checks use region-specific proxy pools (Germany and Singapore,
+respectively). Each pool accepts up to 10 configured TLS gateways or the legacy single
+Oxylabs route. By default, HTTPS monitors may also use no-key public-list candidates
+that pass a country trace check; those open proxies remain untrusted and are never used
+for plaintext target URLs. Failover stays inside the saved region. Proxy errors,
+denied setup, timeouts, or TLS/CONNECT setup taking longer than
+`AUTO_PINGER_PROXY_SLOW_CONNECT_MS` (5 seconds by default) can move to the next same-
+region candidate; slow target responses after the tunnel is ready remain target
+latency. App-level gateway failover requires at least two distinct, provider-approved
+configured URLs; the legacy single Oxylabs URL alone has no configured alternate.
+No regional Suga deployments are required.
 
 The combined launcher gives the region-specific proxy pools only to the scheduler
 process. The Telegram health listener receives only allowlisted region IDs for
 configuration reporting; it never receives proxy URLs or passwords. Vercel probes the
-authenticated US health endpoint and reports proxy configuration separately from live
-regional egress. A “proxy configured” response means the Suga setting has a recognized
-shape, not that an exit location has been verified.
+authenticated US health endpoint and reports operator-configured gateways separately
+from live regional egress. A “proxy configured” response means an explicit gateway
+setting has a recognized shape; it does not report public-feed candidate availability.
+Public candidates are returned only after a fresh HTTPS country-trace check, but this
+still cannot establish who operates them or whether they are safe.
 
 When updating the canonical bot in `services/nish-ai-telegramme`, run
 `node scripts/sync-suga-telegram-bundle.mjs` from the repository root; this refreshes
@@ -44,12 +49,14 @@ latest ping result, status, latency, and timestamp are stored in the single
 3. Keep one Suga service with `AUTO_PINGER_REGION=us` for the direct US health route.
    The scheduler in that service claims the saved `us`, `eu`, and `asia` monitor rows.
    Vercel's existing `AUTO_PINGER_REGIONS` setting controls which choices and cards
-   the dashboard shows. The authenticated US health response separately reports
-   whether each region has at least one syntactically valid proxy route; an EU/Asia
-   check still fails closed if its pool is missing or invalid.
-4. For provider-neutral routing, set `AUTO_PINGER_EU_PROXY_URLS` and
-   `AUTO_PINGER_ASIA_PROXY_URLS` as Sensitive settings in Suga only. Each is a JSON
-   array containing up to 10 HTTPS proxy gateway URLs, for example
+   the dashboard shows. The authenticated US health response reports only explicit,
+   syntactically valid gateway settings; it does not report whether a public feed has
+   a live candidate. The worker may still try same-country public feeds for HTTPS
+   monitors by default, but an EU/Asia check fails closed when no configured or
+   verified endpoint is usable.
+4. For provider-neutral, operator-approved routing, set `AUTO_PINGER_EU_PROXY_URLS`
+   and `AUTO_PINGER_ASIA_PROXY_URLS` as Sensitive settings in Suga only. Each is a
+   JSON array containing up to 10 HTTPS proxy gateway URLs, for example
    `["https://user:password@proxy.example:443"]`. The endpoints in the EU list must
    exit in Germany; endpoints in the Asia list must exit in Singapore. The worker
    retries the next endpoint in the same regional pool after a proxy error or timeout,
@@ -57,17 +64,28 @@ latest ping result, status, latency, and timestamp are stored in the single
    The endpoint arrays are provider-neutral and can mix vendors, provided each gateway
    uses TLS and its provider confirms the required country. Configure at least two
    distinct, provider-approved URLs in each pool for actual gateway switching; a single
-   URL has no alternate endpoint. By default, TLS/CONNECT setup taking over 5 seconds
-   triggers a same-region retry. This threshold is tunable from 250 to 30,000 ms with
-   `AUTO_PINGER_PROXY_SLOW_CONNECT_MS` in Suga. Timing stops once the proxy tunnel is
-   ready, so slow target responses still count as monitor latency. The legacy Oxylabs
-   setting
-   `AUTO_PINGER_OXYLABS_PROXY_URL` remains supported if
-   both regional lists are unset; its `-cc-DE` and `-cc-SG` routes are generated by
-   the worker. The proxy gateway itself must use TLS; plain HTTP and SOCKS URLs are
-   rejected. Only configure endpoints whose provider has confirmed the country. A
-   parsed proxy URL does not prove live egress, and no credentials or production
-   endpoints are present in this repository.
+   URL has no configured alternate endpoint. By default, TLS/CONNECT setup taking
+   over 5 seconds triggers a same-region retry. This threshold is tunable from 250 to
+   30,000 ms with `AUTO_PINGER_PROXY_SLOW_CONNECT_MS` in Suga. Timing stops once the
+   proxy tunnel is ready, so slow target responses still count as monitor latency. The
+   legacy `AUTO_PINGER_OXYLABS_PROXY_URL` remains supported if both regional lists
+   are unset; its `-cc-DE` and `-cc-SG` routes are generated by the worker. Manual
+   gateway settings require TLS to the proxy and reject plain HTTP and SOCKS URLs.
+   Only configure endpoints whose provider has confirmed the country. A parsed proxy
+   URL does not prove live egress, and no credentials or production endpoints are
+   present in this repository.
+
+   **Public-feed fallback:** `AUTO_PINGER_PUBLIC_PROXY_FEEDS` defaults to `true`;
+   set it to `false` to disable discovery. `AUTO_PINGER_PUBLIC_PROXY_CACHE_MS` defaults
+   to 60,000 ms (allowed range 15,000–900,000 ms). For EU/Asia HTTPS monitors, the
+   worker fetches no-key public lists, keeps only public IP-literal HTTP proxies with
+   HTTPS CONNECT support, then tests the expected `loc=DE` or `loc=SG` through the
+   candidate before use. It never applies a public candidate to a plaintext HTTP target.
+   This country probe checks location and basic CONNECT reachability at that moment; it
+   does not prove that the proxy operator is trustworthy, that it will stay online, or
+   that its exit-country metadata is accurate for other destinations. Treat this as a
+   best-effort fallback for non-sensitive checks, not an approved production proxy.
+
 5. In Vercel Production, keep the existing public HTTPS health URL for the US Suga
    listener in `AUTO_PINGER_HEALTH_URLS`. The API uses that authenticated US response
    to report whether the EU/Asia proxy routes are configured; it does not probe
@@ -138,37 +156,69 @@ proxy failures, and unsupported ICMP routes have explicit result codes; they are
 reported as successful target checks. The database constraint migration accepts those
 results without discarding existing monitor data.
 
-The repository has mocked routing and health-probe tests, but local tests cannot prove
-that the provider account accepts the credentials or returns a German/Singapore exit.
-Verify actual egress only after the operator-provided Suga setting is deployed, using
-an approved target and an external location check. Until then, regional execution is
-implemented but not live-verified.
+The repository has mocked routing, feed-parser, cache, and health-probe tests. They do
+not prove live feed availability, provider permissions, gateway credentials, or
+production egress. Public-feed candidates are probed at runtime through Cloudflare's
+country trace before use, but that one check is not a safety or uptime guarantee.
+Verify operator-configured gateway exits with the provider and an approved external
+location check after deployment. No production Suga egress has been live-verified by
+these repository tests.
 
-### Free-provider assessment (December 2026)
+### Provider options and compatibility
 
-No zero-cost provider has been selected for production. Webshare currently advertises
-10 shared free datacenter proxies with a 1 GB monthly allowance; its free-tier material
-lists HTTP/SOCKS5, while its datacenter product page places country selection on paid
-plans. That is suitable for a small setup test, but it does not establish Germany and
-Singapore exits or the TLS-to-proxy-gateway transport this worker requires. See
-[Webshare Free Proxy](https://www.webshare.io/features/free-proxy) and
-[datacenter proxy plans](https://www.webshare.io/features/datacenter-proxy).
+The worker has best-effort, no-key candidate adapters for these public lists:
 
-An approved Oxylabs trial is a stronger short-term validation candidate: its docs
-cover TLS to the gateway and username-based country targeting, but its free-proxy page
-directs users to request a trial and does not establish a perpetual free production
-quota. Trial eligibility, location access, and expiry must be confirmed with the
-provider. The existing legacy Oxylabs integration can be used for a trial after the
-operator configures its secret in Suga. See
-[Oxylabs free-proxy/trial information](https://oxylabs.io/products/free-proxies) and
-[proxy protocols](https://developers.oxylabs.io/products/proxies/residential-proxies/protocols).
+- **ProxyScrape, GeoNode, and ProxyWing:** public JSON feeds with country and
+  HTTPS-CONNECT capability filters.
+- **IPLocate:** country-scoped public GitHub lists; only HTTP(S)-style IP/port entries
+  are considered, and actual CONNECT support is tested separately.
+- **FreeProxy.World and Spys.one:** country-filtered public pages parsed for HTTPS-
+  capable, high-anonymity HTTP proxies. These are HTML scrapers, not documented APIs.
+- **IPRoyal:** its public free-list page is parsed best-effort; it has no documented
+  regional feed API, and the currently displayed page may contain no Germany or
+  Singapore candidate.
 
-Do not use scraped anonymous proxy lists as a production pool. Their origin, country,
-TLS support, availability, and permission to relay monitor traffic are not verified.
-Until an operator supplies and validates suitable endpoints, regional checks remain
-fail-closed and live egress remains unverified.
+Every candidate must be a public IP literal, is restricted to the monitor's saved
+region, and is tested through HTTPS to Cloudflare's `loc=DE` or `loc=SG` trace before
+being returned to the scheduler. The source country tag is not trusted as proof. The
+probe checks current CONNECT reachability and the observed exit country, but cannot
+establish who operates a public proxy, whether it is safe or lawful to use, its future
+uptime, or its country accuracy for other sites. The proxy sees the target hostname and
+traffic metadata; TLS protects target content only while certificate validation
+succeeds. Do not route credentials, payments, or sensitive targets through these
+anonymous lists. These integrations are not production-vetted; disable them with
+`AUTO_PINGER_PUBLIC_PROXY_FEEDS=false` for sensitive workloads and use a provider-
+approved, verified TLS gateway instead.
 
-The scheduler's concurrency settings bound work but are not hard RAM/CPU limits.
+**Credentialed gateways:** Webshare, Decodo, Floppydata, IPRoyal paid products, and a
+Shifter paid gateway are not vendor-specific automatic feeds here. They can use the
+existing generic `AUTO_PINGER_EU_PROXY_URLS` / `AUTO_PINGER_ASIA_PROXY_URLS` settings
+only when the account supplies an HTTPS-to-proxy gateway, credentials where needed,
+and provider-confirmed Germany/Singapore exits. Store these URLs as Sensitive Suga
+settings. Webshare advertises a free tier of 10 shared datacenter proxies and 1 GB per
+month, but its free-tier material does not establish a TLS gateway or EU/Asia targeting;
+do not assume it fits the regional arrays. See [Webshare free proxy details](https://help.webshare.io/en/articles/8375287-do-you-offer-proxies-for-free).
+
+Decodo's offer is a **temporary three-day, 100 MB trial**, not permanently free; its
+FAQ says a paid plan may activate after the trial unless canceled. Confirm the billing
+terms and cancel in time if you do not want a paid conversion. See
+[Decodo trial details](https://decodo.com/faq/billing/do-you-offer-a-free-trial).
+
+**Browser-only options:** Proxyium, Hide.me's web proxy, ProxySite.com, Shifter Web
+Proxy, and Webshare's browser extension do not provide a generic Auto-Pinger HTTP
+CONNECT endpoint. They are for interactive browsing or browser configuration and are
+not interchangeable with worker gateways or public proxy feeds.
+
+**Cloudflare Workers relay:** this is a user-deployed architecture, not a ready-made
+proxy endpoint. A Worker `fetch` relay is not a generic HTTP CONNECT gateway; its
+inbound request location does not guarantee Germany/Singapore egress. A custom relay
+would need separate deployment, authentication, strict target allowlisting, abuse
+controls, and live egress-country checks, so no relay is silently enabled here.
+
+No listed free/public service has been approved as a safe production provider. Local
+mocked tests prove parser, filtering, caching, and fail-closed behavior only; they do
+not verify live feed availability, provider permissions, or production egress. The
+scheduler's concurrency settings bound work but are not hard RAM/CPU limits.
 Configure any hard limits in Suga's service controls. See the
 [one-service deployment guide](../../docs/separate-services.md) for the rollout
 sequence and provider caveats.

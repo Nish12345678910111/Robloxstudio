@@ -5,18 +5,20 @@ Node processes in one deployment**. It is not one shared application process: th
 launcher in [`workers/suga/combined.mjs`](../workers/suga/combined.mjs) starts both,
 prefixes each output line with `[telegram-bot]` or `[us-auto-pinger]` in the shared
 Suga log stream, and shuts them down together. The one scheduler claims due monitors
-for `us`, `eu`, and `asia`; US requests leave directly, while EU and Asia HTTP(S)
-checks use isolated, region-specific HTTPS proxy pools. Each pool can contain up to 10
-operator-configured gateways, or use the backward-compatible single Oxylabs route.
-Failover stays inside the saved region and never sends an EU check through Asia or US.
-When TLS/CONNECT setup to a gateway exceeds `AUTO_PINGER_PROXY_SLOW_CONNECT_MS` (5
-seconds by default), the worker tries the next endpoint; once the tunnel is ready,
-slow target response time remains part of the monitor result rather than triggering a
-proxy switch.
+for `us`, `eu`, and `asia`; US requests leave directly, while EU and Asia use isolated,
+region-specific proxy pools. Each pool can contain up to 10 operator-configured TLS
+gateways or use the backward-compatible single Oxylabs route. The default-enabled
+public-feed fallback can add same-region public HTTP CONNECT candidates for HTTPS
+targets after a Cloudflare country-trace check; those anonymous candidates are not
+trustworthy production proxies. Failover stays inside the saved region and never sends
+an EU check through Asia or US. When TLS/CONNECT setup exceeds
+`AUTO_PINGER_PROXY_SLOW_CONNECT_MS` (5 seconds by default), the worker tries the next
+same-region endpoint; once the tunnel is ready, slow target response time remains part
+of the monitor result rather than triggering a proxy switch.
 The Telegram child receives the US health identity, shared auth key, and only
-allowlisted proxy-region IDs for status reporting. It does not receive proxy URLs or
-passwords, the database URL, or scheduler settings. A configured proxy is not a live
-egress-location test.
+allowlisted operator-configured proxy-region IDs for status reporting. It does not
+receive proxy URLs or passwords, the database URL, or scheduler settings. That health
+flag does not report public-feed candidate availability or prove live egress.
 
 ## Suga deployment settings
 
@@ -71,6 +73,8 @@ AIVEN_DATABASE_URL=<writable SSL-enabled Aiven PostgreSQL URL>
 AUTO_PINGER_REGION=us
 AUTO_PINGER_EU_PROXY_URLS=<Sensitive JSON array of HTTPS Germany proxy gateways>
 AUTO_PINGER_ASIA_PROXY_URLS=<Sensitive JSON array of HTTPS Singapore proxy gateways>
+AUTO_PINGER_PUBLIC_PROXY_FEEDS=true
+AUTO_PINGER_PUBLIC_PROXY_CACHE_MS=60000
 # Or leave both pools unset and use the legacy Oxylabs gateway:
 AUTO_PINGER_OXYLABS_PROXY_URL=<Sensitive HTTPS Oxylabs Residential Proxy URL>
 AUTO_PINGER_AUTH_KEY=<same high-entropy secret used by the Vercel API>
@@ -86,8 +90,13 @@ and derived allowlisted proxy-region IDs to the Telegram health listener. It doe
 pass proxy URLs/passwords, `AIVEN_DATABASE_URL`, or scheduler settings to that child.
 The worker receives the configured region pools or legacy Oxylabs URL, but not the auth
 key. Telegram secrets and bot `DATABASE_URL` values are not passed to the Auto Pinger
-worker. Do not set custom variables with the reserved `SUGA_` prefix. The Telegram
-health listener receives only internally derived region IDs; no extra public-region
+worker. The two public-feed settings are passed only to the scheduler child. Their
+feed fallback defaults on; set `AUTO_PINGER_PUBLIC_PROXY_FEEDS=false` to turn it off.
+The feed cache defaults to 60,000 ms and accepts 15,000–900,000 ms. Public candidates
+are only considered for saved EU/Asia HTTPS monitors and are tested through Cloudflare's
+country trace before use; they are not reported as configured gateways. Do not set
+custom variables with the reserved `SUGA_` prefix. The Telegram health listener
+receives only internally derived configured-gateway region IDs; no extra public-region
 setting is needed.
 
 ### Vercel API Production (behind Cloudflare Pages)
@@ -106,18 +115,20 @@ AUTO_PINGER_AUTH_KEY=<same high-entropy secret configured in the Suga service>
 ```
 
 `AUTO_PINGER_REGIONS` controls the provider-neutral Nish Server choices shown in the
-signed-in dashboard. Set it to `us,eu,asia` to expose the three supported routes; the
-EU and Asia options are still reported unavailable until the Suga service has a valid
-HTTPS proxy pool or legacy Oxylabs configuration. Do not create separate regional Suga
-services.
+signed-in dashboard. Set it to `us,eu,asia` to expose the three supported routes. The
+health response reports EU/Asia as configured only when explicit HTTPS gateway arrays
+or the legacy Oxylabs setting parse successfully; this does not report live egress.
+The worker may separately attempt its default-enabled public-feed fallback for HTTPS
+monitors, but that candidate availability is not reflected in the dashboard health flag
+and is never guaranteed. Do not create separate regional Suga services.
 
 `AUTO_PINGER_HEALTH_URLS` remains an operator-owned JSON object containing the
 existing public HTTPS health URL for the US Suga listener, for example a map with only
 the `us` entry. The Vercel API uses this authenticated US health response to read the
-allowlisted configured proxy-region IDs. It does not need per-region Suga health URLs,
-and it does not treat labels, URL path prefixes, or a parsed proxy URL as proof of
-live egress. The scheduler checks saved EU/Asia monitors through the same Suga service
-and the region-specific proxy pool configured there.
+allowlisted explicitly configured proxy-region IDs. It does not need per-region Suga
+health URLs and does not treat labels, URL path prefixes, or a parsed proxy URL as proof of live egress. The health response does not report dynamic public-feed candidate
+availability. The scheduler checks saved EU/Asia monitors through the same Suga service
+and its same-region configured plus verified-candidate pool.
 
 Both the health identity and `/health/autopinger/metrics` endpoint require the same
 `AUTO_PINGER_AUTH_KEY` bearer value. The Vercel API validates the key before probing
@@ -150,18 +161,23 @@ provider-approved URLs per region for actual gateway switching; a single URL (in
 the legacy single Oxylabs setting) has no alternate endpoint for application-level
 failover. Each pool may mix vendors if every URL is a TLS-enabled gateway with a
 provider-confirmed exit in that region. The default slow-connect threshold is 5 seconds
-and is tunable from 250 to
-30,000 ms with `AUTO_PINGER_PROXY_SLOW_CONNECT_MS`; it measures gateway TLS/CONNECT
-setup and does not include the target response. Plain-HTTP proxy URLs and SOCKS URLs
-are rejected. The code does not fetch or
-validate public proxy lists; do not feed scraped anonymous
-endpoints into these settings. A proxy URL alone does not prove its exit country:
-verify each endpoint with its provider before enabling it. Keep all endpoints and
-credentials as Sensitive settings in Suga only. Redeploy Vercel after changing its
+and is tunable from 250 to 30,000 ms with `AUTO_PINGER_PROXY_SLOW_CONNECT_MS`; it
+measures gateway TLS/CONNECT setup and does not include the target response. Manual
+proxy settings reject plain-HTTP and SOCKS URLs. Separately, the default-enabled
+no-key public feeds are automatically queried for same-region HTTPS targets; the
+worker accepts only public IP literals and checks each candidate's exit through
+Cloudflare's location trace. This check does not establish proxy safety, operator
+identity, future uptime, or trustworthiness. Public proxies can observe the target
+hostname and traffic metadata, so disable them for sensitive monitors with
+`AUTO_PINGER_PUBLIC_PROXY_FEEDS=false`. Never paste scraped public endpoints into the
+manual credentialed-gateway settings. Keep gateway URLs and credentials as Sensitive
+settings in Suga only. Redeploy Vercel after changing its
 variables. Setting Vercel values only in Cloudflare Pages does not change production
 API behavior. For Pages previews that execute their Functions instead of proxying to
 Vercel, configure equivalent API variables in that preview environment, but never
-expose the shared auth key to client-side code.
+expose the shared auth key to client-side code. The [Suga provider guide](../workers/suga/README.md#provider-options-and-compatibility)
+distinguishes no-key feeds, credentialed gateways, browser-only web proxies, and a
+user-deployed Cloudflare relay; those categories are not interchangeable.
 
 The same writable, SSL-enabled Aiven URL must be present in Vercel and Suga and allow
 connections from both. The runtime creates/upgrades the single
@@ -259,9 +275,11 @@ npm test
 
 The combined-service test verifies process startup, one clear log label per child,
 and filtering of Auto Pinger secrets away from the bot process. Worker tests verify
-mocked US/EU/Asia dispatch, due-row claims, proxy error handling, and that the latest
-result is written back to the same table row. Passing local tests does not verify
-Suga settings, Aiven credentials/network permissions, provider quotas, or the actual
-proxy exit address. No production proxy endpoints are configured in this repository,
-so live regional egress remains unverified; do not claim Germany/Singapore execution
-until authenticated deployed checks confirm both location and monitor results.
+mocked US/EU/Asia dispatch, feed parsing/caching and location-probe failure behavior,
+due-row claims, proxy error handling, and that the latest result is written back to
+the same table row. Passing local tests does not verify Suga settings, Aiven
+credentials/network permissions, live feed availability, provider quotas, or the
+production proxy exit address. No production proxy endpoints are configured in this
+repository, so live regional egress remains unverified; do not claim
+Germany/Singapore execution until authenticated deployed checks confirm both location
+and monitor results.

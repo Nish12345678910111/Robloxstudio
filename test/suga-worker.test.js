@@ -20,14 +20,28 @@ import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
 import { createAutoPingerResourceSampler } from "../services/nish-ai-telegramme/src/resourceMetrics.js";
 import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/storage.js";
 import {
+  createHttpProxyAgent,
   createOxylabsProxyAgent,
   createRegionalProxyFailover,
   getAutoPingerProxyRegions,
   getAutoPingerProxyUrls,
   getOxylabsProxyRegions,
   getOxylabsProxyUrl,
+  isAutoPingerPublicProxyFeedsEnabled,
   parseAutoPingerProxyUrl,
+  parseAutoPingerPublicProxyUrl,
 } from "../workers/suga/regional-proxy.js";
+import {
+  AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS,
+  createAutoPingerPublicProxyPool,
+  parseFreeProxyWorldFeed,
+  parseGeonodeFeed,
+  parseIPLocateFeed,
+  parseIproyalFeed,
+  parseProxyScrapeFeed,
+  parseProxyWingFeed,
+  parseSpysOneFeed,
+} from "../workers/suga/free-proxy-sources.js";
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
 const TEST_OXYLABS_PROXY_URL = "https://customer-unit-test:proxy-password@pr.oxylabs.io:7777";
@@ -77,8 +91,196 @@ test("regional proxy pools accept only HTTPS gateways and remain isolated by EU/
   assert.equal(parseAutoPingerProxyUrl("http://proxy.example:8080"), "", "cleartext gateways are rejected");
   assert.equal(parseAutoPingerProxyUrl("https://user@proxy.example:443"), "", "partial credentials are rejected");
   assert.equal(parseAutoPingerProxyUrl("https://proxy.example:443/path"), "", "pathful gateway URLs are rejected");
-  assert.deepEqual(getAutoPingerProxyRegions({ AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(["http://proxy.example:8080"]) }), []);
+  assert.deepEqual(getAutoPingerProxyRegions({}), [], "feed discovery is not proof that a proxy route exists");
+  assert.equal(isAutoPingerPublicProxyFeedsEnabled({}), true);
+  for (const value of ["0", "false", "no", "off", "disabled"]) {
+    assert.equal(isAutoPingerPublicProxyFeedsEnabled({ AUTO_PINGER_PUBLIC_PROXY_FEEDS: value }), false);
+  }
+  assert.deepEqual(getAutoPingerProxyRegions({ AUTO_PINGER_PUBLIC_PROXY_FEEDS: "false", AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(["http://proxy.example:8080"]) }), []);
   assert.deepEqual(getAutoPingerProxyUrls({ AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(Array(11).fill("https://proxy.example:443")) }, "eu"), []);
+});
+
+test("public HTTP proxy endpoints are public IP literals only and cannot carry plaintext target requests", () => {
+  assert.equal(parseAutoPingerPublicProxyUrl("http://8.8.8.8:8080"), "http://8.8.8.8:8080/");
+  assert.equal(parseAutoPingerPublicProxyUrl("http://[2001:4860:4860::8888]:8080"), "http://[2001:4860:4860::8888]:8080/");
+  for (const invalid of [
+    "http://proxy.example:8080",
+    "http://127.0.0.1:8080",
+    "http://10.0.0.1:8080",
+    "http://169.254.169.254:8080",
+    "http://203.0.113.10:8080",
+    "http://user:pass@8.8.8.8:8080",
+    "https://8.8.8.8:8080",
+  ]) assert.equal(parseAutoPingerPublicProxyUrl(invalid), "", invalid);
+  const httpsAgent = createHttpProxyAgent("http://8.8.8.8:8080", "https:");
+  assert.equal(httpsAgent.constructor.name, "HttpsProxyAgent");
+  assert.throws(() => createHttpProxyAgent("http://8.8.8.8:8080", "http:"), /end-to-end HTTPS/);
+  httpsAgent.destroy();
+});
+
+test("public feed parsers keep only public same-country HTTP proxies with HTTPS CONNECT support", () => {
+  assert.deepEqual(parseProxyScrapeFeed({ proxies: [
+    { ip: "127.0.0.1", port: 8080, protocol: "http", alive: true, ssl: true, anonymity: "elite", ip_data: { countryCode: "DE" } },
+    { ip: "8.8.8.8", port: 3128, protocol: "http", alive: true, ssl: true, anonymity: "elite", ip_data: { countryCode: "DE" } },
+    { ip: "8.8.4.4", port: 3128, protocol: "http", alive: true, ssl: true, anonymity: "elite", ip_data: { countryCode: "SG" } },
+  ] }, "DE"), ["http://8.8.8.8:3128/"]);
+
+  assert.deepEqual(parseGeonodeFeed({ data: [
+    { ip: "1.1.1.1", port: 8080, protocols: ["http", "https"], country: "DE", anonymityLevel: "elite" },
+    { ip: "1.0.0.1", port: 8080, protocols: ["https"], country: "SG", anonymityLevel: "elite" },
+  ] }, "DE"), ["http://1.1.1.1:8080/"], "HTTPS support metadata does not imply TLS to the proxy");
+
+  assert.deepEqual(parseProxyWingFeed({ proxies: [
+    { ip: "9.9.9.9", port: 8080, protocol: "http", https: true, country: "Germany", anonymity: "elite" },
+    { ip: "149.112.112.112", port: 8080, protocol: "http", https: true, country: "Singapore", anonymity: "elite" },
+    { ip: "8.8.4.4", port: 8080, protocol: "http", https: true, country: "Germany", anonymity: "transparent" },
+  ] }, "DE"), ["http://9.9.9.9:8080/"]);
+
+  const ipLocateList = [
+    "http://208.67.222.222:8080",
+    "socks5://8.8.8.8:1080",
+    "https://208.67.220.220:8443",
+    "http://10.0.0.1:3128",
+  ].join("\n");
+  assert.deepEqual(parseIPLocateFeed(ipLocateList, "DE"), [
+    "http://208.67.222.222:8080/",
+    "http://208.67.220.220:8443/",
+  ]);
+  assert.deepEqual(parseIPLocateFeed({ encoding: "base64", content: Buffer.from("http://208.67.222.222:8080").toString("base64") }, "DE"), ["http://208.67.222.222:8080/"]);
+
+  const freeProxyWorld = `<table><tr><th>IP</th><th>Port</th><th>Country</th><th>City</th><th>Speed</th><th>Type</th><th>Anonymity</th></tr>
+    <tr><td>64.6.64.6</td><td><a>8080</a></td><td><a>Germany</a></td><td>Berlin</td><td>200 ms</td><td><a>https</a></td><td>High</td></tr>
+    <tr><td>8.8.8.8</td><td>3128</td><td>Singapore</td><td>Singapore</td><td>200 ms</td><td>https</td><td>High</td></tr></table>`;
+  assert.deepEqual(parseFreeProxyWorldFeed(freeProxyWorld, "DE"), ["http://64.6.64.6:8080/"]);
+
+  const spysOne = `<table><tr><td>208.67.220.220:8080</td><td><a>HTTPS</a>(Squid)</td><td>HIA</td><td>DE Frankfurt am Main</td></tr>
+    <tr><td>208.67.222.222:8080</td><td><a>HTTPS</a></td><td>NOA</td><td>DE Berlin</td></tr>
+    <tr><td>9.9.9.9:8080</td><td><a>HTTPS</a></td><td>HIA</td><td>SG Singapore</td></tr></table>`;
+  assert.deepEqual(parseSpysOneFeed(spysOne, "DE"), ["http://208.67.220.220:8080/"]);
+
+  const iproyalTable = `<table><tr><th>IP</th><th>PORT</th><th>Protocol</th><th>Country</th></tr>
+    <tr><td>8.8.4.4</td><td>8080</td><td>https</td><td>Germany</td></tr>
+    <tr><td>1.1.1.1</td><td>3128</td><td>http</td><td>Germany</td></tr></table>`;
+  assert.deepEqual(parseIproyalFeed(iproyalTable, "DE"), ["http://8.8.4.4:8080/"]);
+  assert.deepEqual(parseIproyalFeed("IP8.8.4.4 PORT8080 Protocolhttps CountryGermany CityBerlin", "DE"), ["http://8.8.4.4:8080/"]);
+  assert.deepEqual(AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS, ["proxyscrape", "geonode", "proxywing", "iplocate", "freeproxyworld", "spysone", "iproyal"]);
+});
+
+test("public proxy pool fetches every feed, caches by region, and returns only validated candidates", async () => {
+  const requests = [];
+  const validations = [];
+  const freeProxyWorld = `<table><tr><td>64.6.64.6</td><td>8080</td><td>Germany</td><td>Berlin</td><td>200 ms</td><td>https</td><td>High</td></tr></table>`;
+  const spysOne = `<table><tr><td>208.67.220.220:8080</td><td>HTTPS</td><td>HIA</td><td>DE Berlin</td></tr></table>`;
+  const iproyal = "IP8.8.4.4 PORT8080 Protocolhttps CountryGermany CityBerlin";
+  const fetchImpl = async (input, options) => {
+    const url = new URL(input);
+    requests.push({ url, options });
+    let body = "";
+    if (url.hostname === "api.proxyscrape.com") body = JSON.stringify({ proxies: [
+      { ip: "8.8.8.8", port: 3128, protocol: "http", alive: true, ssl: true, anonymity: "elite", ip_data: { countryCode: "DE" } },
+    ] });
+    else if (url.hostname === "proxylist.geonode.com") body = JSON.stringify({ data: [
+      { ip: "1.1.1.1", port: 8080, protocols: ["https"], country: "DE", anonymityLevel: "elite" },
+    ] });
+    else if (url.hostname === "proxywing.com") body = JSON.stringify({ proxies: [
+      { ip: "9.9.9.9", port: 8080, protocol: "http", https: true, country: "DE", anonymity: "elite" },
+    ] });
+    else if (url.hostname === "raw.githubusercontent.com") body = "http://208.67.222.222:8080";
+    else if (url.hostname === "www.freeproxy.world") body = freeProxyWorld;
+    else if (url.hostname === "spys.one") body = spysOne;
+    else if (url.hostname === "iproyal.com") body = iproyal;
+    return new Response(body, { status: 200 });
+  };
+  const pool = createAutoPingerPublicProxyPool({
+    env: { AUTO_PINGER_PUBLIC_PROXY_CACHE_MS: "15000" },
+    fetchImpl,
+    clock: () => 1_000,
+    validateProxy: async (url, region) => {
+      validations.push({ url, region });
+      return region === "eu";
+    },
+  });
+  const expected = [
+    "http://8.8.8.8:3128/",
+    "http://1.1.1.1:8080/",
+    "http://9.9.9.9:8080/",
+    "http://208.67.222.222:8080/",
+    "http://64.6.64.6:8080/",
+    "http://208.67.220.220:8080/",
+    "http://8.8.4.4:8080/",
+  ];
+  assert.deepEqual(await pool.getProxyUrls("eu"), expected);
+  assert.deepEqual(await pool.getProxyUrls("eu"), expected, "a warm region cache avoids repeating feed requests and checks");
+  assert.equal(requests.length, AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS.length);
+  assert.deepEqual(validations.map(item => item.region), Array(expected.length).fill("eu"));
+  assert.deepEqual(validations.map(item => item.url), expected);
+  const byHost = new Map(requests.map(item => [item.url.hostname, item.url]));
+  assert.equal(byHost.get("api.proxyscrape.com").searchParams.get("country"), "de");
+  assert.equal(byHost.get("proxylist.geonode.com").searchParams.get("country"), "DE");
+  assert.equal(byHost.get("proxywing.com").searchParams.get("country"), "DE");
+  assert.match(byHost.get("raw.githubusercontent.com").pathname, /\/countries\/DE\/proxies\.txt$/);
+  assert.equal(byHost.get("www.freeproxy.world").searchParams.get("type"), "https");
+  assert.match(byHost.get("spys.one").pathname, /\/DE\/$/);
+  assert.equal(byHost.get("iproyal.com").pathname, "/free-proxy-list/");
+  assert.ok(requests.every(item => item.options.redirect === "error" && item.options.credentials === "omit"));
+});
+
+test("public proxy pool fails closed when the HTTPS country trace does not match", async () => {
+  let probeResult = "keyword_match";
+  let probes = 0;
+  const fetchImpl = async input => {
+    const host = new URL(input).hostname;
+    const body = host === "api.proxyscrape.com"
+      ? JSON.stringify({ proxies: [{ ip: "8.8.8.8", port: 3128, protocol: "http", alive: true, ssl: true, anonymity: "elite", ip_data: { countryCode: "DE" } }] })
+      : host === "proxylist.geonode.com" || host === "proxywing.com" ? JSON.stringify({ data: [], proxies: [] })
+        : host === "raw.githubusercontent.com" ? ""
+          : "<table></table>";
+    return new Response(body, { status: 200 });
+  };
+  const pool = createAutoPingerPublicProxyPool({
+    fetchImpl,
+    clock: () => 1_000,
+    pingImpl: async (monitor, options) => {
+      probes++;
+      assert.equal(monitor.targetUrl, "https://www.cloudflare.com/cdn-cgi/trace");
+      assert.equal(monitor.keyword, "loc=DE");
+      assert.equal(options.region, "eu");
+      assert.deepEqual(options.proxyUrls, ["http://8.8.8.8:3128/"]);
+      return { result: probeResult };
+    },
+  });
+  assert.deepEqual(await pool.getProxyUrls("eu"), ["http://8.8.8.8:3128/"]);
+  pool.clear("eu");
+  probeResult = "http_response";
+  assert.deepEqual(await pool.getProxyUrls("eu"), [], "a reachable proxy that reports the wrong country is not selected");
+  assert.equal(probes, 2);
+});
+
+test("public HTTP candidates are not discovered or used for plaintext monitor targets", async () => {
+  let feedCalls = 0;
+  const scheduler = createSugaScheduler({
+    env: { AUTO_PINGER_REGION: "us" },
+    publicProxyPool: { getProxyUrls: async () => { feedCalls++; return ["http://8.8.8.8:8080/"]; } },
+    store: {
+      discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async () => [{ id: "11111111-1111-4111-8111-111111111111", targetUrl: "http://eu.example/health", serverRegion: "eu" }],
+      recordPingResult: async () => true,
+    },
+    logger: { info() {}, warn() {} },
+    ping: async (_monitor, options) => {
+      assert.deepEqual(options.proxyUrls, []);
+      return { result: "proxy_unavailable", statusCode: null, latencyMs: null };
+    },
+  });
+  await scheduler.tick();
+  assert.equal(feedCalls, 0);
+  const result = await pingTarget({ targetUrl: "http://status.example/health", monitorType: "http" }, {
+    region: "eu",
+    proxyUrls: ["http://8.8.8.8:8080/"],
+    lookupAll: PUBLIC_DNS,
+  });
+  assert.equal(result.result, "proxy_unavailable");
 });
 
 test("regional proxy failover cools down a failed endpoint without crossing regions", () => {
@@ -930,6 +1132,46 @@ test("one Suga scheduler dispatches each claimed monitor with its saved US, EU, 
   assert.doesNotMatch(JSON.stringify(logs), /proxy-password|customer-unit-test/);
 });
 
+test("Suga requests public candidates only for saved HTTPS EU/Asia monitors and never crosses regions", async () => {
+  const monitors = [
+    { targetUrl: "https://eu.example/health", serverRegion: "eu" },
+    { targetUrl: "https://asia.example/health", serverRegion: "asia" },
+    { targetUrl: "http://eu-plain.example/health", serverRegion: "eu" },
+    { targetUrl: "https://us.example/health", serverRegion: "us" },
+  ];
+  const requestedRegions = [];
+  const dispatches = [];
+  const scheduler = createSugaScheduler({
+    env: { AUTO_PINGER_REGION: "us" },
+    publicProxyPool: {
+      getProxyUrls: async region => {
+        requestedRegions.push(region);
+        return region === "eu" ? ["http://8.8.8.8:8080/"] : ["http://1.1.1.1:8080/"];
+      },
+    },
+    store: {
+      discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async () => monitors,
+      recordPingResult: async () => true,
+    },
+    logger: { info() {}, warn() {} },
+    ping: async (monitor, options) => {
+      dispatches.push({ targetUrl: monitor.targetUrl, savedRegion: monitor.serverRegion, region: options.region, proxyUrls: options.proxyUrls });
+      return { result: "http_response", statusCode: 200, latencyMs: 20 };
+    },
+  });
+  assert.equal((await scheduler.tick()).completed, 4);
+  assert.deepEqual(requestedRegions.sort(), ["asia", "eu"]);
+  dispatches.sort((left, right) => left.targetUrl.localeCompare(right.targetUrl));
+  assert.deepEqual(dispatches, [
+    { targetUrl: "http://eu-plain.example/health", savedRegion: "eu", region: "eu", proxyUrls: [] },
+    { targetUrl: "https://asia.example/health", savedRegion: "asia", region: "asia", proxyUrls: ["http://1.1.1.1:8080/"] },
+    { targetUrl: "https://eu.example/health", savedRegion: "eu", region: "eu", proxyUrls: ["http://8.8.8.8:8080/"] },
+    { targetUrl: "https://us.example/health", savedRegion: "us", region: "us", proxyUrls: [] },
+  ]);
+});
+
 test("Suga dispatches and fails over only within each configured regional proxy pool", async () => {
   const regional = [];
   const logs = [];
@@ -1329,6 +1571,8 @@ test("worker scheduler configuration is bounded even when environment values are
     maxBufferedMonitors: 25,
     requestTimeoutMs: 30_000,
     proxySlowConnectMs: 5_000,
+    publicProxyFeedsEnabled: true,
+    publicProxyCacheMs: 60_000,
     jitterFraction: 0.1,
     region: "us",
     claimRegions: ["us", "eu", "asia"],

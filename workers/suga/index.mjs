@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url";
 import { createAutoPingerStore } from "./storage.js";
 import { createSugaScheduler } from "./scheduler.js";
 import { createAutoPingerHealthServer } from "./health.mjs";
+import { createAutoPingerPublicProxyPool } from "./free-proxy-sources.js";
 import { getAutoPingerWorkerRegion } from "./regions.js";
 
 export { createSugaScheduler, sugaConfig } from "./scheduler.js";
@@ -19,8 +20,21 @@ export {
   getAutoPingerProxyUrls,
   getOxylabsProxyRegions,
   getOxylabsProxyUrl,
+  isAutoPingerPublicProxyFeedsEnabled,
   parseAutoPingerProxyUrl,
+  parseAutoPingerPublicProxyUrl,
 } from "./regional-proxy.js";
+export {
+  AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS,
+  createAutoPingerPublicProxyPool,
+  parseFreeProxyWorldFeed,
+  parseGeonodeFeed,
+  parseIPLocateFeed,
+  parseIproyalFeed,
+  parseProxyScrapeFeed,
+  parseProxyWingFeed,
+  parseSpysOneFeed,
+} from "./free-proxy-sources.js";
 
 export async function runSugaWorker({ env = process.env, logger = console } = {}) {
   const region = getAutoPingerWorkerRegion(env);
@@ -40,7 +54,8 @@ export async function runSugaWorker({ env = process.env, logger = console } = {}
       },
     };
     store = createAutoPingerStore({ logger: storageLogger });
-    const scheduler = createSugaScheduler({ env, store, logger });
+    const publicProxyPool = createAutoPingerPublicProxyPool({ env });
+    const scheduler = createSugaScheduler({ env, store, logger, publicProxyPool });
     return await scheduler.run({ signal: stop.signal });
   } finally {
     process.removeListener("SIGINT", handleStop);

@@ -1,5 +1,6 @@
 import { HttpProxyAgent } from "http-proxy-agent";
 import { HttpsProxyAgent } from "https-proxy-agent";
+import ipaddr from "ipaddr.js";
 import { getAutoPingerProxyRegion, normalizeAutoPingerRegion } from "./regions.js";
 
 const OXYLABS_PROXY_HOST = "pr.oxylabs.io";
@@ -36,6 +37,39 @@ export function parseAutoPingerProxyUrl(value) {
   return url.href;
 }
 
+/**
+ * Parse an unauthenticated open HTTP proxy from a public list. Only public IP
+ * literals are accepted to prevent feeds from turning the worker into an SSRF
+ * scanner. Callers must use these entries only for HTTPS target URLs so the
+ * target payload remains protected by end-to-end TLS.
+ */
+export function parseAutoPingerPublicProxyUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.length > MAX_PROXY_URL_LENGTH) return "";
+  let url;
+  try { url = new URL(raw); }
+  catch { return ""; }
+  if (url.protocol !== "http:" || !url.hostname || (url.pathname !== "" && url.pathname !== "/")
+      || url.search || url.hash || url.username || url.password) return "";
+  const rawHost = url.hostname.startsWith("[") && url.hostname.endsWith("]")
+    ? url.hostname.slice(1, -1)
+    : url.hostname;
+  if (!ipaddr.isValid(rawHost)) return "";
+  let address;
+  try { address = ipaddr.process(rawHost); }
+  catch { return ""; }
+  if (address.range() !== "unicast") return "";
+  const port = url.port || "80";
+  const parsedPort = Number(port);
+  if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65_535) return "";
+  const host = address.kind() === "ipv6" ? `[${address.toString()}]` : address.toString();
+  return `http://${host}:${parsedPort}/`;
+}
+
+function parseProxyEndpointUrl(value) {
+  return parseAutoPingerProxyUrl(value) || parseAutoPingerPublicProxyUrl(value);
+}
+
 function parseProxyUrlList(value) {
   const raw = String(value || "").trim();
   if (!raw || raw.length > AUTO_PINGER_MAX_PROXY_URLS_PER_REGION * MAX_PROXY_URL_LENGTH + 1_024) return [];
@@ -66,7 +100,13 @@ export function getAutoPingerProxyUrls(env = {}, regionValue) {
   return Object.freeze(oxylabs ? [oxylabs] : []);
 }
 
-/** Region IDs that have at least one syntactically valid configured proxy. */
+/** Whether the no-key public feeds are available as an automatic fallback. */
+export function isAutoPingerPublicProxyFeedsEnabled(env = {}) {
+  const value = String(env?.AUTO_PINGER_PUBLIC_PROXY_FEEDS ?? "true").trim().toLowerCase();
+  return !["0", "false", "no", "off", "disabled"].includes(value);
+}
+
+/** Region IDs with a syntactically valid operator-configured HTTPS gateway. */
 export function getAutoPingerProxyRegions(env = {}) {
   return Object.freeze(["eu", "asia"].filter(region => getAutoPingerProxyUrls(env, region).length > 0));
 }
@@ -127,7 +167,7 @@ export function createRegionalProxyFailover({ cooldownMs = 30_000, clock = Date.
   return Object.freeze({
     order(regionValue, proxyUrls) {
       const region = normalizeAutoPingerRegion(regionValue);
-      const urls = [...new Set((Array.isArray(proxyUrls) ? proxyUrls : []).map(parseAutoPingerProxyUrl).filter(Boolean))];
+      const urls = [...new Set((Array.isArray(proxyUrls) ? proxyUrls : []).map(parseProxyEndpointUrl).filter(Boolean))];
       if (!region || !urls.length) return Object.freeze([]);
       const now = nowValue();
       const cursor = (cursors.get(region) || 0) % urls.length;
@@ -147,12 +187,12 @@ export function createRegionalProxyFailover({ cooldownMs = 30_000, clock = Date.
     },
     report(regionValue, proxyUrl, succeeded, proxyUrls = []) {
       const region = normalizeAutoPingerRegion(regionValue);
-      const url = parseAutoPingerProxyUrl(proxyUrl);
+      const url = parseProxyEndpointUrl(proxyUrl);
       if (!region || !url) return;
       const key = stateKey(region, url);
       if (succeeded) health.set(key, { cooldownUntil: 0 });
       else health.set(key, { cooldownUntil: nowValue() + cooldown });
-      const urls = [...new Set((Array.isArray(proxyUrls) ? proxyUrls : []).map(parseAutoPingerProxyUrl).filter(Boolean))];
+      const urls = [...new Set((Array.isArray(proxyUrls) ? proxyUrls : []).map(parseProxyEndpointUrl).filter(Boolean))];
       const index = urls.indexOf(url);
       if (index >= 0) cursors.set(region, succeeded ? index : (index + 1) % urls.length);
       // Bound retained circuit state if an operator rotates the configured list.
@@ -162,9 +202,19 @@ export function createRegionalProxyFailover({ cooldownMs = 30_000, clock = Date.
 }
 
 /**
- * Return a Node HTTP agent for one request through an HTTPS proxy gateway.
- * HTTPS targets use CONNECT; HTTP targets use absolute-form forwarding.
+ * Return an agent for one request through a configured HTTPS gateway or an
+ * unauthenticated public HTTP proxy. Public entries are limited to HTTPS
+ * targets, where the target connection remains protected by TLS.
  */
 export function createHttpProxyAgent(proxyUrl, targetProtocol) {
-  return createOxylabsProxyAgent(proxyUrl, targetProtocol);
+  const secureProxyUrl = parseAutoPingerProxyUrl(proxyUrl);
+  const publicProxyUrl = parseAutoPingerPublicProxyUrl(proxyUrl);
+  const endpoint = secureProxyUrl || publicProxyUrl;
+  if (!endpoint) throw new TypeError("Auto Pinger requires a valid proxy endpoint.");
+  if (publicProxyUrl && targetProtocol !== "https:") {
+    throw new TypeError("Public HTTP proxies may only carry end-to-end HTTPS target requests.");
+  }
+  if (targetProtocol === "http:") return new HttpProxyAgent(endpoint);
+  if (targetProtocol === "https:") return new HttpsProxyAgent(endpoint);
+  throw new TypeError("Unsupported Auto Pinger target protocol.");
 }

@@ -1,7 +1,7 @@
 import { createAutoPingerStore } from "./storage.js";
 import { pingTarget } from "./security.js";
 import { getAutoPingerWorkerRegion } from "./regions.js";
-import { getAutoPingerProxyUrls } from "./regional-proxy.js";
+import { getAutoPingerProxyUrls, isAutoPingerPublicProxyFeedsEnabled } from "./regional-proxy.js";
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number(value);
@@ -16,6 +16,8 @@ export function sugaConfig(env = {}) {
     maxBufferedMonitors: boundedInteger(env.AUTO_PINGER_MAX_BUFFERED_MONITORS, 25, 1, 200),
     requestTimeoutMs: boundedInteger(env.AUTO_PINGER_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
     proxySlowConnectMs: boundedInteger(env.AUTO_PINGER_PROXY_SLOW_CONNECT_MS, 5_000, 250, 30_000),
+    publicProxyFeedsEnabled: isAutoPingerPublicProxyFeedsEnabled(env),
+    publicProxyCacheMs: boundedInteger(env.AUTO_PINGER_PUBLIC_PROXY_CACHE_MS, 60_000, 15_000, 900_000),
     jitterFraction: Number.isFinite(jitterPercent) && jitterPercent >= 0 && jitterPercent <= 50 ? jitterPercent / 100 : 0.1,
     region: getAutoPingerWorkerRegion(env),
     claimRegions: Object.freeze(["us", "eu", "asia"]),
@@ -73,6 +75,7 @@ export function createSugaScheduler({
   logger = console,
   clock = Date.now,
   random = Math.random,
+  publicProxyPool = null,
 } = {}) {
   const config = sugaConfig(env);
   const oxylabsProxyUrl = String(env?.AUTO_PINGER_OXYLABS_PROXY_URL || "").trim();
@@ -119,14 +122,27 @@ export function createSugaScheduler({
       let completed = 0;
       await mapConcurrent(due, config.maxConcurrentPings, async monitor => {
         let result;
+        const monitorRegion = monitor.serverRegion || "us";
+        const monitorType = monitor.monitorType || "http";
+        const targetUrl = String(monitor.targetUrl || "");
+        const configuredProxyUrls = regionalProxyUrls[monitorRegion] || [];
+        let publicProxyUrls = [];
+        if (config.publicProxyFeedsEnabled && ["eu", "asia"].includes(monitorRegion)
+            && monitorType !== "icmp" && /^https:\/\//i.test(targetUrl)
+            && typeof publicProxyPool?.getProxyUrls === "function") {
+          try {
+            const candidates = await publicProxyPool.getProxyUrls(monitorRegion);
+            if (Array.isArray(candidates)) publicProxyUrls = candidates;
+          } catch { publicProxyUrls = []; }
+        }
         try {
-          result = await ping({ targetUrl: monitor.targetUrl, monitorType: monitor.monitorType || "http", keyword: monitor.keyword ?? null, method: monitor.method, serverRegion: monitor.serverRegion || "us" }, {
+          result = await ping({ targetUrl: monitor.targetUrl, monitorType: monitor.monitorType || "http", keyword: monitor.keyword ?? null, method: monitor.method, serverRegion: monitorRegion }, {
             timeoutMs: config.requestTimeoutMs,
             proxySlowConnectMs: config.proxySlowConnectMs,
             clock,
-            region: monitor.serverRegion || "us",
+            region: monitorRegion,
             oxylabsProxyUrl,
-            proxyUrls: regionalProxyUrls[monitor.serverRegion] || [],
+            proxyUrls: [...configuredProxyUrls, ...publicProxyUrls],
           });
         } catch {
           result = failedPingResult(clock);
@@ -155,6 +171,8 @@ export function createSugaScheduler({
       maxBufferedMonitors: config.maxBufferedMonitors,
       requestTimeoutMs: config.requestTimeoutMs,
       proxySlowConnectMs: config.proxySlowConnectMs,
+      publicProxyFeedsEnabled: config.publicProxyFeedsEnabled,
+      publicProxyCacheMs: config.publicProxyCacheMs,
     });
     while (!signal?.aborted) {
       const startedAt = Number(clock());
