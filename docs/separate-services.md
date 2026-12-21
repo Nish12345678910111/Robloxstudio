@@ -21,12 +21,19 @@ Configure the existing Suga service as follows:
 - **Working directory:** keep the existing `workers/suga` setting. This package now
   contains a `telegram-bot/` workspace bundle, so the deployed worker directory has
   both applications without reaching outside the selected working directory.
-- **Runtime:** Node.js 22.19+.
-- **Install/build command:** `npm ci --omit=dev`. The workspace lock installs the
-  worker and bundled Telegram bot dependencies together.
-- **Start command:** `node combined.mjs`. The launcher resolves both applications
-  within the existing `workers/suga` directory. Use direct Node startup rather than
-  `npm start`; it avoids npm's SIGTERM wrapper errors during normal Suga restarts.
+- **Runtime/build:** use the `Dockerfile` in the existing `workers/suga` working
+  directory (build context `workers/suga`). It uses Node.js 22, runs
+  `npm ci --omit=dev` for the worker and bundled Telegram bot dependencies together,
+  installs `iputils-ping`, and grants
+  `CAP_NET_RAW` to the `ping` executable only. The service process runs as the
+  unprivileged `node` user. A plain Node buildpack is insufficient unless it installs
+  the same ICMP package and applies the same executable-only capability.
+- **Start command:** the image starts `node combined.mjs` directly. The launcher
+  resolves both applications within `workers/suga`; direct Node startup avoids npm's
+  SIGTERM wrapper errors during normal Suga restarts. The container host must preserve
+  the `ping` file capability and allow raw ICMP sockets; after deployment, verify from
+  the runtime as its normal user with `ping -n -c 1 -W 1 127.0.0.1`. Do not run the
+  Node service as root or report a successful ping unless an actual echo reply arrived.
 - **Storage:** attach the persistent volume at `/data` for the bot if it uses
   `BUSINESS_DB_PATH=/data/nish-business.sqlite`. The Auto Pinger worker does not use
   that volume.
@@ -172,8 +179,11 @@ addresses are rejected. Direct US requests revalidate DNS at connection time. Fo
 proxy routes, the worker validates every DNS answer as public, pins the request to a
 validated public IP, preserves the public hostname for HTTP Host/TLS SNI, and routes
 through the HTTPS Oxylabs gateway. Redirects are not followed, and response bodies
-are not buffered except for bounded keyword checks. ICMP uses native ping from US only;
-EU/Asia ICMP is rejected and is never simulated.
+are not buffered except for bounded keyword checks. ICMP uses the image-provided
+`iputils-ping` executable from US only; the subprocess receives a validated numeric
+public address with `shell: false` and a bounded deadline. EU/Asia ICMP is rejected
+and is never simulated. If the Suga host removes the ping executable or blocks its
+raw-socket capability, ICMP fails closed rather than returning fabricated success.
 
 `public."AUTO_PINGER_DATA"` is the only monitor/queue table. Each row's
 `next_ping_at` is its due time: the one scheduler claims only due rows assigned to
@@ -187,8 +197,18 @@ scans and ping batches. The pool retires it after a maximum five-hour lifetime; 
 expired client is closed when its active query/transaction releases it, so connection
 rotation does not interrupt in-flight database work. The next database operation
 reconnects automatically; this does not restart the Suga service or alter monitor
-schedules.
+schedules. Keep the worker at one service replica unless the database connection budget
+explicitly accounts for one pool per replica.
 
+PostgreSQL SQLSTATE `53300` means `too_many_connections`, not storage exhaustion. Suga
+now classifies it as transient connection pressure, discards an acquired failed client,
+logs only the safe error code, skips the affected scan, and retries on the next bounded
+poll. A persistent `53300` means the database's available connection slots are being
+used elsewhere or the configured plan/endpoint is too small; review other API/service
+pools and replica counts, and use the database provider's compatible connection-pooling
+endpoint or increase capacity only after checking the total client budget. Only disk-full
+SQLSTATE `53100` is mapped to the monitor-storage-full response. The worker's one-client
+pool cannot determine which external client caused a connection-limit event.
 From the repository root, run the site/worker tests and build:
 
 ```sh

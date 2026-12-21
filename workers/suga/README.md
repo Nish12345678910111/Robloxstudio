@@ -83,20 +83,31 @@ latest ping result, status, latency, and timestamp are stored in the single
 9. No storage-quota environment variables are required. Preserve the existing Suga
    working directory `workers/suga`; the Telegram package is bundled at
    `telegram-bot/` as an npm workspace, so no sibling repository paths or additional
-   service are required. Use Node.js 22.19+, install with `npm ci --omit=dev`, and
-   start directly with `node combined.mjs` rather than `npm start` to avoid npm's
+   service are required. Build with the supplied `Dockerfile` from that directory. The
+   image uses Node.js 22, installs the locked worker and Telegram dependencies with
+   `npm ci --omit=dev`, installs `iputils-ping`, and grants `CAP_NET_RAW` only to that
+   executable; the combined Node service runs as the unprivileged `node` user. The
+   provider must preserve file capabilities and permit raw ICMP sockets. If Docker is
+   unavailable, configure the runtime image with the equivalent ping package and
+   executable-only capability; a plain `npm ci` image cannot provide ICMP. Verify the
+   deployed runtime as its normal user with `ping -n -c 1 -W 1 127.0.0.1`. The image
+   starts directly with `node combined.mjs` rather than `npm start` to avoid npm's
    SIGTERM wrapper error during normal Suga restarts. Suga dashboard variables are
-   available through `process.env`; `.env` is not needed in production. The bounded
-   worker defaults are a 10-second poll, two concurrent pings, 25 buffered monitors,
-   and a 30-second request timeout. If logs show `database-not-configured`, add the
-   Suga `AIVEN_DATABASE_URL` secret; if they show `database-scan-skipped`, check its
-   safe error code for connectivity or database permissions. The worker keeps one pool
-   connection across scans and ping batches, then retires it after at most five hours.
-   An active database operation finishes before the pool closes an expired connection;
-   the next scan reconnects without restarting Suga. A monitor's `next_ping_at` is its
-   queue time; the single scheduler claims due enabled rows for all three supported
-   routes and writes each result back to that same row. Target URLs and credentials
-   are never logged.
+   available through `process.env`; `.env` is not needed in production.
+
+   The bounded worker defaults are a 10-second poll, two concurrent pings, 25 buffered
+   monitors, and a 30-second request timeout. If logs show `database-not-configured`,
+   add the Suga `AIVEN_DATABASE_URL` secret; if they show `database-scan-skipped`, use
+   its safe error code to distinguish connectivity/capacity errors from permissions.
+   PostgreSQL `53300` means too many connections, not full storage. The worker uses one
+   persistent pool connection, discards an acquired failed client, skips that scan, and
+   retries on the next poll. Keep Suga at one replica unless the Aiven connection budget accounts
+   for every replica and the other API/service pools; use a compatible database pooler
+   or adjust plan capacity when limits persist. Only disk-full SQLSTATE `53100` is
+   reported as monitor storage exhaustion. A monitor's `next_ping_at` is its queue
+   time; the single scheduler claims due enabled rows for all three supported routes
+   and writes each result back to that same row. Target URLs and credentials are never
+   logged.
 
 ## Safety and validation
 
