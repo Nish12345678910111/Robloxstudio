@@ -805,7 +805,7 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
     store: {
       discoverDatabase: () => database,
       ensureDatabaseSchema: async () => {
-        if (!available) throw Object.assign(new Error("postgres://account:secret@account-db.aivencloud.com/accounts"), { code: "ECONNREFUSED" });
+        if (!available) throw Object.assign(new Error("too many PostgreSQL connections"), { code: "53300" });
       },
       claimDueMonitors: async () => { claims++; return []; },
     },
@@ -826,12 +826,72 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
   assert.deepEqual(logFields(failures[0]), {
     event: "database-scan-skipped",
     databaseKey: "AIVEN_DATABASE_URL",
-    error: { name: "Error", code: "ECONNREFUSED" },
+    error: { name: "Error", code: "53300" },
   });
   assert.deepEqual(connected.map(logFields), [{ event: "database-connected", databaseKey: "AIVEN_DATABASE_URL" }]);
   assert.ok(logs.every(args => args.length === 1 && /^\[us-auto-pinger\] \{/.test(args[0])));
   assert.equal(claims, 1);
   assert.doesNotMatch(JSON.stringify(logs), /secret|account-db\.aivencloud\.com|postgres:\/\//);
+});
+
+test("PostgreSQL connection exhaustion is not storage-full and failed claim clients are discarded before recovery", async () => {
+  const databaseUrl = "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require";
+  const database = { key: "AIVEN_DATABASE_URL", connectionString: databaseUrl };
+  const owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+  for (const [sqlState, expectedCode] of [
+    ["53300", "AUTOPINGER_WRITE_UNAVAILABLE"],
+    ["53100", "AUTOPINGER_STORAGE_FULL"],
+    ["53200", "AUTOPINGER_WRITE_UNAVAILABLE"],
+    ["53400", "AUTOPINGER_WRITE_UNAVAILABLE"],
+    ["54000", "AUTOPINGER_WRITE_UNAVAILABLE"],
+  ]) {
+    const poolFactory = () => ({
+      on() {},
+      async query(sqlValue) {
+        if (String(sqlValue).startsWith("SELECT count(*)::integer AS monitor_count")) {
+          throw Object.assign(new Error("temporary database resource failure"), { code: sqlState });
+        }
+        return { rows: [] };
+      },
+      async end() {},
+    });
+    const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+    await assert.rejects(() => store.createMonitor(owner, {
+      targetUrl: "https://status.example/health",
+      method: "GET",
+      intervalSeconds: 60,
+    }, { AIVEN_DATABASE_URL: databaseUrl }), error => error.code === expectedCode, sqlState);
+    await store.close();
+  }
+
+  let connectAttempts = 0;
+  const releasedCodes = [];
+  const poolFactory = () => ({
+    on() {},
+    async query() { return { rows: [] }; },
+    async connect() {
+      const attempt = ++connectAttempts;
+      return {
+        async query(sqlValue) {
+          const sql = String(sqlValue);
+          if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
+          if (sql.startsWith("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled")) {
+            if (attempt === 1) throw Object.assign(new Error("too many connections"), { code: "53300" });
+            return { rows: [] };
+          }
+          throw new Error(`Unexpected query: ${sql}`);
+        },
+        release(error) { releasedCodes.push(error?.code || null); },
+      };
+    },
+    async end() {},
+  });
+  const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+  await assert.rejects(() => store.claimDueMonitors(database, 5, { regions: ["us", "eu", "asia"] }), error => error.code === "53300");
+  assert.deepEqual(await store.claimDueMonitors(database, 5, { regions: ["us", "eu", "asia"] }), []);
+  assert.deepEqual(releasedCodes, ["53300", null], "a failed connection is destroyed and the next bounded scan reconnects");
+  await store.close();
 });
 
 test("one Suga service claims due monitors assigned to the US, EU, and Asia routes", async () => {

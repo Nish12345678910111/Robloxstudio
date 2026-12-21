@@ -58,9 +58,11 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
 
 const ACCOUNT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MONITOR_ID_RE = ACCOUNT_ID_RE;
-const STORAGE_CAPACITY_CODES = new Set(["53100", "53200", "53300", "53400", "54000"]);
+// 53100 is PostgreSQL's disk_full SQLSTATE. Other class-53 codes are not
+// storage exhaustion; in particular 53300 means too_many_connections.
+const STORAGE_CAPACITY_CODES = new Set(["53100"]);
 const CONNECTION_CODES = new Set([
-  "08000", "08001", "08003", "08006", "57P01", "57P02", "57P03",
+  "08000", "08001", "08003", "08006", "53300", "57P01", "57P02", "57P03",
   "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH",
 ]);
 const PUBLIC_MONITOR_COLUMNS = `id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled,next_ping_at,
@@ -104,8 +106,13 @@ function databaseTarget(value) {
 function isStorageCapacityError(error) {
   const code = String(error?.code || "").toUpperCase();
   if (STORAGE_CAPACITY_CODES.has(code)) return true;
+  if (CONNECTION_CODES.has(code) || /^08[A-Z0-9]{3}$/.test(code) || /^ECONN/.test(code)) return false;
   const message = String(error?.message || "").toLowerCase();
-  return ["quota", "storage limit", "database is full", "disk full", "capacity exceeded", "storage exceeded", "out of storage", "usage limit"].some(term => message.includes(term));
+  return [
+    "database is full", "database storage full", "database storage limit", "disk full", "disk quota",
+    "no space left on device", "out of disk space", "out of storage", "storage limit", "storage quota",
+    "storage capacity exceeded",
+  ].some(term => message.includes(term));
 }
 
 function isConnectionError(error) {

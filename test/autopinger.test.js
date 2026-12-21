@@ -48,6 +48,7 @@ test("Auto Pinger aliases redirect to the canonical dashboard while retaining qu
 test("one-service Auto Pinger deployment documents private probes and unverified external routing", () => {
   const deployment = read("../docs/separate-services.md");
   const workerReadme = read("../workers/suga/README.md");
+  const sugaDockerfile = read("../workers/suga/Dockerfile");
   const botReadme = read("../services/nish-ai-telegramme/README.md");
   const rootEnvExample = read("../.env.example");
   const sugaEnvExample = read("../workers/suga/.env.example");
@@ -56,8 +57,15 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   const apiRoute = read("../app/api/[[...path]]/route.js");
   const pagesMiddlewareSource = read("../functions/_middleware.js");
   assert.ok(deployment.includes("**Working directory:** keep the existing `workers/suga` setting"));
+  assert.match(deployment, /Dockerfile.*existing `workers\/suga` working/);
   assert.match(deployment, /npm ci --omit=dev/);
+  assert.match(deployment, /iputils-ping/);
   assert.match(deployment, /node combined\.mjs/);
+  assert.match(sugaDockerfile, /iputils-ping/);
+  assert.match(sugaDockerfile, /setcap cap_net_raw\+ep/);
+  assert.match(sugaDockerfile, /USER node/);
+  assert.match(sugaDockerfile, /npm ci --omit=dev/);
+  assert.match(sugaDockerfile, /CMD \["node", "combined\.mjs"\]/);
   assert.match(deployment, /bundled Telegram bot dependencies/);
   assert.match(deployment, /Vercel API Production/);
   assert.match(deployment, /one scheduler claims due monitors\s+for `us`, `eu`, and `asia`/);
@@ -74,6 +82,9 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   assert.match(deployment, /live regional egress remains unverified/i);
   assert.doesNotMatch(deployment, /<shared-suga-host>|Create two \*\*separate worker-only Suga services\*\*/);
   assert.match(deployment, /maximum five-hour lifetime/);
+  assert.match(deployment, /`53300` means `too_many_connections`/);
+  assert.match(workerReadme, /`53300` means too many connections/);
+  assert.match(workerReadme, /CAP_NET_RAW/);
   assert.match(workerReadme, /Vercel Production API/);
   assert.match(workerReadme, /AUTO_PINGER_REGIONS/);
   assert.match(workerReadme, /AUTO_PINGER_AUTH_KEY/);
