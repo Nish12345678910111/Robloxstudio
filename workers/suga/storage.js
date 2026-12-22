@@ -104,6 +104,7 @@ const MONITOR_TYPES = new Set(["http", "keyword", "icmp"]);
 const MAX_KEYWORD_CHARS = 200;
 const API_READ_ATTEMPTS = 2;
 const API_READ_RETRY_DELAY_MS = 250;
+const AUTO_PINGER_SCHEMA_ADVISORY_LOCK_KEY = "nish-auto-pinger-schema:v1";
 
 function autoPingerError(code, message = "Auto Pinger storage is temporarily unavailable.") {
   return Object.assign(new Error(message), { name: "AutoPingerStorageError", code });
@@ -293,7 +294,26 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     if (schemaRuns.has(key)) return schemaRuns.get(key);
     const task = (async () => {
       const pool = poolFor(target, worker);
-      for (const statement of AUTO_PINGER_MONITOR_SCHEMA_DDL) await pool.query(statement);
+      const client = await pool.connect();
+      let inTransaction = false;
+      let releaseError;
+      try {
+        // Every Suga region and each cold Vercel instance can bootstrap the same
+        // shared Aiven schema at once. Keep the lock and DDL on one transaction so
+        // catalog migrations cannot race across those processes.
+        await client.query("BEGIN");
+        inTransaction = true;
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [AUTO_PINGER_SCHEMA_ADVISORY_LOCK_KEY]);
+        for (const statement of AUTO_PINGER_MONITOR_SCHEMA_DDL) await client.query(statement);
+        await client.query("COMMIT");
+        inTransaction = false;
+      } catch (error) {
+        if (isConnectionError(error)) releaseError = error;
+        if (inTransaction) await client.query("ROLLBACK").catch(() => {});
+        throw error;
+      } finally {
+        client.release(releaseError);
+      }
     })();
     schemaRuns.set(key, task);
     try { await task; }
