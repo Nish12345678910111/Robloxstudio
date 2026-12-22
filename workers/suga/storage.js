@@ -241,14 +241,14 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     try { await previous.end?.(); } catch { /* A failed connection is already unusable. */ }
   }
 
-  // Only idempotent reads use this recovery path. Mutations must not be replayed
-  // after a connection drops because the database may already have committed them.
-  async function retryApiRead(database, operation) {
+  // Only idempotent reads and schema bootstrap use this recovery path. Mutations
+  // must not be replayed after a disconnect because the database may have committed.
+  async function retryIdempotentApiOperation(database, operation, retryEvent = "database-read-retry") {
     for (let attempt = 0; attempt < API_READ_ATTEMPTS; attempt++) {
       try { return await operation(); }
       catch (error) {
         if (!isConnectionError(error) || attempt + 1 >= API_READ_ATTEMPTS) throw error;
-        safeLogError(logger, "database-read-retry", error);
+        safeLogError(logger, retryEvent, error);
         await resetPool(database);
         await new Promise(resolve => setTimeout(resolve, API_READ_RETRY_DELAY_MS));
       }
@@ -277,19 +277,11 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     return database;
   }
 
-  async function countOwnedRows(accountId, database) {
-    return retryApiRead(database, async () => {
-      const { rows } = await poolFor(database).query(
-        `SELECT count(*)::integer AS monitor_count FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1`, [accountId]);
-      return Number(rows[0]?.monitor_count) || 0;
-    });
-  }
-
   async function listMonitors(accountId, env = {}) {
     const owner = assertAccountId(accountId);
     const database = requiredDatabase(env);
     try {
-      return await retryApiRead(database, async () => {
+      return await retryIdempotentApiOperation(database, async () => {
         await prepareSchema(database);
         const { rows } = await poolFor(database).query(
           `SELECT ${PUBLIC_MONITOR_COLUMNS} FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1 ORDER BY created_at DESC,id DESC`, [owner]);
@@ -317,16 +309,42 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     if (!pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
     const database = requiredDatabase(env);
     try {
-      await prepareSchema(database);
-      const existingCount = await countOwnedRows(owner, database);
-      if (existingCount >= AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT) throw autoPingerError("AUTOPINGER_MONITOR_LIMIT");
-      const { rows } = await poolFor(database).query(
-        `INSERT INTO public.${AUTO_PINGER_DATA_TABLE}
-          (user_id,target_url,method,interval_seconds,ping_region,monitor_type,keyword,enabled,next_ping_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,TRUE,now()) RETURNING ${PUBLIC_MONITOR_COLUMNS}`,
-        [owner, input.targetUrl, method, input.intervalSeconds, pingRegion, monitorType, keyword]);
-      if (!rows[0]) throw autoPingerError("AUTOPINGER_INSERT_FAILED");
-      return publicMonitorRecord(rows[0]);
+      // Schema statements are idempotent, so recover a transient connection loss
+      // during cold-start bootstrap without replaying the monitor INSERT.
+      await retryIdempotentApiOperation(database, () => prepareSchema(database), "database-schema-retry");
+      const client = await poolFor(database).connect();
+      let transaction = false;
+      let releaseError;
+      try {
+        await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        transaction = true;
+        // Acquire this owner-scoped lock in its own statement. The following count
+        // therefore gets a fresh READ COMMITTED snapshot after any wait, so two
+        // concurrent creates cannot both pass the monitor cap.
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`nish-auto-pinger-monitor:${owner.toLowerCase()}`]);
+        const { rows } = await client.query(
+          `WITH owned AS (
+             SELECT count(*)::integer AS monitor_count
+             FROM public.${AUTO_PINGER_DATA_TABLE}
+             WHERE user_id=$1
+           )
+           INSERT INTO public.${AUTO_PINGER_DATA_TABLE}
+            (user_id,target_url,method,interval_seconds,ping_region,monitor_type,keyword,enabled,next_ping_at)
+           SELECT $1,$2,$3,$4,$5,$6,$7,TRUE,now() + interval '10 seconds' + random() * interval '20 seconds'
+           FROM owned WHERE monitor_count < $8
+           RETURNING ${PUBLIC_MONITOR_COLUMNS}`,
+          [owner, input.targetUrl, method, input.intervalSeconds, pingRegion, monitorType, keyword, AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT]);
+        if (!rows[0]) throw autoPingerError("AUTOPINGER_MONITOR_LIMIT");
+        await client.query("COMMIT");
+        transaction = false;
+        return publicMonitorRecord(rows[0]);
+      } catch (error) {
+        if (isConnectionError(error)) releaseError = error;
+        if (transaction) await client.query("ROLLBACK").catch(() => {});
+        throw error;
+      } finally {
+        client.release(releaseError);
+      }
     } catch (error) {
       if (error?.code === "AUTOPINGER_MONITOR_LIMIT" || error?.code === "AUTOPINGER_INVALID_REGION") throw error;
       safeLogError(logger, "database-write-failed", error);
@@ -341,7 +359,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     if (!id) return null;
     const database = requiredDatabase(env);
     try {
-      return await retryApiRead(database, async () => {
+      return await retryIdempotentApiOperation(database, async () => {
         await prepareSchema(database);
         const { rows } = await poolFor(database).query(
           `SELECT ${PUBLIC_MONITOR_COLUMNS} FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1 AND id=$2 LIMIT 1`, [owner, id]);

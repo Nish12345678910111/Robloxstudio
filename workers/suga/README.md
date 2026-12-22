@@ -13,7 +13,9 @@ denied setup, timeouts, or TLS/CONNECT setup taking longer than
 region candidate; slow target responses after the tunnel is ready remain target
 latency. App-level gateway failover requires at least two distinct, provider-approved
 configured URLs; the legacy single Oxylabs URL alone has no configured alternate.
-No regional Suga deployments are required.
+No regional Suga deployments are required. A newly saved monitor's first check is
+staggered by 10–30 seconds so adding targets does not immediately dump a batch of
+checks onto the worker.
 
 The combined launcher gives the region-specific proxy pools only to the scheduler
 process. The Telegram health listener receives allowlisted configured-region IDs and a
@@ -32,10 +34,12 @@ the in-worker workspace and its lockfile, and the combined tests check for bundl
 The worker uses neutral scheduler logs such as `[us-auto-pinger]`; the combined Suga
 log stream also keeps `[telegram-bot]` for bot output. Routine supervisor startup
 lines are suppressed. The worker polls the shared database, claims at most
-`AUTO_PINGER_MAX_BUFFERED_MONITORS` due targets, and runs no more than
-`AUTO_PINGER_MAX_CONCURRENT_PINGS` requests at once. Monitor definitions and the
-latest ping result, status, latency, and timestamp are stored in the single
-`public."AUTO_PINGER_DATA"` table.
+`AUTO_PINGER_MAX_BUFFERED_MONITORS` due targets (default 25, hard-config ceiling 50)
+and runs no more than `AUTO_PINGER_MAX_CONCURRENT_PINGS` requests at once (default 2,
+ceiling 4). Public-feed fallback verifies at most seven candidates serially per cache
+refresh. These workload bounds reduce bursts but are not a RAM cap. Monitor
+definitions and the latest ping result, status, latency, and timestamp are stored in
+the single `public."AUTO_PINGER_DATA"` table.
 
 ## Configure and run
 
@@ -137,9 +141,11 @@ latest ping result, status, latency, and timestamp are stored in the single
    SIGTERM wrapper error during normal Suga restarts. Suga dashboard variables are
    available through `process.env`; `.env` is not needed in production.
 
-   The bounded worker defaults are a 10-second poll, two concurrent pings, 25 buffered
-   monitors, a 30-second request timeout, and a 5-second proxy TLS/CONNECT setup
-   threshold. If logs show `database-not-configured`,
+   The worker defaults are a 10-second poll, two concurrent pings (maximum four), 25
+   buffered monitors (maximum 50), a 30-second request timeout, and a 5-second proxy
+   TLS/CONNECT setup threshold. New monitors receive a randomized first-check delay of
+   10–30 seconds. Idempotent reads and schema bootstrap are retried after a dropped API
+   connection; monitor inserts are never replayed. If logs show `database-not-configured`,
    add the Suga `AIVEN_DATABASE_URL` secret; if they show `database-scan-skipped`, use
    its safe error code to distinguish connectivity/capacity errors from permissions.
    PostgreSQL `53300` means too many connections, not full storage. The worker uses one

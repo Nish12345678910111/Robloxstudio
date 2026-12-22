@@ -116,8 +116,14 @@ export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRe
   return targets;
 }
 
-function safeServerLog(logger, error) {
+const SAFE_API_ERROR_OPERATIONS = new Set([
+  "session_lookup", "list_monitors", "validate_target", "create_monitor", "find_monitor",
+  "update_monitor", "delete_monitor", "queue_ping",
+]);
+
+function safeServerLog(logger, error, operation) {
   logger?.warn?.("[autopinger api] request failed", {
+    operation: SAFE_API_ERROR_OPERATIONS.has(operation) ? operation : "unknown",
     name: String(error?.name || "Error").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 48),
     code: String(error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 36) || "unknown",
   });
@@ -173,8 +179,8 @@ function healthProbeLogFields(region, diagnostic = {}) {
   };
 }
 
-function serverError(error, logger) {
-  safeServerLog(logger, error);
+function serverError(error, logger, operation) {
+  safeServerLog(logger, error, operation);
   if (error?.code === "AUTOPINGER_MONITOR_LIMIT") {
     return json({ error: `You can save up to ${AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT} monitors. Delete a target explicitly to make room.` }, 429);
   }
@@ -231,7 +237,7 @@ export function createAutoPingerHandlers({
 
     let user;
     try { user = await getUserImpl(request, env); }
-    catch (error) { return serverError(error, logger); }
+    catch (error) { return serverError(error, logger, "session_lookup"); }
     if (!user?.id) return json({ error: "Sign in to use Auto Pinger." }, 401);
 
     if (parts.length === 2 && parts[0] === "servers" && parts[1] === "latency" && verb === "GET") {
@@ -335,7 +341,7 @@ export function createAutoPingerHandlers({
         const monitors = await store.listMonitors(user.id, env);
         const servers = getAutoPingerRegions(env);
         return json({ monitors, limit: AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT, servers, defaultServerRegion: servers[0]?.id || "" });
-      } catch (error) { return serverError(error, logger); }
+      } catch (error) { return serverError(error, logger, "list_monitors"); }
     }
 
     if (parts.length === 1 && parts[0] === "monitors" && verb === "POST") {
@@ -366,7 +372,7 @@ export function createAutoPingerHandlers({
       catch (error) {
         const message = userSafeTargetError(error);
         if (message) return badRequest(message);
-        return serverError(error, logger);
+        return serverError(error, logger, "validate_target");
       }
       const input = { targetUrl, method: methodValue, intervalSeconds, serverRegion };
       if (monitorType !== "http") {
@@ -376,7 +382,7 @@ export function createAutoPingerHandlers({
       try {
         const monitor = await store.createMonitor(user.id, input, env);
         return json({ monitor }, 201);
-      } catch (error) { return serverError(error, logger); }
+      } catch (error) { return serverError(error, logger, "create_monitor"); }
     }
 
     if (parts.length === 2 && parts[0] === "monitors" && parts[1] && verb === "PATCH") {
@@ -408,7 +414,7 @@ export function createAutoPingerHandlers({
         } catch (error) {
           const message = userSafeTargetError(error);
           if (message) return badRequest(message);
-          return serverError(error, logger);
+          return serverError(error, logger, "validate_target");
         }
       }
       if (Object.hasOwn(body, "method")) {
@@ -435,7 +441,7 @@ export function createAutoPingerHandlers({
         const requiresExisting = !hasType || !Object.hasOwn(body, "serverRegion");
         if (requiresExisting && typeof store.findMonitor === "function") {
           try { existing = await store.findMonitor(user.id, parts[1], env); }
-          catch (error) { return serverError(error, logger); }
+          catch (error) { return serverError(error, logger, "find_monitor"); }
         }
         const effectiveType = monitorType || existing?.monitorType;
         const effectiveRegion = update.serverRegion || existing?.serverRegion;
@@ -448,21 +454,21 @@ export function createAutoPingerHandlers({
       try {
         const monitor = await store.updateMonitor(user.id, parts[1], update, env);
         return monitor ? json({ monitor }) : json({ error: "Monitor not found." }, 404);
-      } catch (error) { return serverError(error, logger); }
+      } catch (error) { return serverError(error, logger, "update_monitor"); }
     }
 
     if (parts.length === 2 && parts[0] === "monitors" && parts[1] && verb === "DELETE") {
       try {
         const deleted = await store.deleteMonitor(user.id, parts[1], env);
         return deleted ? json({ ok: true }) : json({ error: "Monitor not found." }, 404);
-      } catch (error) { return serverError(error, logger); }
+      } catch (error) { return serverError(error, logger, "delete_monitor"); }
     }
 
     if (parts.length === 3 && parts[0] === "monitors" && parts[1] && parts[2] === "ping" && verb === "POST") {
       try {
         const queued = await store.requestImmediatePing(user.id, parts[1], env);
         return queued ? json({ ok: true, queued: true }, 202) : json({ error: "Monitor not found." }, 404);
-      } catch (error) { return serverError(error, logger); }
+      } catch (error) { return serverError(error, logger, "queue_ping"); }
     }
 
     return json({ error: "Not found." }, 404);
