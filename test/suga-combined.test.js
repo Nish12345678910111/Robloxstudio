@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { combinedServiceEnvironments, startCombinedSugaService } from "../workers/suga/combined.mjs";
+import { combinedServiceEnvironments, shouldRunSugaWorkerOnly, startCombinedSugaService } from "../workers/suga/combined.mjs";
 
 const REPOSITORY_DIRECTORY = fileURLToPath(new URL("..", import.meta.url));
 
@@ -26,14 +26,9 @@ const ENV = {
   PORT: "3000",
   AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/db?sslmode=require",
   AUTO_PINGER_REGION: "us",
+  AUTO_PINGER_WORKER_ONLY: "false",
   AUTO_PINGER_MAX_CONCURRENT_PINGS: "2",
-  AUTO_PINGER_PROXY_SLOW_CONNECT_MS: "5000",
-  AUTO_PINGER_PUBLIC_PROXY_FEEDS: "false",
-  AUTO_PINGER_PUBLIC_PROXY_CACHE_MS: "300000",
   AUTO_PINGER_AUTH_KEY: "e".repeat(64),
-  AUTO_PINGER_OXYLABS_PROXY_URL: "https://customer-test-user:proxy-test-password@pr.oxylabs.io:7777",
-  AUTO_PINGER_EU_PROXY_URLS: JSON.stringify(["https://eu-user:eu-password@eu-proxy.example:443"]),
-  AUTO_PINGER_ASIA_PROXY_URLS: JSON.stringify(["https://asia-user:asia-password@asia-proxy.example:443"]),
   TELEGRAM_BOT_TOKEN: "telegram-secret",
   TEMPAICHAT_API_TOKEN: "upstream-secret",
   BOT_CHAT_PASSWORD: "private-password",
@@ -84,8 +79,6 @@ test("Suga workspace bundles the complete Telegram package and locks its product
 });
 
 test("combined Suga deployment passes each process only its own service variables", () => {
-  const enabledFeedEnvironments = combinedServiceEnvironments({ ...ENV, AUTO_PINGER_PUBLIC_PROXY_FEEDS: "true" });
-  assert.equal(enabledFeedEnvironments.telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED, "true");
   const { telegram, worker } = combinedServiceEnvironments(ENV);
   assert.equal(telegram.TELEGRAM_BOT_TOKEN, "telegram-secret");
   assert.equal(telegram.TEMPAICHAT_API_TOKEN, "upstream-secret");
@@ -93,36 +86,28 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.DATABASE_URL, ENV.DATABASE_URL);
   assert.equal(telegram.PORT, "3000");
   assert.equal(telegram.AIVEN_DATABASE_URL, undefined);
-  assert.equal(telegram.AUTO_PINGER_REGION, "us", "the health identity needs the operator-selected worker region");
+  assert.equal(telegram.AUTO_PINGER_REGION, "us");
   assert.equal(telegram.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
-  assert.equal(telegram.AUTO_PINGER_PROXY_REGIONS, "eu,asia", "the health listener receives only the configured region IDs, not proxy credentials");
-  assert.equal(telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED, "false", "the health listener receives only the non-secret feed enablement flag");
-  assert.equal(telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS, undefined, "raw scheduler settings are not passed to the bot");
-  assert.equal(telegram.AUTO_PINGER_OXYLABS_PROXY_URL, undefined);
-  assert.equal(telegram.AUTO_PINGER_EU_PROXY_URLS, undefined);
-  assert.equal(telegram.AUTO_PINGER_ASIA_PROXY_URLS, undefined);
-  assert.equal(telegram.AUTO_PINGER_PROXY_SLOW_CONNECT_MS, undefined);
-  assert.equal(telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS, undefined);
-  assert.equal(telegram.AUTO_PINGER_PUBLIC_PROXY_CACHE_MS, undefined);
+  assert.equal(telegram.AUTO_PINGER_WORKER_ONLY, undefined);
   assert.equal(telegram.AUTO_PINGER_MAX_CONCURRENT_PINGS, undefined);
-  assert.doesNotMatch(JSON.stringify(telegram), /eu-password|asia-password|proxy-test-password/);
+  assert.doesNotMatch(JSON.stringify(telegram), /proxy/i);
 
   assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
-  assert.equal(worker.AUTO_PINGER_OXYLABS_PROXY_URL, ENV.AUTO_PINGER_OXYLABS_PROXY_URL);
-  assert.equal(worker.AUTO_PINGER_EU_PROXY_URLS, ENV.AUTO_PINGER_EU_PROXY_URLS);
-  assert.equal(worker.AUTO_PINGER_ASIA_PROXY_URLS, ENV.AUTO_PINGER_ASIA_PROXY_URLS);
   assert.equal(worker.AUTO_PINGER_REGION, "us");
   assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
-  assert.equal(worker.AUTO_PINGER_PROXY_SLOW_CONNECT_MS, "5000");
-  assert.equal(worker.AUTO_PINGER_PUBLIC_PROXY_FEEDS, "false");
-  assert.equal(worker.AUTO_PINGER_PUBLIC_PROXY_CACHE_MS, "300000");
   assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined);
+  assert.equal(worker.AUTO_PINGER_WORKER_ONLY, undefined);
   assert.equal(worker.PORT, undefined);
   assert.equal(worker.PATH, "/usr/bin");
   assert.equal(worker.HOME, "/home/suga");
   assert.equal(worker.TELEGRAM_BOT_TOKEN, undefined);
   assert.equal(worker.BOT_CHAT_PASSWORD, undefined);
   assert.equal(worker.DATABASE_URL, undefined);
+
+  assert.equal(shouldRunSugaWorkerOnly({ AUTO_PINGER_WORKER_ONLY: "true" }), true);
+  assert.equal(shouldRunSugaWorkerOnly({ AUTO_PINGER_WORKER_ONLY: "1" }), true);
+  assert.equal(shouldRunSugaWorkerOnly({ AUTO_PINGER_WORKER_ONLY: "false" }), false);
+  assert.equal(shouldRunSugaWorkerOnly({}), false);
 });
 
 test("combined Suga launcher starts both apps directly and forwards graceful shutdown", async () => {
@@ -159,11 +144,10 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
   assert.deepEqual(calls[1].options.stdio, ["inherit", "pipe", "pipe"]);
   assert.equal(calls[0].options.env.TELEGRAM_BOT_TOKEN, undefined);
   assert.equal(calls[0].options.env.AUTO_PINGER_AUTH_KEY, undefined, "the scheduler child does not receive the listener's shared key");
-  assert.equal(calls[0].options.env.AUTO_PINGER_OXYLABS_PROXY_URL, ENV.AUTO_PINGER_OXYLABS_PROXY_URL);
+  assert.equal(calls[0].options.env.AUTO_PINGER_WORKER_ONLY, undefined);
   assert.equal(calls[1].options.env.AIVEN_DATABASE_URL, undefined);
   assert.equal(calls[1].options.env.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
-  assert.equal(calls[1].options.env.AUTO_PINGER_PROXY_REGIONS, "eu,asia");
-  assert.equal(calls[1].options.env.AUTO_PINGER_OXYLABS_PROXY_URL, undefined);
+  assert.equal(calls[1].options.env.AUTO_PINGER_REGION, "us", "the Telegram child receives only the supported US health identity");
   assert.equal(supervisor.children.length, 2);
 
   children[0].stdout.write('[suga] {"event":"worker-started"}\n');
@@ -176,7 +160,6 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
   assert.ok(stderrText.split("\n").filter(Boolean).every(line => !line.startsWith("[suga")));
   assert.doesNotMatch(stdoutText + stderrText, /suga combined/);
   assert.equal(`${JSON.stringify(logs)}${stdoutText}${stderrText}`.includes(ENV.AUTO_PINGER_AUTH_KEY), false, "the shared key is never logged");
-  assert.equal(`${JSON.stringify(logs)}${stdoutText}${stderrText}`.includes(ENV.AUTO_PINGER_OXYLABS_PROXY_URL), false, "the provider credential is never logged");
 
   await supervisor.shutdown("SIGTERM");
   assert.deepEqual(children.map(child => child.signals), [["SIGTERM"], ["SIGTERM"]]);

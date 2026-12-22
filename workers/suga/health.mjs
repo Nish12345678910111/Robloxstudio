@@ -1,9 +1,8 @@
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import { normalizeAutoPingerRegion } from "./regions.js";
+import { isAutoPingerUsServer, normalizeAutoPingerRegion } from "./regions.js";
 import { AUTO_PINGER_HEALTH_PATHS, parseAutoPingerHealthPath } from "./health-paths.js";
 import { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
-import { getAutoPingerProxyRegions, isAutoPingerPublicProxyFeedsEnabled } from "./regional-proxy.js";
 
 export { AUTO_PINGER_HEALTH_PATHS } from "./health-paths.js";
 
@@ -50,9 +49,8 @@ export function createAutoPingerHealthServer({
     throw new Error("PORT must be an integer between 0 and 65535.");
   }
   const host = String(env?.HOST || "0.0.0.0").trim() || "0.0.0.0";
-  const region = normalizeAutoPingerRegion(env?.AUTO_PINGER_REGION);
-  const proxyRegions = getAutoPingerProxyRegions(env);
-  const publicProxyFeedsEnabled = isAutoPingerPublicProxyFeedsEnabled(env);
+  const configuredRegion = normalizeAutoPingerRegion(env?.AUTO_PINGER_REGION);
+  const region = isAutoPingerUsServer(configuredRegion) ? configuredRegion : "";
   // Establish the first CPU counter snapshot before the first authenticated
   // metrics request. Do not sample when this listener is not configured for use.
   if (region && hasValidAutoPingerAuthKey(env?.AUTO_PINGER_AUTH_KEY)) {
@@ -73,7 +71,7 @@ export function createAutoPingerHealthServer({
       return;
     }
     if (!route.metrics) {
-      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region, proxyRegions, publicProxyFeedsEnabled });
+      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region });
       return;
     }
     Promise.resolve().then(() => sampleResources()).then(usage => {

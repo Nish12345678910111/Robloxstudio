@@ -13,8 +13,6 @@
     "telegram-bot"
   ],
   "dependencies": {
-    "http-proxy-agent": "9.1.0",
-    "https-proxy-agent": "9.1.0",
     "ipaddr.js": "2.5.0",
     "pg": "^8.23.1"
   }

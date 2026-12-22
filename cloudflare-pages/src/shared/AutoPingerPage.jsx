@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AUTO_PINGER_PAGE_META } from "./autopinger-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./autopinger-routes.js";
-import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel, isAutoPingerProxyRegion } from "../../../workers/suga/regions.js";
+import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel, isAutoPingerUsServer } from "../../../workers/suga/regions.js";
 import { usePageMeta } from "./usePageMeta.js";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import ServerSelectionList from "./ServerSelectionList.jsx";
@@ -11,7 +11,7 @@ const MONITORS_API = "/api/autopinger/monitors";
 const SERVER_LATENCY_API = "/api/autopinger/servers/latency";
 const SERVER_LATENCY_POLL_MS = 30_000;
 const SERVER_ERROR_MESSAGE = "There was a server error. Please try again shortly.";
-const PROXY_ICMP_UNAVAILABLE_MESSAGE = "ICMP is supported only on the direct US route. EU and Asia proxy routes support HTTP status, GET, HEAD, and GET keyword checks.";
+const ICMP_SERVER_UNAVAILABLE_MESSAGE = "Choose a configured US Nish Server for ICMP checks.";
 const PING_RESULT_POLL_MS = 3_000;
 const MAX_PING_RESULT_POLL_ATTEMPTS = 14;
 const INTERVALS = [
@@ -40,17 +40,14 @@ function formatTime(value) {
 function statusLabel(monitor) {
   const type = monitor.monitorType || "http";
   if (type === "icmp") {
-    const labels = { icmp_response: "Host reachable", icmp_timeout: "No ICMP reply", icmp_error: "ICMP check failed", icmp_unavailable: "ICMP unavailable", proxy_unsupported: "ICMP unsupported on proxy route" };
+    const labels = { icmp_response: "Host reachable", icmp_timeout: "No ICMP reply", icmp_error: "ICMP check failed", icmp_unavailable: "ICMP unavailable" };
     return labels[monitor.lastResult] || ({ dns_error: "DNS lookup failed", blocked_target: "Target blocked", request_error: "Ping failed" }[monitor.lastResult] || "Not checked yet");
   }
-  if (type === "keyword") {
+  if (monitor.monitorType === "keyword") {
     if (monitor.lastResult === "keyword_match") return "Keyword found";
     if (monitor.lastResult === "keyword_missing") return "Keyword missing";
     if (monitor.lastResult === "keyword_unverified") return "Keyword check limited";
   }
-  if (monitor.lastResult === "proxy_unavailable") return "Regional proxy not configured";
-  if (monitor.lastResult === "proxy_error") return "Regional proxy failed";
-  if (monitor.lastResult === "proxy_unsupported") return "ICMP unsupported on proxy route";
   if (monitor.lastStatusCode != null) return `HTTP ${monitor.lastStatusCode}`;
   const labels = {
     timeout: "Timed out",
@@ -65,7 +62,7 @@ function statusLabel(monitor) {
 
 function statusTone(monitor) {
   if (["http_response", "keyword_match", "icmp_response"].includes(monitor.lastResult)) return "good";
-  if (monitor.lastResult === "keyword_unverified" || monitor.lastResult === "proxy_unsupported") return "neutral";
+  if (monitor.lastResult === "keyword_unverified") return "neutral";
   if (monitor.lastResult === "http_error" || monitor.lastResult) return "bad";
   return "neutral";
 }
@@ -285,11 +282,11 @@ export default function AutoPingerPage() {
         const next = {};
         for (const id of ids) {
           const check = returned.find(item => item?.id === id);
-          const validStatus = ["healthy", "unavailable", "not_configured", "misconfigured", "proxy_configured", "public_fallback_enabled"].includes(check?.status);
+          const validStatus = ["healthy", "unavailable", "not_configured", "misconfigured"].includes(check?.status);
           const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
             ? Math.round(value * 10) / 10
             : null;
-          const metricsApplicable = !isAutoPingerProxyRegion(id) && validStatus && check.metricsApplicable !== false;
+          const metricsApplicable = validStatus && check.metricsApplicable !== false;
           const cpuPercent = metricsApplicable && check.status === "healthy" ? validPercent(check.cpuPercent) : null;
           const memoryPercent = metricsApplicable && check.status === "healthy" ? validPercent(check.memoryPercent) : null;
           const metricsAvailable = metricsApplicable && check?.metricsAvailable === true && (cpuPercent != null || memoryPercent != null);
@@ -304,12 +301,12 @@ export default function AutoPingerPage() {
             ...(typeof check.checkedAt === "string" && Number.isFinite(Date.parse(check.checkedAt))
               ? { checkedAt: check.checkedAt }
               : {}),
-          } : { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsApplicable: !isAutoPingerProxyRegion(id) };
+          } : { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsApplicable: true };
         }
         setServerLatencies(next);
       } catch {
         if (live && !controller?.signal.aborted) {
-          setServerLatencies(Object.fromEntries(ids.map(id => [id, { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsApplicable: !isAutoPingerProxyRegion(id) }])));
+          setServerLatencies(Object.fromEntries(ids.map(id => [id, { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsApplicable: true }])));
         }
       } finally {
         pending = false;
@@ -341,8 +338,8 @@ export default function AutoPingerPage() {
         : "Choose an available Nish Server before saving.");
       return;
     }
-    if (monitorType === "icmp" && serverRegion !== "us") {
-      setPageError(PROXY_ICMP_UNAVAILABLE_MESSAGE);
+    if (monitorType === "icmp" && !isAutoPingerUsServer(serverRegion)) {
+      setPageError(ICMP_SERVER_UNAVAILABLE_MESSAGE);
       return;
     }
     setBusyKey("create");
@@ -429,8 +426,8 @@ export default function AutoPingerPage() {
 
   function saveMonitorEdit(event, monitorId) {
     event.preventDefault();
-    if (editDraft.monitorType === "icmp" && editDraft.serverRegion && editDraft.serverRegion !== "us") {
-      setPageError(PROXY_ICMP_UNAVAILABLE_MESSAGE);
+    if (editDraft.monitorType === "icmp" && editDraft.serverRegion && !isAutoPingerUsServer(editDraft.serverRegion)) {
+      setPageError(ICMP_SERVER_UNAVAILABLE_MESSAGE);
       return;
     }
     const changes = {
@@ -550,7 +547,7 @@ export default function AutoPingerPage() {
 
               <div className="auto-pinger-monitor-stats">
                 <div className={`auto-pinger-result ${statusTone(monitor)}`}><span>LAST STATUS</span><b>{pendingPings.has(monitor.id) ? "PING QUEUED" : statusLabel(monitor)}</b></div>
-                <div><span>{isAutoPingerProxyRegion(monitor.serverRegion) ? "LATENCY · PROXY HOP INCLUDED" : "LATENCY"}</span><b>{monitor.lastLatencyMs == null ? "—" : `${monitor.lastLatencyMs} ms`}</b></div>
+                <div><span>LATENCY</span><b>{monitor.lastLatencyMs == null ? "—" : `${monitor.lastLatencyMs} ms`}</b></div>
                 <div><span>LAST PINGED</span><b>{formatTime(monitor.lastCheckedAt)}</b></div>
                 <div><span>NISH SERVER</span><b>{serverLabel(monitor.serverRegion || AUTO_PINGER_DEFAULT_REGION, servers)}</b></div>
                 <div><span>SCHEDULE</span><b>{monitor.enabled ? INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds}s` : "Paused"}</b></div>

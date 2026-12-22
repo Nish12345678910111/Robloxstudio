@@ -67,9 +67,6 @@ export function createAppServer({
   sampleResources = createAutoPingerResourceSampler(),
 }) {
   const normalizedWebhookPath = webhookPath.startsWith("/") ? webhookPath : `/${webhookPath}`;
-  const proxyRegions = Array.isArray(config.autoPingerProxyRegions)
-    ? config.autoPingerProxyRegions.filter(region => ["eu", "asia"].includes(String(region)))
-    : [];
   // Prime the CPU usage delta before the first authenticated metrics probe.
   // The initial sample is only a baseline, not a reported usage measurement.
   if (config.autoPingerRegion && config.autoPingerAuthKey) {
@@ -105,8 +102,6 @@ export function createAppServer({
           ok: true,
           service: "nish-auto-pinger",
           region: config.autoPingerRegion,
-          proxyRegions,
-          publicProxyFeedsEnabled: config.autoPingerPublicProxyFeedsEnabled === true,
         });
         return;
       }

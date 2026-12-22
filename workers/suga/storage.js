@@ -1,5 +1,5 @@
 import { Pool } from "pg";
-import { AUTO_PINGER_DEFAULT_REGION, normalizeAutoPingerRegion } from "./regions.js";
+import { AUTO_PINGER_DEFAULT_REGION, isAutoPingerUsServer, normalizeAutoPingerRegion } from "./regions.js";
 
 export const AUTO_PINGER_DATA_TABLE = '"AUTO_PINGER_DATA"';
 // Kept as an alias for callers that describe these rows as monitors.
@@ -22,38 +22,66 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
     monitor_type TEXT NOT NULL DEFAULT 'http' CHECK (monitor_type IN ('http','keyword','icmp')),
     keyword TEXT CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200),
     interval_seconds INTEGER NOT NULL CHECK (interval_seconds BETWEEN ${AUTO_PINGER_MIN_INTERVAL_SECONDS} AND ${AUTO_PINGER_MAX_INTERVAL_SECONDS}),
-    ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$'),
+    ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region IN ('us','us-2','us-3')),
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     next_ping_at TIMESTAMPTZ,
     last_result TEXT CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
       'http_response','http_error','keyword_match','keyword_missing','keyword_unverified',
       'icmp_response','icmp_timeout','icmp_error','icmp_unavailable','timeout','dns_error',
-      'blocked_target','tls_error','connect_error','request_error','proxy_unavailable','proxy_error','proxy_unsupported')),
+      'blocked_target','tls_error','connect_error','request_error')),
     last_status_code SMALLINT CHECK (last_status_code IS NULL OR last_status_code BETWEEN 100 AND 599),
     last_latency_ms INTEGER CHECK (last_latency_ms IS NULL OR last_latency_ms BETWEEN 0 AND 300000),
     last_checked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
-  `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$')`,
+  `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region IN ('us','us-2','us-3'))`,
   `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS monitor_type TEXT NOT NULL DEFAULT 'http' CHECK (monitor_type IN ('http','keyword','icmp'))`,
   `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS keyword TEXT CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200)`,
   `DO $$ DECLARE item RECORD; BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND conname='auto_pinger_last_result_check_v2') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND conname='auto_pinger_last_result_check_v3') THEN
       FOR item IN SELECT c.conname FROM pg_constraint c
         WHERE c.conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND c.contype='c'
           AND EXISTS (SELECT 1 FROM unnest(c.conkey) AS keynum(attnum)
             JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=keynum.attnum WHERE a.attname='last_result')
       LOOP EXECUTE format('ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} DROP CONSTRAINT %I',item.conname); END LOOP;
-      ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD CONSTRAINT auto_pinger_last_result_check_v2 CHECK (last_result IS NULL OR last_result IN (
+      UPDATE public.${AUTO_PINGER_DATA_TABLE}
+      SET last_result='request_error'
+      WHERE last_result IN ('proxy_unavailable','proxy_error','proxy_unsupported');
+      ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD CONSTRAINT auto_pinger_last_result_check_v3 CHECK (last_result IS NULL OR last_result IN (
         'http_response','http_error','keyword_match','keyword_missing','keyword_unverified',
         'icmp_response','icmp_timeout','icmp_error','icmp_unavailable','timeout','dns_error',
-        'blocked_target','tls_error','connect_error','request_error','proxy_unavailable','proxy_error','proxy_unsupported'));
+        'blocked_target','tls_error','connect_error','request_error'));
     END IF;
   END; $$`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_owner_created_idx ON public.${AUTO_PINGER_DATA_TABLE}(user_id,created_at DESC,id DESC)`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_due_idx ON public.${AUTO_PINGER_DATA_TABLE}(next_ping_at,id) WHERE next_ping_at IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS nish_auto_pinger_region_due_idx ON public.${AUTO_PINGER_DATA_TABLE}(ping_region,next_ping_at,id) WHERE next_ping_at IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS public."AUTO_PINGER_SCHEMA_MIGRATIONS" (
+    migration_key TEXT PRIMARY KEY,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `WITH migration AS (
+    INSERT INTO public."AUTO_PINGER_SCHEMA_MIGRATIONS" (migration_key)
+    VALUES ('us-only-server-ids-v1')
+    ON CONFLICT DO NOTHING
+    RETURNING migration_key
+  )
+  UPDATE public.${AUTO_PINGER_DATA_TABLE}
+  SET ping_region='us',
+      updated_at=now()
+  WHERE ping_region NOT IN ('us','us-2','us-3')
+    AND EXISTS (SELECT 1 FROM migration)`,
+  `DO $$ DECLARE item RECORD; BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND conname='auto_pinger_server_region_check_v1') THEN
+      FOR item IN SELECT c.conname FROM pg_constraint c
+        WHERE c.conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND c.contype='c'
+          AND EXISTS (SELECT 1 FROM unnest(c.conkey) AS keynum(attnum)
+            JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=keynum.attnum WHERE a.attname='ping_region')
+      LOOP EXECUTE format('ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} DROP CONSTRAINT %I',item.conname); END LOOP;
+      ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD CONSTRAINT auto_pinger_server_region_check_v1 CHECK (ping_region IN ('us','us-2','us-3'));
+    END IF;
+  END; $$`,
 ]);
 
 const ACCOUNT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -71,7 +99,6 @@ const RESULT_TYPES = new Set([
   "http_response", "http_error", "keyword_match", "keyword_missing", "keyword_unverified",
   "icmp_response", "icmp_timeout", "icmp_error", "icmp_unavailable",
   "timeout", "dns_error", "blocked_target", "tls_error", "connect_error", "request_error",
-  "proxy_unavailable", "proxy_error", "proxy_unsupported",
 ]);
 const MONITOR_TYPES = new Set(["http", "keyword", "icmp"]);
 const MAX_KEYWORD_CHARS = 200;
@@ -190,6 +217,11 @@ function assertMonitorId(value) {
   return MONITOR_ID_RE.test(monitorId) ? monitorId : "";
 }
 
+function normalizeUsServerRegion(value) {
+  const region = normalizeAutoPingerRegion(value);
+  return isAutoPingerUsServer(region) ? region : "";
+}
+
 function dateValue(value) {
   if (value == null || value === "") return null;
   const date = value instanceof Date ? value : new Date(value);
@@ -207,7 +239,7 @@ export function publicMonitorRecord(row) {
     method: monitorType === "icmp" ? "ICMP" : String(row.method || "GET"),
     keyword: monitorType === "keyword" ? String(row.keyword ?? "") : null,
     intervalSeconds: Number(row.interval_seconds ?? row.intervalSeconds) || 30,
-    serverRegion: normalizeAutoPingerRegion(row.ping_region ?? row.serverRegion) || AUTO_PINGER_DEFAULT_REGION,
+    serverRegion: normalizeUsServerRegion(row.ping_region ?? row.serverRegion) || AUTO_PINGER_DEFAULT_REGION,
     enabled: row.enabled !== false,
     nextPingAt: dateValue(row.next_ping_at ?? row.nextPingAt),
     lastResult: row.last_result ?? row.lastResult ?? null,
@@ -305,7 +337,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
       throw autoPingerError("AUTOPINGER_INVALID_KEYWORD");
     }
     if (monitorType === "http" && !["GET", "HEAD"].includes(method)) throw autoPingerError("AUTOPINGER_INVALID_METHOD");
-    const pingRegion = normalizeAutoPingerRegion(input?.serverRegion ?? input?.pingRegion ?? AUTO_PINGER_DEFAULT_REGION);
+    const pingRegion = normalizeUsServerRegion(input?.serverRegion ?? input?.pingRegion ?? AUTO_PINGER_DEFAULT_REGION);
     if (!pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
     const database = requiredDatabase(env);
     try {
@@ -375,7 +407,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     const owner = assertAccountId(accountId);
     const id = assertMonitorId(monitorId);
     if (!id) return null;
-    const pingRegion = input?.serverRegion === undefined ? null : normalizeAutoPingerRegion(input.serverRegion);
+    const pingRegion = input?.serverRegion === undefined ? null : normalizeUsServerRegion(input.serverRegion);
     if (input?.serverRegion !== undefined && !pingRegion) throw autoPingerError("AUTOPINGER_INVALID_REGION");
     const monitorType = input?.monitorType === undefined ? null : String(input.monitorType).toLowerCase();
     if (monitorType !== null && !MONITOR_TYPES.has(monitorType)) throw autoPingerError("AUTOPINGER_INVALID_MONITOR_TYPE");
@@ -451,11 +483,11 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     const database = databaseTarget(databaseValue);
     const batchLimit = Math.min(200, Math.max(1, Math.floor(Number(limit) || 1)));
     const configuredRegions = Array.isArray(options.regions)
-      ? [...new Set(options.regions.map(normalizeAutoPingerRegion).filter(Boolean))].slice(0, 16)
+      ? [...new Set(options.regions.map(normalizeUsServerRegion).filter(Boolean))].slice(0, 3)
       : [];
     const pingRegions = configuredRegions.length
       ? configuredRegions
-      : [normalizeAutoPingerRegion(options.region ?? AUTO_PINGER_DEFAULT_REGION)].filter(Boolean);
+      : [normalizeUsServerRegion(options.region ?? AUTO_PINGER_DEFAULT_REGION)].filter(Boolean);
     if (!pingRegions.length) throw autoPingerError("AUTOPINGER_INVALID_REGION");
     const regionCondition = pingRegions.length === 1 ? "ping_region=$1" : "ping_region=ANY($1::text[])";
     const regionParameter = pingRegions.length === 1 ? pingRegions[0] : pingRegions;
@@ -494,7 +526,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
           keyword: row.keyword == null ? null : String(row.keyword),
           method: String(row.method || "GET"),
           intervalSeconds,
-          serverRegion: normalizeAutoPingerRegion(row.ping_region) || AUTO_PINGER_DEFAULT_REGION,
+          serverRegion: normalizeUsServerRegion(row.ping_region) || AUTO_PINGER_DEFAULT_REGION,
           enabled: row.enabled !== false,
         });
       }

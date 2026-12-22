@@ -24,18 +24,14 @@ describe("Configuration Validation & Long-Polling Runner", () => {
       TELEGRAM_BOT_TOKEN: "123:abc",
       TEMPAICHAT_API_TOKEN: "short_token_ok",
       OWNER_TELEGRAM_IDS: "111, 222",
-      AUTO_PINGER_REGION: "EU-1",
+      AUTO_PINGER_REGION: "US-2",
     });
     assert.equal(cfg.apiToken, "short_token_ok");
     assert.equal(cfg.ownerTelegramIds.size,0);
     assert.equal(cfg.virtualCliIds,null);
     assert.equal(cfg.telegramMode, "polling");
-    assert.equal(cfg.autoPingerRegion, "eu-1");
-    assert.deepEqual(loadConfig({ TELEGRAM_BOT_TOKEN: "123:abc", TEMPAICHAT_API_TOKEN: "short_token_ok", AUTO_PINGER_PROXY_REGIONS: "eu,asia,us,eu" }).autoPingerProxyRegions, ["eu", "asia"]);
-    assert.equal(loadConfig({ TELEGRAM_BOT_TOKEN: "123:abc", TEMPAICHAT_API_TOKEN: "short_token_ok", AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED: "true" }).autoPingerPublicProxyFeedsEnabled, true);
-    for (const value of ["0", "false", "no", "off", "disabled"]) {
-      assert.equal(loadConfig({ TELEGRAM_BOT_TOKEN: "123:abc", TEMPAICHAT_API_TOKEN: "short_token_ok", AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED: value }).autoPingerPublicProxyFeedsEnabled, false);
-    }
+    assert.equal(cfg.autoPingerRegion, "us-2");
+    assert.equal(loadConfig({ TELEGRAM_BOT_TOKEN: "123:abc", TEMPAICHAT_API_TOKEN: "short_token_ok", AUTO_PINGER_REGION: "legacy-lane" }).autoPingerRegion, "");
     assert.equal(loadConfig({ TELEGRAM_BOT_TOKEN: "123:abc", TEMPAICHAT_API_TOKEN: "short_token_ok", AUTO_PINGER_REGION: "../../private" }).autoPingerRegion, "");
   });
 

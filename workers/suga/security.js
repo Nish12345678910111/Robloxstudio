@@ -6,14 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import ipaddr from "ipaddr.js";
 import { getAutoPingerMetricsPath, isAutoPingerHealthPath } from "./health-paths.js";
-import {
-  createHttpProxyAgent,
-  createRegionalProxyFailover,
-  getOxylabsProxyUrl,
-  parseAutoPingerProxyUrl,
-  parseAutoPingerPublicProxyUrl,
-} from "./regional-proxy.js";
-import { normalizeAutoPingerRegion } from "./regions.js";
+import { isAutoPingerUsServer, normalizeAutoPingerRegion } from "./regions.js";
 
 export const AUTO_PINGER_MAX_URL_LENGTH = 2_048;
 export const AUTO_PINGER_MAX_KEYWORD_LENGTH = 200;
@@ -33,8 +26,6 @@ const SENSITIVE_QUERY_KEYS = new Set([
   "key", "password", "passwd", "pwd", "secret", "signature", "sig", "token", "accesstoken", "refreshtoken",
 ]);
 const SENSITIVE_QUERY_KEY_PATTERN = /(?:auth|token|secret|password|passwd|credential|api.?key|access.?key|signature)/;
-const SAFE_PROXY_REGION_IDS = new Set(["eu", "asia"]);
-
 export class AutoPingerTargetError extends Error {
   constructor(code = "AUTOPINGER_INVALID_TARGET") {
     const messages = {
@@ -55,11 +46,6 @@ function hostWithoutBrackets(value) {
 }
 
 function targetError(code) { return new AutoPingerTargetError(code); }
-
-function safeProxyRegionIds(value) {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.map(normalizeAutoPingerRegion).filter(region => SAFE_PROXY_REGION_IDS.has(region)))];
-}
 
 export function isPublicAddress(value) {
   try {
@@ -201,32 +187,8 @@ function defaultRequest(url, options, onResponse) {
   return transport.request(url, options, onResponse);
 }
 
-function isProxyGatewayFailure(statusCode, headers = {}) {
-  if (statusCode === 407) return true;
-  if (![403, 502, 503, 504].includes(statusCode)) return false;
-  const names = new Set(Object.keys(headers || {}).map(name => String(name).toLowerCase()));
-  return ["proxy-status", "proxy-authenticate", "x-proxy-error", "x-squid-error"].some(name => names.has(name));
-}
-
 function elapsedSince(start, clock) {
   return Math.min(300_000, Math.max(0, Math.round(Number(clock()) - start)));
-}
-
-function awaitWithAbort(value, signal) {
-  if (!signal) return Promise.resolve(value);
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (done, result) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener("abort", onAbort);
-      done(result);
-    };
-    const onAbort = () => finish(reject, Object.assign(new Error("Operation timed out."), { name: "AbortError", code: "ABORT_ERR" }));
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
-    Promise.resolve(value).then(result => finish(resolve, result), error => finish(reject, error));
-  });
 }
 
 function safeIcmpResult(result, clock, latencyMs = null) {
@@ -266,6 +228,7 @@ export async function pingIcmpTarget(monitor, {
   const address = addresses.find(item => item.family === 4)?.address || addresses[0]?.address;
   if (!address) return safeIcmpResult("dns_error", clock);
   const boundedTimeout = Math.min(30_000, Math.max(250, Math.floor(Number(timeoutMs) || 8_000)));
+  const pingExecutable = platform === "win32" ? "ping.exe" : platform === "darwin" ? "/sbin/ping" : "/usr/bin/ping";
   const args = platform === "win32"
     ? ["-n", "1", "-w", String(boundedTimeout), address]
     : platform === "darwin"
@@ -293,7 +256,7 @@ export async function pingIcmpTarget(monitor, {
     signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      child = spawnImpl("ping", args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawnImpl(pingExecutable, args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       finish(error?.code === "ENOENT" ? "icmp_unavailable" : "icmp_error");
       return;
@@ -317,46 +280,23 @@ export async function pingIcmpTarget(monitor, {
   });
 }
 
-function notifyProxyEvent(callback, event, fields = {}) {
-  if (typeof callback !== "function") return;
-  try { callback(Object.freeze({ event, ...fields })); }
-  catch { /* Optional connection diagnostics must never affect monitor results. */ }
-}
-
-/** One bounded HTTP(S) request. Redirects are intentionally not followed. */
-async function pingTargetViaProxy(monitor, {
+/** One bounded direct HTTP(S) request. Redirects are intentionally not followed. */
+async function pingHttpTargetDirect(monitor, {
   timeoutMs = 8_000,
-  proxySlowConnectMs = 5_000,
   clock = Date.now,
   lookupAll = defaultLookupAll,
   requestImpl = defaultRequest,
-  proxyAgentFactory = createHttpProxyAgent,
-  oxylabsProxyUrl = "",
-  proxyUrl,
-  region: regionValue,
-  spawnImpl = spawnProcess,
-  platform = process.platform,
   signal,
-  onProxyEvent,
 } = {}) {
   const monitorType = String(monitor?.monitorType ?? monitor?.type ?? "http").trim().toLowerCase();
-  const region = normalizeAutoPingerRegion(regionValue ?? monitor?.serverRegion ?? "us") || "";
-  if (monitorType === "icmp") {
-    if (region !== "us") return safeRequestResult("proxy_unsupported", clock);
-    return pingIcmpTarget(monitor, { timeoutMs, clock, lookupAll, spawnImpl, platform, signal });
-  }
-
   const keyword = monitorType === "keyword" && typeof monitor?.keyword === "string" ? monitor.keyword.trim() : "";
   const startedAt = Number(clock());
   const checkedAtNow = () => {
-    const value = Number(clock());
-    return new Date(Number.isFinite(value) ? value : Date.now()).toISOString();
+    const now = Number(clock());
+    return new Date(Number.isFinite(now) ? now : Date.now()).toISOString();
   };
   let url;
   try {
-    // Direct-US checks revalidate DNS at connect time below. Proxied checks
-    // resolve and pin every target to a public address before sending it to the
-    // provider, preventing the remote proxy from resolving a rebinding hostname.
     url = parsePublicHttpUrl(monitor?.targetUrl);
   } catch (error) {
     const result = error?.code === "AUTOPINGER_TARGET_BLOCKED"
@@ -366,131 +306,26 @@ async function pingTargetViaProxy(monitor, {
   }
 
   const method = String(monitor?.method || "GET").toUpperCase();
-  const keywordValid = keyword.length > 0 && keyword.length <= AUTO_PINGER_MAX_KEYWORD_LENGTH && ![...keyword].some(char => { const code = char.charCodeAt(0); return code < 32 || code === 127; });
-  if (!(["http", "keyword"].includes(monitorType)) || !["GET", "HEAD"].includes(method)
+  const keywordValid = keyword.length > 0 && keyword.length <= AUTO_PINGER_MAX_KEYWORD_LENGTH
+    && ![...keyword].some(char => { const code = char.charCodeAt(0); return code < 32 || code === 127; });
+  if (!["http", "keyword"].includes(monitorType) || !["GET", "HEAD"].includes(method)
       || (monitorType === "keyword" && (method !== "GET" || !keywordValid))) {
     return { result: "request_error", statusCode: null, latencyMs: elapsedSince(startedAt, clock), checkedAt: checkedAtNow() };
   }
 
-  const isRegionalProxy = region !== "us";
-  const regionalProxyUrl = !isRegionalProxy ? "" : proxyUrl !== undefined
-    ? parseAutoPingerProxyUrl(proxyUrl) || parseAutoPingerPublicProxyUrl(proxyUrl)
-    : getOxylabsProxyUrl(oxylabsProxyUrl, region);
-  if (isRegionalProxy && !regionalProxyUrl) return safeRequestResult("proxy_unavailable", clock);
-  const proxyType = isRegionalProxy
-    ? parseAutoPingerPublicProxyUrl(regionalProxyUrl) ? "public_feed" : "configured_gateway"
-    : "direct";
-  const reportProxyEvent = (event, fields = {}) => notifyProxyEvent(onProxyEvent, event, {
-    region,
-    proxyType,
-    ...fields,
-  });
-  if (isRegionalProxy && parseAutoPingerPublicProxyUrl(regionalProxyUrl) && url.protocol !== "https:") {
-    reportProxyEvent("proxy-attempt-skipped", { reason: "public_proxy_requires_https" });
-    return safeRequestResult("proxy_unavailable", clock);
-  }
-
   const controller = new AbortController();
-  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const boundedTimeout = Math.min(30_000, Math.max(250, Math.floor(Number(timeoutMs) || 8_000)));
-  const boundedProxySlowConnectMs = Math.min(30_000, Math.max(250, Math.floor(Number(proxySlowConnectMs) || 5_000)));
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const timer = setTimeout(() => controller.abort(), boundedTimeout);
-  let proxyAgent = null;
-
   try {
     if (requestSignal.aborted) return safeRequestResult("timeout", clock, elapsedSince(startedAt, clock));
-
-    let requestUrl = url;
-    if (isRegionalProxy) {
-      let addresses;
-      try { addresses = await awaitWithAbort(resolvePublicHost(url.hostname, { lookupAll }), requestSignal); }
-      catch (error) {
-        if (requestSignal.aborted || error?.name === "AbortError" || error?.code === "ABORT_ERR") {
-          return safeRequestResult("timeout", clock, elapsedSince(startedAt, clock));
-        }
-        const result = error?.code === "AUTOPINGER_TARGET_BLOCKED"
-          ? "blocked_target"
-          : error?.code === "AUTOPINGER_DNS_LOOKUP" ? "dns_error" : "request_error";
-        return safeRequestResult(result, clock, elapsedSince(startedAt, clock));
-      }
-      if (requestSignal.aborted) return safeRequestResult("timeout", clock, elapsedSince(startedAt, clock));
-      const targetAddress = addresses.find(item => item.family === 4) || addresses[0];
-      if (!targetAddress) return safeRequestResult("dns_error", clock, elapsedSince(startedAt, clock));
-
-      requestUrl = new URL(url.href);
-      const parsedAddress = ipaddr.process(targetAddress.address);
-      const pinnedHostname = parsedAddress.kind() === "ipv6" ? `[${parsedAddress.toString()}]` : parsedAddress.toString();
-      requestUrl.host = `${pinnedHostname}${url.port ? `:${url.port}` : ""}`;
-      try { proxyAgent = proxyAgentFactory(regionalProxyUrl, url.protocol); }
-      catch { return safeRequestResult("proxy_unavailable", clock, elapsedSince(startedAt, clock)); }
-      if (!proxyAgent || typeof proxyAgent !== "object") return safeRequestResult("proxy_unavailable", clock, elapsedSince(startedAt, clock));
-    }
-
-    const headers = {
-      "user-agent": "Nish-Auto-Pinger/1.0",
-      accept: "*/*",
-      "accept-encoding": "identity",
-      "cache-control": "no-cache",
-      ...(isRegionalProxy ? { host: url.host } : {}),
-    };
-    const options = {
-      method,
-      signal: requestSignal,
-      lookup: createPublicLookup(lookupAll),
-      agent: proxyAgent || false,
-      maxHeaderSize: 16_384,
-      headers,
-      ...(isRegionalProxy && url.protocol === "http:" ? { path: requestUrl.href } : {}),
-      ...(isRegionalProxy && url.protocol === "https:" && !ipaddr.isValid(url.hostname)
-        ? { servername: url.hostname }
-        : {}),
-    };
-
     return await new Promise(resolve => {
       let settled = false;
       let request;
-      let proxyConnectTimer = null;
-      let proxyConnectionReady = false;
-      let proxyConnectionEventSent = false;
-      let proxyGatewayDenied = false;
-      const markProxyConnectionReady = () => {
-        if (settled || proxyConnectionReady) return;
-        proxyConnectionReady = true;
-        if (proxyConnectTimer) clearTimeout(proxyConnectTimer);
-        proxyConnectTimer = null;
-        if (isRegionalProxy && !proxyGatewayDenied && !proxyConnectionEventSent) {
-          proxyConnectionEventSent = true;
-          reportProxyEvent("proxy-connect-ready");
-        }
-      };
-      const onProxyConnect = connection => {
-        const connectStatus = Number(connection?.statusCode);
-        if (Number.isInteger(connectStatus) && connectStatus !== 200) {
-          proxyGatewayDenied = true;
-          proxyConnectionEventSent = true;
-          reportProxyEvent("proxy-connect-rejected", { statusCode: connectStatus });
-          return;
-        }
-        const socket = connection?.socket;
-        // HttpProxyAgent emits proxyConnect after TCP connects. For an HTTPS
-        // proxy carrying an HTTP target, also wait for TLS to the gateway.
-        if (url.protocol === "http:" && socket?.encrypted && socket.secureConnecting
-            && typeof socket.once === "function") {
-          const onSecureConnect = () => markProxyConnectionReady();
-          socket.once("secureConnect", onSecureConnect);
-          if (!socket.secureConnecting) onSecureConnect();
-          return;
-        }
-        // HttpsProxyAgent emits this after the proxy TLS session and CONNECT
-        // tunnel are ready; target response time is deliberately excluded.
-        markProxyConnectionReady();
-      };
       const finish = (result, statusCode = null) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (proxyConnectTimer) clearTimeout(proxyConnectTimer);
-        proxyConnectTimer = null;
         requestSignal.removeEventListener("abort", onAbort);
         resolve({
           result,
@@ -499,41 +334,40 @@ async function pingTargetViaProxy(monitor, {
           checkedAt: checkedAtNow(),
         });
       };
-      const proxyResult = result => isRegionalProxy && !["timeout", "blocked_target", "http_error"].includes(result)
-        ? "proxy_error"
-        : result;
       const onAbort = () => {
         try { request?.destroy?.(Object.assign(new Error("Request timed out."), { code: "ABORT_ERR" })); }
-        catch { finish("timeout"); }
+        catch { /* The bounded result is returned below even if the transport cannot be destroyed. */ }
+        finish("timeout");
       };
       requestSignal.addEventListener("abort", onAbort, { once: true });
       if (requestSignal.aborted) { finish("timeout"); return; }
 
       try {
-        request = requestImpl(requestUrl, options, response => {
+        request = requestImpl(url, {
+          method,
+          signal: requestSignal,
+          lookup: createPublicLookup(lookupAll),
+          agent: false,
+          maxHeaderSize: 16_384,
+          headers: {
+            "user-agent": "Nish-Auto-Pinger/1.0",
+            accept: "*/*",
+            "accept-encoding": "identity",
+            "cache-control": "no-cache",
+          },
+        }, response => {
           const statusCode = Number(response?.statusCode);
           if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
-            finish(proxyResult("request_error"));
+            finish("request_error");
             try { response?.destroy?.(); } catch {}
             return;
           }
-          if (isRegionalProxy && (proxyGatewayDenied || isProxyGatewayFailure(statusCode, response?.headers))) {
-            if (!proxyConnectionEventSent) {
-              proxyConnectionEventSent = true;
-              reportProxyEvent("proxy-connect-rejected", { statusCode });
-            }
-            finish("proxy_error");
-            try { response?.destroy?.(); } catch {}
-            return;
-          }
-          markProxyConnectionReady();
           if (statusCode >= 400) {
             finish("http_error", statusCode);
             try { response?.destroy?.(); } catch {}
             return;
           }
           if (monitorType !== "keyword") {
-            // Status and headers are enough for a standard uptime check.
             finish("http_response", statusCode);
             try { response?.destroy?.(); } catch {}
             return;
@@ -566,9 +400,7 @@ async function pingTargetViaProxy(monitor, {
           });
           response?.on?.("error", error => {
             if (settled) return;
-            const errorClass = classifyRequestError(error, requestSignal.aborted);
-            if (isRegionalProxy) reportProxyEvent("proxy-request-failed", { errorClass });
-            finish(proxyResult(errorClass), statusCode);
+            finish(classifyRequestError(error, requestSignal.aborted), statusCode);
           });
           response?.on?.("end", () => {
             if (settled) return;
@@ -577,125 +409,28 @@ async function pingTargetViaProxy(monitor, {
           });
         });
       } catch {
-        finish(isRegionalProxy ? "proxy_error" : "request_error");
+        finish("request_error");
         return;
       }
-      request?.on?.("proxyConnect", onProxyConnect);
-      request?.on?.("error", error => {
-        const errorClass = classifyRequestError(error, requestSignal.aborted);
-        if (isRegionalProxy) {
-          reportProxyEvent(proxyConnectionReady ? "proxy-request-failed" : "proxy-connect-failed", { errorClass });
-        }
-        finish(proxyResult(errorClass));
-      });
-      if (isRegionalProxy && !proxyConnectionReady && !settled) {
-        proxyConnectTimer = setTimeout(() => {
-          if (settled || proxyConnectionReady) return;
-          reportProxyEvent("proxy-connect-failed", { errorClass: "slow_connect_timeout" });
-          finish("proxy_error");
-          try {
-            request?.destroy?.(Object.assign(new Error("Proxy connection setup was too slow."), { code: "AUTOPINGER_PROXY_SLOW_CONNECT" }));
-          } catch {}
-        }, boundedProxySlowConnectMs);
-      }
-      if (isRegionalProxy) reportProxyEvent("proxy-connect-started");
+      request?.on?.("error", error => finish(classifyRequestError(error, requestSignal.aborted)));
       try { request?.end?.(); }
-      catch {
-        if (isRegionalProxy) reportProxyEvent("proxy-connect-failed", { errorClass: "request_error" });
-        finish(isRegionalProxy ? "proxy_error" : "request_error");
-      }
+      catch { finish("request_error"); }
     });
   } finally {
     clearTimeout(timer);
-    try { proxyAgent?.destroy?.(); } catch {}
   }
 }
 
-const defaultRegionalProxyFailover = createRegionalProxyFailover();
-const REGIONAL_PROXY_RETRY_RESULTS = new Set(["proxy_unavailable", "proxy_error", "timeout"]);
-
-/** Route regional checks through configured endpoints, retrying only proxy/timeout failures. */
+/** Run a check only from one of the configured US Suga instances. */
 export async function pingTarget(monitor, options = {}) {
-  const region = normalizeAutoPingerRegion(options.region ?? monitor?.serverRegion ?? "us") || "";
-  const monitorType = String(monitor?.monitorType ?? monitor?.type ?? "http").trim().toLowerCase();
-  if (monitorType === "icmp" && region !== "us") {
-    notifyProxyEvent(options.onProxyEvent, "proxy-attempt-skipped", { region, reason: "icmp_unsupported" });
-    return pingTargetViaProxy(monitor, options);
-  }
-  if (region === "us" || monitorType === "icmp" || !Array.isArray(options.proxyUrls)) {
-    return pingTargetViaProxy(monitor, options);
-  }
-
-  const isHttpsTarget = String(monitor?.targetUrl || "").trim().toLowerCase().startsWith("https://");
-  const reportProxyEvent = (event, fields = {}) => notifyProxyEvent(options.onProxyEvent, event, { region, ...fields });
-  const configured = [...new Set(options.proxyUrls.map(value =>
-    parseAutoPingerProxyUrl(value) || (isHttpsTarget ? parseAutoPingerPublicProxyUrl(value) : "")
-  ).filter(Boolean))];
-  if (!configured.length) {
-    reportProxyEvent("proxy-attempt-skipped", { reason: "no_valid_endpoint" });
-    return pingTargetViaProxy(monitor, { ...options, proxyUrl: "", oxylabsProxyUrl: "" });
-  }
-  const failover = options.proxyFailover && typeof options.proxyFailover.order === "function"
-    && typeof options.proxyFailover.report === "function"
-    ? options.proxyFailover
-    : defaultRegionalProxyFailover;
-  const ordered = failover.order(region, configured);
-  if (!ordered.length) {
-    reportProxyEvent("proxy-attempt-skipped", { reason: "no_ordered_endpoint" });
-    return pingTargetViaProxy(monitor, { ...options, proxyUrl: "", oxylabsProxyUrl: "" });
-  }
-
-  const configuredTimeout = Math.min(30_000, Math.max(250, Math.floor(Number(options.timeoutMs) || 8_000)));
-  const maxAttempts = Math.min(3, ordered.length, Math.max(1, Math.floor(configuredTimeout / 250)));
-  const attemptTimeoutMs = Math.max(250, Math.floor(configuredTimeout / maxAttempts));
+  const region = normalizeAutoPingerRegion(options.region ?? monitor?.serverRegion ?? "us");
   const clock = typeof options.clock === "function" ? options.clock : Date.now;
-  const startedAt = Number(clock());
-  let lastResult = null;
-  let attempts = 0;
-  for (const proxyUrl of ordered.slice(0, maxAttempts)) {
-    attempts++;
-    const proxyType = parseAutoPingerPublicProxyUrl(proxyUrl) ? "public_feed" : "configured_gateway";
-    const reportAttemptEvent = (event, fields = {}) => reportProxyEvent(event, {
-      proxyType,
-      attempt: attempts,
-      attemptLimit: maxAttempts,
-      ...fields,
-    });
-    let connectionStarted = false;
-    let connectionReady = false;
-    const result = await pingTargetViaProxy(monitor, {
-      ...options,
-      timeoutMs: attemptTimeoutMs,
-      proxyUrl,
-      proxyUrls: undefined,
-      oxylabsProxyUrl: "",
-      onProxyEvent: details => {
-        if (!details || typeof details.event !== "string") return;
-        if (details.event === "proxy-connect-started") connectionStarted = true;
-        if (details.event === "proxy-connect-ready") connectionReady = true;
-        const { event, region: _region, proxyType: _proxyType, ...fields } = details;
-        reportAttemptEvent(event, fields);
-      },
-    });
-    reportAttemptEvent("proxy-attempt-finished", {
-      connectionStarted,
-      connectionReady,
-      result: String(result?.result || "unknown").slice(0, 40),
-      statusCode: Number.isInteger(result?.statusCode) ? result.statusCode : null,
-      latencyMs: Number.isFinite(result?.latencyMs) ? Math.max(0, Math.min(300_000, Math.round(result.latencyMs))) : null,
-    });
-    const proxyFailed = REGIONAL_PROXY_RETRY_RESULTS.has(result?.result);
-    failover.report(region, proxyUrl, !proxyFailed, configured);
-    if (!proxyFailed || options.signal?.aborted) {
-      return attempts > 1 ? { ...result, latencyMs: elapsedSince(startedAt, clock), proxyAttempts: attempts } : result;
-    }
-    lastResult = result;
-  }
-  return lastResult
-    ? { ...lastResult, latencyMs: elapsedSince(startedAt, clock), proxyAttempts: attempts }
-    : pingTargetViaProxy(monitor, { ...options, proxyUrl: "", oxylabsProxyUrl: "" });
+  if (!isAutoPingerUsServer(region)) return safeRequestResult("request_error", clock);
+  const monitorType = String(monitor?.monitorType ?? monitor?.type ?? "http").trim().toLowerCase();
+  if (monitorType === "icmp") return pingIcmpTarget(monitor, options);
+  if (monitorType === "http" || monitorType === "keyword") return pingHttpTargetDirect(monitor, options);
+  return safeRequestResult("request_error", clock);
 }
-
 function safeRequestResult(result, clock = Date.now, latencyMs = null) {
   const now = Number(clock());
   return {
@@ -706,7 +441,7 @@ function safeRequestResult(result, clock = Date.now, latencyMs = null) {
   };
 }
 
-const HEALTH_RESPONSE_SHAPE_FIELDS = Object.freeze(["ok", "service", "region", "proxyRegions", "publicProxyFeedsEnabled", "error"]);
+const HEALTH_RESPONSE_SHAPE_FIELDS = Object.freeze(["ok", "service", "region", "error"]);
 
 function healthResponseBodyShape(body) {
   if (!body) return { type: "empty" };
@@ -786,7 +521,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
       accepted: false,
       failure,
     });
-    return { status: "unavailable", latencyMs: null, checkedAt: checkedAtNow(), proxyRegions: [], publicProxyFeedsEnabled: false };
+    return { status: "unavailable", latencyMs: null, checkedAt: checkedAtNow() };
   };
   if (typeof authKey !== "string" || authKey.length < 32 || authKey.length > 512
       || !/^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) return unavailable("invalid_auth_key");
@@ -813,8 +548,6 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
     return await new Promise(resolve => {
       let settled = false;
       let request;
-      let proxyRegions = [];
-      let publicProxyFeedsEnabled = false;
       let diagnostic = {
         httpStatus: null,
         contentType: "missing",
@@ -832,8 +565,6 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
           status: healthy ? "healthy" : "unavailable",
           latencyMs: healthy ? elapsedSince(startedAt, clock) : null,
           checkedAt: checkedAtNow(),
-          proxyRegions: healthy ? proxyRegions : [],
-          publicProxyFeedsEnabled: healthy && publicProxyFeedsEnabled,
         });
       };
       const onAbort = () => {
@@ -902,10 +633,6 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
             if (contentType !== "application/json") { finish(false, "content_type"); return; }
             if (!parsed) { finish(false, "invalid_json"); return; }
             const healthy = diagnostic.identity.okIsTrue && diagnostic.identity.serviceMatches && diagnostic.identity.regionMatches;
-            if (healthy) {
-              proxyRegions = safeProxyRegionIds(payload?.proxyRegions);
-              publicProxyFeedsEnabled = payload?.publicProxyFeedsEnabled === true;
-            }
             finish(healthy, healthy ? null : "identity_mismatch");
           });
         });

@@ -54,7 +54,7 @@ test("Auto Pinger aliases redirect to the canonical dashboard while retaining qu
   assert.match(redirects, /^\/nish1\/autopinger\/bot\/ \/nish1\/autopinger\/bot 301$/m);
 });
 
-test("one-service Auto Pinger deployment documents private probes and unverified external routing", () => {
+test("US-only Auto Pinger deployment documents distinct instance metrics and authenticated health", () => {
   const deployment = read("../docs/separate-services.md");
   const workerReadme = read("../workers/suga/README.md");
   const sugaDockerfile = read("../workers/suga/Dockerfile");
@@ -66,56 +66,33 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   const serverSelection = read("../cloudflare-pages/src/shared/ServerSelectionList.jsx");
   const apiRoute = read("../app/api/[[...path]]/route.js");
   const pagesMiddlewareSource = read("../functions/_middleware.js");
-  assert.ok(deployment.includes("**Working directory:** keep the existing `workers/suga` setting"));
-  assert.match(deployment, /Dockerfile.*existing `workers\/suga` working/);
-  assert.match(deployment, /npm ci --omit=dev/);
-  assert.match(deployment, /iputils-ping/);
-  assert.match(deployment, /node combined\.mjs/);
+  assert.match(deployment, /NISH SERVER 1/);
+  assert.match(deployment, /NISH SERVER 2/);
+  assert.match(deployment, /NISH SERVER 3/);
+  assert.match(deployment, /AUTO_PINGER_WORKER_ONLY=true/);
+  assert.match(deployment, /distinct per-instance health URLs/);
+  assert.match(deployment, /same\s+URL must not be reused/);
+  assert.match(deployment, /not configured/);
+  assert.match(deployment, /AUTO_PINGER_AUTH_KEY/);
+  assert.match(deployment, /\/usr\/bin\/ping/);
+  assert.match(workerReadme, /cap_net_raw\+ep/);
+  assert.match(workerReadme, /worker-only mode/i);
+  assert.match(botReadme, /node combined\.mjs/);
   assert.match(sugaDockerfile, /iputils-ping/);
   assert.match(sugaDockerfile, /setcap cap_net_raw\+ep/);
   assert.match(sugaDockerfile, /USER node/);
   assert.match(sugaDockerfile, /npm ci --omit=dev/);
   assert.match(sugaDockerfile, /CMD \["node", "combined\.mjs"\]/);
-  assert.match(deployment, /bundled Telegram bot dependencies/);
-  assert.match(deployment, /Vercel API Production/);
-  assert.match(deployment, /one scheduler claims due monitors\s+for `us`, `eu`, and `asia`/);
-  assert.match(deployment, /\[us-auto-pinger\]/);
-  assert.match(deployment, /AUTO_PINGER_AUTH_KEY/);
-  assert.match(deployment, /AUTO_PINGER_OXYLABS_PROXY_URL/);
-  assert.match(deployment, /AUTO_PINGER_EU_PROXY_URLS/);
-  assert.match(deployment, /AUTO_PINGER_ASIA_PROXY_URLS/);
-  assert.match(deployment, /retry another endpoint in the same region/);
-  assert.match(deployment, /Feed fallback\s+enabled/);
-  assert.match(workerReadme, /public-proxy-pool-refreshed/);
   for (const example of [rootEnvExample, sugaEnvExample, telegramEnvExample]) {
     assert.match(example, /AUTO_PINGER_AUTH_KEY/);
     assert.doesNotMatch(example, /AUTO_PINGER_METRICS_TOKEN/);
   }
-  assert.match(deployment, /both the health identity and.*\/metrics` endpoint require/i);
-  assert.match(deployment, /does not treat labels, URL path\s+prefixes, or a parsed proxy URL as proof of live egress or candidate availability/i);
-  assert.match(deployment, /live regional egress remains unverified/i);
-  assert.match(deployment, /hard per-instance RAM cap/);
-  assert.match(deployment, /finite cgroup `memory\.max`/);
-  assert.doesNotMatch(deployment, /<shared-suga-host>|Create two \*\*separate worker-only Suga services\*\*/);
-  assert.match(deployment, /maximum five-hour lifetime/);
-  assert.match(deployment, /API pool is for serverless\s+isolates/);
-  assert.match(deployment, /closes idle clients after five\s+seconds/);
-  assert.match(deployment, /`53300` means `too_many_connections`/);
-  assert.match(workerReadme, /`53300` means too many connections/);
-  assert.match(workerReadme, /CAP_NET_RAW/);
-  assert.match(workerReadme, /Vercel Production API/);
-  assert.match(workerReadme, /AUTO_PINGER_REGIONS/);
-  assert.match(workerReadme, /AUTO_PINGER_AUTH_KEY/);
-  assert.match(workerReadme, /one Suga service/);
-  assert.doesNotMatch(workerReadme, /regional worker-only Suga services/);
-  assert.match(botReadme, /node combined\.mjs/);
-  assert.match(page, /Nish Servers are available right now/);
-  assert.match(page, /public_fallback_enabled/);
-  assert.match(serverSelection, /Feed fallback enabled/);
-  assert.match(serverSelection, /due EU\/Asia HTTPS monitor runs/);
+  for (const source of [deployment, workerReadme, rootEnvExample, sugaEnvExample, telegramEnvExample, page, serverSelection]) {
+    assert.doesNotMatch(source, /Germany|Singapore|Europe|Asia|AUTO_PINGER_EU|AUTO_PINGER_ASIA|OXYLABS|public.proxy/i);
+  }
   assert.match(page, /ICMP checks require the selected Nish Server/);
   assert.doesNotMatch(page, /AUTO_PINGER_AUTH_KEY/);
-  assert.doesNotMatch(page, /Production API requests are served by|Suga host|Vercel Production API environment|the provider may block it/i);
+  assert.match(serverSelection, /CPU and RAM appear only from its own healthy, unique health URL/);
   assert.match(apiRoute, /const env = process\.env/);
   assert.match(apiRoute, /dispatchAutoPingerRequest\(request, env/);
   assert.match(pagesMiddlewareSource, /const VERCEL_API_ORIGIN = "https:\/\/nishcloudphone\.vercel\.app"/);
@@ -155,37 +132,36 @@ test("production Pages proxies Auto Pinger requests to Vercel without forwarding
   }
 });
 
-test("Nish Server options use only configured regions and include the selected Europe and Asia-Pacific locations", () => {
+test("US location exposes exactly three named instance slots and ignores legacy locations", () => {
+  const servers = [
+    { id: "us", label: "NISH SERVER 1" },
+    { id: "us-2", label: "NISH SERVER 2" },
+    { id: "us-3", label: "NISH SERVER 3" },
+  ];
   assert.equal(AUTO_PINGER_DEFAULT_REGION, "us");
   assert.deepEqual(getAutoPingerRegions({}), []);
   assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "" }), []);
-  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us" }), [{ id: "us", label: "Nish Server · United States" }]);
-  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us,eu,asia,us,not a region" }), [
-    { id: "us", label: "Nish Server · United States" },
-    { id: "eu", label: "Nish Server · Europe · Germany egress" },
-    { id: "asia", label: "Nish Server · Asia-Pacific · Singapore egress" },
-  ]);
-  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "constructor" }), [
-    { id: "constructor", label: "Nish Server · CONSTRUCTOR" },
-  ]);
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us" }), servers);
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "us,us,us-2,unknown" }), servers);
+  assert.deepEqual(getAutoPingerRegions({ AUTO_PINGER_REGIONS: "unknown" }), []);
 });
 
 test("server recommendations require both secure usage readings and rank by load then latency", () => {
-  const servers = [{ id: "us" }, { id: "eu" }, { id: "asia" }, { id: "partial" }, { id: "unhealthy" }];
+  const servers = [{ id: "us" }, { id: "us-2" }, { id: "us-3" }, { id: "partial" }, { id: "unhealthy" }];
   const checks = {
     us: { status: "healthy", cpuPercent: 35, memoryPercent: 38, latencyMs: 40 },
-    eu: { status: "healthy", cpuPercent: 40, memoryPercent: 45, latencyMs: 90 },
-    asia: { status: "healthy", cpuPercent: 45, memoryPercent: 35, latencyMs: 60 },
+    "us-2": { status: "healthy", cpuPercent: 40, memoryPercent: 45, latencyMs: 90 },
+    "us-3": { status: "healthy", cpuPercent: 45, memoryPercent: 35, latencyMs: 60 },
     partial: { status: "healthy", cpuPercent: 0, memoryPercent: null, latencyMs: 1 },
     unhealthy: { status: "unavailable", cpuPercent: 0, memoryPercent: 0, latencyMs: 1 },
   };
   assert.equal(recommendedAutoPingerServerId(servers, checks), "us", "lowest maximum CPU/RAM load wins");
   checks.us = { ...checks.us, cpuPercent: 50, memoryPercent: 50, latencyMs: 30 };
-  checks.eu = { ...checks.eu, cpuPercent: 50, memoryPercent: 50, latencyMs: 20 };
-  checks.asia = { ...checks.asia, cpuPercent: 50, memoryPercent: 50, latencyMs: 10 };
-  assert.equal(recommendedAutoPingerServerId(servers, checks), "asia", "latency breaks equal-load ties");
-  checks.asia.latencyMs = checks.eu.latencyMs;
-  assert.equal(recommendedAutoPingerServerId(servers, checks), "eu", "configured list order breaks remaining ties");
+  checks["us-2"] = { ...checks["us-2"], cpuPercent: 50, memoryPercent: 50, latencyMs: 20 };
+  checks["us-3"] = { ...checks["us-3"], cpuPercent: 50, memoryPercent: 50, latencyMs: 10 };
+  assert.equal(recommendedAutoPingerServerId(servers, checks), "us-3", "latency breaks equal-load ties");
+  checks["us-3"].latencyMs = checks["us-2"].latencyMs;
+  assert.equal(recommendedAutoPingerServerId(servers, checks), "us-2", "configured list order breaks remaining ties");
 });
 
 test("Auto Pinger uses a compact server list with Select buttons and bounded 30-second latency polling", () => {
@@ -205,11 +181,10 @@ test("Auto Pinger uses a compact server list with Select buttons and bounded 30-
   assert.ok(list.includes("cpuPercent"));
   assert.ok(list.includes("memoryPercent"));
   assert.ok(list.includes("most headroom"));
-  assert.ok(list.includes("Headroom recommendations use measured CPU/RAM only for healthy direct servers"));
-  assert.ok(list.includes("Proxy CPU/RAM is not applicable"));
-  assert.ok(list.includes("const proxyRegion = isAutoPingerProxyRegion(server.id)"));
-  assert.ok(list.includes("const metricsApplicable = !proxyRegion"), "proxy resources remain not applicable even before the first health poll");
-  assert.ok(list.includes("Proxy configured"));
+  assert.ok(list.includes("CPU and RAM appear only from its own healthy, unique health URL"));
+  assert.ok(list.includes("Slots without a separate health URL show as not configured"));
+  assert.ok(list.includes("disabled={disabled || !configured}"));
+  assert.doesNotMatch(list, /Proxy|Germany|Singapore|Europe|Asia/);
   assert.ok(list.includes("role=\"meter\""));
   assert.ok(styles.includes(".auto-pinger-server-row"));
   assert.ok(styles.includes("grid-template-columns:minmax(0,1fr) minmax(128px,168px) minmax(108px,auto) auto"));
@@ -298,7 +273,10 @@ test("the API allowlists monitor fields and never persists submitted username, p
   const saved = await handlers.dispatch(request("/api/autopinger/monitors", {
     method: "POST",
     body: { targetUrl: "https://status.example/health", method: "HEAD", intervalSeconds: 300 },
-  }), { AUTO_PINGER_REGIONS: "us" }, ["monitors"], "POST");
+  }), {
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://us-health.example/health/autopinger" }),
+  }, ["monitors"], "POST");
   assert.equal(saved.status, 201);
   assert.deepEqual(storedInput, { targetUrl: "https://status.example/health", method: "HEAD", intervalSeconds: 300, serverRegion: "us" });
   assert.doesNotMatch(await saved.text(), /username|password|alice|plain-secret|headers|shard/i);
@@ -313,8 +291,10 @@ test("the API allowlists monitor fields and never persists submitted username, p
   assert.match(monitorSchema, /keyword TEXT/);
   assert.match(monitorSchema, /keyword_match/);
   assert.match(monitorSchema, /icmp_response/);
-  assert.match(monitorSchema, /proxy_unavailable.*proxy_error.*proxy_unsupported/);
-  assert.match(monitorSchema, /auto_pinger_last_result_check_v2/);
+  assert.match(monitorSchema, /ping_region IN \('us','us-2','us-3'\)/);
+  assert.doesNotMatch(monitorSchema, /Europe|Asia|Germany|Singapore/);
+  assert.match(monitorSchema, /auto_pinger_last_result_check_v3/);
+  assert.match(monitorSchema, /SET last_result='request_error'/);
   assert.match(monitorSchema, /last_result TEXT/);
   assert.match(monitorSchema, /last_status_code SMALLINT/);
   assert.match(monitorSchema, /last_latency_ms INTEGER/);
@@ -323,7 +303,7 @@ test("the API allowlists monitor fields and never persists submitted username, p
   assert.doesNotMatch(read("../db/schema.sql"), /nish_auto_pinger_account_shards/);
 });
 
-test("monitor server choices are returned from configuration and unavailable regions cannot be selected", async () => {
+test("monitor choices expose three US instances but only separately configured instances can be selected", async () => {
   let saved = null;
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
@@ -333,16 +313,19 @@ test("monitor server choices are returned from configuration and unavailable reg
     },
     validateTargetImpl: async value => new URL(value).href,
   });
+  const expectedServers = [
+    { id: "us", label: "NISH SERVER 1" },
+    { id: "us-2", label: "NISH SERVER 2" },
+    { id: "us-3", label: "NISH SERVER 3" },
+  ];
+  const currentUrl = "https://us-health.example/health/autopinger";
   const usOnly = await handlers.dispatch(request("/api/autopinger/monitors"), { AUTO_PINGER_REGIONS: "us" }, ["monitors"], "GET");
-  assert.deepEqual((await usOnly.json()).servers, [{ id: "us", label: "Nish Server · United States" }]);
+  assert.deepEqual((await usOnly.json()).servers, expectedServers);
 
-  const env = { AUTO_PINGER_REGIONS: "us,eu" };
+  const env = { AUTO_PINGER_REGIONS: "us", AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: currentUrl }) };
   const get = await handlers.dispatch(request("/api/autopinger/monitors"), env, ["monitors"], "GET");
   const listing = await get.json();
-  assert.deepEqual(listing.servers, [
-    { id: "us", label: "Nish Server · United States" },
-    { id: "eu", label: "Nish Server · Europe · Germany egress" },
-  ]);
+  assert.deepEqual(listing.servers, expectedServers);
   assert.equal(listing.defaultServerRegion, "us");
 
   const unconfigured = await handlers.dispatch(request("/api/autopinger/monitors", {
@@ -351,17 +334,28 @@ test("monitor server choices are returned from configuration and unavailable reg
   }), { AUTO_PINGER_REGIONS: "" }, ["monitors"], "POST");
   assert.equal(unconfigured.status, 400);
 
+  const serverTwoPending = await handlers.dispatch(request("/api/autopinger/monitors", {
+    method: "POST",
+    body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "us-2" },
+  }), env, ["monitors"], "POST");
+  assert.equal(serverTwoPending.status, 400);
+  assert.match(await serverTwoPending.text(), /needs its own health URL/);
+
+  const twoUrlEnv = {
+    ...env,
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: currentUrl, "us-2": "https://us-two.example/health/autopinger" }),
+  };
   const accepted = await handlers.dispatch(request("/api/autopinger/monitors", {
     method: "POST",
-    body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "eu" },
-  }), env, ["monitors"], "POST");
+    body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "us-2" },
+  }), twoUrlEnv, ["monitors"], "POST");
   assert.equal(accepted.status, 201);
-  assert.equal(saved.serverRegion, "eu");
+  assert.equal(saved.serverRegion, "us-2");
 
   const rejected = await handlers.dispatch(request("/api/autopinger/monitors", {
     method: "POST",
-    body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "asia" },
-  }), env, ["monitors"], "POST");
+    body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "legacy-lane" },
+  }), twoUrlEnv, ["monitors"], "POST");
   assert.equal(rejected.status, 400);
   assert.match(await rejected.text(), /available Nish Servers/i);
 });
@@ -378,7 +372,10 @@ test("keyword and ICMP monitor types are authenticated, validated, and passed to
     validateTargetImpl: async value => new URL(value).href,
     validateIcmpTargetImpl: async value => { icmpTargets.push(value); return value.toLowerCase(); },
   });
-  const env = { AUTO_PINGER_REGIONS: "us" };
+  const env = {
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://us-health.example/health/autopinger" }),
+  };
   const keyword = await handlers.dispatch(request("/api/autopinger/monitors", {
     method: "POST",
     body: { targetUrl: "https://status.example/health", monitorType: "keyword", keyword: "READY", method: "GET", intervalSeconds: 60, serverRegion: "us" },
@@ -412,7 +409,7 @@ test("keyword and ICMP monitor types are authenticated, validated, and passed to
   }
 });
 
-test("ICMP creation and updates are rejected on EU/Asia proxy routes while US ICMP remains available", async () => {
+test("ICMP is available on each configured US instance and rejects unknown instance IDs", async () => {
   let existing = { monitorType: "icmp", serverRegion: "us" };
   const created = [];
   const updated = [];
@@ -427,64 +424,75 @@ test("ICMP creation and updates are rejected on EU/Asia proxy routes while US IC
     validateTargetImpl: async value => new URL(value).href,
     validateIcmpTargetImpl: async value => { icmpValidationCalls++; return value.toLowerCase(); },
   });
-  const env = { AUTO_PINGER_REGIONS: "us,eu,asia" };
+  const env = {
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({
+      us: "https://one.example/health/autopinger",
+      "us-2": "https://two.example/health/autopinger",
+      "us-3": "https://three.example/health/autopinger",
+    }),
+  };
   const requestIcmp = (serverRegion = "us") => request("/api/autopinger/monitors", {
     method: "POST",
     body: { targetUrl: "8.8.8.8", monitorType: "icmp", method: "GET", intervalSeconds: 60, serverRegion },
   });
 
-  const regionalCreate = await handlers.dispatch(requestIcmp("eu"), env, ["monitors"], "POST");
-  assert.equal(regionalCreate.status, 400);
-  assert.match(await regionalCreate.text(), /ICMP.*directly|ICMP.*supported/i);
-  assert.equal(icmpValidationCalls, 0, "regional ICMP is rejected before target validation or persistence");
-  assert.equal(created.length, 0);
+  for (const serverRegion of ["us", "us-2", "us-3"]) {
+    const response = await handlers.dispatch(requestIcmp(serverRegion), env, ["monitors"], "POST");
+    assert.equal(response.status, 201);
+    assert.equal(created.at(-1).serverRegion, serverRegion);
+  }
+  const unknownInstance = await handlers.dispatch(requestIcmp("legacy-lane"), env, ["monitors"], "POST");
+  assert.equal(unknownInstance.status, 400);
+  assert.match(await unknownInstance.text(), /available Nish Servers/i);
+  assert.equal(icmpValidationCalls, 3, "unknown instance IDs are rejected before target validation");
 
-  const regionalAsiaCreate = await handlers.dispatch(requestIcmp("asia"), env, ["monitors"], "POST");
-  assert.equal(regionalAsiaCreate.status, 400);
-  assert.equal(icmpValidationCalls, 0);
-
-  const regionalMove = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}`, {
-    method: "PATCH", body: { serverRegion: "eu" },
+  const invalidMove = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}`, {
+    method: "PATCH", body: { serverRegion: "legacy-lane" },
   }), env, ["monitors", MONITOR], "PATCH");
-  assert.equal(regionalMove.status, 400, "an existing ICMP monitor cannot be moved to a proxy route");
+  assert.equal(invalidMove.status, 400);
   assert.equal(updated.length, 0);
 
-  existing = { monitorType: "icmp", serverRegion: "eu" };
-  const regionalTargetChange = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}`, {
+  existing = { monitorType: "icmp", serverRegion: "us-2" };
+  const targetChange = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}`, {
     method: "PATCH", body: { targetUrl: "https://status.example/health" },
   }), env, ["monitors", MONITOR], "PATCH");
-  assert.equal(regionalTargetChange.status, 400, "a target-only update cannot leave an existing ICMP monitor on a proxy route");
-  assert.equal(updated.length, 0);
+  assert.equal(targetChange.status, 200, "ICMP edits stay valid on a configured US instance");
+  assert.equal(updated.length, 1);
 
-  existing = { monitorType: "http", serverRegion: "asia" };
-  const regionalTypeChange = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}`, {
+  existing = { monitorType: "http", serverRegion: "us-3" };
+  const typeChange = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}`, {
     method: "PATCH", body: { targetUrl: "8.8.8.8", monitorType: "icmp", method: "GET" },
   }), env, ["monitors", MONITOR], "PATCH");
-  assert.equal(regionalTypeChange.status, 400, "an HTTP monitor on a proxy route cannot be changed to ICMP without moving it to US");
-  assert.equal(updated.length, 0);
-
-  existing = { monitorType: "icmp", serverRegion: "us" };
-  const usCreate = await handlers.dispatch(requestIcmp("us"), env, ["monitors"], "POST");
-  assert.equal(usCreate.status, 201);
-  assert.equal(icmpValidationCalls, 2, "the rejected type-change target is validated before the existing route is loaded, but it is never saved");
-  assert.equal(created.length, 1);
+  assert.equal(typeChange.status, 200);
+  assert.equal(updated.length, 2);
 });
 
-test("authenticated server health route uses the shared key and returns only configured real probe readings", async () => {
+test("authenticated server health route probes only individually configured US instances", async () => {
   const authKey = "f".repeat(64);
   const checked = [];
   const env = {
-    AUTO_PINGER_REGIONS: "us,eu",
+    AUTO_PINGER_REGIONS: "us",
     AUTO_PINGER_HEALTH_URLS: JSON.stringify({
       us: "https://us-health.example.test/us/health/autopingerupstream",
-      eu: "https://eu-health.example.test/health/autopinger?token=must-not-leak",
+      "us-2": "https://us-two.example.test/health/autopinger?token=must-not-leak",
     }),
     AUTO_PINGER_AUTH_KEY: authKey,
   };
   const targets = parseAutoPingerHealthTargets(env);
   assert.equal(targets.get("us").status, "configured");
-  assert.equal(targets.get("eu").status, "misconfigured");
+  assert.equal(targets.get("us-2").status, "misconfigured");
+  assert.equal(targets.get("us-3").status, "not_configured");
   assert.doesNotMatch(JSON.stringify([...targets]), /must-not-leak/);
+  const duplicatedTargets = parseAutoPingerHealthTargets({
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({
+      us: "https://shared.example/health/autopinger",
+      "us-2": "https://shared.example/health/autopinger",
+    }),
+  });
+  assert.equal(duplicatedTargets.get("us").status, "misconfigured");
+  assert.equal(duplicatedTargets.get("us-2").status, "misconfigured", "one endpoint cannot be assigned to two instance identities");
 
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
@@ -499,7 +507,8 @@ test("authenticated server health route uses the shared key and returns only con
   assert.deepEqual(checked, [{ url: "https://us-health.example.test/us/health/autopingerupstream", region: "us", authKey, timeoutMs: 1_800 }]);
   assert.deepEqual(await response.json(), { servers: [
     { id: "us", status: "healthy", latencyMs: 24, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: "2026-12-12T00:00:00.000Z" },
-    { id: "eu", status: "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: false, checkedAt: "2026-12-12T00:00:00.000Z" },
+    { id: "us-2", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
+    { id: "us-3", status: "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
   ] });
 
   const guest = createAutoPingerHandlers({ getUserImpl: async () => null, probeHealthImpl: async () => { throw new Error("must not probe for guests"); } });
@@ -520,24 +529,26 @@ test("server latency checks fail closed when AUTO_PINGER_AUTH_KEY is missing or 
       ...(authKey === undefined ? {} : { AUTO_PINGER_AUTH_KEY: authKey }),
     };
     const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
-    assert.deepEqual(await response.json(), { servers: [{
-      id: "us", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null,
-      metricsAvailable: false, metricsApplicable: true, checkedAt: null,
-    }] });
+    assert.deepEqual(await response.json(), { servers: [
+      { id: "us", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
+      { id: "us-2", status: "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
+      { id: "us-3", status: "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
+    ] });
   }
   assert.equal(healthCalls.length, 0, "no health or metrics network request occurs without a valid shared key");
 });
 
-test("authenticated server route uses the US probe for Oxylabs status and never reuses US metrics for proxy regions", async () => {
+test("each configured US instance gets an independent authenticated health and metrics probe", async () => {
   const token = "d".repeat(64);
   const metricsCalls = [];
+  const urls = {
+    us: "https://server-one.example/health/autopinger",
+    "us-2": "https://server-two.example/health/autopinger",
+    "us-3": "https://server-three.example/health/autopinger",
+  };
   const env = {
-    AUTO_PINGER_REGIONS: "us,eu,asia",
-    AUTO_PINGER_HEALTH_URLS: JSON.stringify({
-      us: "https://shared.example/us/health/autopinger",
-      eu: "https://eu-only.example/eu/health/autopinger",
-      asia: "https://asia-only.example/asia/health/autopinger",
-    }),
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify(urls),
     AUTO_PINGER_AUTH_KEY: token,
   };
   const healthCalls = [];
@@ -545,57 +556,63 @@ test("authenticated server route uses the US probe for Oxylabs status and never 
     getUserImpl: async () => ({ id: OWNER }),
     probeHealthImpl: async (url, region, options) => {
       healthCalls.push({ url, authKey: options.authKey, region, timeoutMs: options.timeoutMs });
-      return { status: "healthy", latencyMs: 20, checkedAt: "2026-12-12T00:00:00.000Z", proxyRegions: ["eu", "asia"] };
+      return { status: "healthy", latencyMs: 20 + Number(region.endsWith("2") ? 1 : region.endsWith("3") ? 2 : 0), checkedAt: "2026-12-12T00:00:00.000Z" };
     },
     probeMetricsImpl: async (url, suppliedToken, region, options) => {
       metricsCalls.push({ url, token: suppliedToken, region, timeoutMs: options.timeoutMs });
-      return { ok: true, cpuPercent: 20, memoryPercent: 40 };
+      const suffix = region === "us" ? 0 : Number(region.slice(-1));
+      return { ok: true, cpuPercent: 10 * (suffix || 1), memoryPercent: 20 + 10 * (suffix || 1) };
     },
   });
   const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
   const data = await response.json();
   assert.equal(response.status, 200);
-  assert.deepEqual(healthCalls, [
-    { url: "https://shared.example/us/health/autopinger", authKey: token, region: "us", timeoutMs: 1_800 },
-  ]);
-  assert.deepEqual(metricsCalls, [
-    { url: "https://shared.example/us/health/autopinger", token, region: "us", timeoutMs: 1_800 },
-  ]);
+  assert.deepEqual(healthCalls, ["us", "us-2", "us-3"].map(region => ({
+    url: urls[region], authKey: token, region, timeoutMs: 1_800,
+  })));
+  assert.deepEqual(metricsCalls, ["us", "us-2", "us-3"].map((region, index) => ({
+    url: urls[region], token, region, timeoutMs: 1_800,
+  })));
   assert.deepEqual(data.servers, [
-    { id: "us", status: "healthy", latencyMs: 20, cpuPercent: 20, memoryPercent: 40, metricsAvailable: true, metricsApplicable: true, checkedAt: "2026-12-12T00:00:00.000Z" },
-    { id: "eu", status: "proxy_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: false, checkedAt: "2026-12-12T00:00:00.000Z" },
-    { id: "asia", status: "proxy_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: false, checkedAt: "2026-12-12T00:00:00.000Z" },
+    { id: "us", status: "healthy", latencyMs: 20, cpuPercent: 10, memoryPercent: 30, metricsAvailable: true, metricsApplicable: true, checkedAt: "2026-12-12T00:00:00.000Z" },
+    { id: "us-2", status: "healthy", latencyMs: 21, cpuPercent: 20, memoryPercent: 40, metricsAvailable: true, metricsApplicable: true, checkedAt: "2026-12-12T00:00:00.000Z" },
+    { id: "us-3", status: "healthy", latencyMs: 22, cpuPercent: 30, memoryPercent: 50, metricsAvailable: true, metricsApplicable: true, checkedAt: "2026-12-12T00:00:00.000Z" },
   ]);
   assert.equal(JSON.stringify(data).includes(token), false, "the shared key is never returned to the signed-in browser");
-  assert.doesNotMatch(JSON.stringify(data), /shared\.example|eu-only|asia-only|Bearer|AUTO_PINGER_AUTH_KEY|d{16}/);
+  assert.doesNotMatch(JSON.stringify(data), /server-one\.example|server-two\.example|server-three\.example|Bearer|AUTO_PINGER_AUTH_KEY|d{16}/);
 });
 
-test("server cards distinguish enabled public-feed fallback from explicit gateway configuration", async () => {
+test("a single health URL supplies metrics to only its own card", async () => {
   const token = "a".repeat(64);
+  const metricTargets = [];
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
     probeHealthImpl: async () => ({
       status: "healthy",
       latencyMs: 20,
       checkedAt: "2026-12-12T00:00:00.000Z",
-      proxyRegions: [],
-      publicProxyFeedsEnabled: true,
+      legacyProxyFieldsMustBeIgnored: true,
     }),
-    probeMetricsImpl: async () => null,
+    probeMetricsImpl: async (_url, _token, region) => {
+      metricTargets.push(region);
+      return { ok: true, cpuPercent: 12.5, memoryPercent: 33.3 };
+    },
   });
   const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), {
-    AUTO_PINGER_REGIONS: "us,eu,asia",
-    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://shared.example/health/autopinger" }),
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://server-one.example/health/autopinger" }),
     AUTO_PINGER_AUTH_KEY: token,
   }, ["servers", "latency"], "GET");
   const data = await response.json();
   assert.equal(response.status, 200);
-  assert.deepEqual(data.servers.map(server => [server.id, server.status]), [
-    ["us", "healthy"],
-    ["eu", "public_fallback_enabled"],
-    ["asia", "public_fallback_enabled"],
+  assert.deepEqual(metricTargets, ["us"]);
+  assert.deepEqual(data.servers.map(server => [server.id, server.status, server.cpuPercent, server.memoryPercent]), [
+    ["us", "healthy", 12.5, 33.3],
+    ["us-2", "not_configured", null, null],
+    ["us-3", "not_configured", null, null],
   ]);
   assert.equal(JSON.stringify(data).includes(token), false);
+  assert.doesNotMatch(JSON.stringify(data), /server-one\.example/);
 });
 
 test("local Suga health fixture reproduces an unavailable card on a rejected health response and recovers with matching auth", async () => {
@@ -726,7 +743,7 @@ test("storage changes an existing monitor's server region and queues its next pi
     async query(sqlValue, params = []) {
       const sql = String(sqlValue).replace(/\s+/g, " ").trim();
       queries.push({ sql, params: [...params] });
-      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql) || sql.startsWith("WITH migration AS")) return { rows: [] };
       if (sql.startsWith("UPDATE public.\"AUTO_PINGER_DATA\"")) {
         return { rows: [{ ...original, ping_region: params[6], next_ping_at: new Date(), updated_at: new Date() }] };
       }
@@ -735,13 +752,17 @@ test("storage changes an existing monitor's server region and queues its next pi
   });
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
   const env = { AIVEN_DATABASE_URL: databaseUrl };
-  const monitor = await store.updateMonitor(OWNER, MONITOR, { serverRegion: "eu" }, env);
-  assert.equal(monitor.serverRegion, "eu");
+  const monitor = await store.updateMonitor(OWNER, MONITOR, { serverRegion: "us-2" }, env);
+  assert.equal(monitor.serverRegion, "us-2");
   const update = queries.find(call => call.sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE}`));
   assert.ok(update.sql.includes("ping_region=COALESCE($7,ping_region)"));
   assert.ok(update.sql.includes("$7::text IS NOT NULL"));
-  assert.equal(update.params[6], "eu");
+  assert.equal(update.params[6], "us-2");
+  await assert.rejects(() => store.updateMonitor(OWNER, MONITOR, { serverRegion: "legacy-lane" }, env), error => error.code === "AUTOPINGER_INVALID_REGION");
   await assert.rejects(() => store.updateMonitor(OWNER, MONITOR, { serverRegion: "not a region" }, env), error => error.code === "AUTOPINGER_INVALID_REGION");
+  await assert.rejects(() => store.createMonitor(OWNER, {
+    targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "legacy-lane",
+  }, env), error => error.code === "AUTOPINGER_INVALID_REGION");
   await store.close();
 });
 
@@ -780,10 +801,10 @@ test("one-time legacy import copies saved ping data into AUTO_PINGER_DATA withou
     target_url: "https://status.example/health",
     method: "HEAD",
     interval_seconds: 300,
-    ping_region: "eu",
+    ping_region: "legacy-lane",
     enabled: true,
     next_ping_at: new Date("2026-01-01T00:05:00.000Z"),
-    last_result: "http_error",
+    last_result: "proxy_error",
     last_status_code: 503,
     last_latency_ms: 45,
     last_checked_at: new Date("2026-01-01T00:00:00.000Z"),
@@ -798,7 +819,7 @@ test("one-time legacy import copies saved ping data into AUTO_PINGER_DATA withou
       return {
         async query(sqlValue, params = []) {
           const sql = String(sqlValue).replace(/\s+/g, " ").trim();
-          if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)) return { rows: [] };
+          if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql) || sql.startsWith("WITH migration AS")) return { rows: [] };
           if (sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`)) {
             imported.push({ sql, params: [...params] });
             return { rows: [{ id: params[0] }] };
@@ -843,8 +864,8 @@ test("one-time legacy import copies saved ping data into AUTO_PINGER_DATA withou
   assert.equal(imported[0].params[1], OWNER);
   assert.equal(imported[0].params[2], "https://status.example/health");
   assert.equal(imported[0].params[4], 300);
-  assert.equal(imported[0].params[5], "eu");
-  assert.equal(imported[0].params[8], "http_error");
+  assert.equal(imported[0].params[5], "us", "legacy non-US assignments are rehomed to the default US instance");
+  assert.equal(imported[0].params[8], "request_error", "legacy proxy outcomes are normalized to a generic failure");
   assert.equal(imported[0].params[9], 503);
   assert.equal(imported[0].params[10], 45);
   assert.equal(imported[0].params[14], "http");
@@ -856,7 +877,7 @@ test("legacy migration imports valid ICMP and keyword monitor fields when the so
   const targetUrl = "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require";
   const sourceRows = [
     { id: MONITOR, user_id: OWNER, target_url: "8.8.8.8", method: "GET", interval_seconds: 60, ping_region: "us", monitor_type: "icmp", keyword: null, enabled: true, next_ping_at: new Date(), last_result: "icmp_response", last_status_code: null, last_latency_ms: 12, last_checked_at: new Date(), created_at: new Date(), updated_at: new Date() },
-    { id: "33333333-3333-4333-8333-333333333333", user_id: OWNER, target_url: "https://status.example/health", method: "GET", interval_seconds: 300, ping_region: "eu", monitor_type: "keyword", keyword: "READY", enabled: true, next_ping_at: new Date(), last_result: "keyword_match", last_status_code: 200, last_latency_ms: 45, last_checked_at: new Date(), created_at: new Date(), updated_at: new Date() },
+    { id: "33333333-3333-4333-8333-333333333333", user_id: OWNER, target_url: "https://status.example/health", method: "GET", interval_seconds: 300, ping_region: "legacy-lane", monitor_type: "keyword", keyword: "READY", enabled: true, next_ping_at: new Date(), last_result: "keyword_match", last_status_code: 200, last_latency_ms: 45, last_checked_at: new Date(), created_at: new Date(), updated_at: new Date() },
   ];
   const imports = [];
   let read = false;
@@ -865,7 +886,7 @@ test("legacy migration imports valid ICMP and keyword monitor fields when the so
     if (host === "account-db.aivencloud.com") return {
       async query(sqlValue, params = []) {
         const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
-        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)) return { rows: [] };
+        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql) || sql.startsWith("WITH migration AS")) return { rows: [] };
         if (sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`)) {
           imports.push({ sql, params: [...params] });
           return { rows: [{ id: params[0] }] };
@@ -910,6 +931,7 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
         const sql = String(sqlValue).replace(/\s+/g, " ").trim();
         queries.push({ hostname, sql, params: [...params] });
         if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)
+          || sql.startsWith("WITH migration AS")
           || sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
         if (sql.startsWith("WITH owned AS")) {
           insertedHosts.push(hostname);
@@ -1008,7 +1030,7 @@ test("concurrent monitor creation serializes by owner and cannot exceed the 25-m
     on() {},
     async query(sqlValue) {
       const sql = String(sqlValue).replace(/\s+/g, " ").trim();
-      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql) || sql.startsWith("WITH migration AS")) return { rows: [] };
       throw new Error(`Unexpected pool-level query: ${sql}`);
     },
     async connect() {
@@ -1114,6 +1136,7 @@ test("monitor creation retries transient idempotent schema setup without replayi
       async query(sqlValue, params = []) {
         const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
         if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)
+          || sql.startsWith("WITH migration AS")
           || sql.startsWith("SELECT pg_advisory_xact_lock")) {
           if (/^(BEGIN|COMMIT|ROLLBACK)(?:\s|$)/i.test(sql) || sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
           if (poolIndex === 0 && firstPoolSchemaAttempts++ === 0) {
@@ -1160,6 +1183,7 @@ test("storage persists keyword settings and ICMP monitor types while keeping leg
     async query(sqlValue, params = []) {
       const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
       if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)
+        || sql.startsWith("WITH migration AS")
         || sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
       if (sql.startsWith("WITH owned AS")) {
         inserts.push({ sql, params: [...params] });
@@ -1240,7 +1264,7 @@ test("Auto Pinger monitor reads reset a stale database pool and retry without mu
       async query(sqlValue) {
         const sql = String(sqlValue).replace(/\s+/g, " ").trim();
         pool.statements.push(sql);
-        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql) || sql.startsWith("WITH migration AS")) return { rows: [] };
         if (sql.startsWith("SELECT id,user_id,")) {
           if (!failedFirstRead) {
             failedFirstRead = true;
@@ -1334,7 +1358,10 @@ test("monitor creation failures retain only a safe create-operation code in diag
   const response = await handlers.dispatch(request("/api/autopinger/monitors", {
     method: "POST",
     body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60 },
-  }), { AUTO_PINGER_REGIONS: "us" }, ["monitors"], "POST");
+  }), {
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://us-health.example/health/autopinger" }),
+  }, ["monitors"], "POST");
   assert.equal(response.status, 503);
   assert.equal((await response.json()).error, "There was a server error. Please try again shortly.");
   assert.deepEqual(logs, [["[autopinger api] request failed", { operation: "create_monitor", name: "Error", code: "ETIMEDOUT" }]]);
