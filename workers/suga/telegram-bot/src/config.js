@@ -115,6 +115,7 @@ export function loadConfig(env = process.env) {
     telegramBotToken,
     autoPingerRegion: normalizeHealthRegion(env.AUTO_PINGER_REGION),
     autoPingerAuthKey: normalizeAutoPingerAuthKey(env.AUTO_PINGER_AUTH_KEY),
+    autoPingerSupervisedWorkers: ["1", "true", "yes", "on"].includes(String(env.AUTO_PINGER_SUPERVISED_WORKERS || "").trim().toLowerCase()),
     telegramApiBase: String(env.TELEGRAM_API_BASE || "https://api.telegram.org").replace(/\/+$/, ""),
     telegramMode: modeRaw,
     telegramWebhookUrl: webhookUrl,

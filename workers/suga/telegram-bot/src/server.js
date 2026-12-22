@@ -58,6 +58,24 @@ function usagePercent(value) {
     : null;
 }
 
+const AUTO_PINGER_HEALTH_REGIONS = new Set(["us", "us-2", "us-3"]);
+
+function normalizedWorkerHealthSnapshots(value, now = Date.now()) {
+  const snapshots = new Map();
+  if (!value || typeof value !== "object" || Array.isArray(value)) return snapshots;
+  for (const [region, snapshot] of Object.entries(value)) {
+    const sampledAt = Number(snapshot?.sampledAt);
+    if (!AUTO_PINGER_HEALTH_REGIONS.has(region) || !Number.isSafeInteger(sampledAt)
+        || sampledAt <= 0 || sampledAt > now + 5_000) continue;
+    snapshots.set(region, Object.freeze({
+      cpuPercent: usagePercent(snapshot?.cpuPercent),
+      memoryPercent: usagePercent(snapshot?.memoryPercent),
+      sampledAt,
+    }));
+  }
+  return snapshots;
+}
+
 export function createAppServer({
   config,
   botHandler,
@@ -67,9 +85,11 @@ export function createAppServer({
   sampleResources = createAutoPingerResourceSampler(),
 }) {
   const normalizedWebhookPath = webhookPath.startsWith("/") ? webhookPath : `/${webhookPath}`;
+  let workerHealthSnapshots = new Map();
+
   // Prime the CPU usage delta before the first authenticated metrics probe.
   // The initial sample is only a baseline, not a reported usage measurement.
-  if (config.autoPingerRegion && config.autoPingerAuthKey) {
+  if (!config.autoPingerSupervisedWorkers && config.autoPingerRegion && config.autoPingerAuthKey) {
     try { void Promise.resolve(sampleResources()).catch(() => {}); }
     catch { /* Metrics remain unavailable rather than affecting the health listener. */ }
   }
@@ -91,33 +111,62 @@ export function createAppServer({
     }
 
     const autoPingerRoute = parseAutoPingerHealthPath(pathname);
-    if (method === "GET" && autoPingerRoute && config.autoPingerRegion
-        && (!autoPingerRoute.region || autoPingerRoute.region === config.autoPingerRegion)) {
-      if (!hasAutoPingerAuthAccess(req, config.autoPingerAuthKey)) {
-        sendJson(res, 404, { ok: false, error: "Not found" });
-        return;
-      }
-      if (!autoPingerRoute.metrics) {
-        sendJson(res, 200, {
-          ok: true,
-          service: "nish-auto-pinger",
-          region: config.autoPingerRegion,
-        });
-        return;
-      }
-      try {
-        const usage = await sampleResources();
-        const cpuPercent = usagePercent(usage?.cpuPercent);
-        const memoryPercent = usagePercent(usage?.memoryPercent);
-        if (cpuPercent == null && memoryPercent == null) {
-          sendJson(res, 503, { ok: false, error: "Usage data unavailable" });
+    const autoPingerRegion = autoPingerRoute?.region || config.autoPingerRegion;
+    if (method === "GET" && autoPingerRoute) {
+      if (config.autoPingerSupervisedWorkers) {
+        if (!AUTO_PINGER_HEALTH_REGIONS.has(autoPingerRegion)
+            || !hasAutoPingerAuthAccess(req, config.autoPingerAuthKey)) {
+          sendJson(res, 404, { ok: false, error: "Not found" });
           return;
         }
-        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: config.autoPingerRegion, cpuPercent, memoryPercent });
-      } catch {
-        sendJson(res, 503, { ok: false, error: "Usage data unavailable" });
+        const snapshot = workerHealthSnapshots.get(autoPingerRegion);
+        const snapshotAge = snapshot ? Date.now() - snapshot.sampledAt : Infinity;
+        if (!snapshot || snapshotAge < -5_000 || snapshotAge > 30_000) {
+          sendJson(res, 503, { ok: false, error: "Worker unavailable" });
+          return;
+        }
+        if (!autoPingerRoute.metrics) {
+          sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion });
+          return;
+        }
+        const cpuPercent = usagePercent(snapshot.cpuPercent);
+        const memoryPercent = usagePercent(snapshot.memoryPercent);
+        if (cpuPercent == null && memoryPercent == null) {
+          sendJson(res, 503, { ok: false, error: "Worker metrics unavailable" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion, cpuPercent, memoryPercent });
+        return;
       }
-      return;
+
+      if (config.autoPingerRegion && AUTO_PINGER_HEALTH_REGIONS.has(autoPingerRegion)
+          && (!autoPingerRoute.region || autoPingerRoute.region === config.autoPingerRegion)) {
+        if (!hasAutoPingerAuthAccess(req, config.autoPingerAuthKey)) {
+          sendJson(res, 404, { ok: false, error: "Not found" });
+          return;
+        }
+        if (!autoPingerRoute.metrics) {
+          sendJson(res, 200, {
+            ok: true,
+            service: "nish-auto-pinger",
+            region: autoPingerRegion,
+          });
+          return;
+        }
+        try {
+          const usage = await sampleResources();
+          const cpuPercent = usagePercent(usage?.cpuPercent);
+          const memoryPercent = usagePercent(usage?.memoryPercent);
+          if (cpuPercent == null && memoryPercent == null) {
+            sendJson(res, 503, { ok: false, error: "Usage data unavailable" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion, cpuPercent, memoryPercent });
+        } catch {
+          sendJson(res, 503, { ok: false, error: "Usage data unavailable" });
+        }
+        return;
+      }
     }
 
     if (method === "GET" && (pathname === "/" || pathname === "/health" || pathname === "/healthz")) {
@@ -196,5 +245,9 @@ export function createAppServer({
     server,
     listen,
     close,
+    setAutoPingerWorkerHealthSnapshots(value) {
+      workerHealthSnapshots = normalizedWorkerHealthSnapshots(value);
+      return workerHealthSnapshots.size;
+    },
   };
 }

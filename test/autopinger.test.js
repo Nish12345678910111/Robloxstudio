@@ -484,6 +484,18 @@ test("authenticated server health route probes only individually configured US i
   assert.equal(targets.get("us-2").status, "misconfigured");
   assert.equal(targets.get("us-3").status, "not_configured");
   assert.doesNotMatch(JSON.stringify([...targets]), /must-not-leak/);
+  const combinedServiceTargets = parseAutoPingerHealthTargets({
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({
+      us: "https://shared-suga.example/health/autopinger",
+      "us-2": "https://shared-suga.example/us-2/health/autopinger",
+      "us-3": "https://shared-suga.example/us-3/health/autopinger",
+    }),
+  });
+  assert.deepEqual([...combinedServiceTargets].map(([region, target]) => [region, target.status]), [
+    ["us", "configured"], ["us-2", "configured"], ["us-3", "configured"],
+  ], "distinct region paths let the dashboard probe all three workers on one Suga service");
+
   const duplicatedTargets = parseAutoPingerHealthTargets({
     AUTO_PINGER_REGIONS: "us",
     AUTO_PINGER_HEALTH_URLS: JSON.stringify({

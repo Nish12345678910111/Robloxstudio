@@ -42,8 +42,14 @@ class FakeChild extends EventEmitter {
     this.exitCode = null;
     this.signalCode = null;
     this.signals = [];
+    this.messages = [];
     this.stdout = new PassThrough();
     this.stderr = new PassThrough();
+  }
+
+  send(message) {
+    this.messages.push(message);
+    return true;
   }
 
   kill(signal) {
@@ -88,6 +94,7 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.AIVEN_DATABASE_URL, undefined);
   assert.equal(telegram.AUTO_PINGER_REGION, "us");
   assert.equal(telegram.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
+  assert.equal(telegram.AUTO_PINGER_SUPERVISED_WORKERS, "true");
   assert.equal(telegram.AUTO_PINGER_WORKER_ONLY, undefined);
   assert.equal(telegram.AUTO_PINGER_MAX_CONCURRENT_PINGS, undefined);
   assert.doesNotMatch(JSON.stringify(telegram), /proxy/i);
@@ -95,9 +102,11 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
   assert.equal(worker.AUTO_PINGER_REGION, "us");
   assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
-  assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined);
+  assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined, "worker-only processes do not need the dashboard auth key");
   assert.equal(worker.AUTO_PINGER_WORKER_ONLY, undefined);
-  assert.equal(worker.PORT, undefined);
+  assert.equal(worker.HOST, undefined);
+  assert.equal(worker.PORT, undefined, "workers do not bind health ports; the combined Telegram listener serves all regions");
+  assert.equal(worker.AUTO_PINGER_METRICS_SCOPE, "process");
   assert.equal(worker.PATH, "/usr/bin");
   assert.equal(worker.HOME, "/home/suga");
   assert.equal(worker.TELEGRAM_BOT_TOKEN, undefined);
@@ -110,7 +119,7 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(shouldRunSugaWorkerOnly({}), false);
 });
 
-test("combined Suga launcher starts both apps directly and forwards graceful shutdown", async () => {
+test("one combined Suga service runs all US workers, shares one health listener, and forwards every log", async () => {
   const calls = [];
   const logs = [];
   const children = [];
@@ -136,32 +145,55 @@ test("combined Suga launcher starts both apps directly and forwards graceful shu
     },
   });
 
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls.map(call => call.args), [["index.mjs"], ["src/index.js"]]);
-  assert.ok(calls[0].options.cwd.endsWith("/workers/suga"));
-  assert.ok(calls[1].options.cwd.endsWith("/workers/suga/telegram-bot"));
-  assert.deepEqual(calls[0].options.stdio, ["inherit", "pipe", "pipe"]);
-  assert.deepEqual(calls[1].options.stdio, ["inherit", "pipe", "pipe"]);
-  assert.equal(calls[0].options.env.TELEGRAM_BOT_TOKEN, undefined);
-  assert.equal(calls[0].options.env.AUTO_PINGER_AUTH_KEY, undefined, "the scheduler child does not receive the listener's shared key");
-  assert.equal(calls[0].options.env.AUTO_PINGER_WORKER_ONLY, undefined);
-  assert.equal(calls[1].options.env.AIVEN_DATABASE_URL, undefined);
-  assert.equal(calls[1].options.env.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
-  assert.equal(calls[1].options.env.AUTO_PINGER_REGION, "us", "the Telegram child receives only the supported US health identity");
-  assert.equal(supervisor.children.length, 2);
+  assert.equal(calls.length, 4, "three isolated queue workers and the Telegram/API listener share one service");
+  assert.deepEqual(calls.map(call => call.args), [["index.mjs"], ["index.mjs"], ["index.mjs"], ["src/index.js"]]);
+  assert.ok(calls.slice(0, 3).every(call => call.options.cwd.endsWith("/workers/suga")));
+  assert.ok(calls[3].options.cwd.endsWith("/workers/suga/telegram-bot"));
+  assert.ok(calls.every(call => call.options.stdio.join(",") === "inherit,pipe,pipe,ipc"));
+  assert.deepEqual(calls.slice(0, 3).map(call => call.options.env.AUTO_PINGER_REGION), ["us", "us-2", "us-3"]);
+  assert.ok(calls.slice(0, 3).every(call => call.options.env.AIVEN_DATABASE_URL === ENV.AIVEN_DATABASE_URL));
+  assert.ok(calls.slice(0, 3).every(call => call.options.env.AUTO_PINGER_AUTH_KEY === undefined));
+  assert.ok(calls.slice(0, 3).every(call => call.options.env.HOST === undefined && call.options.env.PORT === undefined));
+  assert.ok(calls.slice(0, 3).every(call => call.options.env.AUTO_PINGER_METRICS_SCOPE === "process"));
+  assert.ok(calls.slice(0, 3).every(call => call.options.env.TELEGRAM_BOT_TOKEN === undefined));
+  assert.equal(calls[3].options.env.PORT, "3000", "only the public Telegram service owns the Suga-assigned port");
+  assert.equal(calls[3].options.env.AIVEN_DATABASE_URL, undefined);
+  assert.equal(calls[3].options.env.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
+  assert.equal(calls[3].options.env.AUTO_PINGER_REGION, "us");
+  assert.equal(calls[3].options.env.AUTO_PINGER_SUPERVISED_WORKERS, "true");
+  assert.equal(supervisor.children.length, 4);
+
+  const sampledAt = Date.now();
+  children[0].emit("message", { type: "auto-pinger-worker-health", region: "us", cpuPercent: 10.1, memoryPercent: 25, sampledAt });
+  children[1].emit("message", { type: "auto-pinger-worker-health", region: "us-2", cpuPercent: 22.2, memoryPercent: 50, sampledAt });
+  children[2].emit("message", { type: "auto-pinger-worker-health", region: "us-3", cpuPercent: 33.3, memoryPercent: 75, sampledAt });
+  children[1].emit("message", { type: "auto-pinger-worker-health", region: "us-3", cpuPercent: 99, memoryPercent: 99, sampledAt });
+  assert.deepEqual(children[3].messages.at(-1), {
+    type: "auto-pinger-worker-health-snapshots",
+    snapshots: {
+      us: { cpuPercent: 10.1, memoryPercent: 25, sampledAt },
+      "us-2": { cpuPercent: 22.2, memoryPercent: 50, sampledAt },
+      "us-3": { cpuPercent: 33.3, memoryPercent: 75, sampledAt },
+    },
+  }, "the single public listener receives each worker's validated health and process metrics");
+  children[3].emit("message", { type: "auto-pinger-worker-health-subscribe" });
+  assert.deepEqual(children[3].messages.at(-1), children[3].messages.at(-2), "the shared listener can request a fresh snapshot after it installs its IPC handler");
 
   children[0].stdout.write('[suga] {"event":"worker-started"}\n');
   children[0].stderr.write('[us-auto-pinger] {"event":"idle-pool-error"}\n');
-  children[1].stderr.write('{"level":"warn","msg":"telegram warning"}\n');
+  children[1].stderr.write('[us-2-auto-pinger] {"event":"worker-started"}\n');
+  children[2].stdout.write('[us-3-auto-pinger] {"event":"worker-started"}\n');
+  children[3].stderr.write('{"level":"warn","msg":"telegram warning"}\n');
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(stdoutText, '[us-auto-pinger] {"event":"worker-started"}\n');
+  assert.ok(stdoutText.includes('[us-auto-pinger] {"event":"worker-started"}\n'));
   assert.ok(stderrText.includes('[us-auto-pinger] {"event":"idle-pool-error"}\n'));
+  assert.ok(stderrText.includes('[us-2-auto-pinger] {"event":"worker-started"}\n'));
+  assert.ok(stdoutText.includes('[us-3-auto-pinger] {"event":"worker-started"}\n'));
   assert.ok(stderrText.includes('[telegram-bot] {"level":"warn","msg":"telegram warning"}\n'));
-  assert.ok(stderrText.split("\n").filter(Boolean).every(line => !line.startsWith("[suga")));
-  assert.doesNotMatch(stdoutText + stderrText, /suga combined/);
+  assert.ok([...stdoutText, ...stderrText].join("").split("\n").filter(Boolean).every(line => !line.startsWith("[suga")));
   assert.equal(`${JSON.stringify(logs)}${stdoutText}${stderrText}`.includes(ENV.AUTO_PINGER_AUTH_KEY), false, "the shared key is never logged");
 
   await supervisor.shutdown("SIGTERM");
-  assert.deepEqual(children.map(child => child.signals), [["SIGTERM"], ["SIGTERM"]]);
+  assert.deepEqual(children.map(child => child.signals), Array.from({ length: 4 }, () => ["SIGTERM"]));
   assert.equal(logs.length, 0, "normal child startup and shutdown add no supervisor log noise");
 });

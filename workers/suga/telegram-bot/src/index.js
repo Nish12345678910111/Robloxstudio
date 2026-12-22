@@ -25,6 +25,15 @@ const BOT_COMMANDS = [
 ];
 
 export async function startApplication(env = process.env, { telegramFactory = createTelegramClient, aiFactory = createNishAiClient, serverFactory = createAppServer, businessFactory = createBusiness } = {}) {
+  let appServer, poller, botHandler;
+  let pendingWorkerHealthSnapshots = null;
+  const hasSupervisorIpc = typeof process.send === "function";
+  const onSupervisorMessage = message => {
+    if (message?.type !== "auto-pinger-worker-health-snapshots"
+        || !message.snapshots || typeof message.snapshots !== "object") return;
+    pendingWorkerHealthSnapshots = message.snapshots;
+    appServer?.setAutoPingerWorkerHealthSnapshots?.(pendingWorkerHealthSnapshots);
+  };
   loadDotEnvFile();
   env={...env,BOT_CHAT_PASSWORD:env.BOT_CHAT_PASSWORD||env.CHAT_KEY};
   const config = loadConfig(env);
@@ -66,10 +75,14 @@ export async function startApplication(env = process.env, { telegramFactory = cr
   });
 
   const media=createMediaProviders({env,registry:providers,onCooldown:()=>business?.pause()});
-  try{business=await businessFactory({env,telegram,providers,media});}catch(error){error.startupStage='BUSINESS_INITIALIZATION';throw error;}
-  if(!business)throw new Error("Bot startup requires BOT_CHAT_PASSWORD (or CHAT_KEY); storage and owner password are optional");
+  if (hasSupervisorIpc) {
+    process.on("message", onSupervisorMessage);
+    try { process.send({ type: "auto-pinger-worker-health-subscribe" }); }
+    catch { /* A missed snapshot is retried when the next worker reports. */ }
+  }
+  try{business=await businessFactory({env,telegram,providers,media});}catch(error){if(hasSupervisorIpc)process.removeListener("message",onSupervisorMessage);error.startupStage='BUSINESS_INITIALIZATION';throw error;}
+  if(!business){if(hasSupervisorIpc)process.removeListener("message",onSupervisorMessage);throw new Error("Bot startup requires BOT_CHAT_PASSWORD (or CHAT_KEY); storage and owner password are optional");}
 
-  let appServer, poller, botHandler;
   let startupStage='BOT_INITIALIZATION';
   try {
   const aiClient = aiFactory({
@@ -124,6 +137,7 @@ export async function startApplication(env = process.env, { telegramFactory = cr
       logger,
       webhookPath,
     });
+    if (pendingWorkerHealthSnapshots) appServer?.setAutoPingerWorkerHealthSnapshots?.(pendingWorkerHealthSnapshots);
     startupStage='HTTP_LISTENER';
     await appServer.listen();
 
@@ -167,6 +181,7 @@ export async function startApplication(env = process.env, { telegramFactory = cr
     async function shutdown(signalName = "SIGTERM") {
       if (shuttingDown) return;
       shuttingDown = true;
+      if (hasSupervisorIpc) process.removeListener("message", onSupervisorMessage);
       logger.info("Graceful shutdown initiated", { signal: signalName });
       botHandler.close();
       statelessApi.close();
@@ -190,6 +205,7 @@ export async function startApplication(env = process.env, { telegramFactory = cr
       shutdown,
     };
   } catch (error) {
+    if (hasSupervisorIpc) process.removeListener("message", onSupervisorMessage);
     botHandler?.close();
     statelessApi.close();
     await business?.close();

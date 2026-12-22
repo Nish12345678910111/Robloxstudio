@@ -17,7 +17,7 @@ import {
 } from "../workers/suga/security.js";
 import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
 import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
-import { createAutoPingerResourceSampler } from "../services/nish-ai-telegramme/src/resourceMetrics.js";
+import { createAutoPingerProcessResourceSampler, createAutoPingerResourceSampler } from "../services/nish-ai-telegramme/src/resourceMetrics.js";
 import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/storage.js";
 import { AUTO_PINGER_US_SERVER_IDS, getAutoPingerWorkerRegion, isAutoPingerUsServer } from "../workers/suga/regions.js";
 
@@ -448,6 +448,40 @@ test("cgroup resource sampler returns bounded RAM and interval CPU percentages w
   cpuUsage += 250_000;
   memoryUsage = 805_306_368;
   assert.deepEqual(await sampler(), { cpuPercent: 50, memoryPercent: 75 });
+});
+
+test("single-service worker samplers measure distinct per-process CPU/RAM shares of shared limits", async () => {
+  let now = 1_000;
+  const processes = [
+    { cpu: 1_000_000, rss: 268_435_456 },
+    { cpu: 500_000, rss: 134_217_728 },
+  ].map(state => ({
+    cpuUsage: () => ({ user: state.cpu, system: 0 }),
+    memoryUsage: () => ({ rss: state.rss }),
+    state,
+  }));
+  const readFileImpl = async path => {
+    if (path === "/sys/fs/cgroup/cpu.max") return "50000 100000";
+    if (path === "/sys/fs/cgroup/cpu.stat") return "usage_usec 1000000";
+    if (path === "/sys/fs/cgroup/memory.current") return "805306368";
+    if (path === "/sys/fs/cgroup/memory.max") return "1073741824";
+    throw Object.assign(new Error("missing cgroup file"), { code: "ENOENT" });
+  };
+  const samplers = processes.map(processImpl => createAutoPingerProcessResourceSampler({
+    processImpl,
+    readFileImpl,
+    clock: () => now,
+    parallelismImpl: () => 4,
+  }));
+  assert.deepEqual(await samplers[0](), { cpuPercent: null, memoryPercent: 25 });
+  assert.deepEqual(await samplers[1](), { cpuPercent: null, memoryPercent: 12.5 });
+  now += 1_000;
+  processes[0].state.cpu += 250_000;
+  processes[0].state.rss = 536_870_912;
+  processes[1].state.cpu += 500_000;
+  processes[1].state.rss = 268_435_456;
+  assert.deepEqual(await samplers[0](), { cpuPercent: 50, memoryPercent: 50 });
+  assert.deepEqual(await samplers[1](), { cpuPercent: 100, memoryPercent: 25 });
 });
 
 test("ICMP targets are bare public hosts, resolve safely, and never accept private or URL-form targets", async () => {
