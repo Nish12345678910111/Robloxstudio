@@ -117,6 +117,61 @@ it('accepts matching instance-prefixed paths and protects resource metrics with 
     assert.equal(samples, 2, 'the authorized metrics read adds one sample after the startup baseline');
   } finally { await app.close(); }
 });
+it('one shared Suga listener reports three authenticated worker identities and process metrics', async () => {
+  const token = 'd'.repeat(64);
+  const sampledAt = Date.now();
+  const snapshots = {
+    us: { cpuPercent: 12.5, memoryPercent: 30, sampledAt },
+    'us-2': { cpuPercent: 42.1, memoryPercent: 51.4, sampledAt },
+    'us-3': { cpuPercent: 8.3, memoryPercent: 22.7, sampledAt },
+    eu: { cpuPercent: 99, memoryPercent: 99, sampledAt },
+    invalid: { cpuPercent: 99, memoryPercent: 99, sampledAt },
+  };
+  let localContainerSamples = 0;
+  const app = createAppServer({
+    config: {
+      host: '127.0.0.1',
+      port: 0,
+      telegramMode: 'api',
+      autoPingerRegion: 'us',
+      autoPingerAuthKey: token,
+      autoPingerSupervisedWorkers: true,
+    },
+    sampleResources: async () => { localContainerSamples++; return { cpuPercent: 99, memoryPercent: 99 }; },
+  });
+  assert.equal(app.setAutoPingerWorkerHealthSnapshots(snapshots), 3, 'unsupported workers never get dashboard identities');
+  const address = await app.listen();
+  try {
+    const url = `http://127.0.0.1:${address.port}`;
+    const headers = { authorization: `Bearer ${token}` };
+    assert.equal((await fetch(`${url}/us-2/health/autopinger`)).status, 404);
+    assert.equal((await fetch(`${url}/eu/health/autopinger`, { headers })).status, 404);
+
+    for (const region of ['us', 'us-2', 'us-3']) {
+      const health = await fetch(`${url}/${region}/health/autopinger`, { headers });
+      assert.equal(health.status, 200);
+      assert.deepEqual(await health.json(), { ok: true, service: 'nish-auto-pinger', region });
+      const metrics = await fetch(`${url}/${region}/health/autopinger/metrics`, { headers });
+      assert.equal(metrics.status, 200);
+      assert.deepEqual(await metrics.json(), {
+        ok: true,
+        service: 'nish-auto-pinger',
+        region,
+        cpuPercent: snapshots[region].cpuPercent,
+        memoryPercent: snapshots[region].memoryPercent,
+      });
+    }
+    assert.equal((await fetch(`${url}/health/autopinger`, { headers })).status, 200, 'the legacy root URL still identifies the primary us worker');
+    assert.equal(localContainerSamples, 0, 'supervised region metrics never fall back to service-wide CPU/RAM');
+
+    app.setAutoPingerWorkerHealthSnapshots({ us: snapshots.us });
+    assert.equal((await fetch(`${url}/us-2/health/autopinger`, { headers })).status, 503, 'a missing worker heartbeat never borrows another region identity');
+    app.setAutoPingerWorkerHealthSnapshots({
+      us: { cpuPercent: 1, memoryPercent: 1, sampledAt: Date.now() - 31_000 },
+    });
+    assert.equal((await fetch(`${url}/us/health/autopinger`, { headers })).status, 503, 'stale heartbeats do not claim a worker is healthy');
+  } finally { await app.close(); }
+});
 it('keeps uploaded contents for a follow-up, isolates other users and clears on shutdown', async () => {
   const h = harness();
   await h.update('', { document: { file_id:'fake', file_name:'data.csv' } });

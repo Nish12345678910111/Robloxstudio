@@ -3,11 +3,14 @@ import { createAutoPingerStore } from "./storage.js";
 import { createSugaScheduler } from "./scheduler.js";
 import { createAutoPingerHealthServer } from "./health.mjs";
 import { getAutoPingerWorkerRegion } from "./regions.js";
+import { createAutoPingerProcessResourceSampler, createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
+
+const AUTO_PINGER_HEALTH_REPORT_INTERVAL_MS = 10_000;
 
 export { createSugaScheduler, sugaConfig } from "./scheduler.js";
 export { createAutoPingerStore, discoverAutoPingerDatabase } from "./storage.js";
 export { AUTO_PINGER_HEALTH_PATHS, createAutoPingerHealthServer } from "./health.mjs";
-export { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
+export { createAutoPingerProcessResourceSampler, createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
 export { AutoPingerTargetError, parsePublicHttpUrl, parsePublicIcmpHost, pingIcmpTarget, pingTarget, probeAutoPingerHealth, probeAutoPingerMetrics, resolvePublicHost, validateIcmpTarget, validateTargetUrl } from "./security.js";
 export { AUTO_PINGER_DEFAULT_REGION, AUTO_PINGER_US_SERVER_IDS, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, isAutoPingerUsServer, normalizeAutoPingerRegion } from "./regions.js";
 export async function runSugaWorker({ env = process.env, logger = console } = {}) {
@@ -17,13 +20,43 @@ export async function runSugaWorker({ env = process.env, logger = console } = {}
   process.once("SIGINT", handleStop);
   process.once("SIGTERM", handleStop);
   let healthServer;
+  let healthReportTimer;
   let store;
   try {
+    const sampleResources = String(env?.AUTO_PINGER_METRICS_SCOPE || "").trim().toLowerCase() === "process"
+      ? createAutoPingerProcessResourceSampler()
+      : createAutoPingerResourceSampler();
     healthServer = createAutoPingerHealthServer({
       env: { ...env, AUTO_PINGER_REGION: region },
       logger,
+      sampleResources,
     });
     if (healthServer) await healthServer.listen();
+
+    if (typeof process.send === "function") {
+      let sampling = false;
+      const reportWorkerHealth = async () => {
+        if (sampling) return;
+        sampling = true;
+        let usage = { cpuPercent: null, memoryPercent: null };
+        try { usage = await sampleResources(); }
+        catch { /* Preserve health identity when process metrics are temporarily unavailable. */ }
+        try {
+          process.send({
+            type: "auto-pinger-worker-health",
+            region,
+            cpuPercent: usage?.cpuPercent,
+            memoryPercent: usage?.memoryPercent,
+            sampledAt: Date.now(),
+          });
+        } catch { /* Health reporting must never stop the scheduler. */ }
+        finally { sampling = false; }
+      };
+      await reportWorkerHealth();
+      healthReportTimer = setInterval(() => { void reportWorkerHealth(); }, AUTO_PINGER_HEALTH_REPORT_INTERVAL_MS);
+      healthReportTimer.unref?.();
+    }
+
     const storageLogger = {
       warn(...args) {
         const message = String(args[0] || "").replace(/^\[suga storage\]\s*/, "");
@@ -34,6 +67,7 @@ export async function runSugaWorker({ env = process.env, logger = console } = {}
     const scheduler = createSugaScheduler({ env, store, logger });
     return await scheduler.run({ signal: stop.signal });
   } finally {
+    clearInterval(healthReportTimer);
     process.removeListener("SIGINT", handleStop);
     process.removeListener("SIGTERM", handleStop);
     await Promise.allSettled([store?.close?.(), healthServer?.close?.()]);

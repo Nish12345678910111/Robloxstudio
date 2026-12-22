@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAutoPingerWorkerRegion, normalizeAutoPingerRegion } from "./regions.js";
+import { AUTO_PINGER_US_SERVER_IDS, getAutoPingerWorkerRegion } from "./regions.js";
 import { runSugaWorker } from "./index.mjs";
 
 const WORKER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -63,9 +63,11 @@ export function combinedServiceEnvironments(source = process.env) {
   if (authKey.length >= 32 && authKey.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) {
     telegram.AUTO_PINGER_AUTH_KEY = authKey;
   }
+  telegram.AUTO_PINGER_SUPERVISED_WORKERS = "true";
   const worker = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));
   worker.AUTO_PINGER_REGION = region;
+  worker.AUTO_PINGER_METRICS_SCOPE = "process";
   return Object.freeze({ telegram: Object.freeze(telegram), worker: Object.freeze(worker) });
 }
 
@@ -134,10 +136,26 @@ export function startCombinedSugaService({
     void shutdown("SIGTERM", true);
   }
 
-  const workerRegion = normalizeAutoPingerRegion(childEnvs.worker.AUTO_PINGER_REGION) || "us";
+  const workerHealthSnapshots = new Map();
+  let telegramChild = null;
+  const publishWorkerHealthSnapshots = () => {
+    if (typeof telegramChild?.send !== "function") return;
+    try {
+      telegramChild.send({
+        type: "auto-pinger-worker-health-snapshots",
+        snapshots: Object.fromEntries(workerHealthSnapshots),
+      });
+    } catch { /* Health routes remain unavailable rather than breaking supervision. */ }
+  };
   const specifications = [
-    { service: `${workerRegion}-auto-pinger`, args: ["index.mjs"], cwd: workerDirectory, env: childEnvs.worker },
-    { service: "telegram-bot", args: ["src/index.js"], cwd: telegramDirectory, env: childEnvs.telegram },
+    ...AUTO_PINGER_US_SERVER_IDS.map(region => ({
+      region,
+      service: `${region}-auto-pinger`,
+      args: ["index.mjs"],
+      cwd: workerDirectory,
+      env: { ...childEnvs.worker, AUTO_PINGER_REGION: region },
+    })),
+    { service: "telegram-bot", args: ["src/index.js"], cwd: telegramDirectory, env: childEnvs.telegram, role: "telegram" },
   ];
 
   for (const specification of specifications) {
@@ -145,12 +163,41 @@ export function startCombinedSugaService({
       const child = spawnProcess(process.execPath, specification.args, {
         cwd: specification.cwd,
         env: specification.env,
-        stdio: ["inherit", "pipe", "pipe"],
+        stdio: ["inherit", "pipe", "pipe", "ipc"],
       });
       children.push({ service: specification.service, child });
       forwardChildOutput(child, specification.service, stdout, stderr);
+      if (specification.region) {
+        child.on("message", message => {
+          if (message?.type !== "auto-pinger-worker-health"
+              || message.region !== specification.region
+              || !Number.isSafeInteger(message.sampledAt)
+              || message.sampledAt <= 0
+              || message.sampledAt > Date.now() + 5_000) return;
+          const boundedPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
+            ? Math.round(value * 10) / 10
+            : null;
+          workerHealthSnapshots.set(specification.region, {
+            cpuPercent: boundedPercent(message.cpuPercent),
+            memoryPercent: boundedPercent(message.memoryPercent),
+            sampledAt: message.sampledAt,
+          });
+          publishWorkerHealthSnapshots();
+        });
+      }
+      if (specification.role === "telegram") {
+        telegramChild = child;
+        child.on("message", message => {
+          if (message?.type === "auto-pinger-worker-health-subscribe") publishWorkerHealthSnapshots();
+        });
+        publishWorkerHealthSnapshots();
+      }
       child.once("error", error => failService(specification.service, { error }));
       child.once("exit", (code, signal) => {
+        if (specification.region) {
+          workerHealthSnapshots.delete(specification.region);
+          publishWorkerHealthSnapshots();
+        }
         if (!shuttingDown) failService(specification.service, { code, signal });
       });
     } catch (error) {

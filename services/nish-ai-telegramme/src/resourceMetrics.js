@@ -152,3 +152,59 @@ export function createAutoPingerResourceSampler({
     });
   };
 }
+
+/**
+ * Sample this Node worker process against the containing Suga service's cgroup
+ * limits. The CPU/RAM values are process-specific shares of the one service's
+ * allocation, not isolated container measurements.
+ */
+export function createAutoPingerProcessResourceSampler({
+  processImpl = process,
+  readFileImpl = readFile,
+  clock = Date.now,
+  parallelismImpl = availableParallelism,
+} = {}) {
+  let previousCpu = null;
+  return async function sampleAutoPingerProcessResources() {
+    let parallelism = 1;
+    try {
+      const count = Number(parallelismImpl());
+      if (Number.isSafeInteger(count) && count > 0 && count <= 256) parallelism = count;
+    } catch { /* A cgroup quota can still provide the CPU denominator. */ }
+
+    const snapshot = await readContainerSnapshot({ readFileImpl, parallelism });
+    const now = Number(clock());
+    let processCpuMicros = null;
+    try {
+      const usage = processImpl.cpuUsage();
+      const total = Number(usage?.user) + Number(usage?.system);
+      if (Number.isSafeInteger(total) && total >= 0) processCpuMicros = BigInt(total);
+    } catch { /* CPU remains unavailable without a trustworthy process counter. */ }
+
+    let cpuPercent = null;
+    if (Number.isFinite(now) && processCpuMicros != null
+        && Number.isFinite(snapshot.cpuLimitCores) && snapshot.cpuLimitCores > 0
+        && previousCpu && now > previousCpu.at && processCpuMicros >= previousCpu.usageMicros) {
+      const elapsedMicros = BigInt(Math.round((now - previousCpu.at) * 1_000));
+      const usedMicros = processCpuMicros - previousCpu.usageMicros;
+      if (elapsedMicros > 0n) {
+        const percent = Number(usedMicros) / Number(elapsedMicros) / snapshot.cpuLimitCores * 100;
+        if (Number.isFinite(percent)) cpuPercent = Math.round(Math.min(100, Math.max(0, percent)) * 10) / 10;
+      }
+    }
+    previousCpu = Number.isFinite(now) && processCpuMicros != null
+      ? { at: now, usageMicros: processCpuMicros }
+      : null;
+
+    let rssBytes = null;
+    try {
+      const rss = Number(processImpl.memoryUsage()?.rss);
+      if (Number.isSafeInteger(rss) && rss >= 0) rssBytes = BigInt(rss);
+    } catch { /* RAM remains unavailable without a process RSS snapshot. */ }
+
+    return Object.freeze({
+      cpuPercent,
+      memoryPercent: boundedPercent(rssBytes, snapshot.memoryLimitBytes),
+    });
+  };
+}
