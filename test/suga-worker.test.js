@@ -903,18 +903,22 @@ test("PostgreSQL connection exhaustion is not storage-full and failed claim clie
   }
 
   let connectAttempts = 0;
+  let claimAttempts = 0;
   const releasedCodes = [];
   const poolFactory = () => ({
     on() {},
     async query() { return { rows: [] }; },
     async connect() {
-      const attempt = ++connectAttempts;
+      connectAttempts++;
       return {
         async query(sqlValue) {
           const sql = String(sqlValue);
-          if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
+          if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)
+            || sql.startsWith("SELECT pg_advisory_xact_lock")
+            || /^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)
+            || sql.startsWith("WITH migration AS")) return { rows: [] };
           if (sql.startsWith("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled")) {
-            if (attempt === 1) throw Object.assign(new Error("too many connections"), { code: "53300" });
+            if (claimAttempts++ === 0) throw Object.assign(new Error("too many connections"), { code: "53300" });
             return { rows: [] };
           }
           throw new Error(`Unexpected query: ${sql}`);
@@ -927,7 +931,8 @@ test("PostgreSQL connection exhaustion is not storage-full and failed claim clie
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
   await assert.rejects(() => store.claimDueMonitors(database, 5, { regions: ["us", "us-2", "us-3"] }), error => error.code === "53300");
   assert.deepEqual(await store.claimDueMonitors(database, 5, { regions: ["us", "us-2", "us-3"] }), []);
-  assert.deepEqual(releasedCodes, ["53300", null], "a failed connection is destroyed and the next bounded scan reconnects");
+  assert.deepEqual(releasedCodes, [null, "53300", null], "schema bootstrap releases cleanly and a failed claim connection is destroyed before retry");
+  assert.equal(connectAttempts, 3, "one schema connection plus two bounded claim connections are used");
   await store.close();
 });
 
@@ -971,7 +976,7 @@ test("Suga claims only the three supported US instance lanes and filters legacy 
   assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 0);
   assert.equal(poolOptionsSeen[0].maxLifetimeSeconds, 5 * 60 * 60);
   assert.equal(poolOptionsSeen[0].options, undefined);
-  assert.ok(statements.some(item => typeof item === "string" && item.includes("ADD COLUMN IF NOT EXISTS ping_region")));
+  assert.ok(statements.some(item => typeof item === "object" && item.sql.includes("ADD COLUMN IF NOT EXISTS ping_region")));
   await store.close();
 });
 
@@ -1010,13 +1015,6 @@ test("worker pings only enabled rows that are due in the same table and saves ea
     on() {},
     async query(sqlValue, params = []) {
       const sql = String(sqlValue).replace(/\s+/g, " ").trim();
-      if (sql.startsWith("WITH migration AS")) {
-        for (const item of rows.values()) {
-          if (!["us", "us-2", "us-3"].includes(item.ping_region)) item.ping_region = "us";
-        }
-        return { rows: [] };
-      }
-      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
       if (sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE} SET last_result=`)) {
         const [id, result, statusCode, latencyMs, checkedAt] = params;
         const stored = rows.get(id);
@@ -1035,7 +1033,15 @@ test("worker pings only enabled rows that are due in the same table and saves ea
       return {
         async query(sqlValue, params = []) {
           const sql = String(sqlValue).replace(/\s+/g, " ").trim();
-          if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+          if (["BEGIN", "BEGIN ISOLATION LEVEL READ COMMITTED", "COMMIT", "ROLLBACK"].includes(sql)
+            || sql.startsWith("SELECT pg_advisory_xact_lock")
+            || /^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+          if (sql.startsWith("WITH migration AS")) {
+            for (const item of rows.values()) {
+              if (!["us", "us-2", "us-3"].includes(item.ping_region)) item.ping_region = "us";
+            }
+            return { rows: [] };
+          }
           if (sql.startsWith("SELECT id,user_id,target_url,method,monitor_type,keyword,interval_seconds,ping_region,enabled")) {
             const [regions, dueAt, limit] = params;
             const dueTime = new Date(dueAt).getTime();

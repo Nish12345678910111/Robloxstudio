@@ -742,6 +742,100 @@ test("local Suga health fixture reproduces an unavailable card on a rejected hea
   }
 });
 
+test("concurrent Suga workers serialize the shared schema bootstrap with a database advisory lock", async () => {
+  const database = {
+    key: "AIVEN_DATABASE_URL",
+    connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
+  };
+  let lockTail = Promise.resolve();
+  let activeSchemaTransactions = 0;
+  let peakSchemaTransactions = 0;
+  let lockAcquisitions = 0;
+  const pools = [];
+
+  async function acquireSchemaLock() {
+    const previous = lockTail;
+    let releaseCurrent;
+    lockTail = new Promise(resolve => { releaseCurrent = resolve; });
+    await previous;
+    activeSchemaTransactions++;
+    peakSchemaTransactions = Math.max(peakSchemaTransactions, activeSchemaTransactions);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      activeSchemaTransactions--;
+      releaseCurrent();
+    };
+  }
+
+  const poolFactory = () => {
+    const pool = {
+      statements: [],
+      on() {},
+      async query(sqlValue) { throw new Error(`Schema DDL must use its locked client: ${sqlValue}`); },
+      async connect() {
+        const client = {
+          inTransaction: false,
+          releaseLock: null,
+          async query(sqlValue, params = []) {
+            const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
+            pool.statements.push({ sql, params: [...params] });
+            if (sql === "BEGIN") {
+              assert.equal(client.inTransaction, false);
+              client.inTransaction = true;
+              return { rows: [] };
+            }
+            if (sql.startsWith("SELECT pg_advisory_xact_lock")) {
+              assert.equal(client.inTransaction, true);
+              assert.deepEqual(params, ["nish-auto-pinger-schema:v1"]);
+              lockAcquisitions++;
+              client.releaseLock = await acquireSchemaLock();
+              return { rows: [] };
+            }
+            if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql) || sql.startsWith("WITH migration AS")) {
+              assert.equal(client.inTransaction, true);
+              assert.equal(typeof client.releaseLock, "function", "DDL must wait until the shared advisory lock is held");
+              await new Promise(resolve => setImmediate(resolve));
+              return { rows: [] };
+            }
+            if (sql === "COMMIT" || sql === "ROLLBACK") {
+              assert.equal(client.inTransaction, true);
+              client.inTransaction = false;
+              client.releaseLock?.();
+              client.releaseLock = null;
+              return { rows: [] };
+            }
+            throw new Error(`Unexpected schema bootstrap statement: ${sql}`);
+          },
+          release() {
+            client.releaseLock?.();
+            client.releaseLock = null;
+          },
+        };
+        return client;
+      },
+      async end() {},
+    };
+    pools.push(pool);
+    return pool;
+  };
+
+  const stores = Array.from({ length: 3 }, () => createAutoPingerStore({ poolFactory, logger: { warn() {} } }));
+  await Promise.all(stores.map(store => store.ensureDatabaseSchema(database, true)));
+
+  assert.equal(pools.length, 3);
+  assert.equal(lockAcquisitions, 3);
+  assert.equal(peakSchemaTransactions, 1, "the three region workers cannot mutate PostgreSQL catalog state concurrently");
+  for (const pool of pools) {
+    assert.equal(pool.statements[0].sql, "BEGIN");
+    assert.match(pool.statements[1].sql, /^SELECT pg_advisory_xact_lock/);
+    assert.equal(pool.statements.filter(item => /^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(item.sql) || item.sql.startsWith("WITH migration AS")).length, AUTO_PINGER_MONITOR_SCHEMA_DDL.length);
+    assert.equal(pool.statements.at(-1).sql, "COMMIT");
+  }
+  await Promise.all(stores.map(store => store.close()));
+});
+
 test("storage changes an existing monitor's server region and queues its next ping", async () => {
   const queries = [];
   const databaseUrl = "postgres://account:secret@aiven.example/pings?sslmode=require";
@@ -761,12 +855,14 @@ test("storage changes an existing monitor's server region and queues its next pi
     created_at: new Date("2026-01-01T00:00:00.000Z"),
     updated_at: new Date("2026-01-01T00:00:00.000Z"),
   };
-  const poolFactory = () => ({
+  const poolFactory = () => connectThroughPoolQuery({
     on() {},
     async query(sqlValue, params = []) {
       const sql = String(sqlValue).replace(/\s+/g, " ").trim();
       queries.push({ sql, params: [...params] });
-      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql) || sql.startsWith("WITH migration AS")) return { rows: [] };
+      if (/^(BEGIN|COMMIT|ROLLBACK|DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)
+        || sql.startsWith("WITH migration AS")
+        || sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
       if (sql.startsWith("UPDATE public.\"AUTO_PINGER_DATA\"")) {
         return { rows: [{ ...original, ping_region: params[6], next_ping_at: new Date(), updated_at: new Date() }] };
       }
@@ -1013,9 +1109,10 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
   assert.match(monitorInsert.sql, /monitor_count < \$8/);
   assert.match(monitorInsert.sql, /interval '10 seconds' \+ random\(\) \* interval '20 seconds'/);
   const beginIndex = queries.findIndex(call => call.sql === "BEGIN ISOLATION LEVEL READ COMMITTED");
-  const ownerLockIndex = queries.findIndex(call => call.sql.startsWith("SELECT pg_advisory_xact_lock"));
+  const ownerLockIndex = queries.findIndex(call => call.sql.startsWith("SELECT pg_advisory_xact_lock")
+    && call.params[0] === `nish-auto-pinger-monitor:${OWNER}`);
   const insertIndex = queries.findIndex(call => call.sql.startsWith("WITH owned AS"));
-  const commitIndex = queries.findIndex(call => call.sql === "COMMIT");
+  const commitIndex = queries.findIndex((call, index) => index > insertIndex && call.sql === "COMMIT");
   assert.deepEqual(queries[ownerLockIndex].params, [`nish-auto-pinger-monitor:${OWNER}`]);
   assert.ok(beginIndex >= 0 && beginIndex < ownerLockIndex && ownerLockIndex < insertIndex && insertIndex < commitIndex);
   assert.equal(queries.filter(call => call.sql.startsWith("WITH owned AS")).length, 1, "the locked transaction uses one conditional count-and-insert statement");
@@ -1067,7 +1164,7 @@ test("concurrent monitor creation serializes by owner and cannot exceed the 25-m
         async query(sqlValue, params = []) {
           const sql = String(sqlValue).replace(/\s+/g, " ").trim();
           commands.push({ sql, params: [...params] });
-          if (sql === "BEGIN ISOLATION LEVEL READ COMMITTED") {
+          if (sql === "BEGIN" || sql === "BEGIN ISOLATION LEVEL READ COMMITTED") {
             assert.equal(inTransaction, false);
             inTransaction = true;
             return { rows: [] };
@@ -1075,6 +1172,11 @@ test("concurrent monitor creation serializes by owner and cannot exceed the 25-m
           if (sql.startsWith("SELECT pg_advisory_xact_lock")) {
             assert.equal(inTransaction, true);
             releaseLock = await acquireLock(params[0]);
+            return { rows: [] };
+          }
+          if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql) || sql.startsWith("WITH migration AS")) {
+            assert.equal(inTransaction, true);
+            assert.equal(typeof releaseLock, "function", "schema DDL must stay behind its advisory lock");
             return { rows: [] };
           }
           if (sql.startsWith("WITH owned AS")) {
@@ -1134,8 +1236,17 @@ test("concurrent monitor creation serializes by owner and cannot exceed the 25-m
   assert.equal(results.filter(result => result.status === "rejected" && result.reason.code === "AUTOPINGER_MONITOR_LIMIT").length, 7);
   assert.equal(counts.get(OWNER.toLowerCase()), AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT);
   assert.equal(peakOwnerLocks, 1);
-  assert.equal(queriesByClient.size, 8);
-  for (const commands of queriesByClient.values()) {
+  assert.equal(queriesByClient.size, 9, "one schema transaction is shared before the eight monitor transactions");
+  const commandLists = [...queriesByClient.values()];
+  const schemaCommands = commandLists.find(commands => commands.some(command => command.params[0] === "nish-auto-pinger-schema:v1"));
+  assert.ok(schemaCommands);
+  assert.equal(schemaCommands[0].sql, "BEGIN");
+  assert.match(schemaCommands[1].sql, /^SELECT pg_advisory_xact_lock/);
+  assert.ok(schemaCommands.some(command => command.sql.includes("ADD COLUMN IF NOT EXISTS ping_region")));
+  assert.equal(schemaCommands.at(-1).sql, "COMMIT");
+  const ownerCommands = commandLists.filter(commands => commands.some(command => command.sql.startsWith("WITH owned AS")));
+  assert.equal(ownerCommands.length, 8);
+  for (const commands of ownerCommands) {
     assert.equal(commands.length, 4);
     assert.equal(commands[0].sql, "BEGIN ISOLATION LEVEL READ COMMITTED");
     assert.match(commands[1].sql, /^SELECT pg_advisory_xact_lock/);
@@ -1287,7 +1398,9 @@ test("Auto Pinger monitor reads reset a stale database pool and retry without mu
       async query(sqlValue) {
         const sql = String(sqlValue).replace(/\s+/g, " ").trim();
         pool.statements.push(sql);
-        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql) || sql.startsWith("WITH migration AS")) return { rows: [] };
+        if (/^(BEGIN|COMMIT|ROLLBACK|DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)
+          || sql.startsWith("WITH migration AS")
+          || sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
         if (sql.startsWith("SELECT id,user_id,")) {
           if (!failedFirstRead) {
             failedFirstRead = true;
@@ -1299,6 +1412,7 @@ test("Auto Pinger monitor reads reset a stale database pool and retry without mu
       },
       async end() { pool.endCalls += 1; },
     };
+    connectThroughPoolQuery(pool);
     pools.push(pool);
     return pool;
   };
