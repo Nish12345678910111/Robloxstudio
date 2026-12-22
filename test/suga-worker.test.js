@@ -170,6 +170,8 @@ test("public proxy pool fetches every feed, caches by region, and returns only v
   const requests = [];
   const validations = [];
   const refreshes = [];
+  let activeValidations = 0;
+  let maxActiveValidations = 0;
   const freeProxyWorld = `<table><tr><td>64.6.64.6</td><td>8080</td><td>Germany</td><td>Berlin</td><td>200 ms</td><td>https</td><td>High</td></tr></table>`;
   const spysOne = `<table><tr><td>208.67.220.220:8080</td><td>HTTPS</td><td>HIA</td><td>DE Berlin</td></tr></table>`;
   const iproyal = "IP8.8.4.4 PORT8080 Protocolhttps CountryGermany CityBerlin";
@@ -198,6 +200,10 @@ test("public proxy pool fetches every feed, caches by region, and returns only v
     clock: () => 1_000,
     validateProxy: async (url, region) => {
       validations.push({ url, region });
+      activeValidations++;
+      maxActiveValidations = Math.max(maxActiveValidations, activeValidations);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      activeValidations--;
       return region === "eu";
     },
     onRefresh: summary => refreshes.push(summary),
@@ -216,6 +222,7 @@ test("public proxy pool fetches every feed, caches by region, and returns only v
   assert.equal(requests.length, AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS.length);
   assert.deepEqual(validations.map(item => item.region), Array(expected.length).fill("eu"));
   assert.deepEqual(validations.map(item => item.url), expected);
+  assert.equal(maxActiveValidations, 1, "refresh verifies proxy candidates serially to avoid an add-triggered probe burst");
   assert.deepEqual(refreshes, [{ region: "eu", sourceCount: 7, listedCandidateCount: 7, countryVerifiedCandidateCount: 7 }]);
   assert.doesNotMatch(JSON.stringify(refreshes), /8\.8\.8\.8|http:\/\//, "refresh diagnostics expose counts, never proxy endpoints");
   const byHost = new Map(requests.map(item => [item.url.hostname, item.url]));
@@ -1438,10 +1445,13 @@ test("PostgreSQL connection exhaustion is not storage-full and failed claim clie
     const poolFactory = () => ({
       on() {},
       async query(sqlValue) {
-        if (String(sqlValue).startsWith("SELECT count(*)::integer AS monitor_count")) {
+        if (String(sqlValue).startsWith("WITH owned AS")) {
           throw Object.assign(new Error("temporary database resource failure"), { code: sqlState });
         }
         return { rows: [] };
+      },
+      async connect() {
+        return { query: (...args) => this.query(...args), release() {} };
       },
       async end() {},
     });
@@ -1686,4 +1696,10 @@ test("worker scheduler configuration is bounded even when environment values are
     region: "us",
     claimRegions: ["us", "eu", "asia"],
   });
+  const maximumAllowed = sugaConfig({ AUTO_PINGER_MAX_CONCURRENT_PINGS: "4", AUTO_PINGER_MAX_BUFFERED_MONITORS: "50" });
+  assert.equal(maximumAllowed.maxConcurrentPings, 4);
+  assert.equal(maximumAllowed.maxBufferedMonitors, 50);
+  const aboveMaximum = sugaConfig({ AUTO_PINGER_MAX_CONCURRENT_PINGS: "5", AUTO_PINGER_MAX_BUFFERED_MONITORS: "51" });
+  assert.equal(aboveMaximum.maxConcurrentPings, 2);
+  assert.equal(aboveMaximum.maxBufferedMonitors, 25);
 });

@@ -12,8 +12,8 @@ export function sugaConfig(env = {}) {
   const jitterPercent = Number(env.AUTO_PINGER_JITTER_PERCENT);
   return Object.freeze({
     pollIntervalMs: boundedInteger(env.AUTO_PINGER_POLL_INTERVAL_MS, 10_000, 1_000, 60_000),
-    maxConcurrentPings: boundedInteger(env.AUTO_PINGER_MAX_CONCURRENT_PINGS, 2, 1, 20),
-    maxBufferedMonitors: boundedInteger(env.AUTO_PINGER_MAX_BUFFERED_MONITORS, 25, 1, 200),
+    maxConcurrentPings: boundedInteger(env.AUTO_PINGER_MAX_CONCURRENT_PINGS, 2, 1, 4),
+    maxBufferedMonitors: boundedInteger(env.AUTO_PINGER_MAX_BUFFERED_MONITORS, 25, 1, 50),
     requestTimeoutMs: boundedInteger(env.AUTO_PINGER_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
     proxySlowConnectMs: boundedInteger(env.AUTO_PINGER_PROXY_SLOW_CONNECT_MS, 5_000, 250, 30_000),
     publicProxyFeedsEnabled: isAutoPingerPublicProxyFeedsEnabled(env),

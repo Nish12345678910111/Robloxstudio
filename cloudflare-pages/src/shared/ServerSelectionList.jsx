@@ -57,7 +57,7 @@ export default function ServerSelectionList({
     <legend>{label}</legend>
     {servers.length > 0
       ? <>
-        <p className="auto-pinger-server-list-caption">Status refreshes every 2 seconds. US latency is the server health-check round trip. EU egress targets Germany and Asia-Pacific targets Singapore; saved-check latency includes the proxy hop. “Proxy configured” means an explicit gateway is set. “Feed fallback enabled” means public candidates are fetched and country-checked only when a due EU/Asia HTTPS monitor runs; it does not confirm a usable candidate or proxy trust. Proxy CPU/RAM is not applicable. Headroom recommendations use measured CPU/RAM only for healthy direct servers.</p>
+        <p className="auto-pinger-server-list-caption">Status refreshes every 30 seconds. US latency is the server health-check round trip. EU egress targets Germany and Asia-Pacific targets Singapore; saved-check latency includes the proxy hop. “Proxy configured” means an explicit gateway is set. “Feed fallback enabled” means public candidates are fetched and country-checked only when a due EU/Asia HTTPS monitor runs; it does not confirm a usable candidate or proxy trust. Proxy CPU/RAM is not applicable. Headroom recommendations use measured CPU/RAM only for healthy direct servers.</p>
         <ul className="auto-pinger-server-list" id={listId} aria-label={`${label} options`}>
           {servers.map(server => {
             const selected = server.id === value;

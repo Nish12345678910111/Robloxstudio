@@ -7,6 +7,7 @@ import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
 import { probeAutoPingerHealth, probeAutoPingerMetrics } from "../workers/suga/security.js";
 import {
   AUTO_PINGER_DATA_TABLE,
+  AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT,
   AUTO_PINGER_MONITOR_SCHEMA_DDL,
   createAutoPingerStore,
   discoverAutoPingerDatabase,
@@ -30,6 +31,14 @@ function request(path, { method = "GET", body, origin = method === "GET" ? undef
   if (origin) headers.set("origin", origin);
   if (body !== undefined) headers.set("content-type", "application/json");
   return new Request(`${ORIGIN}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+}
+
+function connectThroughPoolQuery(pool) {
+  pool.connect = async () => ({
+    query: (...args) => pool.query(...args),
+    release() {},
+  });
+  return pool;
 }
 
 test("Auto Pinger aliases redirect to the canonical dashboard while retaining query and fragment", () => {
@@ -85,6 +94,8 @@ test("one-service Auto Pinger deployment documents private probes and unverified
   assert.match(deployment, /both the health identity and.*\/metrics` endpoint require/i);
   assert.match(deployment, /does not treat labels, URL path\s+prefixes, or a parsed proxy URL as proof of live egress or candidate availability/i);
   assert.match(deployment, /live regional egress remains unverified/i);
+  assert.match(deployment, /hard per-instance RAM cap/);
+  assert.match(deployment, /finite cgroup `memory\.max`/);
   assert.doesNotMatch(deployment, /<shared-suga-host>|Create two \*\*separate worker-only Suga services\*\*/);
   assert.match(deployment, /maximum five-hour lifetime/);
   assert.match(deployment, /API pool is for serverless\s+isolates/);
@@ -177,17 +188,18 @@ test("server recommendations require both secure usage readings and rank by load
   assert.equal(recommendedAutoPingerServerId(servers, checks), "eu", "configured list order breaks remaining ties");
 });
 
-test("Auto Pinger uses a compact server list with Select buttons and real two-second latency polling", () => {
+test("Auto Pinger uses a compact server list with Select buttons and bounded 30-second latency polling", () => {
   const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
   const list = read("../cloudflare-pages/src/shared/ServerSelectionList.jsx");
   const styles = read("../cloudflare-pages/src/shared/auto-pinger-server-list.css");
   assert.ok(page.includes("ServerSelectionList"));
   assert.ok(page.includes("SERVER_LATENCY_API = \"/api/autopinger/servers/latency\""));
-  assert.ok(page.includes("SERVER_LATENCY_POLL_MS = 2_000"));
+  assert.ok(page.includes("SERVER_LATENCY_POLL_MS = 30_000"));
   assert.ok(page.includes("fetch(SERVER_LATENCY_API"));
   assert.doesNotMatch(page, /SearchableServerPicker|filterPingServers|role="combobox"/);
   assert.ok(list.includes("aria-pressed={selected}"));
   assert.ok(list.includes("Select ${server.label}"));
+  assert.ok(list.includes("Status refreshes every 30 seconds"));
   assert.ok(list.includes("Latency"));
   assert.ok(list.includes("Not configured"));
   assert.ok(list.includes("cpuPercent"));
@@ -892,14 +904,14 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
   const poolFactory = options => {
     const hostname = new URL(options.connectionString).hostname;
     poolOptionsSeen.push(options);
-    return {
+    return connectThroughPoolQuery({
       on() {},
       async query(sqlValue, params = []) {
         const sql = String(sqlValue).replace(/\s+/g, " ").trim();
         queries.push({ hostname, sql, params: [...params] });
-        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
-        if (sql.startsWith("SELECT count(*)::integer AS monitor_count")) return { rows: [{ monitor_count: 0 }] };
-        if (sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`)) {
+        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)
+          || sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
+        if (sql.startsWith("WITH owned AS")) {
           insertedHosts.push(hostname);
           const [userId, targetUrl, method, intervalSeconds, pingRegion] = params;
           return { rows: [{
@@ -922,7 +934,7 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
         throw new Error(`Unexpected query in fake Aiven database: ${sql}`);
       },
       async end() {},
-    };
+    });
   };
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
   const env = {
@@ -950,21 +962,206 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
   assert.ok(queries.some(call => call.sql.includes(`public.${AUTO_PINGER_DATA_TABLE}`)));
   assert.ok(queries.every(call => !/nish_auto_pinger_account_shards/i.test(call.sql)));
   assert.ok(queries.filter(call => /^(SELECT|INSERT|UPDATE|DELETE)/i.test(call.sql)).every(call => !/nish_auto_pinger_monitors/i.test(call.sql)));
-  const monitorInsert = queries.find(call => call.sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`));
-  assert.deepEqual(monitorInsert.params, [OWNER, "https://status.example/health", "GET", 60, "us", "http", null]);
+  const monitorInsert = queries.find(call => call.sql.startsWith("WITH owned AS"));
+  assert.match(monitorInsert.sql, /WITH owned AS/);
+  assert.match(monitorInsert.sql, /SELECT count\(\*\)::integer AS monitor_count/);
+  assert.match(monitorInsert.sql, /monitor_count < \$8/);
+  assert.match(monitorInsert.sql, /interval '10 seconds' \+ random\(\) \* interval '20 seconds'/);
+  const beginIndex = queries.findIndex(call => call.sql === "BEGIN ISOLATION LEVEL READ COMMITTED");
+  const ownerLockIndex = queries.findIndex(call => call.sql.startsWith("SELECT pg_advisory_xact_lock"));
+  const insertIndex = queries.findIndex(call => call.sql.startsWith("WITH owned AS"));
+  const commitIndex = queries.findIndex(call => call.sql === "COMMIT");
+  assert.deepEqual(queries[ownerLockIndex].params, [`nish-auto-pinger-monitor:${OWNER}`]);
+  assert.ok(beginIndex >= 0 && beginIndex < ownerLockIndex && ownerLockIndex < insertIndex && insertIndex < commitIndex);
+  assert.equal(queries.filter(call => call.sql.startsWith("WITH owned AS")).length, 1, "the locked transaction uses one conditional count-and-insert statement");
+  assert.deepEqual(monitorInsert.params, [OWNER, "https://status.example/health", "GET", 60, "us", "http", null, AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT]);
+  await store.close();
+});
+
+test("concurrent monitor creation serializes by owner and cannot exceed the 25-monitor cap", async () => {
+  const initialCount = AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT - 1;
+  const counts = new Map([[OWNER.toLowerCase(), initialCount]]);
+  const lockTails = new Map();
+  const queriesByClient = new Map();
+  let clientSequence = 0;
+  let activeOwnerLocks = 0;
+  let peakOwnerLocks = 0;
+
+  async function acquireLock(key) {
+    const previous = lockTails.get(key) || Promise.resolve();
+    let releaseCurrent;
+    const current = new Promise(resolve => { releaseCurrent = resolve; });
+    lockTails.set(key, previous.then(() => current));
+    await previous;
+    activeOwnerLocks++;
+    peakOwnerLocks = Math.max(peakOwnerLocks, activeOwnerLocks);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      activeOwnerLocks--;
+      releaseCurrent();
+    };
+  }
+
+  const poolFactory = () => ({
+    on() {},
+    async query(sqlValue) {
+      const sql = String(sqlValue).replace(/\s+/g, " ").trim();
+      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
+      throw new Error(`Unexpected pool-level query: ${sql}`);
+    },
+    async connect() {
+      const clientId = ++clientSequence;
+      const commands = [];
+      queriesByClient.set(clientId, commands);
+      let releaseLock;
+      let pendingOwner;
+      let inTransaction = false;
+      return {
+        async query(sqlValue, params = []) {
+          const sql = String(sqlValue).replace(/\s+/g, " ").trim();
+          commands.push({ sql, params: [...params] });
+          if (sql === "BEGIN ISOLATION LEVEL READ COMMITTED") {
+            assert.equal(inTransaction, false);
+            inTransaction = true;
+            return { rows: [] };
+          }
+          if (sql.startsWith("SELECT pg_advisory_xact_lock")) {
+            assert.equal(inTransaction, true);
+            releaseLock = await acquireLock(params[0]);
+            return { rows: [] };
+          }
+          if (sql.startsWith("WITH owned AS")) {
+            assert.equal(inTransaction, true);
+            assert.equal(typeof releaseLock, "function", "the owner lock must be held before taking the count snapshot");
+            const ownerKey = String(params[0]).toLowerCase();
+            if ((counts.get(ownerKey) || 0) >= Number(params[7])) return { rows: [] };
+            pendingOwner = ownerKey;
+            return { rows: [{
+              id: MONITOR,
+              user_id: params[0],
+              target_url: params[1],
+              method: params[2],
+              interval_seconds: params[3],
+              ping_region: params[4],
+              monitor_type: params[5],
+              keyword: params[6],
+              enabled: true,
+              next_ping_at: new Date(),
+              last_result: null,
+              last_status_code: null,
+              last_latency_ms: null,
+              last_checked_at: null,
+              created_at: new Date(),
+              updated_at: new Date(),
+            }] };
+          }
+          if (sql === "COMMIT" || sql === "ROLLBACK") {
+            assert.equal(inTransaction, true);
+            if (sql === "COMMIT" && pendingOwner) counts.set(pendingOwner, (counts.get(pendingOwner) || 0) + 1);
+            pendingOwner = null;
+            inTransaction = false;
+            releaseLock?.();
+            releaseLock = undefined;
+            return { rows: [] };
+          }
+          throw new Error(`Unexpected transaction query: ${sql}`);
+        },
+        release() {
+          releaseLock?.();
+          releaseLock = undefined;
+        },
+      };
+    },
+    async end() {},
+  });
+
+  const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+  const env = { AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/pings?sslmode=require" };
+  const attempts = Array.from({ length: 8 }, (_, index) => store.createMonitor(OWNER, {
+    targetUrl: `https://status.example/concurrent-${index}`,
+    method: "GET",
+    intervalSeconds: 60,
+  }, env));
+  const results = await Promise.allSettled(attempts);
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter(result => result.status === "rejected" && result.reason.code === "AUTOPINGER_MONITOR_LIMIT").length, 7);
+  assert.equal(counts.get(OWNER.toLowerCase()), AUTO_PINGER_MAX_MONITORS_PER_ACCOUNT);
+  assert.equal(peakOwnerLocks, 1);
+  assert.equal(queriesByClient.size, 8);
+  for (const commands of queriesByClient.values()) {
+    assert.equal(commands.length, 4);
+    assert.equal(commands[0].sql, "BEGIN ISOLATION LEVEL READ COMMITTED");
+    assert.match(commands[1].sql, /^SELECT pg_advisory_xact_lock/);
+    assert.match(commands[2].sql, /^WITH owned AS/);
+    assert.ok(["COMMIT", "ROLLBACK"].includes(commands[3].sql));
+    assert.deepEqual(commands[1].params, [`nish-auto-pinger-monitor:${OWNER}`]);
+  }
+  await store.close();
+});
+
+test("monitor creation retries transient idempotent schema setup without replaying its INSERT", async () => {
+  const pools = [];
+  const logs = [];
+  let firstPoolSchemaAttempts = 0;
+  let insertAttempts = 0;
+  const poolFactory = options => {
+    const poolIndex = pools.length;
+    const pool = {
+      endCalls: 0,
+      on() {},
+      async query(sqlValue, params = []) {
+        const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
+        if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)
+          || sql.startsWith("SELECT pg_advisory_xact_lock")) {
+          if (/^(BEGIN|COMMIT|ROLLBACK)(?:\s|$)/i.test(sql) || sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
+          if (poolIndex === 0 && firstPoolSchemaAttempts++ === 0) {
+            throw Object.assign(new Error("connection terminated"), { code: "08006" });
+          }
+          return { rows: [] };
+        }
+        if (sql.startsWith("WITH owned AS")) {
+          insertAttempts++;
+          return { rows: [{
+            id: MONITOR, user_id: params[0], target_url: params[1], method: params[2],
+            interval_seconds: params[3], ping_region: params[4], monitor_type: params[5], keyword: params[6],
+            enabled: true, next_ping_at: new Date(), last_result: null, last_status_code: null,
+            last_latency_ms: null, last_checked_at: null, created_at: new Date(), updated_at: new Date(),
+          }] };
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      },
+      async end() { this.endCalls++; },
+    };
+    connectThroughPoolQuery(pool);
+    pools.push(pool);
+    assert.ok(options.connectionString);
+    return pool;
+  };
+  const store = createAutoPingerStore({ poolFactory, logger: { warn: (...args) => logs.push(args) } });
+  const monitor = await store.createMonitor(OWNER, {
+    targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60,
+  }, { AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/pings?sslmode=require" });
+  assert.equal(monitor.id, MONITOR);
+  assert.equal(pools.length, 2);
+  assert.equal(pools[0].endCalls, 1, "the failed connection is discarded before retry");
+  assert.equal(insertAttempts, 1, "only the idempotent schema bootstrap is retried");
+  assert.ok(logs.some(([message]) => /database-schema-retry/.test(message)));
+  assert.doesNotMatch(JSON.stringify(logs), /aiven\\.example|secret|password/i);
   await store.close();
 });
 
 test("storage persists keyword settings and ICMP monitor types while keeping legacy HTTP defaults", async () => {
   const inserts = [];
   const updates = [];
-  const poolFactory = () => ({
+  const poolFactory = () => connectThroughPoolQuery({
     on() {},
     async query(sqlValue, params = []) {
       const sql = String(sqlValue).replace(/\\s+/g, " ").trim();
-      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)) return { rows: [] };
-      if (sql.startsWith("SELECT count(*)::integer AS monitor_count")) return { rows: [{ monitor_count: 0 }] };
-      if (sql.startsWith(`INSERT INTO public.${AUTO_PINGER_DATA_TABLE}`)) {
+      if (/^(DO|CREATE TABLE|CREATE INDEX|ALTER TABLE|BEGIN|COMMIT|ROLLBACK)/i.test(sql)
+        || sql.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
+      if (sql.startsWith("WITH owned AS")) {
         inserts.push({ sql, params: [...params] });
         return { rows: [{
           id: MONITOR, user_id: params[0], target_url: params[1], method: params[2],
@@ -1118,5 +1315,28 @@ test("API infrastructure failures are reduced to a sanitized client error and sa
   assert.equal(response.status, 503);
   assert.equal(JSON.parse(text).error, "There was a server error. Please try again shortly.");
   assert.doesNotMatch(text, /postgres|neon|secret|password|production|stack|internal details/i);
+  assert.deepEqual(logs, [["[autopinger api] request failed", { operation: "list_monitors", name: "Error", code: "unknown" }]]);
   assert.doesNotMatch(JSON.stringify(logs), /postgres:\/\/|secret|password|production|internal details/i);
+});
+
+test("monitor creation failures retain only a safe create-operation code in diagnostics", async () => {
+  const logs = [];
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    validateTargetImpl: async value => new URL(value).href,
+    store: {
+      createMonitor: async () => {
+        throw Object.assign(new Error("postgres://private-user:private-password@private-db.example/pings"), { code: "ETIMEDOUT" });
+      },
+    },
+    logger: { warn: (...args) => logs.push(args) },
+  });
+  const response = await handlers.dispatch(request("/api/autopinger/monitors", {
+    method: "POST",
+    body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60 },
+  }), { AUTO_PINGER_REGIONS: "us" }, ["monitors"], "POST");
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, "There was a server error. Please try again shortly.");
+  assert.deepEqual(logs, [["[autopinger api] request failed", { operation: "create_monitor", name: "Error", code: "ETIMEDOUT" }]]);
+  assert.doesNotMatch(JSON.stringify(logs), /private-user|private-password|private-db|status\.example/);
 });

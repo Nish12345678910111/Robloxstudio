@@ -201,14 +201,21 @@ variables into the deployed Suga, Vercel API, or Cloudflare Pages environments.
 ## Resource and free-plan limits
 
 With the requested same-service setup, both child processes share **one Suga service
-allocation** and a restart of the service restarts both. The requested Telegram target
-of **50% RAM and 2% CPU** is not configured or verified by this repository; set any
-provider limits in Suga's actual resource controls. `RESOURCE_MEMORY_PERCENT` and
-`RESOURCE_CPU_PERCENT` are admission-control thresholds, not container reservations.
-In particular, do not set `RESOURCE_CPU_PERCENT=2`; it is outside the supported range
-and does not reserve CPU. Auto Pinger's bounded scheduler defaults (10-second poll,
-two concurrent pings, 25 buffered monitors) limit its work but are not hard RAM/CPU
-limits. Combined usage may exceed a small plan; verify provider quotas directly.
+allocation** and a restart of the service restarts both. This repository cannot set a
+hard per-instance RAM cap through the Dockerfile or an environment variable: configure
+the memory limit in Suga's service/instance resource controls, which must cover both
+child processes. Verify a finite cgroup `memory.max` on the deployed instance before
+calling that cap active. `RESOURCE_MEMORY_PERCENT` and `RESOURCE_CPU_PERCENT` are
+admission-control thresholds, not container reservations. The requested Telegram target
+of **50% RAM and 2% CPU** is still not configured or verified here; in particular, do
+not set `RESOURCE_CPU_PERCENT=2`, which is outside the supported range and does not
+reserve CPU.
+
+Auto Pinger's workload bounds (10-second poll, two concurrent pings by default,
+maximum four; 25 buffered monitors by default, maximum 50) and staggered initial checks
+reduce bursts but are not hard RAM/CPU limits. The dashboard refreshes server metrics
+every 30 seconds. Combined usage may exceed a small plan; verify provider quotas
+with Suga directly.
 
 Free-plan eligibility, persistent-volume quotas, process sleeping, and actual
 resource limits have not been verified here. A provider may stop or restart the

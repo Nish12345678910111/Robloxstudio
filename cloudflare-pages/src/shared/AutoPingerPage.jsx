@@ -9,7 +9,7 @@ import "./auto-pinger.css";
 
 const MONITORS_API = "/api/autopinger/monitors";
 const SERVER_LATENCY_API = "/api/autopinger/servers/latency";
-const SERVER_LATENCY_POLL_MS = 2_000;
+const SERVER_LATENCY_POLL_MS = 30_000;
 const SERVER_ERROR_MESSAGE = "There was a server error. Please try again shortly.";
 const PROXY_ICMP_UNAVAILABLE_MESSAGE = "ICMP is supported only on the direct US route. EU and Asia proxy routes support HTTP status, GET, HEAD, and GET keyword checks.";
 const PING_RESULT_POLL_MS = 3_000;

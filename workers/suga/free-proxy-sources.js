@@ -21,7 +21,10 @@ export const AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS = Object.freeze([
 
 const MAX_FEED_BYTES = 512 * 1_024;
 const MAX_FEED_CANDIDATES_PER_PROVIDER = 2;
-const MAX_PUBLIC_PROXY_CANDIDATES_PER_REGION = AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS.length * MAX_FEED_CANDIDATES_PER_PROVIDER;
+// Cap each region refresh at seven candidates and validate them serially so a
+// newly due EU/Asia monitor cannot fan out a burst of proxy probes.
+const MAX_PUBLIC_PROXY_CANDIDATES_PER_REGION = AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS.length;
+const PUBLIC_PROXY_VALIDATION_CONCURRENCY = 1;
 const FEED_REQUEST_TIMEOUT_MS = 5_000;
 const PROXY_REGION_PROBE_TIMEOUT_MS = 3_000;
 const CLOUDFLARE_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace";
@@ -471,7 +474,7 @@ export function createAutoPingerPublicProxyPool({
     const verifier = typeof validateProxy === "function"
       ? validateProxy
       : (url, targetRegion) => defaultProxyRegionProbe(url, targetRegion, pingImpl);
-    const verified = await mapConcurrent(candidates, 3, async url => await verifier(url, region) ? url : null);
+    const verified = await mapConcurrent(candidates, PUBLIC_PROXY_VALIDATION_CONCURRENCY, async url => await verifier(url, region) ? url : null);
     const countryVerifiedCandidates = Object.freeze(verified.filter(Boolean).slice(0, MAX_PUBLIC_PROXY_CANDIDATES_PER_REGION));
     try {
       onRefresh?.(Object.freeze({
