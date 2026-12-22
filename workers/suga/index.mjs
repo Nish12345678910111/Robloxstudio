@@ -2,7 +2,6 @@ import { pathToFileURL } from "node:url";
 import { createAutoPingerStore } from "./storage.js";
 import { createSugaScheduler } from "./scheduler.js";
 import { createAutoPingerHealthServer } from "./health.mjs";
-import { createAutoPingerPublicProxyPool } from "./free-proxy-sources.js";
 import { getAutoPingerWorkerRegion } from "./regions.js";
 
 export { createSugaScheduler, sugaConfig } from "./scheduler.js";
@@ -10,32 +9,7 @@ export { createAutoPingerStore, discoverAutoPingerDatabase } from "./storage.js"
 export { AUTO_PINGER_HEALTH_PATHS, createAutoPingerHealthServer } from "./health.mjs";
 export { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
 export { AutoPingerTargetError, parsePublicHttpUrl, parsePublicIcmpHost, pingIcmpTarget, pingTarget, probeAutoPingerHealth, probeAutoPingerMetrics, resolvePublicHost, validateIcmpTarget, validateTargetUrl } from "./security.js";
-export { AUTO_PINGER_DEFAULT_REGION, getAutoPingerProxyRegion, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, isAutoPingerProxyRegion, normalizeAutoPingerRegion } from "./regions.js";
-export {
-  AUTO_PINGER_MAX_PROXY_URLS_PER_REGION,
-  createHttpProxyAgent,
-  createOxylabsProxyAgent,
-  createRegionalProxyFailover,
-  getAutoPingerProxyRegions,
-  getAutoPingerProxyUrls,
-  getOxylabsProxyRegions,
-  getOxylabsProxyUrl,
-  isAutoPingerPublicProxyFeedsEnabled,
-  parseAutoPingerProxyUrl,
-  parseAutoPingerPublicProxyUrl,
-} from "./regional-proxy.js";
-export {
-  AUTO_PINGER_PUBLIC_PROXY_FEED_PROVIDERS,
-  createAutoPingerPublicProxyPool,
-  parseFreeProxyWorldFeed,
-  parseGeonodeFeed,
-  parseIPLocateFeed,
-  parseIproyalFeed,
-  parseProxyScrapeFeed,
-  parseProxyWingFeed,
-  parseSpysOneFeed,
-} from "./free-proxy-sources.js";
-
+export { AUTO_PINGER_DEFAULT_REGION, AUTO_PINGER_US_SERVER_IDS, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, isAutoPingerUsServer, normalizeAutoPingerRegion } from "./regions.js";
 export async function runSugaWorker({ env = process.env, logger = console } = {}) {
   const region = getAutoPingerWorkerRegion(env);
   const stop = new AbortController();
@@ -45,7 +19,10 @@ export async function runSugaWorker({ env = process.env, logger = console } = {}
   let healthServer;
   let store;
   try {
-    healthServer = createAutoPingerHealthServer({ env, logger });
+    healthServer = createAutoPingerHealthServer({
+      env: { ...env, AUTO_PINGER_REGION: region },
+      logger,
+    });
     if (healthServer) await healthServer.listen();
     const storageLogger = {
       warn(...args) {
@@ -54,20 +31,7 @@ export async function runSugaWorker({ env = process.env, logger = console } = {}
       },
     };
     store = createAutoPingerStore({ logger: storageLogger });
-    const publicProxyPool = createAutoPingerPublicProxyPool({
-      env,
-      onRefresh: summary => {
-        const fields = {
-          event: "public-proxy-pool-refreshed",
-          region: summary.region,
-          sourceCount: summary.sourceCount,
-          listedCandidateCount: summary.listedCandidateCount,
-          countryVerifiedCandidateCount: summary.countryVerifiedCandidateCount,
-        };
-        logger?.info?.(`[${region}-auto-pinger] ${JSON.stringify(fields)}`);
-      },
-    });
-    const scheduler = createSugaScheduler({ env, store, logger, publicProxyPool });
+    const scheduler = createSugaScheduler({ env, store, logger });
     return await scheduler.run({ signal: stop.signal });
   } finally {
     process.removeListener("SIGINT", handleStop);

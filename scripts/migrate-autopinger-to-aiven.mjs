@@ -40,7 +40,11 @@ function migrationValues(row, missingColumns) {
     : "GET";
   return DATA_COLUMNS.map(column => {
     if (column === "method") return method;
-    if (column === "ping_region") return missingColumns.has(column) ? "us" : row.ping_region || "us";
+    if (column === "ping_region") {
+      const region = missingColumns.has(column) ? "us" : String(row.ping_region || "us").trim().toLowerCase();
+      return ["us", "us-2", "us-3"].includes(region) ? region : "us";
+    }
+    if (column === "last_result" && ["proxy_unavailable", "proxy_error", "proxy_unsupported"].includes(row.last_result)) return "request_error";
     if (column === "monitor_type") return monitorType;
     if (column === "keyword") return monitorType === "keyword" ? keyword : null;
     return row[column];

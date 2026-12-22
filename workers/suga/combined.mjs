@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeAutoPingerRegion } from "./regions.js";
-import { getAutoPingerProxyRegions, isAutoPingerPublicProxyFeedsEnabled } from "./regional-proxy.js";
+import { getAutoPingerWorkerRegion, normalizeAutoPingerRegion } from "./regions.js";
+import { runSugaWorker } from "./index.mjs";
 
 const WORKER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const TELEGRAM_DIRECTORY = resolve(WORKER_DIRECTORY, "telegram-bot");
@@ -28,13 +28,7 @@ const WORKER_AUTO_PINGER_ENV = new Set([
   "AUTO_PINGER_MAX_CONCURRENT_PINGS",
   "AUTO_PINGER_MAX_BUFFERED_MONITORS",
   "AUTO_PINGER_REQUEST_TIMEOUT_MS",
-  "AUTO_PINGER_PROXY_SLOW_CONNECT_MS",
-  "AUTO_PINGER_PUBLIC_PROXY_FEEDS",
-  "AUTO_PINGER_PUBLIC_PROXY_CACHE_MS",
   "AUTO_PINGER_JITTER_PERCENT",
-  "AUTO_PINGER_OXYLABS_PROXY_URL",
-  "AUTO_PINGER_EU_PROXY_URLS",
-  "AUTO_PINGER_ASIA_PROXY_URLS",
 ]);
 
 function safeToken(value, fallback = "unknown", maximum = 48) {
@@ -63,18 +57,15 @@ function forwardChildOutput(child, service, stdout, stderr) {
 export function combinedServiceEnvironments(source = process.env) {
   const entries = Object.entries(source || {}).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)]);
   const telegram = Object.fromEntries(entries.filter(([key]) => key !== "AIVEN_DATABASE_URL" && !key.startsWith("AUTO_PINGER_")));
-  const region = normalizeAutoPingerRegion(source?.AUTO_PINGER_REGION);
-  if (region) telegram.AUTO_PINGER_REGION = region;
+  const region = getAutoPingerWorkerRegion(source);
+  telegram.AUTO_PINGER_REGION = region;
   const authKey = String(source?.AUTO_PINGER_AUTH_KEY || "").trim();
   if (authKey.length >= 32 && authKey.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) {
     telegram.AUTO_PINGER_AUTH_KEY = authKey;
   }
-  const proxyRegions = getAutoPingerProxyRegions(source);
-  if (proxyRegions.length) telegram.AUTO_PINGER_PROXY_REGIONS = proxyRegions.join(",");
-  // Share only the non-secret fallback state needed for accurate health UI copy.
-  telegram.AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED = String(isAutoPingerPublicProxyFeedsEnabled(source));
   const worker = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));
+  worker.AUTO_PINGER_REGION = region;
   return Object.freeze({ telegram: Object.freeze(telegram), worker: Object.freeze(worker) });
 }
 
@@ -174,9 +165,24 @@ export function startCombinedSugaService({
   });
 }
 
+export function shouldRunSugaWorkerOnly(env = {}) {
+  return ["1", "true", "yes", "on"].includes(String(env.AUTO_PINGER_WORKER_ONLY || "").trim().toLowerCase());
+}
+
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
 if (invokedPath && invokedPath === fileURLToPath(import.meta.url)) {
-  const service = startCombinedSugaService();
-  process.once("SIGINT", () => { void service.shutdown("SIGINT"); });
-  process.once("SIGTERM", () => { void service.shutdown("SIGTERM"); });
+  if (shouldRunSugaWorkerOnly(process.env)) {
+    runSugaWorker().catch(error => {
+      console.error(`[${getAutoPingerWorkerRegion(process.env)}-auto-pinger] ${JSON.stringify({
+        event: "worker-exited",
+        name: safeToken(error?.name, "Error"),
+        code: safeToken(error?.code),
+      })}`);
+      process.exitCode = 1;
+    });
+  } else {
+    const service = startCombinedSugaService();
+    process.once("SIGINT", () => { void service.shutdown("SIGINT"); });
+    process.once("SIGTERM", () => { void service.shutdown("SIGTERM"); });
+  }
 }

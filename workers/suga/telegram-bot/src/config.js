@@ -31,22 +31,12 @@ export function loadDotEnvFile(filePath = resolve(process.cwd(), ".env"), target
 
 function normalizeHealthRegion(raw) {
   const value = String(raw || "").trim().toLowerCase();
-  return /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(value) ? value : "";
+  return ["us", "us-2", "us-3"].includes(value) ? value : "";
 }
 
 function normalizeAutoPingerAuthKey(raw) {
   const value = String(raw || "").trim();
   return value.length >= 32 && value.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(value) ? value : "";
-}
-
-function normalizeAutoPingerProxyRegions(raw) {
-  const supported = new Set(["eu", "asia"]);
-  return Object.freeze([...new Set(String(raw || "").split(",").map(normalizeHealthRegion).filter(region => supported.has(region)))]);
-}
-
-function normalizeAutoPingerPublicProxyFeedsEnabled(raw) {
-  const value = String(raw ?? "false").trim().toLowerCase();
-  return !["0", "false", "no", "off", "disabled"].includes(value);
 }
 
 function parseBoundedInt(raw, fallback, min, max, name) {
@@ -125,8 +115,6 @@ export function loadConfig(env = process.env) {
     telegramBotToken,
     autoPingerRegion: normalizeHealthRegion(env.AUTO_PINGER_REGION),
     autoPingerAuthKey: normalizeAutoPingerAuthKey(env.AUTO_PINGER_AUTH_KEY),
-    autoPingerProxyRegions: normalizeAutoPingerProxyRegions(env.AUTO_PINGER_PROXY_REGIONS),
-    autoPingerPublicProxyFeedsEnabled: normalizeAutoPingerPublicProxyFeedsEnabled(env.AUTO_PINGER_PUBLIC_PROXY_FEEDS_ENABLED),
     telegramApiBase: String(env.TELEGRAM_API_BASE || "https://api.telegram.org").replace(/\/+$/, ""),
     telegramMode: modeRaw,
     telegramWebhookUrl: webhookUrl,

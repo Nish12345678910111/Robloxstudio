@@ -21,14 +21,13 @@ CREATE TABLE IF NOT EXISTS public."AUTO_PINGER_DATA" (
     monitor_type        TEXT NOT NULL DEFAULT 'http' CHECK (monitor_type IN ('http', 'keyword', 'icmp')),
     keyword             TEXT CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200),
     interval_seconds    INTEGER NOT NULL CHECK (interval_seconds BETWEEN 30 AND 86400),
-    ping_region         TEXT NOT NULL DEFAULT 'us' CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$'),
+    ping_region         TEXT NOT NULL DEFAULT 'us' CHECK (ping_region IN ('us', 'us-2', 'us-3')),
     enabled             BOOLEAN NOT NULL DEFAULT TRUE,
     next_ping_at        TIMESTAMPTZ,
     last_result         TEXT CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
                             'http_response', 'http_error', 'keyword_match', 'keyword_missing', 'keyword_unverified',
                             'icmp_response', 'icmp_timeout', 'icmp_error', 'icmp_unavailable',
-                            'timeout', 'dns_error', 'blocked_target', 'tls_error', 'connect_error', 'request_error',
-                            'proxy_unavailable', 'proxy_error', 'proxy_unsupported'
+                            'timeout', 'dns_error', 'blocked_target', 'tls_error', 'connect_error', 'request_error'
                         )),
     last_status_code    SMALLINT CHECK (last_status_code IS NULL OR last_status_code BETWEEN 100 AND 599),
     last_latency_ms     INTEGER CHECK (last_latency_ms IS NULL OR last_latency_ms BETWEEN 0 AND 300000),
@@ -37,10 +36,10 @@ CREATE TABLE IF NOT EXISTS public."AUTO_PINGER_DATA" (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Safe non-destructive upgrade for rows created before regional routing.
+-- Safe non-destructive upgrade for rows created before US instance routing.
 ALTER TABLE public."AUTO_PINGER_DATA"
     ADD COLUMN IF NOT EXISTS ping_region TEXT NOT NULL DEFAULT 'us'
-    CHECK (ping_region ~ '^[a-z0-9][a-z0-9-]{0,31}$');
+    CHECK (ping_region IN ('us', 'us-2', 'us-3'));
 ALTER TABLE public."AUTO_PINGER_DATA"
     ADD COLUMN IF NOT EXISTS monitor_type TEXT NOT NULL DEFAULT 'http'
     CHECK (monitor_type IN ('http', 'keyword', 'icmp'));
@@ -48,12 +47,33 @@ ALTER TABLE public."AUTO_PINGER_DATA"
     ADD COLUMN IF NOT EXISTS keyword TEXT
     CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200);
 
--- Widen the legacy result constraint without dropping any monitor rows.
+-- Re-home unsupported old queue assignments, then enforce the three US instance IDs.
 DO $$ DECLARE item RECORD; BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conrelid='public."AUTO_PINGER_DATA"'::regclass
-      AND conname='auto_pinger_last_result_check_v2'
+      AND conname='auto_pinger_server_region_check_v1'
+  ) THEN
+    FOR item IN SELECT c.conname FROM pg_constraint c
+      WHERE c.conrelid='public."AUTO_PINGER_DATA"'::regclass AND c.contype='c'
+        AND EXISTS (
+          SELECT 1 FROM unnest(c.conkey) AS keynum(attnum)
+          JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=keynum.attnum
+          WHERE a.attname='ping_region'
+        )
+    LOOP EXECUTE format('ALTER TABLE public."AUTO_PINGER_DATA" DROP CONSTRAINT %I', item.conname); END LOOP;
+    UPDATE public."AUTO_PINGER_DATA" SET ping_region='us' WHERE ping_region NOT IN ('us', 'us-2', 'us-3');
+    ALTER TABLE public."AUTO_PINGER_DATA" ADD CONSTRAINT auto_pinger_server_region_check_v1
+      CHECK (ping_region IN ('us', 'us-2', 'us-3'));
+  END IF;
+END; $$;
+
+-- Normalize removed proxy outcomes and keep the result constraint US-only.
+DO $$ DECLARE item RECORD; BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='public."AUTO_PINGER_DATA"'::regclass
+      AND conname='auto_pinger_last_result_check_v3'
   ) THEN
     FOR item IN SELECT c.conname FROM pg_constraint c
       WHERE c.conrelid='public."AUTO_PINGER_DATA"'::regclass AND c.contype='c'
@@ -63,12 +83,14 @@ DO $$ DECLARE item RECORD; BEGIN
           WHERE a.attname='last_result'
         )
     LOOP EXECUTE format('ALTER TABLE public."AUTO_PINGER_DATA" DROP CONSTRAINT %I', item.conname); END LOOP;
-    ALTER TABLE public."AUTO_PINGER_DATA" ADD CONSTRAINT auto_pinger_last_result_check_v2 CHECK (
+    UPDATE public."AUTO_PINGER_DATA"
+      SET last_result='request_error'
+      WHERE last_result IN ('proxy_unavailable', 'proxy_error', 'proxy_unsupported');
+    ALTER TABLE public."AUTO_PINGER_DATA" ADD CONSTRAINT auto_pinger_last_result_check_v3 CHECK (
       last_result IS NULL OR last_result IN (
         'http_response', 'http_error', 'keyword_match', 'keyword_missing', 'keyword_unverified',
         'icmp_response', 'icmp_timeout', 'icmp_error', 'icmp_unavailable', 'timeout', 'dns_error',
-        'blocked_target', 'tls_error', 'connect_error', 'request_error',
-        'proxy_unavailable', 'proxy_error', 'proxy_unsupported'
+        'blocked_target', 'tls_error', 'connect_error', 'request_error'
       )
     );
   END IF;
