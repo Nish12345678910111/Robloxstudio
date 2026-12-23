@@ -320,6 +320,42 @@ test("the HTTP API validates and forwards the latest user request and explicit r
   assert.equal(staleResume.status, 400, "an old PDF request cannot be resumed across a newer unrelated completed turn");
 });
 
+test("primary chat provider failure logs correlate by request ID without vendor, model or credential data", async () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.map(value => typeof value === "string" ? value : JSON.stringify(value)).join(" "));
+  try {
+    const response = await aiChat({
+      request: new Request("https://chat.example.test/api/ai-chat", {
+        method: "POST",
+        headers: { origin: "https://chat.example.test", "content-type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }], currentUserRequest: "Say hello" }),
+      }),
+      trustedTempAIChat: true,
+      env: { BAZAARLINK_API_KEY: "private-provider-credential" },
+      getUserImpl: async () => null,
+      consumeAIRateLimitImpl: async () => ({ limited: false, retryAfterSeconds: 0 }),
+      createAIStreamResponseImpl: async options => {
+        options.providerDiagnosticLogger({
+          event: "failure", requestId: options.requestId, provider: "private-vendor", model: "private-model",
+          attempt: 2, status: 503, reason: "upstream_error", message: "private provider response body",
+        });
+        return new Response("ok");
+      },
+    });
+    assert.equal(response.status, 200);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(warnings.length, 1);
+  const record = JSON.parse(warnings[0]);
+  assert.equal(record.event, "ai_provider_attempt_failed");
+  assert.match(record.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(record.attempt, 2);assert.equal(record.status, 503);assert.equal(record.reason, "upstream_error");
+  assert.deepEqual(Object.keys(record).sort(), ["attempt", "event", "reason", "requestId", "status"]);
+  assert.doesNotMatch(warnings.join("\n"), /private-vendor|private-model|private-provider-credential|private provider response body/);
+});
+
 test("invalid current-intent and continuation details stay in server logs", async () => {
   const task = "Prepare the quarterly report.";
   const differentTask = "Find the current weather in Delhi.";

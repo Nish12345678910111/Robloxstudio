@@ -6151,6 +6151,26 @@ function notifyProviderDiagnostic(logger, { event, requestId, provider, model, a
   try { logger(record); } catch {}
 }
 
+const AI_PROVIDER_LOG_REASONS = new Set([
+  "rate_limit", "auth", "timeout", "billing_error", "model_not_found", "bad_request",
+  "upstream_error", "provider_rejected", "network_error", "aborted", "bad_response", "provider_error",
+]);
+function logAIProviderAttemptFailure(record) {
+  if (record?.event !== "failure" || typeof record.requestId !== "string"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.requestId)) return;
+  const attempt = Number(record.attempt);
+  const status = Number(record.status);
+  const safe = {
+    event: "ai_provider_attempt_failed",
+    requestId: record.requestId,
+    attempt: Number.isSafeInteger(attempt) ? Math.max(1, Math.min(999, attempt)) : 1,
+    status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
+    reason: AI_PROVIDER_LOG_REASONS.has(record.reason) ? record.reason : "provider_error",
+  };
+  // This Pages-side log intentionally excludes provider, model, URL, response body and credentials.
+  try { console.warn(JSON.stringify(safe)); } catch {}
+}
+
 async function requestProviderCompletion({ providers, messages, controller, signal, fetchImpl, toolChoice, requireSelectedTool = false, preserveProviderOrder = false, tools = AI_PROVIDER_TOOLS, strictToolAllowlist = false, healthStore = AI_PROVIDER_HEALTH, providerFirstByteTimeoutMs = AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS, providerIdleTimeoutMs = AI_PROVIDER_IDLE_TIMEOUT_MS, providerDiagnosticLogger = null, requestId = "" }) {
   // Keep every configured provider and model candidate in the attempt list. A
   // circuit opened by one failed model must not hide another backup for this turn.
@@ -7318,6 +7338,7 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
       env,
       userId: user.id,
       requestSignal: request.signal,
+      providerDiagnosticLogger: logAIProviderAttemptFailure,
     });
   } catch (error) {
     console.error("[ai-chat] request setup failed");
