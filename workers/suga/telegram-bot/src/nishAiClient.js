@@ -13,15 +13,19 @@ const MAX_MESSAGE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 52_000;
 const MAX_SUMMARY_CHARS = 12_000;
 const SAFE_TOOL_NAME_RE = /[^A-Za-z0-9_.-]/g;
+const SAFE_REQUEST_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SAFE_UPSTREAM_ERROR_CODES = new Set(['AI_PROVIDER_FAILURE','AI_REQUEST_FAILED']);
 
 export class NishAiError extends Error {
-  constructor(userMessage, { code = "AI_ERROR", status = 0, retryAfterSeconds = 0 } = {}) {
+  constructor(userMessage, { code = "AI_ERROR", status = 0, retryAfterSeconds = 0, requestId = "", upstreamCode = "" } = {}) {
     super(userMessage);
     this.name = "NishAiError";
     this.userMessage = userMessage;
     this.code = code;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.requestId = typeof requestId === 'string' && SAFE_REQUEST_ID_RE.test(requestId) ? requestId : '';
+    this.upstreamCode = typeof upstreamCode === 'string' && SAFE_UPSTREAM_ERROR_CODES.has(upstreamCode) ? upstreamCode : '';
   }
 }
 
@@ -573,8 +577,9 @@ export function createNishAiClient({
                 case "error":
                   streamError = new NishAiError(
                     "The reply service could not finish this response. Please retry shortly.",
-                    // Remote codes are untrusted data, not local retry/cancellation policy.
-                    { code: "STREAM_ERROR" }
+                    // Only stable application codes and request IDs are retained for safe log correlation.
+                    // Remote messages, provider names, models and arbitrary codes remain untrusted.
+                    { code: "STREAM_ERROR", requestId:event.requestId, upstreamCode:event.code }
                   );
                   break;
 

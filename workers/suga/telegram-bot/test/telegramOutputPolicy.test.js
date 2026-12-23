@@ -89,3 +89,18 @@ test('explicit icon creation activates safe image output without requiring the w
  for(const text of ['Create an gear icon','Make a settings icon','Give me a gear icon'])assert.equal(telegramOutputPolicy(text).files,true,text);
  for(const text of ['Explain a gear icon','What is an icon?','Create a gear icon, no files'])assert.equal(telegramOutputPolicy(text).files,false,text);
 });
+
+test('typed HTML and Apps Script file deliveries create new artifacts, while named saved files remain retrievals',()=>{
+ for(const text of [
+  'Can you give me the HTML team-view file for my game?',
+  'Send me an Apps Script for chat data',
+  'Give me a .gs file for reading chat data',
+  'Provide a text file with the team roster',
+ ]){
+  const policy=telegramOutputPolicy(text);assert.equal(policy.files,true,text);assert.equal(policy.saved,false,text);
+ }
+ for(const text of ['Send me my saved HTML team-view file','Give me the previous Apps Script file']){
+  const policy=telegramOutputPolicy(text);assert.equal(policy.files,false,text);assert.equal(policy.saved,true,text);
+ }
+ assert.equal(telegramOutputPolicy('Give me the HTML team-view file, no files').files,false);
+});

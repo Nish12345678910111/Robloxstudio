@@ -28,6 +28,8 @@ const SAFE_ERROR_NAMES = new Set([
   'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError',
   'EvalError', 'AggregateError', 'AbortError', 'TimeoutError', 'DOMException', 'NishAiError',
 ]);
+const SAFE_REQUEST_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SAFE_UPSTREAM_ERROR_CODES = new Set(['AI_PROVIDER_FAILURE','AI_REQUEST_FAILED']);
 const PREVIEW_CHAR_LIMIT = 3600;
 
 function safeErrorName(error) {
@@ -550,7 +552,7 @@ export function createBotHandler({ config, workspaces = createWorkspaces(), sess
               }return call.name==='pin_file'?pinFile(call.args):call.name==='search_database_files'&&business?.searchDatabaseFiles?searchDatabaseFiles(call.args):call.name==='load_database_file'&&business?.loadDatabaseFile?loadDatabaseFile(call.args):call.name==='send_saved_file'&&business?.sendSavedFile?deliverSavedFile(call):call.name==='recall_chat_memory'&&business?.recall?Promise.resolve().then(()=>({ok:true,content:business.recall(message,call.args)})).catch(()=>({ok:false,error:'Memory recall unavailable or invalid query'})):virtualCli && session ? virtualCli.execute(session,call) : { ok:false, error:"CLI disabled or unauthorized; uploaded text is included in workspaceFiles context." };},
               onContent: async value => { if (replyClosed||signal.aborted) return;activity();if(!(outputPolicy.pdf||outputPolicy.files)&&String(value||'').trim())markOutput();content = (outputPolicy.pdf||outputPolicy.files)?'Preparing the requested file. Delivery is not confirmed yet.':presentLive(inlineReplyWithoutPdfClaims(redact(value),requestPrompt)); partialReply=content; await preview(); },
               onToolStatus: async event => { if (replyClosed||signal.aborted) return; activity();if(event.tools?.length)markOutput(); lines = (event.tools || []).filter(t=>outputPolicy.pdf||!pdfTool(t.name)).slice(-1).map(t => t.status==='failed'?'A step could not be completed.':t.status==='completed'?'Processing the result…':'Working on the request…'); await preview(); },
-              onPinnedFiles:()=>{if(replyClosed||signal.aborted)return;pinsObserved=true;for(const file of artifacts)file.buffer.fill(0);artifacts.length=0;artifactBytes=0;pdfCount=0;},
+              onPinnedFiles:()=>{if(replyClosed||signal.aborted)return;pinsObserved=true;skippedArtifacts=false;for(const file of artifacts)file.buffer.fill(0);artifacts.length=0;artifactBytes=0;pdfCount=0;},
               onArtifactDeliveryError:()=>{skippedArtifacts=true;},
               onArtifact: (artifact,meta) => {if(replyClosed||signal.aborted||(pinsObserved&&!meta?.pinned))return;activity();markOutput();collectArtifact(artifact,{allowCutoff:meta?.pinned===true,pinned:meta?.pinned===true});},
             }), { signal:AbortSignal.any([turnController.signal,generationAbort.signal]),idleMs:config.requestIdleTimeoutMs||45000,totalMs:(outputPolicy.pdf||outputPolicy.files)?fileGenerationTimeoutMs(config):replyTimeoutMs(config),
@@ -664,6 +666,8 @@ export function createBotHandler({ config, workspaces = createWorkspaces(), sess
         if (stopped) {if(statusMessageId!==null)await telegram.editMessageText(cid,statusMessageId,'Reply stopped.').catch(()=>{});return;}
         const safeCode = SAFE_FAILURE_CODES.has(err?.code) ? err.code : "UNKNOWN";
         const failureMeta = { status: Number(err?.status) || 0, code: safeCode };
+        if (typeof err?.requestId==='string'&&SAFE_REQUEST_ID_RE.test(err.requestId)) failureMeta.requestId=err.requestId;
+        if (SAFE_UPSTREAM_ERROR_CODES.has(err?.upstreamCode)) failureMeta.upstreamCode=err.upstreamCode;
         if (safeCode === "UNKNOWN") failureMeta.errorName = safeErrorName(err);
         logger?.warn("Chat request failed safely", failureMeta);
         const weatherFailure=isCurrentWeatherRequest(requestPrompt)&&['TIMEOUT','NETWORK_ERROR','UPSTREAM_UNAVAILABLE','STREAM_ERROR','STREAM_INTERRUPTED','INCOMPLETE_STREAM'].includes(err?.code);

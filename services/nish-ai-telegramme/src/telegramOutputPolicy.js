@@ -15,9 +15,18 @@ export function telegramOutputPolicy(request,{recentPdfDelivered=false}={}){
  const designEdit=editFollowup&&(!/\bmake\b/i.test(text)||/\b(?:better|cooler|readable|professional|layout|design|colour|color|spacing|font|beautiful|polished|cleaner|larger|smaller)\b/i.test(text));
  const pdf=!noFiles&&!noPdf&&!isCapabilitiesRequest(text)&&(explicit||designEdit);
  const multiple=pdf&&/\b(?:multiple|several|separate|two|three|four|[2-4])\s+(?:\w+\s+){0,3}(?:pdfs|documents|files)\b/i.test(text);
- const saved=!noFiles&&!instructional&&!noPdf&&/\b(?:send|return|download|attach|open|show|give)\b[\s\S]{0,120}\b(?:file|files|document|documents|pdf|report|it|[a-z0-9_-]+\.[a-z0-9]{1,8})\b/i.test(text);
+ const deliveryVerb=/\b(?:give|provide|send|return)\b/i.exec(text);
+ const deliveryTail=deliveryVerb?text.slice(deliveryVerb.index,deliveryVerb.index+240):'';
+ const existingFileReference=/\b(?:my|saved|existing|previous|earlier|uploaded|attached|old)\b[\s\S]{0,100}\b(?:file|document|spreadsheet|workbook|script|html|htm|css|txt|text|markdown|md|json|yaml|csv|xlsx|docx|pptx|odt|epub)\b/i.test(deliveryTail);
+ const typedFileFormat=/\b(?:html|htm|css|txt|text|markdown|md|json|yaml|csv|xlsx|docx|pptx|odt|epub|script)\b|\.gs\b/i.test(deliveryTail);
+ const directFileOutput=Boolean(deliveryTail&&!existingFileReference&&(
+  (/\b(?:file|document|spreadsheet|workbook)\b/i.test(deliveryTail)&&typedFileFormat)
+  ||/\b(?:google\s+)?apps?\s+script\b/i.test(deliveryTail)
+  ||/\b(?:app|web)\s+script\s+file\b/i.test(deliveryTail)
+ ));
+ const saved=!directFileOutput&&!noFiles&&!instructional&&!noPdf&&/\b(?:send|return|download|attach|open|show|give)\b[\s\S]{0,120}\b(?:file|files|document|documents|pdf|report|it|[a-z0-9_-]+\.[a-z0-9]{1,8})\b/i.test(text);
  const imageDelivery=/\b(?:give|send|show)\b(?:\s+(?:me|us))?\s+(?:an?\s+|the\s+)?(?:[a-z]+\s+){0,8}(?:image|picture|illustration|drawing|icon|svg|png)\b/i.test(text)&&!/\b(?:existing|saved|previous|earlier|uploaded)\b/i.test(text);
- const files=!noFiles&&!instructional&&!isCapabilitiesRequest(text)&&(imageDelivery||/\b(?:create|make|generate|export|convert|save|draw|illustrate|render|build|write)\b[\s\S]{0,160}(?:\b(?:file|document|spreadsheet|csv|xlsx|image|picture|icon|illustration|drawing|chart|png|svg|txt|json|yaml|html|css|script|code)\b|\.[a-z][a-z0-9_-]{0,31}\b)/i.test(text));
+ const files=!noFiles&&!instructional&&!isCapabilitiesRequest(text)&&(imageDelivery||directFileOutput||/\b(?:create|make|generate|export|convert|save|draw|illustrate|render|build|write)\b[\s\S]{0,160}(?:\b(?:file|document|spreadsheet|csv|xlsx|image|picture|icon|illustration|drawing|chart|png|svg|txt|json|yaml|html|css|script|code)\b|\.[a-z][a-z0-9_-]{0,31}\b)/i.test(text));
  const offer=!noFiles&&(saved||files||/\b(?:pin|find|locate|select)\b[\s\S]{0,120}\b(?:file|files|document|pdf|report|sheet|spreadsheet|workbook|[a-z0-9_-]+\.[a-z0-9]{1,8})\b/i.test(text));
  const pageMatch=text.match(/\b(\d{1,2})[ -]*pages?\b/i);
  const requestedPages=pdf&&pageMatch&&Number(pageMatch[1])>=1&&Number(pageMatch[1])<=40?Number(pageMatch[1]):null;
