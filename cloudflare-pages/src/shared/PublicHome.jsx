@@ -104,6 +104,9 @@ const TELEMETRY_SERVICES = [
   { key: "cloudphone", label: "Cloud Phone" },
   { key: "chat", label: "Nish Chat" },
   { key: "aichat", label: "Nish AI Chat" },
+  { key: "devtools", label: "Nish DevTools" },
+  { key: "productions", label: "Other productions" },
+  { key: "nish1", label: "Nish1 productions" },
 ];
 
 function LiveTelemetry({ presence }) {
@@ -130,6 +133,7 @@ function LiveTelemetry({ presence }) {
           ))}
         </div>
       </div>
+      <a className="np-live-telemetry-link" href="/nishshed/live_telementary">Open the live dashboard <ArrowIcon diagonal /></a>
     </div>
   );
 }

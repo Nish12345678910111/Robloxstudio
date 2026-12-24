@@ -2,13 +2,13 @@
 export const NISH_PRODUCTION_CATALOG = Object.freeze({
   "generatedFrom": "cloudflare-pages/src/shared/productionsDirectoryData.js, productionsExpansionCatalog.js, productionsRegistry.ts",
   "counts": {
-    "directoryEntries": 34,
+    "directoryEntries": 39,
     "standaloneProductions": 7,
-    "productionSuites": 27,
-    "suiteTools": 119,
+    "productionSuites": 32,
+    "suiteTools": 144,
     "existingBrowserUtilities": 46,
     "newBrowserTools": 12,
-    "moreCatalogEntries": 204
+    "moreCatalogEntries": 234
   },
   "directory": [
     {
@@ -418,6 +418,66 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
       "locked": false,
       "suiteSlug": "nish1/creator-planner",
       "searchTerms": "Creator Content Planner Creator Content Planner content-planner Turn a list of ideas into a simple dated publishing plan that can be downloaded as CSV. Creator Content Planner content planner content calendar creator planner free creator content planner online creator content planner browser tool creator content planner online without download content calendar tool online Hashtag Organizer Hashtag Organizer hashtag-organizer Normalize, deduplicate, and group hashtags from pasted captions without making external requests. Hashtag Organizer hashtag organizer hashtag cleaner social media tags free hashtag organizer online hashtag organizer browser tool hashtag organizer online without download hashtag cleaner tool online"
+    },
+    {
+      "name": "Nish CircuitBench — Electronics & Circuit Calculators",
+      "shortName": "Electronics & Circuit Calculators",
+      "description": "Explore common low-voltage circuit relationships with transparent assumptions and local calculations. Results are educational estimates, not safety or engineering certification.",
+      "category": "Developer & Security",
+      "path": "/nish1/circuit-studio",
+      "count": "5 tools",
+      "badge": "100% Browser",
+      "locked": false,
+      "suiteSlug": "nish1/circuit-studio",
+      "searchTerms": "Ohm’s Law & Power Calculator Ohm’s Law & Power Calculator ohms-law-calculator Solve voltage, current, or resistance from exactly two known values and report electrical power locally. Ohm’s Law & Power Calculator ohms law calculator voltage current resistance calculator free ohms law and power calculator online ohms law and power calculator browser tool ohms law and power calculator online without download voltage current resistance calculator tool online LED Series Resistor Calculator LED Series Resistor Calculator led-series-resistor Estimate a series resistor from supply voltage, LED forward voltage, LED count, and target current, including resistor power. LED Series Resistor Calculator led series resistor LED current limiting resistor calculator free led series resistor calculator online led series resistor calculator browser tool led series resistor calculator online without download led current limiting resistor calculator tool online Loaded Voltage Divider Calculator Loaded Voltage Divider Calculator voltage-divider-planner Calculate unloaded and load-adjusted output voltage for a two-resistor divider. Loaded Voltage Divider Calculator voltage divider planner voltage divider with load calculator free loaded voltage divider calculator online loaded voltage divider calculator browser tool loaded voltage divider calculator online without download voltage divider with load calculator tool online Battery Runtime & Energy Estimator Battery Runtime & Energy Estimator battery-runtime-estimator Estimate nominal watt-hours and runtime from a battery capacity, voltage, load, and efficiency assumption. Battery Runtime & Energy Estimator battery runtime estimator battery life estimate watt hours free battery runtime and energy estimator online battery runtime and energy estimator browser tool battery runtime and energy estimator online without download battery life estimate watt hours tool online Series & Parallel Resistor Network Calculator Series & Parallel Resistor Network Calculator resistor-network-calculator Combine a short list of resistors in series or parallel and optionally estimate total current at a chosen voltage. Series & Parallel Resistor Network Calculator resistor network calculator equivalent resistance calculator free series and parallel resistor network calculator online series and parallel resistor network calculator browser tool series and parallel resistor network calculator online without download equivalent resistance calculator tool online"
+    },
+    {
+      "name": "Nish Seedling — Garden & Growing Planner",
+      "shortName": "Garden & Growing Planner",
+      "description": "Plan garden bed quantities, plant spacing, drip watering duration, and sowing or harvest dates with browser-only calculations.",
+      "category": "Web & Design",
+      "path": "/nish1/garden-studio",
+      "count": "5 tools",
+      "badge": "100% Browser",
+      "locked": false,
+      "suiteSlug": "nish1/garden-studio",
+      "searchTerms": "Garden Bed Soil Volume Planner Garden Bed Soil Volume Planner soil-volume-planner Estimate bed fill volume in liters and the number of bags needed from length, width, depth, and bag size. Garden Bed Soil Volume Planner soil volume planner raised bed soil calculator free garden bed soil volume planner online garden bed soil volume planner browser tool garden bed soil volume planner online without download raised bed soil calculator tool online Garden Row & Plant Spacing Calculator Garden Row & Plant Spacing Calculator plant-spacing-calculator Estimate the number of planting rows and plants from bed dimensions, spacing, and edge margins. Garden Row & Plant Spacing Calculator plant spacing calculator garden plant spacing calculator free garden row and plant spacing calculator online garden row and plant spacing calculator browser tool garden row and plant spacing calculator online without download garden plant spacing calculator tool online Succession Sowing Schedule Builder Succession Sowing Schedule Builder succession-sowing-planner Create a dated sowing schedule from a first date, spacing interval, and number of sowings. Succession Sowing Schedule Builder succession sowing planner succession planting schedule free succession sowing schedule builder online succession sowing schedule builder browser tool succession sowing schedule builder online without download succession planting schedule tool online Drip Irrigation Runtime Calculator Drip Irrigation Runtime Calculator irrigation-runtime-calculator Estimate water volume and run time for a target watering depth, garden area, and known emitter flow. Drip Irrigation Runtime Calculator irrigation runtime calculator drip irrigation run time calculator free drip irrigation runtime calculator online drip irrigation runtime calculator browser tool drip irrigation runtime calculator online without download drip irrigation run time calculator tool online Seed-to-Harvest Date Window Planner Seed-to-Harvest Date Window Planner harvest-window-estimator Estimate an earliest and latest harvest date from a sowing date and a user-supplied days-to-maturity range. Seed-to-Harvest Date Window Planner harvest window estimator seed harvest date estimator free seed-to-harvest date window planner online seed-to-harvest date window planner browser tool seed-to-harvest date window planner online without download seed harvest date estimator tool online"
+    },
+    {
+      "name": "Nish Teamframe — Team Decision & Project Ops",
+      "shortName": "Team Decision & Project Ops",
+      "description": "Make reviewable, browser-local decision matrices, risk registers, responsibility charts, scope lists, and capacity plans.",
+      "category": "Web & Design",
+      "path": "/nish1/team-ops",
+      "count": "5 tools",
+      "badge": "100% Browser",
+      "locked": false,
+      "suiteSlug": "nish1/team-ops",
+      "searchTerms": "Weighted Decision Matrix Builder Weighted Decision Matrix Builder weighted-decision-matrix Rank options against weighted criteria using a compact, auditable score table. Weighted Decision Matrix Builder weighted decision matrix weighted option comparison matrix free weighted decision matrix builder online weighted decision matrix builder browser tool weighted decision matrix builder online without download weighted option comparison matrix tool online Probability × Impact Risk Register Probability × Impact Risk Register risk-register-prioritizer Sort a short risk register by probability and impact score and label each item's priority band. Probability × Impact Risk Register risk register prioritizer project risk scoring table free probability × impact risk register online probability × impact risk register browser tool probability × impact risk register online without download project risk scoring table tool online RACI Responsibility Matrix Builder RACI Responsibility Matrix Builder raci-matrix-builder Validate a task-by-role RACI grid and flag rows without exactly one accountable role or any responsible role. RACI Responsibility Matrix Builder raci matrix builder responsibility assignment matrix free raci responsibility matrix builder online raci responsibility matrix builder browser tool raci responsibility matrix builder online without download responsibility assignment matrix tool online MoSCoW Feature Scope Planner MoSCoW Feature Scope Planner moscow-scope-planner Group feature requests into Must, Should, Could, and Won’t-have scope sections and export a review sheet. MoSCoW Feature Scope Planner moscow scope planner MoSCoW requirements prioritizer free moscow feature scope planner online moscow feature scope planner browser tool moscow feature scope planner online without download moscow requirements prioritizer tool online Team Capacity & Commitment Planner Team Capacity & Commitment Planner team-capacity-planner Compare available weekly hours with existing commitments and a planning buffer for each team member. Team Capacity & Commitment Planner team capacity planner team workload capacity planner free team capacity and commitment planner online team capacity and commitment planner browser tool team capacity and commitment planner online without download team workload capacity planner tool online"
+    },
+    {
+      "name": "Nish MeasureMate — Home Measurement & Materials Planner",
+      "shortName": "Home Measurement & Materials Planner",
+      "description": "Estimate common interior project quantities from measurements you enter, with explicit waste and fit assumptions.",
+      "category": "Web & Design",
+      "path": "/nish1/interior-planner",
+      "count": "5 tools",
+      "badge": "100% Browser",
+      "locked": false,
+      "suiteSlug": "nish1/interior-planner",
+      "searchTerms": "Wallpaper Roll & Pattern Repeat Estimator Wallpaper Roll & Pattern Repeat Estimator wallpaper-roll-planner Estimate wallpaper rolls using wall dimensions, roll size, pattern repeat, and a chosen waste allowance. Wallpaper Roll & Pattern Repeat Estimator wallpaper roll planner wallpaper roll estimator pattern repeat free wallpaper roll and pattern repeat estimator online wallpaper roll and pattern repeat estimator browser tool wallpaper roll and pattern repeat estimator online without download wallpaper roll estimator pattern repeat tool online Tile & Flooring Pack Estimator Tile & Flooring Pack Estimator tile-pack-estimator Estimate tile count and purchase packs for a measured floor area with a configurable cutting allowance. Tile & Flooring Pack Estimator tile pack estimator floor tile box calculator free tile and flooring pack estimator online tile and flooring pack estimator browser tool tile and flooring pack estimator online without download floor tile box calculator tool online Curtain Fabric & Panel Planner Curtain Fabric & Panel Planner curtain-fabric-planner Estimate fabric cut lengths from track width, fullness, number of panels, finished drop, and pattern repeat. Curtain Fabric & Panel Planner curtain fabric planner curtain fabric yardage planner free curtain fabric and panel planner online curtain fabric and panel planner browser tool curtain fabric and panel planner online without download curtain fabric yardage planner tool online Furniture Through Doorway Fit Checker Furniture Through Doorway Fit Checker furniture-doorway-checker Check axis-aligned furniture orientations against clear doorway width and height; tilting and handle clearance are not modeled. Furniture Through Doorway Fit Checker furniture doorway checker furniture doorway dimension checker free furniture through doorway fit checker online furniture through doorway fit checker browser tool furniture through doorway fit checker online without download furniture doorway dimension checker tool online Baseboard & Trim Length Estimator Baseboard & Trim Length Estimator baseboard-trim-estimator Estimate trim length and stock pieces from room dimensions, opening widths, stock length, and a waste allowance. Baseboard & Trim Length Estimator baseboard trim estimator baseboard length calculator free baseboard and trim length estimator online baseboard and trim length estimator browser tool baseboard and trim length estimator online without download baseboard length calculator tool online"
+    },
+    {
+      "name": "Nish Packwise — Shipping & Package Planner",
+      "shortName": "Shipping & Package Planner",
+      "description": "Estimate parcel dimensions, packing fit, shipment weight, void volume, and simple pallet capacity without a carrier API.",
+      "category": "Developer & Security",
+      "path": "/nish1/shipping-studio",
+      "count": "5 tools",
+      "badge": "100% Browser",
+      "locked": false,
+      "suiteSlug": "nish1/shipping-studio",
+      "searchTerms": "Dimensional Weight & Chargeable Mass Estimator Dimensional Weight & Chargeable Mass Estimator dimensional-weight-calculator Compare entered scale weight with a user-selected dimensional divisor to estimate chargeable parcel weight. Dimensional Weight & Chargeable Mass Estimator dimensional weight calculator volumetric shipping weight calculator free dimensional weight and chargeable mass estimator online dimensional weight and chargeable mass estimator browser tool dimensional weight and chargeable mass estimator online without download volumetric shipping weight calculator tool online Parcel & Carton Fit Checker Parcel & Carton Fit Checker carton-fit-checker Test whether a rectangular item can fit inside entered carton dimensions across axis-aligned rotations. Parcel & Carton Fit Checker carton fit checker box size item fit checker free parcel and carton fit checker online parcel and carton fit checker browser tool parcel and carton fit checker online without download box size item fit checker tool online Shipment Weight & Safety-Margin Planner Shipment Weight & Safety-Margin Planner shipment-weight-planner Total item quantities, unit weights, packaging tare, and a buffer against a shipment weight limit. Shipment Weight & Safety-Margin Planner shipment weight planner parcel shipment gross weight planner free shipment weight and safety-margin planner online shipment weight and safety-margin planner browser tool shipment weight and safety-margin planner online without download parcel shipment gross weight planner tool online Package Void-Fill Volume Estimator Package Void-Fill Volume Estimator void-fill-estimator Estimate theoretical unused carton volume from box dimensions and a list of rectangular item volumes. Package Void-Fill Volume Estimator void fill estimator packing void fill volume estimate free package void-fill volume estimator online package void-fill volume estimator browser tool package void-fill volume estimator online without download packing void fill volume estimate tool online Pallet Layer & Load Capacity Planner Pallet Layer & Load Capacity Planner pallet-load-estimator Estimate uniform carton layers and a weight-limited pallet count from user-entered sizes and limits. Pallet Layer & Load Capacity Planner pallet load estimator pallet carton layer calculator free pallet layer and load capacity planner online pallet layer and load capacity planner browser tool pallet layer and load capacity planner online without download pallet carton layer calculator tool online"
     }
   ],
   "suites": [
@@ -2881,6 +2941,506 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
           "clientOnly": true
         }
       ]
+    },
+    {
+      "slug": "nish1/circuit-studio",
+      "name": "Nish CircuitBench — Electronics & Circuit Calculators",
+      "shortName": "Electronics & Circuit Calculators",
+      "description": "Explore common low-voltage circuit relationships with transparent assumptions and local calculations. Results are educational estimates, not safety or engineering certification.",
+      "category": "Developer & Security",
+      "path": "/nish1/circuit-studio",
+      "tools": [
+        {
+          "slug": "ohms-law-calculator",
+          "name": "Ohm’s Law & Power Calculator",
+          "shortName": "Ohm’s Law & Power Calculator",
+          "description": "Solve voltage, current, or resistance from exactly two known values and report electrical power locally.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Ohm’s Law & Power Calculator",
+            "ohms law calculator",
+            "voltage current resistance calculator",
+            "free ohms law and power calculator online",
+            "ohms law and power calculator browser tool",
+            "ohms law and power calculator online without download",
+            "voltage current resistance calculator tool online"
+          ],
+          "path": "/nish1/circuit-studio/ohms-law-calculator",
+          "clientOnly": true
+        },
+        {
+          "slug": "led-series-resistor",
+          "name": "LED Series Resistor Calculator",
+          "shortName": "LED Series Resistor Calculator",
+          "description": "Estimate a series resistor from supply voltage, LED forward voltage, LED count, and target current, including resistor power.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "LED Series Resistor Calculator",
+            "led series resistor",
+            "LED current limiting resistor calculator",
+            "free led series resistor calculator online",
+            "led series resistor calculator browser tool",
+            "led series resistor calculator online without download",
+            "led current limiting resistor calculator tool online"
+          ],
+          "path": "/nish1/circuit-studio/led-series-resistor",
+          "clientOnly": true
+        },
+        {
+          "slug": "voltage-divider-planner",
+          "name": "Loaded Voltage Divider Calculator",
+          "shortName": "Loaded Voltage Divider Calculator",
+          "description": "Calculate unloaded and load-adjusted output voltage for a two-resistor divider.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Loaded Voltage Divider Calculator",
+            "voltage divider planner",
+            "voltage divider with load calculator",
+            "free loaded voltage divider calculator online",
+            "loaded voltage divider calculator browser tool",
+            "loaded voltage divider calculator online without download",
+            "voltage divider with load calculator tool online"
+          ],
+          "path": "/nish1/circuit-studio/voltage-divider-planner",
+          "clientOnly": true
+        },
+        {
+          "slug": "battery-runtime-estimator",
+          "name": "Battery Runtime & Energy Estimator",
+          "shortName": "Battery Runtime & Energy Estimator",
+          "description": "Estimate nominal watt-hours and runtime from a battery capacity, voltage, load, and efficiency assumption.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Battery Runtime & Energy Estimator",
+            "battery runtime estimator",
+            "battery life estimate watt hours",
+            "free battery runtime and energy estimator online",
+            "battery runtime and energy estimator browser tool",
+            "battery runtime and energy estimator online without download",
+            "battery life estimate watt hours tool online"
+          ],
+          "path": "/nish1/circuit-studio/battery-runtime-estimator",
+          "clientOnly": true
+        },
+        {
+          "slug": "resistor-network-calculator",
+          "name": "Series & Parallel Resistor Network Calculator",
+          "shortName": "Series & Parallel Resistor Network Calculator",
+          "description": "Combine a short list of resistors in series or parallel and optionally estimate total current at a chosen voltage.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Series & Parallel Resistor Network Calculator",
+            "resistor network calculator",
+            "equivalent resistance calculator",
+            "free series and parallel resistor network calculator online",
+            "series and parallel resistor network calculator browser tool",
+            "series and parallel resistor network calculator online without download",
+            "equivalent resistance calculator tool online"
+          ],
+          "path": "/nish1/circuit-studio/resistor-network-calculator",
+          "clientOnly": true
+        }
+      ]
+    },
+    {
+      "slug": "nish1/garden-studio",
+      "name": "Nish Seedling — Garden & Growing Planner",
+      "shortName": "Garden & Growing Planner",
+      "description": "Plan garden bed quantities, plant spacing, drip watering duration, and sowing or harvest dates with browser-only calculations.",
+      "category": "Web & Design",
+      "path": "/nish1/garden-studio",
+      "tools": [
+        {
+          "slug": "soil-volume-planner",
+          "name": "Garden Bed Soil Volume Planner",
+          "shortName": "Garden Bed Soil Volume Planner",
+          "description": "Estimate bed fill volume in liters and the number of bags needed from length, width, depth, and bag size.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Garden Bed Soil Volume Planner",
+            "soil volume planner",
+            "raised bed soil calculator",
+            "free garden bed soil volume planner online",
+            "garden bed soil volume planner browser tool",
+            "garden bed soil volume planner online without download",
+            "raised bed soil calculator tool online"
+          ],
+          "path": "/nish1/garden-studio/soil-volume-planner",
+          "clientOnly": true
+        },
+        {
+          "slug": "plant-spacing-calculator",
+          "name": "Garden Row & Plant Spacing Calculator",
+          "shortName": "Garden Row & Plant Spacing Calculator",
+          "description": "Estimate the number of planting rows and plants from bed dimensions, spacing, and edge margins.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Garden Row & Plant Spacing Calculator",
+            "plant spacing calculator",
+            "garden plant spacing calculator",
+            "free garden row and plant spacing calculator online",
+            "garden row and plant spacing calculator browser tool",
+            "garden row and plant spacing calculator online without download",
+            "garden plant spacing calculator tool online"
+          ],
+          "path": "/nish1/garden-studio/plant-spacing-calculator",
+          "clientOnly": true
+        },
+        {
+          "slug": "succession-sowing-planner",
+          "name": "Succession Sowing Schedule Builder",
+          "shortName": "Succession Sowing Schedule Builder",
+          "description": "Create a dated sowing schedule from a first date, spacing interval, and number of sowings.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Succession Sowing Schedule Builder",
+            "succession sowing planner",
+            "succession planting schedule",
+            "free succession sowing schedule builder online",
+            "succession sowing schedule builder browser tool",
+            "succession sowing schedule builder online without download",
+            "succession planting schedule tool online"
+          ],
+          "path": "/nish1/garden-studio/succession-sowing-planner",
+          "clientOnly": true
+        },
+        {
+          "slug": "irrigation-runtime-calculator",
+          "name": "Drip Irrigation Runtime Calculator",
+          "shortName": "Drip Irrigation Runtime Calculator",
+          "description": "Estimate water volume and run time for a target watering depth, garden area, and known emitter flow.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Drip Irrigation Runtime Calculator",
+            "irrigation runtime calculator",
+            "drip irrigation run time calculator",
+            "free drip irrigation runtime calculator online",
+            "drip irrigation runtime calculator browser tool",
+            "drip irrigation runtime calculator online without download",
+            "drip irrigation run time calculator tool online"
+          ],
+          "path": "/nish1/garden-studio/irrigation-runtime-calculator",
+          "clientOnly": true
+        },
+        {
+          "slug": "harvest-window-estimator",
+          "name": "Seed-to-Harvest Date Window Planner",
+          "shortName": "Seed-to-Harvest Date Window Planner",
+          "description": "Estimate an earliest and latest harvest date from a sowing date and a user-supplied days-to-maturity range.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Seed-to-Harvest Date Window Planner",
+            "harvest window estimator",
+            "seed harvest date estimator",
+            "free seed-to-harvest date window planner online",
+            "seed-to-harvest date window planner browser tool",
+            "seed-to-harvest date window planner online without download",
+            "seed harvest date estimator tool online"
+          ],
+          "path": "/nish1/garden-studio/harvest-window-estimator",
+          "clientOnly": true
+        }
+      ]
+    },
+    {
+      "slug": "nish1/team-ops",
+      "name": "Nish Teamframe — Team Decision & Project Ops",
+      "shortName": "Team Decision & Project Ops",
+      "description": "Make reviewable, browser-local decision matrices, risk registers, responsibility charts, scope lists, and capacity plans.",
+      "category": "Web & Design",
+      "path": "/nish1/team-ops",
+      "tools": [
+        {
+          "slug": "weighted-decision-matrix",
+          "name": "Weighted Decision Matrix Builder",
+          "shortName": "Weighted Decision Matrix Builder",
+          "description": "Rank options against weighted criteria using a compact, auditable score table.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Weighted Decision Matrix Builder",
+            "weighted decision matrix",
+            "weighted option comparison matrix",
+            "free weighted decision matrix builder online",
+            "weighted decision matrix builder browser tool",
+            "weighted decision matrix builder online without download",
+            "weighted option comparison matrix tool online"
+          ],
+          "path": "/nish1/team-ops/weighted-decision-matrix",
+          "clientOnly": true
+        },
+        {
+          "slug": "risk-register-prioritizer",
+          "name": "Probability × Impact Risk Register",
+          "shortName": "Probability × Impact Risk Register",
+          "description": "Sort a short risk register by probability and impact score and label each item's priority band.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Probability × Impact Risk Register",
+            "risk register prioritizer",
+            "project risk scoring table",
+            "free probability × impact risk register online",
+            "probability × impact risk register browser tool",
+            "probability × impact risk register online without download",
+            "project risk scoring table tool online"
+          ],
+          "path": "/nish1/team-ops/risk-register-prioritizer",
+          "clientOnly": true
+        },
+        {
+          "slug": "raci-matrix-builder",
+          "name": "RACI Responsibility Matrix Builder",
+          "shortName": "RACI Responsibility Matrix Builder",
+          "description": "Validate a task-by-role RACI grid and flag rows without exactly one accountable role or any responsible role.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "RACI Responsibility Matrix Builder",
+            "raci matrix builder",
+            "responsibility assignment matrix",
+            "free raci responsibility matrix builder online",
+            "raci responsibility matrix builder browser tool",
+            "raci responsibility matrix builder online without download",
+            "responsibility assignment matrix tool online"
+          ],
+          "path": "/nish1/team-ops/raci-matrix-builder",
+          "clientOnly": true
+        },
+        {
+          "slug": "moscow-scope-planner",
+          "name": "MoSCoW Feature Scope Planner",
+          "shortName": "MoSCoW Feature Scope Planner",
+          "description": "Group feature requests into Must, Should, Could, and Won’t-have scope sections and export a review sheet.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "MoSCoW Feature Scope Planner",
+            "moscow scope planner",
+            "MoSCoW requirements prioritizer",
+            "free moscow feature scope planner online",
+            "moscow feature scope planner browser tool",
+            "moscow feature scope planner online without download",
+            "moscow requirements prioritizer tool online"
+          ],
+          "path": "/nish1/team-ops/moscow-scope-planner",
+          "clientOnly": true
+        },
+        {
+          "slug": "team-capacity-planner",
+          "name": "Team Capacity & Commitment Planner",
+          "shortName": "Team Capacity & Commitment Planner",
+          "description": "Compare available weekly hours with existing commitments and a planning buffer for each team member.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Team Capacity & Commitment Planner",
+            "team capacity planner",
+            "team workload capacity planner",
+            "free team capacity and commitment planner online",
+            "team capacity and commitment planner browser tool",
+            "team capacity and commitment planner online without download",
+            "team workload capacity planner tool online"
+          ],
+          "path": "/nish1/team-ops/team-capacity-planner",
+          "clientOnly": true
+        }
+      ]
+    },
+    {
+      "slug": "nish1/interior-planner",
+      "name": "Nish MeasureMate — Home Measurement & Materials Planner",
+      "shortName": "Home Measurement & Materials Planner",
+      "description": "Estimate common interior project quantities from measurements you enter, with explicit waste and fit assumptions.",
+      "category": "Web & Design",
+      "path": "/nish1/interior-planner",
+      "tools": [
+        {
+          "slug": "wallpaper-roll-planner",
+          "name": "Wallpaper Roll & Pattern Repeat Estimator",
+          "shortName": "Wallpaper Roll & Pattern Repeat Estimator",
+          "description": "Estimate wallpaper rolls using wall dimensions, roll size, pattern repeat, and a chosen waste allowance.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Wallpaper Roll & Pattern Repeat Estimator",
+            "wallpaper roll planner",
+            "wallpaper roll estimator pattern repeat",
+            "free wallpaper roll and pattern repeat estimator online",
+            "wallpaper roll and pattern repeat estimator browser tool",
+            "wallpaper roll and pattern repeat estimator online without download",
+            "wallpaper roll estimator pattern repeat tool online"
+          ],
+          "path": "/nish1/interior-planner/wallpaper-roll-planner",
+          "clientOnly": true
+        },
+        {
+          "slug": "tile-pack-estimator",
+          "name": "Tile & Flooring Pack Estimator",
+          "shortName": "Tile & Flooring Pack Estimator",
+          "description": "Estimate tile count and purchase packs for a measured floor area with a configurable cutting allowance.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Tile & Flooring Pack Estimator",
+            "tile pack estimator",
+            "floor tile box calculator",
+            "free tile and flooring pack estimator online",
+            "tile and flooring pack estimator browser tool",
+            "tile and flooring pack estimator online without download",
+            "floor tile box calculator tool online"
+          ],
+          "path": "/nish1/interior-planner/tile-pack-estimator",
+          "clientOnly": true
+        },
+        {
+          "slug": "curtain-fabric-planner",
+          "name": "Curtain Fabric & Panel Planner",
+          "shortName": "Curtain Fabric & Panel Planner",
+          "description": "Estimate fabric cut lengths from track width, fullness, number of panels, finished drop, and pattern repeat.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Curtain Fabric & Panel Planner",
+            "curtain fabric planner",
+            "curtain fabric yardage planner",
+            "free curtain fabric and panel planner online",
+            "curtain fabric and panel planner browser tool",
+            "curtain fabric and panel planner online without download",
+            "curtain fabric yardage planner tool online"
+          ],
+          "path": "/nish1/interior-planner/curtain-fabric-planner",
+          "clientOnly": true
+        },
+        {
+          "slug": "furniture-doorway-checker",
+          "name": "Furniture Through Doorway Fit Checker",
+          "shortName": "Furniture Through Doorway Fit Checker",
+          "description": "Check axis-aligned furniture orientations against clear doorway width and height; tilting and handle clearance are not modeled.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Furniture Through Doorway Fit Checker",
+            "furniture doorway checker",
+            "furniture doorway dimension checker",
+            "free furniture through doorway fit checker online",
+            "furniture through doorway fit checker browser tool",
+            "furniture through doorway fit checker online without download",
+            "furniture doorway dimension checker tool online"
+          ],
+          "path": "/nish1/interior-planner/furniture-doorway-checker",
+          "clientOnly": true
+        },
+        {
+          "slug": "baseboard-trim-estimator",
+          "name": "Baseboard & Trim Length Estimator",
+          "shortName": "Baseboard & Trim Length Estimator",
+          "description": "Estimate trim length and stock pieces from room dimensions, opening widths, stock length, and a waste allowance.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Baseboard & Trim Length Estimator",
+            "baseboard trim estimator",
+            "baseboard length calculator",
+            "free baseboard and trim length estimator online",
+            "baseboard and trim length estimator browser tool",
+            "baseboard and trim length estimator online without download",
+            "baseboard length calculator tool online"
+          ],
+          "path": "/nish1/interior-planner/baseboard-trim-estimator",
+          "clientOnly": true
+        }
+      ]
+    },
+    {
+      "slug": "nish1/shipping-studio",
+      "name": "Nish Packwise — Shipping & Package Planner",
+      "shortName": "Shipping & Package Planner",
+      "description": "Estimate parcel dimensions, packing fit, shipment weight, void volume, and simple pallet capacity without a carrier API.",
+      "category": "Developer & Security",
+      "path": "/nish1/shipping-studio",
+      "tools": [
+        {
+          "slug": "dimensional-weight-calculator",
+          "name": "Dimensional Weight & Chargeable Mass Estimator",
+          "shortName": "Dimensional Weight & Chargeable Mass Estimator",
+          "description": "Compare entered scale weight with a user-selected dimensional divisor to estimate chargeable parcel weight.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Dimensional Weight & Chargeable Mass Estimator",
+            "dimensional weight calculator",
+            "volumetric shipping weight calculator",
+            "free dimensional weight and chargeable mass estimator online",
+            "dimensional weight and chargeable mass estimator browser tool",
+            "dimensional weight and chargeable mass estimator online without download",
+            "volumetric shipping weight calculator tool online"
+          ],
+          "path": "/nish1/shipping-studio/dimensional-weight-calculator",
+          "clientOnly": true
+        },
+        {
+          "slug": "carton-fit-checker",
+          "name": "Parcel & Carton Fit Checker",
+          "shortName": "Parcel & Carton Fit Checker",
+          "description": "Test whether a rectangular item can fit inside entered carton dimensions across axis-aligned rotations.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Parcel & Carton Fit Checker",
+            "carton fit checker",
+            "box size item fit checker",
+            "free parcel and carton fit checker online",
+            "parcel and carton fit checker browser tool",
+            "parcel and carton fit checker online without download",
+            "box size item fit checker tool online"
+          ],
+          "path": "/nish1/shipping-studio/carton-fit-checker",
+          "clientOnly": true
+        },
+        {
+          "slug": "shipment-weight-planner",
+          "name": "Shipment Weight & Safety-Margin Planner",
+          "shortName": "Shipment Weight & Safety-Margin Planner",
+          "description": "Total item quantities, unit weights, packaging tare, and a buffer against a shipment weight limit.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Shipment Weight & Safety-Margin Planner",
+            "shipment weight planner",
+            "parcel shipment gross weight planner",
+            "free shipment weight and safety-margin planner online",
+            "shipment weight and safety-margin planner browser tool",
+            "shipment weight and safety-margin planner online without download",
+            "parcel shipment gross weight planner tool online"
+          ],
+          "path": "/nish1/shipping-studio/shipment-weight-planner",
+          "clientOnly": true
+        },
+        {
+          "slug": "void-fill-estimator",
+          "name": "Package Void-Fill Volume Estimator",
+          "shortName": "Package Void-Fill Volume Estimator",
+          "description": "Estimate theoretical unused carton volume from box dimensions and a list of rectangular item volumes.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Package Void-Fill Volume Estimator",
+            "void fill estimator",
+            "packing void fill volume estimate",
+            "free package void-fill volume estimator online",
+            "package void-fill volume estimator browser tool",
+            "package void-fill volume estimator online without download",
+            "packing void fill volume estimate tool online"
+          ],
+          "path": "/nish1/shipping-studio/void-fill-estimator",
+          "clientOnly": true
+        },
+        {
+          "slug": "pallet-load-estimator",
+          "name": "Pallet Layer & Load Capacity Planner",
+          "shortName": "Pallet Layer & Load Capacity Planner",
+          "description": "Estimate uniform carton layers and a weight-limited pallet count from user-entered sizes and limits.",
+          "kind": "nish1-custom",
+          "keywords": [
+            "Pallet Layer & Load Capacity Planner",
+            "pallet load estimator",
+            "pallet carton layer calculator",
+            "free pallet layer and load capacity planner online",
+            "pallet layer and load capacity planner browser tool",
+            "pallet layer and load capacity planner online without download",
+            "pallet carton layer calculator tool online"
+          ],
+          "path": "/nish1/shipping-studio/pallet-load-estimator",
+          "clientOnly": true
+        }
+      ]
     }
   ],
   "catalog": [
@@ -3457,6 +4017,116 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
         "existing production",
         "Creator Content Planner",
         "Hashtag Organizer"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": false
+    },
+    {
+      "name": "Nish CircuitBench — Electronics & Circuit Calculators",
+      "shortName": "Electronics & Circuit Calculators",
+      "description": "Explore common low-voltage circuit relationships with transparent assumptions and local calculations. Results are educational estimates, not safety or engineering certification.",
+      "category": "Productivity",
+      "path": "/nish1/circuit-studio",
+      "kind": "Production suite",
+      "keywords": [
+        "Developer & Security",
+        "Electronics & Circuit Calculators",
+        "nish1/circuit-studio",
+        "existing production",
+        "Ohm’s Law & Power Calculator",
+        "LED Series Resistor Calculator",
+        "Loaded Voltage Divider Calculator",
+        "Battery Runtime & Energy Estimator",
+        "Series & Parallel Resistor Network Calculator"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": false
+    },
+    {
+      "name": "Nish Seedling — Garden & Growing Planner",
+      "shortName": "Garden & Growing Planner",
+      "description": "Plan garden bed quantities, plant spacing, drip watering duration, and sowing or harvest dates with browser-only calculations.",
+      "category": "Productivity",
+      "path": "/nish1/garden-studio",
+      "kind": "Production suite",
+      "keywords": [
+        "Web & Design",
+        "Garden & Growing Planner",
+        "nish1/garden-studio",
+        "existing production",
+        "Garden Bed Soil Volume Planner",
+        "Garden Row & Plant Spacing Calculator",
+        "Succession Sowing Schedule Builder",
+        "Drip Irrigation Runtime Calculator",
+        "Seed-to-Harvest Date Window Planner"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": false
+    },
+    {
+      "name": "Nish Teamframe — Team Decision & Project Ops",
+      "shortName": "Team Decision & Project Ops",
+      "description": "Make reviewable, browser-local decision matrices, risk registers, responsibility charts, scope lists, and capacity plans.",
+      "category": "Productivity",
+      "path": "/nish1/team-ops",
+      "kind": "Production suite",
+      "keywords": [
+        "Web & Design",
+        "Team Decision & Project Ops",
+        "nish1/team-ops",
+        "existing production",
+        "Weighted Decision Matrix Builder",
+        "Probability × Impact Risk Register",
+        "RACI Responsibility Matrix Builder",
+        "MoSCoW Feature Scope Planner",
+        "Team Capacity & Commitment Planner"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": false
+    },
+    {
+      "name": "Nish MeasureMate — Home Measurement & Materials Planner",
+      "shortName": "Home Measurement & Materials Planner",
+      "description": "Estimate common interior project quantities from measurements you enter, with explicit waste and fit assumptions.",
+      "category": "Productivity",
+      "path": "/nish1/interior-planner",
+      "kind": "Production suite",
+      "keywords": [
+        "Web & Design",
+        "Home Measurement & Materials Planner",
+        "nish1/interior-planner",
+        "existing production",
+        "Wallpaper Roll & Pattern Repeat Estimator",
+        "Tile & Flooring Pack Estimator",
+        "Curtain Fabric & Panel Planner",
+        "Furniture Through Doorway Fit Checker",
+        "Baseboard & Trim Length Estimator"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": false
+    },
+    {
+      "name": "Nish Packwise — Shipping & Package Planner",
+      "shortName": "Shipping & Package Planner",
+      "description": "Estimate parcel dimensions, packing fit, shipment weight, void volume, and simple pallet capacity without a carrier API.",
+      "category": "Productivity",
+      "path": "/nish1/shipping-studio",
+      "kind": "Production suite",
+      "keywords": [
+        "Developer & Security",
+        "Shipping & Package Planner",
+        "nish1/shipping-studio",
+        "existing production",
+        "Dimensional Weight & Chargeable Mass Estimator",
+        "Parcel & Carton Fit Checker",
+        "Shipment Weight & Safety-Margin Planner",
+        "Package Void-Fill Volume Estimator",
+        "Pallet Layer & Load Capacity Planner"
       ],
       "suite": "nish1",
       "isNew": false,
@@ -6124,6 +6794,556 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
         "hashtag cleaner tool online",
         "Creator Content Planner",
         "AI & Creators"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Ohm’s Law & Power Calculator",
+      "shortName": "Ohm’s Law & Power Calculator",
+      "description": "Solve voltage, current, or resistance from exactly two known values and report electrical power locally.",
+      "category": "Productivity",
+      "path": "/nish1/circuit-studio/ohms-law-calculator",
+      "kind": "Electronics & Circuit Calculators tool",
+      "keywords": [
+        "Ohm’s Law & Power Calculator",
+        "ohms law calculator",
+        "voltage current resistance calculator",
+        "free ohms law and power calculator online",
+        "ohms law and power calculator browser tool",
+        "ohms law and power calculator online without download",
+        "voltage current resistance calculator tool online",
+        "Electronics & Circuit Calculators",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "LED Series Resistor Calculator",
+      "shortName": "LED Series Resistor Calculator",
+      "description": "Estimate a series resistor from supply voltage, LED forward voltage, LED count, and target current, including resistor power.",
+      "category": "Productivity",
+      "path": "/nish1/circuit-studio/led-series-resistor",
+      "kind": "Electronics & Circuit Calculators tool",
+      "keywords": [
+        "LED Series Resistor Calculator",
+        "led series resistor",
+        "LED current limiting resistor calculator",
+        "free led series resistor calculator online",
+        "led series resistor calculator browser tool",
+        "led series resistor calculator online without download",
+        "led current limiting resistor calculator tool online",
+        "Electronics & Circuit Calculators",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Loaded Voltage Divider Calculator",
+      "shortName": "Loaded Voltage Divider Calculator",
+      "description": "Calculate unloaded and load-adjusted output voltage for a two-resistor divider.",
+      "category": "Productivity",
+      "path": "/nish1/circuit-studio/voltage-divider-planner",
+      "kind": "Electronics & Circuit Calculators tool",
+      "keywords": [
+        "Loaded Voltage Divider Calculator",
+        "voltage divider planner",
+        "voltage divider with load calculator",
+        "free loaded voltage divider calculator online",
+        "loaded voltage divider calculator browser tool",
+        "loaded voltage divider calculator online without download",
+        "voltage divider with load calculator tool online",
+        "Electronics & Circuit Calculators",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Battery Runtime & Energy Estimator",
+      "shortName": "Battery Runtime & Energy Estimator",
+      "description": "Estimate nominal watt-hours and runtime from a battery capacity, voltage, load, and efficiency assumption.",
+      "category": "Productivity",
+      "path": "/nish1/circuit-studio/battery-runtime-estimator",
+      "kind": "Electronics & Circuit Calculators tool",
+      "keywords": [
+        "Battery Runtime & Energy Estimator",
+        "battery runtime estimator",
+        "battery life estimate watt hours",
+        "free battery runtime and energy estimator online",
+        "battery runtime and energy estimator browser tool",
+        "battery runtime and energy estimator online without download",
+        "battery life estimate watt hours tool online",
+        "Electronics & Circuit Calculators",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Series & Parallel Resistor Network Calculator",
+      "shortName": "Series & Parallel Resistor Network Calculator",
+      "description": "Combine a short list of resistors in series or parallel and optionally estimate total current at a chosen voltage.",
+      "category": "Productivity",
+      "path": "/nish1/circuit-studio/resistor-network-calculator",
+      "kind": "Electronics & Circuit Calculators tool",
+      "keywords": [
+        "Series & Parallel Resistor Network Calculator",
+        "resistor network calculator",
+        "equivalent resistance calculator",
+        "free series and parallel resistor network calculator online",
+        "series and parallel resistor network calculator browser tool",
+        "series and parallel resistor network calculator online without download",
+        "equivalent resistance calculator tool online",
+        "Electronics & Circuit Calculators",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Garden Bed Soil Volume Planner",
+      "shortName": "Garden Bed Soil Volume Planner",
+      "description": "Estimate bed fill volume in liters and the number of bags needed from length, width, depth, and bag size.",
+      "category": "Productivity",
+      "path": "/nish1/garden-studio/soil-volume-planner",
+      "kind": "Garden & Growing Planner tool",
+      "keywords": [
+        "Garden Bed Soil Volume Planner",
+        "soil volume planner",
+        "raised bed soil calculator",
+        "free garden bed soil volume planner online",
+        "garden bed soil volume planner browser tool",
+        "garden bed soil volume planner online without download",
+        "raised bed soil calculator tool online",
+        "Garden & Growing Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Garden Row & Plant Spacing Calculator",
+      "shortName": "Garden Row & Plant Spacing Calculator",
+      "description": "Estimate the number of planting rows and plants from bed dimensions, spacing, and edge margins.",
+      "category": "Productivity",
+      "path": "/nish1/garden-studio/plant-spacing-calculator",
+      "kind": "Garden & Growing Planner tool",
+      "keywords": [
+        "Garden Row & Plant Spacing Calculator",
+        "plant spacing calculator",
+        "garden plant spacing calculator",
+        "free garden row and plant spacing calculator online",
+        "garden row and plant spacing calculator browser tool",
+        "garden row and plant spacing calculator online without download",
+        "garden plant spacing calculator tool online",
+        "Garden & Growing Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Succession Sowing Schedule Builder",
+      "shortName": "Succession Sowing Schedule Builder",
+      "description": "Create a dated sowing schedule from a first date, spacing interval, and number of sowings.",
+      "category": "Productivity",
+      "path": "/nish1/garden-studio/succession-sowing-planner",
+      "kind": "Garden & Growing Planner tool",
+      "keywords": [
+        "Succession Sowing Schedule Builder",
+        "succession sowing planner",
+        "succession planting schedule",
+        "free succession sowing schedule builder online",
+        "succession sowing schedule builder browser tool",
+        "succession sowing schedule builder online without download",
+        "succession planting schedule tool online",
+        "Garden & Growing Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Drip Irrigation Runtime Calculator",
+      "shortName": "Drip Irrigation Runtime Calculator",
+      "description": "Estimate water volume and run time for a target watering depth, garden area, and known emitter flow.",
+      "category": "Productivity",
+      "path": "/nish1/garden-studio/irrigation-runtime-calculator",
+      "kind": "Garden & Growing Planner tool",
+      "keywords": [
+        "Drip Irrigation Runtime Calculator",
+        "irrigation runtime calculator",
+        "drip irrigation run time calculator",
+        "free drip irrigation runtime calculator online",
+        "drip irrigation runtime calculator browser tool",
+        "drip irrigation runtime calculator online without download",
+        "drip irrigation run time calculator tool online",
+        "Garden & Growing Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Seed-to-Harvest Date Window Planner",
+      "shortName": "Seed-to-Harvest Date Window Planner",
+      "description": "Estimate an earliest and latest harvest date from a sowing date and a user-supplied days-to-maturity range.",
+      "category": "Productivity",
+      "path": "/nish1/garden-studio/harvest-window-estimator",
+      "kind": "Garden & Growing Planner tool",
+      "keywords": [
+        "Seed-to-Harvest Date Window Planner",
+        "harvest window estimator",
+        "seed harvest date estimator",
+        "free seed-to-harvest date window planner online",
+        "seed-to-harvest date window planner browser tool",
+        "seed-to-harvest date window planner online without download",
+        "seed harvest date estimator tool online",
+        "Garden & Growing Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Weighted Decision Matrix Builder",
+      "shortName": "Weighted Decision Matrix Builder",
+      "description": "Rank options against weighted criteria using a compact, auditable score table.",
+      "category": "Productivity",
+      "path": "/nish1/team-ops/weighted-decision-matrix",
+      "kind": "Team Decision & Project Ops tool",
+      "keywords": [
+        "Weighted Decision Matrix Builder",
+        "weighted decision matrix",
+        "weighted option comparison matrix",
+        "free weighted decision matrix builder online",
+        "weighted decision matrix builder browser tool",
+        "weighted decision matrix builder online without download",
+        "weighted option comparison matrix tool online",
+        "Team Decision & Project Ops",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Probability × Impact Risk Register",
+      "shortName": "Probability × Impact Risk Register",
+      "description": "Sort a short risk register by probability and impact score and label each item's priority band.",
+      "category": "Productivity",
+      "path": "/nish1/team-ops/risk-register-prioritizer",
+      "kind": "Team Decision & Project Ops tool",
+      "keywords": [
+        "Probability × Impact Risk Register",
+        "risk register prioritizer",
+        "project risk scoring table",
+        "free probability × impact risk register online",
+        "probability × impact risk register browser tool",
+        "probability × impact risk register online without download",
+        "project risk scoring table tool online",
+        "Team Decision & Project Ops",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "RACI Responsibility Matrix Builder",
+      "shortName": "RACI Responsibility Matrix Builder",
+      "description": "Validate a task-by-role RACI grid and flag rows without exactly one accountable role or any responsible role.",
+      "category": "Productivity",
+      "path": "/nish1/team-ops/raci-matrix-builder",
+      "kind": "Team Decision & Project Ops tool",
+      "keywords": [
+        "RACI Responsibility Matrix Builder",
+        "raci matrix builder",
+        "responsibility assignment matrix",
+        "free raci responsibility matrix builder online",
+        "raci responsibility matrix builder browser tool",
+        "raci responsibility matrix builder online without download",
+        "responsibility assignment matrix tool online",
+        "Team Decision & Project Ops",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "MoSCoW Feature Scope Planner",
+      "shortName": "MoSCoW Feature Scope Planner",
+      "description": "Group feature requests into Must, Should, Could, and Won’t-have scope sections and export a review sheet.",
+      "category": "Productivity",
+      "path": "/nish1/team-ops/moscow-scope-planner",
+      "kind": "Team Decision & Project Ops tool",
+      "keywords": [
+        "MoSCoW Feature Scope Planner",
+        "moscow scope planner",
+        "MoSCoW requirements prioritizer",
+        "free moscow feature scope planner online",
+        "moscow feature scope planner browser tool",
+        "moscow feature scope planner online without download",
+        "moscow requirements prioritizer tool online",
+        "Team Decision & Project Ops",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Team Capacity & Commitment Planner",
+      "shortName": "Team Capacity & Commitment Planner",
+      "description": "Compare available weekly hours with existing commitments and a planning buffer for each team member.",
+      "category": "Productivity",
+      "path": "/nish1/team-ops/team-capacity-planner",
+      "kind": "Team Decision & Project Ops tool",
+      "keywords": [
+        "Team Capacity & Commitment Planner",
+        "team capacity planner",
+        "team workload capacity planner",
+        "free team capacity and commitment planner online",
+        "team capacity and commitment planner browser tool",
+        "team capacity and commitment planner online without download",
+        "team workload capacity planner tool online",
+        "Team Decision & Project Ops",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Wallpaper Roll & Pattern Repeat Estimator",
+      "shortName": "Wallpaper Roll & Pattern Repeat Estimator",
+      "description": "Estimate wallpaper rolls using wall dimensions, roll size, pattern repeat, and a chosen waste allowance.",
+      "category": "Productivity",
+      "path": "/nish1/interior-planner/wallpaper-roll-planner",
+      "kind": "Home Measurement & Materials Planner tool",
+      "keywords": [
+        "Wallpaper Roll & Pattern Repeat Estimator",
+        "wallpaper roll planner",
+        "wallpaper roll estimator pattern repeat",
+        "free wallpaper roll and pattern repeat estimator online",
+        "wallpaper roll and pattern repeat estimator browser tool",
+        "wallpaper roll and pattern repeat estimator online without download",
+        "wallpaper roll estimator pattern repeat tool online",
+        "Home Measurement & Materials Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Tile & Flooring Pack Estimator",
+      "shortName": "Tile & Flooring Pack Estimator",
+      "description": "Estimate tile count and purchase packs for a measured floor area with a configurable cutting allowance.",
+      "category": "Productivity",
+      "path": "/nish1/interior-planner/tile-pack-estimator",
+      "kind": "Home Measurement & Materials Planner tool",
+      "keywords": [
+        "Tile & Flooring Pack Estimator",
+        "tile pack estimator",
+        "floor tile box calculator",
+        "free tile and flooring pack estimator online",
+        "tile and flooring pack estimator browser tool",
+        "tile and flooring pack estimator online without download",
+        "floor tile box calculator tool online",
+        "Home Measurement & Materials Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Curtain Fabric & Panel Planner",
+      "shortName": "Curtain Fabric & Panel Planner",
+      "description": "Estimate fabric cut lengths from track width, fullness, number of panels, finished drop, and pattern repeat.",
+      "category": "Productivity",
+      "path": "/nish1/interior-planner/curtain-fabric-planner",
+      "kind": "Home Measurement & Materials Planner tool",
+      "keywords": [
+        "Curtain Fabric & Panel Planner",
+        "curtain fabric planner",
+        "curtain fabric yardage planner",
+        "free curtain fabric and panel planner online",
+        "curtain fabric and panel planner browser tool",
+        "curtain fabric and panel planner online without download",
+        "curtain fabric yardage planner tool online",
+        "Home Measurement & Materials Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Furniture Through Doorway Fit Checker",
+      "shortName": "Furniture Through Doorway Fit Checker",
+      "description": "Check axis-aligned furniture orientations against clear doorway width and height; tilting and handle clearance are not modeled.",
+      "category": "Productivity",
+      "path": "/nish1/interior-planner/furniture-doorway-checker",
+      "kind": "Home Measurement & Materials Planner tool",
+      "keywords": [
+        "Furniture Through Doorway Fit Checker",
+        "furniture doorway checker",
+        "furniture doorway dimension checker",
+        "free furniture through doorway fit checker online",
+        "furniture through doorway fit checker browser tool",
+        "furniture through doorway fit checker online without download",
+        "furniture doorway dimension checker tool online",
+        "Home Measurement & Materials Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Baseboard & Trim Length Estimator",
+      "shortName": "Baseboard & Trim Length Estimator",
+      "description": "Estimate trim length and stock pieces from room dimensions, opening widths, stock length, and a waste allowance.",
+      "category": "Productivity",
+      "path": "/nish1/interior-planner/baseboard-trim-estimator",
+      "kind": "Home Measurement & Materials Planner tool",
+      "keywords": [
+        "Baseboard & Trim Length Estimator",
+        "baseboard trim estimator",
+        "baseboard length calculator",
+        "free baseboard and trim length estimator online",
+        "baseboard and trim length estimator browser tool",
+        "baseboard and trim length estimator online without download",
+        "baseboard length calculator tool online",
+        "Home Measurement & Materials Planner",
+        "Web & Design"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Dimensional Weight & Chargeable Mass Estimator",
+      "shortName": "Dimensional Weight & Chargeable Mass Estimator",
+      "description": "Compare entered scale weight with a user-selected dimensional divisor to estimate chargeable parcel weight.",
+      "category": "Productivity",
+      "path": "/nish1/shipping-studio/dimensional-weight-calculator",
+      "kind": "Shipping & Package Planner tool",
+      "keywords": [
+        "Dimensional Weight & Chargeable Mass Estimator",
+        "dimensional weight calculator",
+        "volumetric shipping weight calculator",
+        "free dimensional weight and chargeable mass estimator online",
+        "dimensional weight and chargeable mass estimator browser tool",
+        "dimensional weight and chargeable mass estimator online without download",
+        "volumetric shipping weight calculator tool online",
+        "Shipping & Package Planner",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Parcel & Carton Fit Checker",
+      "shortName": "Parcel & Carton Fit Checker",
+      "description": "Test whether a rectangular item can fit inside entered carton dimensions across axis-aligned rotations.",
+      "category": "Productivity",
+      "path": "/nish1/shipping-studio/carton-fit-checker",
+      "kind": "Shipping & Package Planner tool",
+      "keywords": [
+        "Parcel & Carton Fit Checker",
+        "carton fit checker",
+        "box size item fit checker",
+        "free parcel and carton fit checker online",
+        "parcel and carton fit checker browser tool",
+        "parcel and carton fit checker online without download",
+        "box size item fit checker tool online",
+        "Shipping & Package Planner",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Shipment Weight & Safety-Margin Planner",
+      "shortName": "Shipment Weight & Safety-Margin Planner",
+      "description": "Total item quantities, unit weights, packaging tare, and a buffer against a shipment weight limit.",
+      "category": "Productivity",
+      "path": "/nish1/shipping-studio/shipment-weight-planner",
+      "kind": "Shipping & Package Planner tool",
+      "keywords": [
+        "Shipment Weight & Safety-Margin Planner",
+        "shipment weight planner",
+        "parcel shipment gross weight planner",
+        "free shipment weight and safety-margin planner online",
+        "shipment weight and safety-margin planner browser tool",
+        "shipment weight and safety-margin planner online without download",
+        "parcel shipment gross weight planner tool online",
+        "Shipping & Package Planner",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Package Void-Fill Volume Estimator",
+      "shortName": "Package Void-Fill Volume Estimator",
+      "description": "Estimate theoretical unused carton volume from box dimensions and a list of rectangular item volumes.",
+      "category": "Productivity",
+      "path": "/nish1/shipping-studio/void-fill-estimator",
+      "kind": "Shipping & Package Planner tool",
+      "keywords": [
+        "Package Void-Fill Volume Estimator",
+        "void fill estimator",
+        "packing void fill volume estimate",
+        "free package void-fill volume estimator online",
+        "package void-fill volume estimator browser tool",
+        "package void-fill volume estimator online without download",
+        "packing void fill volume estimate tool online",
+        "Shipping & Package Planner",
+        "Developer & Security"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "Pallet Layer & Load Capacity Planner",
+      "shortName": "Pallet Layer & Load Capacity Planner",
+      "description": "Estimate uniform carton layers and a weight-limited pallet count from user-entered sizes and limits.",
+      "category": "Productivity",
+      "path": "/nish1/shipping-studio/pallet-load-estimator",
+      "kind": "Shipping & Package Planner tool",
+      "keywords": [
+        "Pallet Layer & Load Capacity Planner",
+        "pallet load estimator",
+        "pallet carton layer calculator",
+        "free pallet layer and load capacity planner online",
+        "pallet layer and load capacity planner browser tool",
+        "pallet layer and load capacity planner online without download",
+        "pallet carton layer calculator tool online",
+        "Shipping & Package Planner",
+        "Developer & Security"
       ],
       "suite": "nish1",
       "isNew": false,

@@ -1,24 +1,33 @@
 import { useEffect, useState } from "react";
+import { getProductionPresenceIdentity, PRODUCTION_PRESENCE_SLUGS } from "./production-presence-registry.js";
+import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./liveTelemetryRoutes.js";
 
 export const PRESENCE_HEARTBEAT_MS = 25_000;
 const PRESENCE_ENDPOINT = "/api/presence";
 const SESSION_NONCE_KEY = "nish-presence-nonce-v1";
-const SERVICE_KEYS = Object.freeze(["devtools", "aichat", "chat", "cloudphone"]);
+const SERVICE_KEYS = Object.freeze(["devtools", "aichat", "chat", "cloudphone", "productions", "nish1"]);
+const PRODUCTION_SLUG_SET = new Set(PRODUCTION_PRESENCE_SLUGS);
 const EMPTY_SNAPSHOT = Object.freeze({
   totalVisits: null,
   liveNow: 0,
-  services: Object.freeze({ devtools: 0, aichat: 0, chat: 0, cloudphone: 0 }),
+  services: Object.freeze({ devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 }),
+  productionCounts: Object.freeze({}),
 });
 let fallbackNonce = "";
 
-export function presenceServiceForPath(pathname) {
+export function presenceRouteForPath(pathname) {
   const path = String(pathname || "/").split(/[?#]/, 1)[0].replace(/\/+$/, "") || "/";
-  if (path === "/" || path === "/home") return "home";
-  if (path === "/cloudphone" || path.startsWith("/cloudphone/")) return "cloudphone";
-  if (path === "/chat" || path.startsWith("/chat/") || /^\/user\/\d+\/chat$/.test(path)) return "chat";
-  if (path === "/nishaichat" || path.startsWith("/nishaichat/") || path === "/tempaichat" || path.startsWith("/tempaichat/")) return "aichat";
-  if (path === "/nishdevtools" || path.startsWith("/nishdevtools/")) return "devtools";
-  return null;
+  if (path === "/" || path === "/home") return { service: "home" };
+  if (path === "/cloudphone" || path.startsWith("/cloudphone/")) return { service: "cloudphone" };
+  if (path === "/chat" || path.startsWith("/chat/") || /^\/user\/\d+\/chat$/.test(path)) return { service: "chat" };
+  if (path === "/nishaichat" || path.startsWith("/nishaichat/") || path === "/tempaichat" || path.startsWith("/tempaichat/")) return { service: "aichat" };
+  if (path === "/nishdevtools" || path.startsWith("/nishdevtools/")) return { service: "devtools" };
+  if (path === LIVE_TELEMETRY_DASHBOARD_PATH) return { service: "home" };
+  return getProductionPresenceIdentity(path);
+}
+
+export function presenceServiceForPath(pathname) {
+  return presenceRouteForPath(pathname)?.service || null;
 }
 
 function makeNonce() {
@@ -47,6 +56,15 @@ function sanitizeCount(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+function sanitizeProductionCounts(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const counts = {};
+  for (const [key, count] of Object.entries(value).slice(0, 128)) {
+    if (key.length <= 100 && PRODUCTION_SLUG_SET.has(key)) counts[key] = sanitizeCount(count) ?? 0;
+  }
+  return counts;
+}
+
 function sanitizeSnapshot(value) {
   const totalVisits = sanitizeCount(value?.totalVisits);
   const liveNow = sanitizeCount(value?.liveNow);
@@ -56,30 +74,37 @@ function sanitizeSnapshot(value) {
     totalVisits,
     liveNow: liveNow ?? 0,
     services,
+    productionCounts: sanitizeProductionCounts(value?.productionCounts),
+    observedAt: typeof value?.observedAt === "string" && Number.isFinite(Date.parse(value.observedAt)) ? value.observedAt : null,
     available: totalVisits !== null && liveNow !== null,
   };
 }
 
 export function useLivePresence() {
-  const [service, setService] = useState(() => presenceServiceForPath(
+  const [route, setRoute] = useState(() => presenceRouteForPath(
     typeof window === "undefined" ? "/" : window.location.pathname,
   ));
   const [snapshot, setSnapshot] = useState(() => ({ ...sanitizeSnapshot(EMPTY_SNAPSHOT), status: "loading" }));
 
   useEffect(() => {
-    const onPopState = () => setService(presenceServiceForPath(window.location.pathname));
+    const onPopState = () => setRoute(presenceRouteForPath(window.location.pathname));
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   useEffect(() => {
-    if (!service) return undefined;
+    if (!route?.service) return undefined;
     const nonce = sessionNonce();
     if (!nonce) return undefined;
 
     let disposed = false;
     let inFlight = false;
-    const payload = action => JSON.stringify({ service, nonce, ...(action ? { action } : {}) });
+    const payload = action => JSON.stringify({
+      service: route.service,
+      nonce,
+      ...(route.productionSlug ? { productionSlug: route.productionSlug } : {}),
+      ...(action ? { action } : {}),
+    });
 
     async function heartbeat() {
       if (disposed || inFlight || document.visibilityState === "hidden") return;
@@ -146,7 +171,7 @@ export function useLivePresence() {
       window.removeEventListener("pagehide", leaveBeacon);
       window.removeEventListener("pageshow", onPageShow);
     };
-  }, [service]);
+  }, [route?.service, route?.productionSlug]);
 
   return snapshot;
 }

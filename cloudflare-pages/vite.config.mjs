@@ -14,6 +14,8 @@ import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
 import { AUTO_PINGER_PAGE_META } from "./src/shared/autopinger-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./src/shared/autopinger-routes.js";
+import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./src/shared/liveTelemetryRoutes.js";
+import { LIVE_TELEMETRY_PAGE_META } from "./src/shared/live-telemetry-seo.js";
 import { getProductionPath, getProductionSeo, PRODUCTION_SUITES } from "./src/shared/productionsRegistry.ts";
 import { DIRECTORY_ITEMS, getProductionsDirectorySeo } from "./src/shared/productionsDirectoryData.js";
 import { BROWSER_TOOL_ROUTES, getBrowserToolSeo } from "./src/shared/browser-tools-catalog.js";
@@ -87,6 +89,7 @@ function expectedSeoMetadataByPath() {
     FREE_AI_DOCUMENTS_META,
     FREE_AI_MODELS_META,
     AUTO_PINGER_PAGE_META,
+    LIVE_TELEMETRY_PAGE_META,
     getLegalSeo(false),
     getLegalSeo(true),
   ]) add(metadata);
@@ -344,6 +347,11 @@ function staticToolSeoPages() {
       await mkdir(path.dirname(productionsDirectoryPath), { recursive: true });
       const productionsDirectoryHtml = renderSeoHead(template, getProductionsDirectorySeo());
       await writeFile(productionsDirectoryPath, productionsDirectoryHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderProductionsDirectoryFallback()}`), "utf8");
+      const liveTelemetryPath = path.join(outputDirectory, `${LIVE_TELEMETRY_DASHBOARD_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(liveTelemetryPath), { recursive: true });
+      const liveTelemetryHtml = renderSeoHead(template, LIVE_TELEMETRY_PAGE_META)
+        .replace('<div id="root"></div>', '<div id="root"></div><noscript><main><h1>Live Telemetry | Nish Productions</h1><p>Privacy-first aggregate counts summarize current activity across Nish Productions services and browser-only production suites. Visitor identities, IP addresses, and session details are not exposed.</p><p><a href="/home">Return to Nish Productions</a></p></main></noscript>');
+      await writeFile(liveTelemetryPath, liveTelemetryHtml, "utf8");
       const moreProductionsPath = path.join(outputDirectory, `${PRODUCTIONS_MORE_HUB_PATH.slice(1)}.html`);
       await mkdir(path.dirname(moreProductionsPath), { recursive: true });
       const moreProductionsHtml = renderSeoHead(template, getProductionsMoreSeo(PRODUCTIONS_MORE_HUB_PATH));

@@ -159,6 +159,39 @@ function validIsoDate(value) {
   const date = new Date(Date.UTC(year, month - 1, day));
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
+function requiredNumber(value, label, min = 0, max = 1_000_000_000, integer = false) {
+  const number = numberIn(value, label, min, max, Number.NaN);
+  if (integer && !Number.isInteger(number)) throw new Error(`${label} must be a whole number.`);
+  return number;
+}
+function optionalNumber(value, label, min = 0, max = 1_000_000_000) {
+  if (value === "" || value == null) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < min || number > max) throw new Error(`${label} must be between ${min} and ${max}.`);
+  return number;
+}
+function delimitedRows(value, label, { maxRows = 300, minColumns = 2 } = {}) {
+  const source = requireText(value, label);
+  if (source.length > 50_000) throw new Error(`${label} must be shorter than 50,000 characters.`);
+  const rows = lines(source).map(row => row.trim()).filter(Boolean).map(row => row.split("|").map(cell => cell.trim()));
+  if (rows.length > maxRows) throw new Error(`Use no more than ${maxRows} ${label.toLowerCase()} rows.`);
+  if (rows.some(row => row.length < minColumns || row.some(cell => cell.length > 500))) throw new Error(`Each ${label.toLowerCase()} row needs at least ${minColumns} pipe-separated fields, with no field over 500 characters.`);
+  return rows;
+}
+function roundTo(value, places = 2) {
+  return Number(Number(value).toFixed(places));
+}
+function nextE12Resistance(value) {
+  const normalized = Math.max(0.01, Number(value));
+  const decade = 10 ** Math.floor(Math.log10(normalized));
+  const series = [1, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2];
+  return series.map(item => item * decade).find(item => item >= normalized) || decade * 10;
+}
+function addDaysToIsoDate(value, days) {
+  const date = new Date(`${value}T12:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
 
 async function wavBlobFromBuffer(buffer, startSeconds = 0, endSeconds = buffer.duration) {
   const start = Math.max(0, Math.floor(startSeconds * buffer.sampleRate));
@@ -494,6 +527,11 @@ async function readResponsePreview(response, maximum = MAX_API_RESPONSE_BYTES) {
 
 export const NISH1_EXPERIENCES = Object.freeze([
   "pdf-compress", "pdf-convert", "pdf-sign", "pdf-ocr", "image-resize", "image-convert", "background-remover", "screenshot-annotator", "gif-maker", "audio-trimmer", "audio-convert", "video-trimmer", "video-details", "word-counter", "todo-list", "project-checklist", "pomodoro-timer", "focus-plan", "habit-report", "qr-generator", "qr-batch", "json-formatter", "json-to-csv", "text-diff", "text-cleaner", "regex-tester", "regex-library", "password-generator", "uuid-generator", "color-picker", "contrast-checker", "gradient-generator", "box-shadow-generator", "api-tester", "api-response-viewer", "html-formatter", "css-formatter", "csv-to-json", "csv-cleaner", "content-planner", "hashtag-organizer", "expansion:pdf-tools", "expansion:scratchpad", "expansion:habit-tracker",
+  "ohms-law", "led-resistor", "voltage-divider", "battery-runtime", "resistor-network",
+  "soil-volume", "plant-spacing", "succession-sow", "irrigation-runtime", "harvest-window",
+  "decision-matrix", "risk-register", "raci-matrix", "moscow-scope", "team-capacity",
+  "wallpaper-roll", "tile-pack", "curtain-fabric", "doorway-fit", "trim-length",
+  "dimensional-weight", "carton-fit", "shipment-weight", "void-fill", "pallet-load",
 ]);
 
 export async function runNish1ProductionTool(experience, values = {}, file = null, files = []) {
@@ -693,6 +731,334 @@ export async function runNish1ProductionTool(experience, values = {}, file = nul
       const unique = [...new Set(tags.map(tag => `#${tag.replace(/^#/, "").toLowerCase()}`))].slice(0, 200);
       if (!unique.length) throw new Error("No hashtag words were found.");
       return textResult(unique.join(" "), "organized-hashtags.txt");
+    }
+    case "ohms-law": {
+      const voltage = optionalNumber(v.voltage, "Voltage (V)", 0.001, 10_000);
+      const currentMilliAmps = optionalNumber(v.currentMilliAmps, "Current (mA)", 0.001, 100_000);
+      const resistance = optionalNumber(v.resistanceOhms, "Resistance (Ω)", 0.001, 1_000_000_000);
+      const provided = [voltage !== null, currentMilliAmps !== null, resistance !== null].filter(Boolean).length;
+      if (provided !== 2) throw new Error("Enter exactly two of voltage, current, and resistance; leave the third blank.");
+      let volts = voltage; let amps = currentMilliAmps === null ? null : currentMilliAmps / 1000; let ohms = resistance;
+      if (volts !== null && amps !== null) ohms = volts / amps;
+      else if (volts !== null && ohms !== null) amps = volts / ohms;
+      else volts = amps * ohms;
+      return textResult(JSON.stringify({ voltageV: roundTo(volts, 4), currentMilliAmps: roundTo(amps * 1000, 4), resistanceOhms: roundTo(ohms, 4), powerWatts: roundTo(volts * amps, 4), note: "Ideal DC Ohm’s law estimate; component ratings, tolerances, heating, and transient behavior are not modeled." }, null, 2), "ohms-law-result.json", "application/json;charset=utf-8");
+    }
+    case "led-resistor": {
+      const supplyV = requiredNumber(v.supplyVoltage, "Supply voltage (V)", 0.01, 1000);
+      const ledV = requiredNumber(v.ledForwardVoltage, "LED forward voltage (V)", 0.01, 100);
+      const count = requiredNumber(v.seriesLedCount, "LEDs in series", 1, 100, true);
+      const currentA = requiredNumber(v.targetCurrentMilliAmps, "Target current (mA)", 0.1, 10_000) / 1000;
+      const headroomV = supplyV - ledV * count;
+      if (headroomV <= 0) throw new Error("Supply voltage must exceed the combined forward voltage of the series LEDs.");
+      const idealOhms = headroomV / currentA;
+      const recommendedOhms = nextE12Resistance(idealOhms);
+      const powerW = headroomV * currentA;
+      const minimumRatingW = [0.125, 0.25, 0.5, 1, 2, 5, 10].find(rating => rating >= powerW * 2) || null;
+      return textResult(JSON.stringify({ resistorOhmsIdeal: roundTo(idealOhms, 2), nextE12ResistorOhms: roundTo(recommendedOhms, 2), estimatedCurrentMilliAmps: roundTo(headroomV / recommendedOhms * 1000, 2), resistorDissipationWatts: roundTo(powerW, 4), suggestedMinimumRatingWatts: minimumRatingW, note: "Approximate low-voltage DC estimate. Verify the LED datasheet, supply tolerance, resistor power rating, and thermal conditions before building." }, null, 2), "led-resistor-result.json", "application/json;charset=utf-8");
+    }
+    case "voltage-divider": {
+      const inputV = requiredNumber(v.inputVoltage, "Input voltage (V)", 0.001, 100_000);
+      const r1 = requiredNumber(v.r1Ohms, "R1 (Ω)", 0.001, 1_000_000_000);
+      const r2 = requiredNumber(v.r2Ohms, "R2 (Ω)", 0.001, 1_000_000_000);
+      const load = optionalNumber(v.loadOhms, "Load resistance (Ω)", 0.001, 1_000_000_000);
+      const unloadedV = inputV * r2 / (r1 + r2);
+      const loadedR2 = load === null ? r2 : (r2 * load) / (r2 + load);
+      const loadedV = inputV * loadedR2 / (r1 + loadedR2);
+      return textResult(JSON.stringify({ unloadedOutputV: roundTo(unloadedV, 5), loadedOutputV: roundTo(loadedV, 5), dividerCurrentMilliAmps: roundTo((inputV / (r1 + loadedR2)) * 1000, 5), effectiveLowerResistanceOhms: roundTo(loadedR2, 3), loadIncluded: load !== null, note: "Ideal resistive divider estimate; source impedance, component tolerance, and temperature are not included." }, null, 2), "voltage-divider-result.json", "application/json;charset=utf-8");
+    }
+    case "battery-runtime": {
+      const capacityMah = requiredNumber(v.capacityMilliAmpHours, "Battery capacity (mAh)", 1, 10_000_000);
+      const voltage = requiredNumber(v.nominalVoltage, "Nominal voltage (V)", 0.001, 1000);
+      const loadW = requiredNumber(v.loadWatts, "Average load (W)", 0.001, 1_000_000);
+      const efficiency = requiredNumber(v.efficiencyPercent, "Usable-energy efficiency (%)", 1, 100) / 100;
+      const nominalWh = capacityMah / 1000 * voltage;
+      const usableWh = nominalWh * efficiency;
+      const runtimeHours = usableWh / loadW;
+      return textResult(JSON.stringify({ nominalEnergyWh: roundTo(nominalWh, 3), estimatedUsableEnergyWh: roundTo(usableWh, 3), estimatedRuntimeHours: roundTo(runtimeHours, 2), estimatedRuntimeDays: roundTo(runtimeHours / 24, 2), efficiencyPercent: efficiency * 100, note: "Planning estimate only. Real capacity depends on discharge rate, converter loss, temperature, battery age, and cutoff voltage." }, null, 2), "battery-runtime-result.json", "application/json;charset=utf-8");
+    }
+    case "resistor-network": {
+      const source = requireText(v.resistances, "resistor values");
+      const resistances = source.split(/[\s,;]+/).filter(Boolean).map(value => Number(value));
+      if (!resistances.length || resistances.length > 100 || resistances.some(value => !Number.isFinite(value) || value <= 0 || value > 1_000_000_000)) throw new Error("Enter 1–100 positive resistor values (Ω), separated by commas or new lines.");
+      const mode = v.mode === "parallel" ? "parallel" : "series";
+      const equivalentOhms = mode === "series" ? resistances.reduce((sum, value) => sum + value, 0) : 1 / resistances.reduce((sum, value) => sum + 1 / value, 0);
+      const voltage = optionalNumber(v.appliedVoltage, "Applied voltage (V)", 0.001, 100_000);
+      return textResult(JSON.stringify({ mode, resistorCount: resistances.length, equivalentResistanceOhms: roundTo(equivalentOhms, 5), appliedVoltageV: voltage, estimatedTotalCurrentMilliAmps: voltage === null ? null : roundTo(voltage / equivalentOhms * 1000, 5), note: "Ideal resistor network; wiring, source limits, component tolerance, and power dissipation are not modeled." }, null, 2), "resistor-network-result.json", "application/json;charset=utf-8");
+    }
+    case "soil-volume": {
+      const length = requiredNumber(v.lengthM, "Bed length (m)", 0.001, 10_000);
+      const width = requiredNumber(v.widthM, "Bed width (m)", 0.001, 10_000);
+      const depth = requiredNumber(v.depthCm, "Fill depth (cm)", 0.1, 100_000) / 100;
+      const bagLitres = requiredNumber(v.bagLitres, "Bag size (L)", 0.1, 100_000);
+      const extra = requiredNumber(v.wastePercent, "Settlement allowance (%)", 0, 100) / 100;
+      const volumeM3 = length * width * depth;
+      const litres = volumeM3 * 1000;
+      return textResult(JSON.stringify({ bedAreaSquareMetres: roundTo(length * width, 3), volumeCubicMetres: roundTo(volumeM3 * (1 + extra), 4), volumeLitres: roundTo(litres * (1 + extra), 1), bagsRequired: Math.ceil(litres * (1 + extra) / bagLitres), bagSizeLitres: bagLitres, note: "Assumes a rectangular bed filled to a uniform depth; soil settling and drainage are approximations." }, null, 2), "garden-soil-volume.json", "application/json;charset=utf-8");
+    }
+    case "plant-spacing": {
+      const length = requiredNumber(v.bedLengthM, "Bed length (m)", 0.01, 1000);
+      const width = requiredNumber(v.bedWidthM, "Bed width (m)", 0.01, 1000);
+      const edge = requiredNumber(v.edgeMarginCm, "Edge margin (cm)", 0, 10_000) / 100;
+      const plantGap = requiredNumber(v.plantSpacingCm, "Plant spacing (cm)", 0.1, 10_000) / 100;
+      const rowGap = requiredNumber(v.rowSpacingCm, "Row spacing (cm)", 0.1, 10_000) / 100;
+      const usableLength = length - 2 * edge; const usableWidth = width - 2 * edge;
+      if (usableLength <= 0 || usableWidth <= 0) throw new Error("The edge margin must leave a positive planting area.");
+      const plantsPerRow = Math.floor(usableLength / plantGap) + 1;
+      const rows = Math.floor(usableWidth / rowGap) + 1;
+      const count = plantsPerRow * rows;
+      if (count > 100_000) throw new Error("That spacing would produce more than 100,000 plants; increase the spacing or check the units.");
+      return textResult(JSON.stringify({ usableLengthM: roundTo(usableLength, 2), usableWidthM: roundTo(usableWidth, 2), estimatedRows: rows, plantsPerRow, estimatedPlantCount: count, note: "Regular grid estimate. Actual planting density depends on crop, variety, soil, access paths, and local guidance." }, null, 2), "garden-plant-spacing.json", "application/json;charset=utf-8");
+    }
+    case "succession-sow": {
+      const firstDate = String(v.firstSowingDate || "");
+      if (!validIsoDate(firstDate)) throw new Error("Choose a valid first sowing date.");
+      const interval = requiredNumber(v.intervalDays, "Interval (days)", 1, 365, true);
+      const sowingCount = requiredNumber(v.sowingCount, "Number of sowings", 1, 100, true);
+      const schedule = Array.from({ length: sowingCount }, (_, index) => ({ sowing: index + 1, date: addDaysToIsoDate(firstDate, index * interval) }));
+      return textResult(JSON.stringify({ firstSowingDate: firstDate, intervalDays: interval, sowingCount, schedule, note: "Planning dates only; adjust for local climate, crop variety, and seasonal conditions." }, null, 2), "succession-sowing-schedule.json", "application/json;charset=utf-8");
+    }
+    case "irrigation-runtime": {
+      const area = requiredNumber(v.areaSquareMetres, "Irrigated area (m²)", 0.01, 1_000_000);
+      const depth = requiredNumber(v.targetDepthMm, "Target water depth (mm)", 0.01, 1000);
+      const emitterFlow = requiredNumber(v.emitterFlowLitresPerHour, "Flow per emitter (L/hour)", 0.001, 100_000);
+      const emitterCount = requiredNumber(v.emitterCount, "Number of emitters", 1, 100_000, true);
+      const waterLitres = area * depth;
+      const totalFlowLph = emitterFlow * emitterCount;
+      return textResult(JSON.stringify({ areaSquareMetres: area, targetDepthMillimetres: depth, estimatedWaterLitres: roundTo(waterLitres, 2), totalEmitterFlowLitresPerHour: roundTo(totalFlowLph, 2), estimatedRunMinutes: roundTo(waterLitres / totalFlowLph * 60, 2), note: "Assumes measured emitter flow and uniform application; check actual flow, pressure, soil, and plant requirements." }, null, 2), "irrigation-runtime.json", "application/json;charset=utf-8");
+    }
+    case "harvest-window": {
+      const sowDate = String(v.sowingDate || "");
+      if (!validIsoDate(sowDate)) throw new Error("Choose a valid sowing date.");
+      const earliestDays = requiredNumber(v.earliestMaturityDays, "Earliest maturity (days)", 1, 2000, true);
+      const latestDays = requiredNumber(v.latestMaturityDays, "Latest maturity (days)", earliestDays, 3000, true);
+      return textResult(JSON.stringify({ sowingDate: sowDate, earliestEstimatedHarvest: addDaysToIsoDate(sowDate, earliestDays), latestEstimatedHarvest: addDaysToIsoDate(sowDate, latestDays), earliestMaturityDays: earliestDays, latestMaturityDays: latestDays, note: "Calendar estimates use the user-provided maturity range; weather and cultivar conditions can shift actual harvest timing." }, null, 2), "harvest-window.json", "application/json;charset=utf-8");
+    }
+    case "decision-matrix": {
+      const rows = delimitedRows(v.matrix, "decision matrix", { maxRows: 101, minColumns: 4 });
+      const [header, ...criteria] = rows;
+      if (!header[0] || header[0].toLowerCase() !== "criterion" || header[1].toLowerCase() !== "weight") throw new Error("Start with a header: Criterion|Weight|Option A|Option B|…");
+      const options = header.slice(2);
+      if (options.length < 2 || options.length > 12 || new Set(options.map(option => option.toLowerCase())).size !== options.length) throw new Error("Add 2–12 uniquely named options to the header.");
+      if (!criteria.length) throw new Error("Add at least one criterion row.");
+      const totals = Object.fromEntries(options.map(option => [option, 0]));
+      let totalWeight = 0;
+      const details = criteria.map(row => {
+        if (row.length !== header.length || !row[0]) throw new Error("Every criterion row must have a name, weight, and one score per option.");
+        const weight = requiredNumber(row[1], `Weight for ${row[0]}`, 1, 10, true);
+        const scores = row.slice(2).map((score, index) => requiredNumber(score, `Score for ${options[index]} on ${row[0]}`, 1, 5, true));
+        totalWeight += weight;
+        scores.forEach((score, index) => { totals[options[index]] += score * weight; });
+        return { criterion: row[0], weight, scores: Object.fromEntries(options.map((option, index) => [option, scores[index]])) };
+      });
+      const ranking = options.map(option => ({ option, weightedScore: totals[option], normalizedPercent: roundTo(totals[option] / (totalWeight * 5) * 100, 1) })).sort((a, b) => b.weightedScore - a.weightedScore);
+      return textResult(JSON.stringify({ scale: "1–5; higher is better", totalWeight, criteria: details, ranking, note: "Scores and weights are user supplied. Reverse or re-score cost criteria so a higher score always means a better fit." }, null, 2), "weighted-decision-matrix.json", "application/json;charset=utf-8");
+    }
+    case "risk-register": {
+      const rows = delimitedRows(v.risks, "risk register", { maxRows: 200, minColumns: 3 });
+      const risks = rows.map(([risk, probabilityText, impactText, owner = ""]) => {
+        const probability = requiredNumber(probabilityText, `Probability for ${risk}`, 1, 5, true);
+        const impact = requiredNumber(impactText, `Impact for ${risk}`, 1, 5, true);
+        const score = probability * impact;
+        return { risk, probability, impact, score, priority: score >= 20 ? "Critical" : score >= 12 ? "High" : score >= 6 ? "Moderate" : "Low", owner: owner || "Unassigned" };
+      }).sort((a, b) => b.score - a.score);
+      return textResult(JSON.stringify({ scoring: "probability × impact, each 1–5", risks, note: "Prioritization is a planning aid based only on the supplied ratings; review risks with the responsible team." }, null, 2), "prioritized-risk-register.json", "application/json;charset=utf-8");
+    }
+    case "raci-matrix": {
+      const rows = delimitedRows(v.matrix, "RACI matrix", { maxRows: 101, minColumns: 4 });
+      const [header, ...tasks] = rows;
+      if (header[0].toLowerCase() !== "task") throw new Error("Start with a header: Task|Role A|Role B|…");
+      const roles = header.slice(1);
+      if (roles.length < 2 || roles.length > 20 || new Set(roles.map(role => role.toLowerCase())).size !== roles.length) throw new Error("Add 2–20 uniquely named roles.");
+      if (!tasks.length) throw new Error("Add at least one task row.");
+      const reviewed = tasks.map(row => {
+        if (row.length !== header.length || !row[0]) throw new Error("Every task row needs one RACI cell for each role.");
+        const codes = row.slice(1).map(code => code.toUpperCase());
+        if (codes.some(code => code && !["R", "A", "C", "I"].includes(code))) throw new Error(`Use only R, A, C, I, or a blank cell for “${row[0]}”.`);
+        const accountable = codes.filter(code => code === "A").length;
+        const responsible = codes.filter(code => code === "R").length;
+        const issues = [];
+        if (accountable !== 1) issues.push(`expected 1 A, found ${accountable}`);
+        if (!responsible) issues.push("no R assigned");
+        return { task: row[0], assignments: Object.fromEntries(roles.map((role, index) => [role, codes[index] || "—"])), valid: issues.length === 0, issues };
+      });
+      const markdown = [`| Task | ${roles.join(" | ")} | Status |`, `| --- | ${roles.map(() => "---").join(" | ")} | --- |`, ...reviewed.map(row => `| ${row.task} | ${roles.map(role => row.assignments[role]).join(" | ")} | ${row.valid ? "OK" : row.issues.join(", ")} |`)].join("\n");
+      return textResult(`${markdown}\n\n${reviewed.filter(row => row.valid).length}/${reviewed.length} task rows meet the one-A, at-least-one-R check.`, "raci-matrix.md", "text/markdown;charset=utf-8");
+    }
+    case "moscow-scope": {
+      const rows = delimitedRows(v.features, "feature list", { maxRows: 500, minColumns: 2 });
+      const groups = { Must: [], Should: [], Could: [], "Won’t have": [] };
+      for (const [priorityText, ...featureParts] of rows) {
+        const priority = priorityText.toLowerCase().replace(/[’']/g, "").replace(/[-_ ]/g, "");
+        const feature = featureParts.join("|").trim();
+        const key = priority === "must" ? "Must" : priority === "should" ? "Should" : priority === "could" ? "Could" : ["wont", "wonthave", "wontdo"].includes(priority) ? "Won’t have" : "";
+        if (!key || !feature) throw new Error(`Use Must, Should, Could, or Won’t for each feature. Invalid row: ${priorityText}`);
+        groups[key].push(feature);
+      }
+      const markdown = Object.entries(groups).map(([priority, features]) => `## ${priority} (${features.length})\n${features.length ? features.map(feature => `- ${feature}`).join("\n") : "- None"}`).join("\n\n");
+      return textResult(markdown, "moscow-scope-plan.md", "text/markdown;charset=utf-8");
+    }
+    case "team-capacity": {
+      const rows = delimitedRows(v.members, "team capacity", { maxRows: 200, minColumns: 3 });
+      const bufferPercent = requiredNumber(v.bufferPercent, "Planning buffer (%)", 0, 80);
+      const members = rows.map(([name, availableText, committedText, ...notes]) => {
+        const available = requiredNumber(availableText, `Available hours for ${name}`, 0, 1000);
+        const committed = requiredNumber(committedText, `Committed hours for ${name}`, 0, 1000);
+        const bufferedCapacity = available * (1 - bufferPercent / 100);
+        const remaining = bufferedCapacity - committed;
+        return { name, availableHoursPerWeek: available, bufferPercent, usableCapacityHours: roundTo(bufferedCapacity, 2), committedHoursPerWeek: committed, remainingHoursPerWeek: roundTo(remaining, 2), status: remaining < 0 ? "Over capacity" : remaining < 2 ? "Nearly full" : "Capacity available", notes: notes.join("|") };
+      });
+      return textResult(JSON.stringify({ members, totalAvailableHours: roundTo(members.reduce((sum, member) => sum + member.availableHoursPerWeek, 0), 2), totalRemainingAfterBuffer: roundTo(members.reduce((sum, member) => sum + member.remainingHoursPerWeek, 0), 2), note: "Planning estimates from user-entered hours; does not account for skills, leave, or task uncertainty." }, null, 2), "team-capacity-plan.json", "application/json;charset=utf-8");
+    }
+    case "wallpaper-roll": {
+      const wallRun = requiredNumber(v.wallRunLengthM, "Total wall run (m)", 0.01, 100_000);
+      const wallHeight = requiredNumber(v.wallHeightM, "Wall height (m)", 0.01, 1000);
+      const openingsArea = requiredNumber(v.openingsAreaM2, "Door/window area (m²)", 0, 1_000_000);
+      const rollWidth = requiredNumber(v.rollWidthM, "Roll width (m)", 0.01, 100);
+      const rollLength = requiredNumber(v.rollLengthM, "Roll length (m)", 0.01, 1000);
+      const repeat = requiredNumber(v.patternRepeatCm, "Pattern repeat (cm; use 0 for none)", 0, 10_000) / 100;
+      const waste = requiredNumber(v.wastePercent, "Waste allowance (%)", 0, 100) / 100;
+      const grossArea = wallRun * wallHeight;
+      if (openingsArea > grossArea) throw new Error("Door/window area cannot exceed the measured wall area.");
+      const netArea = grossArea - openingsArea;
+      const areaRolls = Math.ceil(netArea * (1 + waste) / (rollWidth * rollLength));
+      const dropLength = repeat > 0 ? Math.ceil(wallHeight / repeat) * repeat : wallHeight;
+      const dropsPerRoll = Math.floor(rollLength / dropLength);
+      if (!dropsPerRoll) throw new Error("The roll length is shorter than one pattern-aligned drop. Check the roll and wall dimensions.");
+      const requiredDrops = Math.ceil(wallRun / rollWidth * (1 + waste));
+      const patternRolls = Math.ceil(requiredDrops / dropsPerRoll);
+      return textResult(JSON.stringify({ grossWallAreaM2: roundTo(grossArea, 2), netWallAreaAfterOpeningsM2: roundTo(netArea, 2), areaBasedRolls: areaRolls, patternAlignedDropLengthM: roundTo(dropLength, 3), dropsPerRoll: dropsPerRoll, estimatedPatternBasedRolls: patternRolls, recommendedRolls: Math.max(areaRolls, patternRolls), note: "Estimates are conservative but do not model doorway placement, batch matching, trimming details, or retailer-specific roll coverage. Confirm with the wallpaper supplier." }, null, 2), "wallpaper-roll-estimate.json", "application/json;charset=utf-8");
+    }
+    case "tile-pack": {
+      const length = requiredNumber(v.floorLengthM, "Floor length (m)", 0.01, 100_000);
+      const width = requiredNumber(v.floorWidthM, "Floor width (m)", 0.01, 100_000);
+      const tileLength = requiredNumber(v.tileLengthCm, "Tile length (cm)", 0.1, 10_000) / 100;
+      const tileWidth = requiredNumber(v.tileWidthCm, "Tile width (cm)", 0.1, 10_000) / 100;
+      const tilesPerBox = requiredNumber(v.tilesPerBox, "Tiles per box", 1, 100_000, true);
+      const wastePercent = requiredNumber(v.wastePercent, "Cutting allowance (%)", 0, 100) / 100;
+      const area = length * width; const tileArea = tileLength * tileWidth;
+      const requiredTiles = Math.ceil(area / tileArea * (1 + wastePercent));
+      const boxes = Math.ceil(requiredTiles / tilesPerBox);
+      return textResult(JSON.stringify({ floorAreaM2: roundTo(area, 3), tileAreaM2: roundTo(tileArea, 4), estimatedTilesIncludingWaste: requiredTiles, tilesPerBox, boxesToPurchase: boxes, purchasedTileCount: boxes * tilesPerBox, note: "Area-based estimate; layout, grout joints, breakage, pattern matching, and room geometry can change actual quantities." }, null, 2), "tile-pack-estimate.json", "application/json;charset=utf-8");
+    }
+    case "curtain-fabric": {
+      const trackWidth = requiredNumber(v.trackWidthCm, "Track width (cm)", 1, 100_000);
+      const fullness = requiredNumber(v.fullnessRatio, "Fabric fullness ratio", 1, 5);
+      const panels = requiredNumber(v.panelCount, "Panel count", 1, 50, true);
+      const drop = requiredNumber(v.finishedDropCm, "Finished curtain drop (cm)", 1, 100_000);
+      const fabricWidth = requiredNumber(v.fabricWidthCm, "Fabric width (cm)", 1, 10_000);
+      const hem = requiredNumber(v.hemAllowanceCm, "Hem allowance per drop (cm)", 0, 1000);
+      const repeat = requiredNumber(v.patternRepeatCm, "Pattern repeat (cm; use 0 for none)", 0, 10_000);
+      const waste = requiredNumber(v.wastePercent, "Waste allowance (%)", 0, 100) / 100;
+      const cutLength = drop + hem;
+      const patternAlignedLength = repeat > 0 ? Math.ceil(cutLength / repeat) * repeat : cutLength;
+      const panelWidth = trackWidth * fullness / panels;
+      const fabricWidthsPerPanel = Math.ceil(panelWidth / fabricWidth);
+      const totalCutLengthCm = fabricWidthsPerPanel * panels * patternAlignedLength * (1 + waste);
+      return textResult(JSON.stringify({ totalTrackWidthCm: trackWidth, fullnessRatio: fullness, panels, targetWidthPerPanelCm: roundTo(panelWidth, 1), fabricWidthsPerPanel, patternAlignedCutLengthPerWidthCm: roundTo(patternAlignedLength, 1), estimatedFabricLengthMetres: roundTo(totalCutLengthCm / 100, 2), note: "Fabric layout estimate; confirm usable fabric width, pattern matching, seam allowance, heading style, hems, and supplier tolerances." }, null, 2), "curtain-fabric-estimate.json", "application/json;charset=utf-8");
+    }
+    case "doorway-fit": {
+      const item = [
+        requiredNumber(v.itemLengthCm, "Item length (cm)", 0.1, 100_000),
+        requiredNumber(v.itemWidthCm, "Item width (cm)", 0.1, 100_000),
+        requiredNumber(v.itemHeightCm, "Item height (cm)", 0.1, 100_000),
+      ];
+      const clearWidth = requiredNumber(v.doorwayWidthCm, "Clear doorway width (cm)", 0.1, 100_000);
+      const clearHeight = requiredNumber(v.doorwayHeightCm, "Clear doorway height (cm)", 0.1, 100_000);
+      const clearance = requiredNumber(v.clearancePerSideCm, "Clearance per side (cm)", 0, 1000);
+      const usableWidth = clearWidth - clearance * 2; const usableHeight = clearHeight - clearance * 2;
+      if (usableWidth <= 0 || usableHeight <= 0) throw new Error("Clearance leaves no usable doorway opening.");
+      const permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+      const fits = permutations.find(([a, b]) => item[a] <= usableWidth && item[b] <= usableHeight);
+      return textResult(JSON.stringify({ fitsAxisAligned: Boolean(fits), usableDoorwayCm: { width: usableWidth, height: usableHeight }, itemDimensionsCm: { length: item[0], width: item[1], height: item[2] }, fittingCrossSectionCm: fits ? { width: item[fits[0]], height: item[fits[1]], travelDepth: item[fits[2]] } : null, note: "Rigid rectangular, axis-aligned check only. It does not model tilting, diagonal rotation, handles, stairways, door thickness, or flexible items; measure the real route." }, null, 2), "furniture-doorway-fit.json", "application/json;charset=utf-8");
+    }
+    case "trim-length": {
+      const length = requiredNumber(v.roomLengthM, "Room length (m)", 0.01, 100_000);
+      const width = requiredNumber(v.roomWidthM, "Room width (m)", 0.01, 100_000);
+      const openings = requiredNumber(v.openingWidthsM, "Opening widths to subtract (m)", 0, 100_000);
+      const stockLength = requiredNumber(v.stockLengthM, "Stock piece length (m)", 0.01, 1000);
+      const waste = requiredNumber(v.wastePercent, "Cut/waste allowance (%)", 0, 100) / 100;
+      const perimeter = 2 * (length + width);
+      if (openings > perimeter) throw new Error("Opening widths cannot exceed the room perimeter.");
+      const net = perimeter - openings;
+      const purchaseLength = net * (1 + waste);
+      return textResult(JSON.stringify({ roomPerimeterM: roundTo(perimeter, 2), netTrimLengthM: roundTo(net, 2), estimatedPurchaseLengthM: roundTo(purchaseLength, 2), stockPieceLengthM: stockLength, stockPiecesToBuy: Math.ceil(purchaseLength / stockLength), note: "Simple rectangular-room estimate; corners, miters, internal walls, and cutting layout can change purchase quantity." }, null, 2), "baseboard-trim-estimate.json", "application/json;charset=utf-8");
+    }
+    case "dimensional-weight": {
+      const length = requiredNumber(v.lengthCm, "Parcel length (cm)", 0.1, 100_000);
+      const width = requiredNumber(v.widthCm, "Parcel width (cm)", 0.1, 100_000);
+      const height = requiredNumber(v.heightCm, "Parcel height (cm)", 0.1, 100_000);
+      const actualKg = requiredNumber(v.actualWeightKg, "Scale weight (kg)", 0, 1_000_000);
+      const divisor = requiredNumber(v.divisorCm3PerKg, "Dimensional divisor (cm³/kg)", 1, 1_000_000);
+      const volumeCm3 = length * width * height;
+      const dimensionalKg = volumeCm3 / divisor;
+      return textResult(JSON.stringify({ volumeCm3: roundTo(volumeCm3, 1), dimensionalWeightKg: roundTo(dimensionalKg, 3), actualScaleWeightKg: actualKg, estimatedChargeableWeightKg: roundTo(Math.max(actualKg, dimensionalKg), 3), divisorCm3PerKg: divisor, note: "Carrier billing rules, rounding increments, minimum charges, and divisor vary. This is only a comparison using the divisor you entered." }, null, 2), "dimensional-weight-estimate.json", "application/json;charset=utf-8");
+    }
+    case "carton-fit": {
+      const item = [
+        requiredNumber(v.itemLengthCm, "Item length (cm)", 0.1, 100_000),
+        requiredNumber(v.itemWidthCm, "Item width (cm)", 0.1, 100_000),
+        requiredNumber(v.itemHeightCm, "Item height (cm)", 0.1, 100_000),
+      ];
+      const box = [
+        requiredNumber(v.boxLengthCm, "Carton inside length (cm)", 0.1, 100_000),
+        requiredNumber(v.boxWidthCm, "Carton inside width (cm)", 0.1, 100_000),
+        requiredNumber(v.boxHeightCm, "Carton inside height (cm)", 0.1, 100_000),
+      ];
+      const padding = requiredNumber(v.paddingPerSideCm, "Padding per side (cm)", 0, 1000);
+      const permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+      const orientation = permutations.find(order => order.every((itemIndex, axis) => item[itemIndex] + padding * 2 <= box[axis]));
+      return textResult(JSON.stringify({ fitsAxisAligned: Boolean(orientation), orientation: orientation ? orientation.map(index => ["length", "width", "height"][index]) : null, itemDimensionsCm: item, cartonInsideDimensionsCm: box, paddingPerSideCm: padding, note: "Rectangular axis-aligned fit only; it does not model deformable products, irregular shapes, packing material compression, or carton strength." }, null, 2), "carton-fit-check.json", "application/json;charset=utf-8");
+    }
+    case "shipment-weight": {
+      const rows = delimitedRows(v.items, "shipment item list", { maxRows: 500, minColumns: 3 });
+      const tare = requiredNumber(v.packagingTareKg, "Packaging tare (kg)", 0, 100_000);
+      const buffer = requiredNumber(v.safetyMarginPercent, "Safety margin (%)", 0, 100) / 100;
+      const maxWeight = optionalNumber(v.maximumWeightKg, "Maximum shipment weight (kg)", 0.001, 1_000_000);
+      const items = rows.map(([name, quantityText, unitWeightText, ...notes]) => {
+        const quantity = requiredNumber(quantityText, `Quantity for ${name}`, 1, 1_000_000, true);
+        const unitWeightKg = requiredNumber(unitWeightText, `Unit weight for ${name} (kg)`, 0.000001, 1_000_000);
+        return { name, quantity, unitWeightKg, subtotalKg: quantity * unitWeightKg, notes: notes.join("|") };
+      });
+      const itemKg = items.reduce((sum, item) => sum + item.subtotalKg, 0);
+      const baseGross = itemKg + tare;
+      const bufferedGross = baseGross * (1 + buffer);
+      return textResult(JSON.stringify({ items, itemWeightKg: roundTo(itemKg, 3), packagingTareKg: tare, estimatedGrossWeightKg: roundTo(baseGross, 3), bufferedPlanningWeightKg: roundTo(bufferedGross, 3), safetyMarginPercent: buffer * 100, maximumWeightKg: maxWeight, withinMaximum: maxWeight === null ? null : bufferedGross <= maxWeight, note: "Weight estimate uses entered unit masses and packaging tare; confirm scale weight and carrier rules before dispatch." }, null, 2), "shipment-weight-plan.json", "application/json;charset=utf-8");
+    }
+    case "void-fill": {
+      const box = [
+        requiredNumber(v.boxLengthCm, "Box inside length (cm)", 0.1, 100_000),
+        requiredNumber(v.boxWidthCm, "Box inside width (cm)", 0.1, 100_000),
+        requiredNumber(v.boxHeightCm, "Box inside height (cm)", 0.1, 100_000),
+      ];
+      const rows = delimitedRows(v.items, "package item list", { maxRows: 500, minColumns: 5 });
+      const items = rows.map(([name, quantityText, lengthText, widthText, heightText]) => {
+        const quantity = requiredNumber(quantityText, `Quantity for ${name}`, 1, 1_000_000, true);
+        const dims = [lengthText, widthText, heightText].map((value, index) => requiredNumber(value, `${name} dimension ${index + 1} (cm)`, 0.001, 100_000));
+        return { name, quantity, dimensionsCm: dims, subtotalVolumeCm3: quantity * dims.reduce((product, dimension) => product * dimension, 1) };
+      });
+      const boxVolume = box.reduce((product, dimension) => product * dimension, 1);
+      const itemVolume = items.reduce((sum, item) => sum + item.subtotalVolumeCm3, 0);
+      if (itemVolume > boxVolume) throw new Error("The combined item volume exceeds the box volume; check dimensions or quantities.");
+      const voidVolume = boxVolume - itemVolume;
+      return textResult(JSON.stringify({ boxVolumeCm3: roundTo(boxVolume, 1), boxVolumeLitres: roundTo(boxVolume / 1000, 3), items, combinedItemVolumeCm3: roundTo(itemVolume, 1), theoreticalVoidVolumeCm3: roundTo(voidVolume, 1), theoreticalVoidLitres: roundTo(voidVolume / 1000, 3), theoreticalFillPercent: roundTo(itemVolume / boxVolume * 100, 1), note: "Volume-only estimate for rectangular items. It is not a packing simulation; real void space depends on orientation, shape, and packing materials." }, null, 2), "package-void-fill.json", "application/json;charset=utf-8");
+    }
+    case "pallet-load": {
+      const palletLength = requiredNumber(v.palletLengthCm, "Pallet length (cm)", 1, 100_000);
+      const palletWidth = requiredNumber(v.palletWidthCm, "Pallet width (cm)", 1, 100_000);
+      const maxStackHeight = requiredNumber(v.maxStackHeightCm, "Maximum load height (cm)", 1, 100_000);
+      const cartonLength = requiredNumber(v.cartonLengthCm, "Carton length (cm)", 0.1, 100_000);
+      const cartonWidth = requiredNumber(v.cartonWidthCm, "Carton width (cm)", 0.1, 100_000);
+      const cartonHeight = requiredNumber(v.cartonHeightCm, "Carton height (cm)", 0.1, 100_000);
+      const cartonWeight = requiredNumber(v.cartonGrossWeightKg, "Carton gross weight (kg)", 0.001, 1_000_000);
+      const maxWeight = requiredNumber(v.palletWeightLimitKg, "Pallet weight limit (kg)", 0.001, 10_000_000);
+      const layers = Math.floor(maxStackHeight / cartonHeight);
+      const orientationA = Math.floor(palletLength / cartonLength) * Math.floor(palletWidth / cartonWidth);
+      const orientationB = Math.floor(palletLength / cartonWidth) * Math.floor(palletWidth / cartonLength);
+      const perLayer = Math.max(orientationA, orientationB);
+      const geometricCapacity = perLayer * layers;
+      const weightCapacity = Math.floor(maxWeight / cartonWeight);
+      return textResult(JSON.stringify({ cartonsPerLayer: perLayer, layersByHeight: layers, geometricCartonCapacity: geometricCapacity, weightLimitedCartonCapacity: weightCapacity, estimatedMaximumCartons: Math.min(geometricCapacity, weightCapacity), estimatedCartonLoadKg: roundTo(Math.min(geometricCapacity, weightCapacity) * cartonWeight, 2), palletWeightLimitKg: maxWeight, note: "Uniform-grid estimate using one orientation per layer. Does not model mixed patterns, overhang, pallet tare, stacking strength, stability, or handling rules." }, null, 2), "pallet-load-estimate.json", "application/json;charset=utf-8");
     }
     default: throw new Error("This production tool is not registered.");
   }
