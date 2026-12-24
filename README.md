@@ -2,6 +2,12 @@
 
 The public project directory lives at `/home`; Cloud Phone opens from the Vercel site root. Nish Chat and Nish AI Chat are served from Cloudflare Pages.
 
+## Browser-only production routes
+
+New Nish1 suites use `/nish1/{production-name}` for the suite directory and `/nish1/{production-name}/{tool-or-feature}` for each canonical tool page. Use lowercase kebab-case slugs, register suites and tools in `cloudflare-pages/src/shared/nish1-production-catalog.js`, and keep their route, SEO metadata, navigation, and sitemap output generated through `productionsRegistry.ts` and `nish-devtools-sitemap.js` rather than adding one-off rewrites.
+
+Nish1 tool operations must run entirely in the browser using local computation, browser APIs, or bundled static reference data. They must not depend on a Nish API, proxy, database, account, session, or server-side state; optional live-presence analytics is separate, fail-soft, and never required to run a tool. Do not route user input or local files through analytics. Keep examples and processing in the suite's client-side catalog, workspace, processor, and sample modules, and state any approximation or safety limitation on the page.
+
 ## Independent Suga services
 
 The Auto Pinger worker (`workers/suga`) and the imported [Nish AI Telegram bot](services/nish-ai-telegramme) run as separate services with separate storage. The Auto Pinger dashboard offers three named US instance slots and shows each monitor's last ping. Deployment order, distinct instance setup, separate storage, and resource-limit caveats are documented in the [service deployment guide](docs/separate-services.md). Provider-side Suga resources are not provisioned by this repository.

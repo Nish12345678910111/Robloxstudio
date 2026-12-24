@@ -20,6 +20,7 @@ const AutoPingerPage = lazy(() => import("./shared/AutoPingerPage.jsx"));
 const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
 const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
 const ProductionsDirectoryPage = lazy(() => import("./shared/ProductionsDirectoryPage.jsx"));
+const LiveTelemetryDashboard = lazy(() => import("./shared/LiveTelemetryDashboard.jsx"));
 const ProductionsExpansionCatalog = lazy(() => import("./shared/ProductionsExpansionCatalog.jsx"));
 const ProductionsExpansionTool = lazy(() => import("./shared/ProductionsExpansionTool.jsx"));
 const ProductionSuitePage = lazy(() => import("./shared/ProductionSuitePage.jsx"));
@@ -32,6 +33,7 @@ import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-rout
 import { getNishDiscordToolPath, NISH_DISCORD_TOOL_BY_SLUG, NISH_DISCORD_TOOLS_ROOT, resolveNishDiscordToolSlug } from "./shared/nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
 import { HOME_PRODUCTIONS_PATH, resolveProductionRoute } from "./shared/productionsRegistry.ts";
+import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./shared/liveTelemetryRoutes.js";
 import { AUTO_PINGER_PAGE_PATH, getAutoPingerCanonicalRedirect } from "./shared/autopinger-routes.js";
 import { PRODUCTIONS_MORE_BASE_PATH, PRODUCTIONS_MORE_HUB_PATH, getProductionsMoreToolByPath } from "./shared/productionsExpansionCatalog.js";
 import { getBrowserToolRouteByPath } from "./shared/browser-tools-catalog.js";
@@ -133,6 +135,7 @@ function RouteContent() {
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <AccountPortalRedirect mode="login" defaultNext="/home" />;
   if (path === "/home") return <PublicHome presence={presence} />;
+  if (path === LIVE_TELEMETRY_DASHBOARD_PATH) return <Suspense fallback={<Loading text="Loading live telemetry…" />}><LiveTelemetryDashboard presence={presence} /></Suspense>;
   if (lowerPath === PRODUCTIONS_MORE_BASE_PATH.toLowerCase()) {
     return <RouteRedirect to={`${PRODUCTIONS_MORE_HUB_PATH}${window.location.search}${window.location.hash}`} text="Opening More Productions…" />;
   }
@@ -146,13 +149,13 @@ function RouteContent() {
   if (autoPingerRedirect) return <RouteRedirect to={autoPingerRedirect} text="Opening the canonical Auto Pinger dashboard…" />;
   if (lowerPath === AUTO_PINGER_PAGE_PATH) return <Suspense fallback={<Loading text="Loading Auto Pinger…" />}><AutoPingerPage /></Suspense>;
   const productionRoute = resolveProductionRoute(path);
-  if (productionRoute) return <Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} /></Suspense>;
+  if (productionRoute) return <Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} presence={presence} /></Suspense>;
   const browserToolRoute = getBrowserToolRouteByPath(path);
   if (browserToolRoute && browserToolRoute.family !== "nishdiscordtools") {
     const routeContent = browserToolRoute.source.type === "devtool"
       ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><NishDevToolsPage routeBase={`/${browserToolRoute.family}`} /></Suspense>
       : browserToolRoute.source.type === "production"
-        ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><ProductionSuitePage suiteSlug={browserToolRoute.source.suiteSlug} toolSlug={browserToolRoute.source.toolSlug} /></Suspense>
+        ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><ProductionSuitePage suiteSlug={browserToolRoute.source.suiteSlug} toolSlug={browserToolRoute.source.toolSlug} presence={presence} /></Suspense>
         : browserToolRoute.source.type === "custom" && browserToolRoute.source.key === "luau-auditor"
           ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><LuauAuditorTool route={browserToolRoute} /></Suspense>
           : <main className="wrap"><div className="notFound"><h1>Tool route not configured</h1><p className="muted">This browser tool does not have a registered client-side workspace yet.</p><a href={PRODUCTIONS_MORE_HUB_PATH}>Browse tools</a></div></main>;

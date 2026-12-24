@@ -64,7 +64,8 @@ test("Vercel API catch-all exposes login, Create account, current-user, and logo
     assert.deepEqual(await telemetry.json(), {
       totalVisits: null,
       liveNow: 0,
-      services: { devtools: 0, aichat: 0, chat: 0, cloudphone: 0 },
+      services: { devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 },
+      productionCounts: {},
     });
     const snapshot = await dispatch("GET", ["presence", "snapshot"]);
     assert.equal(snapshot.status, 503, "the aggregate read fails closed when its configured database is unavailable");

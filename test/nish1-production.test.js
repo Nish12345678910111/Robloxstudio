@@ -16,11 +16,13 @@ const FILE_EXPERIENCES = new Set([
 const EXTERNAL_EXPERIENCES = new Set(["api-tester", "api-response-viewer"]);
 const EMBEDDED_EXPERIENCES = new Set(["expansion:pdf-tools", "expansion:scratchpad", "expansion:habit-tracker"]);
 
-test("the 20 new suites and their tool routes use only the /nish1/ family", () => {
+test("the 25 Nish1 suites and their tool routes use only the /nish1/ family", () => {
   const suites = PRODUCTION_SUITES.filter(suite => suite.slug.startsWith("nish1/"));
   const tools = suites.flatMap(suite => suite.tools);
-  assert.equal(suites.length, 20);
-  assert.equal(tools.length, 45);
+  assert.equal(suites.length, 25);
+  assert.equal(tools.length, 70);
+  assert.deepEqual(suites.filter(suite => ["circuit-studio", "garden-studio", "team-ops", "interior-planner", "shipping-studio"].some(slug => suite.slug === `nish1/${slug}`)).map(suite => suite.slug), ["nish1/circuit-studio", "nish1/garden-studio", "nish1/team-ops", "nish1/interior-planner", "nish1/shipping-studio"]);
+  assert.ok(tools.every(tool => tool.clientOnly === true));
   assert.ok(suites.every(suite => getProductionPath(suite.slug) === `/${suite.slug}`));
   assert.ok(tools.every(tool => getProductionPath(suites.find(suite => suite.tools.includes(tool)).slug, tool.slug).startsWith("/nish1/")));
   assert.equal(resolveProductionRoute("/nish1/document-studio")?.suite.slug, "nish1/document-studio");
@@ -28,7 +30,7 @@ test("the 20 new suites and their tool routes use only the /nish1/ family", () =
   assert.equal(getProductionSeo("nish1/document-studio", "pdf-workbench").canonical, "https://nishproductions.pages.dev/nish1/document-studio/pdf-workbench");
   assert.ok(PRODUCTION_ROUTE_PATHS.includes("/bloxforge/luau-formatter"), "existing production URLs remain unchanged");
   assert.ok(!PRODUCTION_ROUTE_PATHS.includes("/nish1/bloxforge/luau-formatter"), "legacy suites are not migrated into the new family");
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 146);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 176);
 });
 
 test("directory, suite, and global navigation can find individual tool names", () => {
@@ -46,13 +48,13 @@ test("directory, suite, and global navigation can find individual tool names", (
   assert.match(globalSearch, /suite\.tools\.map\(tool => \(\{ title: tool\.title, href: getProductionPath\(suite\.slug, tool\.slug\)/);
 });
 
-test("500 unique search-intent keywords are distributed across relevant production metadata", () => {
+test("600 unique search-intent keywords are distributed across relevant production metadata", () => {
   const keywordSet = new Set(PRODUCTION_SEARCH_INTENT_KEYWORDS);
   const allKeywords = [...PRODUCTION_SEARCH_INTENT_KEYWORDS, ...PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS];
-  assert.equal(PRODUCTION_SEARCH_INTENT_KEYWORDS.length, 119 * 4);
+  assert.equal(PRODUCTION_SEARCH_INTENT_KEYWORDS.length, 144 * 4);
   assert.equal(PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS.length, 24);
-  assert.equal(allKeywords.length, 500);
-  assert.equal(new Set(allKeywords).size, 500);
+  assert.equal(allKeywords.length, 600);
+  assert.equal(new Set(allKeywords).size, 600);
 
   for (const suite of PRODUCTION_SUITES) {
     for (const tool of suite.tools) {
@@ -66,10 +68,10 @@ test("500 unique search-intent keywords are distributed across relevant producti
   assert.ok(PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS.every(keyword => directoryMetadata.keywords.includes(keyword)));
 });
 
-test("all 44 custom experience IDs are registered exactly once and route to a processor or preserved More Productions app", () => {
+test("all 69 custom experience IDs are registered exactly once and route to a processor or preserved More Productions app", () => {
   const tools = NISH1_PRODUCTION_SUITES.flatMap(suite => suite.tools);
   const ids = [...new Set(tools.map(tool => tool.experience))];
-  assert.equal(ids.length, 44);
+  assert.equal(ids.length, 69);
   assert.deepEqual(ids.filter(id => !NISH1_EXPERIENCES.includes(id)), []);
   assert.deepEqual(NISH1_EXPERIENCES.filter(id => !ids.includes(id)), []);
   assert.equal(new Set(NISH1_EXPERIENCES).size, NISH1_EXPERIENCES.length);
@@ -136,7 +138,7 @@ test("all added suites render their client-side workspace with local samples, pr
 
 test("Nish1 suite and tool pages are runtime-indexable through security middleware", async () => {
   const routes = NISH1_PRODUCTION_SUITES.flatMap(suite => [`/${suite.slug}`, ...suite.tools.map(tool => `/${suite.slug}/${tool.slug}`)]);
-  assert.equal(routes.length, 65);
+  assert.equal(routes.length, 95);
   for (const path of routes) {
     const response = await onRequest({
       request: new Request(`https://nishproductions.pages.dev${path}`),

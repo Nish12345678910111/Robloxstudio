@@ -4,6 +4,7 @@ import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools
 import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
 import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
 import { AUTO_PINGER_PAGE_PATH } from "../cloudflare-pages/src/shared/autopinger-routes.js";
+import { LIVE_TELEMETRY_DASHBOARD_PATH } from "../cloudflare-pages/src/shared/liveTelemetryRoutes.js";
 import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
@@ -108,6 +109,7 @@ function isPublicIndexablePage(pathname) {
     || path === "/nishdevtools/tool-documents"
     || path === "/nishdiscordtools"
     || path === "/home/productions"
+    || path === LIVE_TELEMETRY_DASHBOARD_PATH
     || path === PRODUCTIONS_MORE_HUB_PATH
     || PUBLIC_BROWSER_TOOL_PATHS.has(path)
     || PUBLIC_PRODUCTIONS_MORE_PATHS.has(path)
