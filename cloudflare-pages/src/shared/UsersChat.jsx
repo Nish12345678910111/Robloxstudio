@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { pushSpaRoute } from "./spa-navigation.js";
 
 const api = (url, options) => fetch(url, { cache: "no-store", ...options });
 const sameMessage = (a,b) => a.id===b.id && a.content===b.content && a.deleted===b.deleted && a.editedAt===b.editedAt && a.seenAt===b.seenAt;
@@ -97,12 +98,12 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
     const pendingRequest=messageRequests.some(item=>String(item.numericId)===id);
     setChatAccess({canReply:!pendingRequest,incomingMessageRequest:pendingRequest,messageRequestStatus:pendingRequest?"pending":null});
     cursorRef.current=null;initialLoadedRef.current=false;inFlightRef.current=false;setEditingId(null);
-    history.pushState({chat:true},"",profilePath(id));
+    pushSpaRoute({ chat: true }, profilePath(id));
   },[messageRequests,profilePath]);
 
   const backToUsers=useCallback(()=>{
     setActiveId(null);setActiveUser(null);setMessages([]);setDraft("");setLoadError("");
-    cursorRef.current=null;initialLoadedRef.current=false;history.pushState({},"",routeBasePath);
+    cursorRef.current=null;initialLoadedRef.current=false;pushSpaRoute({},routeBasePath);
   },[routeBasePath]);
 
   useEffect(()=>{

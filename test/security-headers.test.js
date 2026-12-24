@@ -2,14 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { onRequest } from "../functions/_middleware.js";
+import { buildCloudflarePageContentSecurityPolicy, isCloudPhonePath, isExternalRequestToolPath, isHilltopAdPath } from "../functions/_lib/page-csp.js";
 
 const ORIGIN = "https://nishproductions.pages.dev";
 const sitemap = readFileSync(new URL("../cloudflare-pages/public/sitemap.xml", import.meta.url), "utf8");
 const staticCloudflareHeaders = readFileSync(new URL("../cloudflare-pages/public/_headers", import.meta.url), "utf8");
+const cloudPhoneRunnerScript = readFileSync(new URL("../scripts/mobile-phone/start.sh", import.meta.url), "utf8");
 const staticCloudflareCsp = staticCloudflareHeaders.match(/^\s+Content-Security-Policy:\s*(.+)$/m)?.[1]?.trim();
 const publishedPaths = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, url]) => new URL(url).pathname);
 const applicationPaths = [
-  "/", "/home", "/login", "/cloudphone", "/cloudphone/login", "/cloudphone/signup",
+  "/", "/home", "/login", "/home/account", "/home/account/login", "/home/account/signup", "/cloudphone", "/cloudphone/login", "/cloudphone/signup",
   "/chat", "/chat/login", "/chat/signup", "/nishaichat", "/nishaichat/login", "/nishaichat/signup",
   "/nishaichat/pdf-studio", "/nishaichat/api/web", "/terms", "/privacy", "/user/1000000/chat",
   "/nishdevtools", "/nishdevtools/tool-documents", "/nishdevtools/unknown/extra", "/nishdevtools/tool-documents/unknown/extra",
@@ -39,25 +41,65 @@ test("the required site-wide CSP is present on every sitemap and application pag
     const header = response.headers.get("content-security-policy");
     assert.ok(header, `missing CSP for ${pathname}`);
     const directives = cspDirectives(header);
+    assert.equal(header, buildCloudflarePageContentSecurityPolicy(pathname), `Functions policy is scoped to the page that needs it: ${pathname}`);
     assert.deepEqual(directives.get("default-src"), ["'self'"], pathname);
-    assert.deepEqual(directives.get("script-src"), ["'self'", "https://cdn.jsdelivr.net", "https://juvenilechoice.com"], pathname);
+    assert.deepEqual(directives.get("script-src"), isHilltopAdPath(pathname) ? ["'self'", "https://juvenilechoice.com"] : ["'self'"], pathname);
     assert.deepEqual(directives.get("script-src-attr"), ["'none'"], pathname);
     assert.deepEqual(directives.get("style-src"), ["'self'"], pathname);
     assert.deepEqual(directives.get("style-src-attr"), ["'unsafe-inline'"], pathname);
     assert.ok(directives.has("upgrade-insecure-requests"), pathname);
-    assert.equal(header, staticCloudflareCsp, `static Cloudflare header policy matches Functions policy for ${pathname}`);
-    assert.deepEqual(directives.get("img-src"), ["'self'", "data:", "https:", "blob:"], pathname);
+    if (!isHilltopAdPath(pathname) && !isCloudPhonePath(pathname) && !isExternalRequestToolPath(pathname)) {
+      assert.equal(header, staticCloudflareCsp, `the strict static default matches ordinary public page ${pathname}`);
+    }
+    assert.deepEqual(directives.get("img-src"), ["'self'", "data:", "blob:", "https://img.youtube.com", "https://cdn.discordapp.com"], pathname);
     assert.deepEqual(directives.get("font-src"), ["'self'", "data:"], pathname);
-    assert.deepEqual(directives.get("media-src"), ["'self'", "data:", "blob:", "https:"], pathname);
-    assert.deepEqual(directives.get("worker-src"), ["'self'", "blob:", "https://cdn.jsdelivr.net", "https://tessdata.projectnaptha.com"], pathname);
+    assert.deepEqual(directives.get("media-src"), ["'self'", "data:", "blob:"], pathname);
+    assert.deepEqual(directives.get("worker-src"), ["'self'", "blob:"], pathname);
     assert.deepEqual(directives.get("frame-ancestors"), ["'self'"], pathname);
     assert.deepEqual(directives.get("object-src"), ["'none'"], pathname);
-    assert.deepEqual(directives.get("frame-src"), ["'self'", "blob:", "https:"], pathname);
-    assert.deepEqual(directives.get("connect-src"), ["'self'", "https:"], pathname);
+    const frameSources = ["'self'", "blob:"];
+    if (isCloudPhonePath(pathname)) frameSources.push("https://*.trycloudflare.com");
+    if (isHilltopAdPath(pathname)) frameSources.push("https://juvenilechoice.com");
+    assert.deepEqual(directives.get("frame-src"), frameSources, pathname);
+    const connectSources = ["'self'", "https://api.github.com", "https://cloudflare-dns.com", "https://discord.com", "https://discordapp.com", "https://noembed.com", "https://www.youtube.com"];
+    if (isCloudPhonePath(pathname)) connectSources.push("https://*.trycloudflare.com");
+    if (isExternalRequestToolPath(pathname)) connectSources.push("https:");
+    if (isHilltopAdPath(pathname)) connectSources.push("https://juvenilechoice.com");
+    assert.deepEqual(directives.get("connect-src"), connectSources, pathname);
     assert.deepEqual(directives.get("base-uri"), ["'self'"], pathname);
     assert.deepEqual(directives.get("form-action"), ["'self'"], pathname);
     assert.doesNotMatch(directives.get("script-src").join(" "), /unsafe-inline|unsafe-eval/);
+    if (!isExternalRequestToolPath(pathname)) assert.doesNotMatch(directives.get("connect-src").join(" "), /(?:^|\s)https:(?:$|\s)/, "broad HTTPS connections are limited to explicit external-request tools");
   }
+  for (const [rule, pathname] of [
+    ["/home/account", "/home/account"],
+    ["/home/account/login", "/home/account/login"],
+    ["/home/account/signup", "/home/account/signup"],
+    ["/home/account/register", "/home/account/register"],
+    ["/cloudphone", "/cloudphone"],
+    ["/cloudphone/*", "/cloudphone/phone-id"],
+    ["/user/*/chat", "/user/1000000/chat"],
+    ["/nish1/api-studio/api-tester", "/nish1/api-studio/api-tester"],
+    ["/nish1/api-studio/api-response-viewer", "/nish1/api-studio/api-response-viewer"],
+    ["/nishdevtools/curl-runner-api-tester", "/nishdevtools/curl-runner-api-tester"],
+    ["/nishdevtools/graphql-playground-client", "/nishdevtools/graphql-playground-client"],
+    ["/nishdiscordtools/og-debugger", "/nishdiscordtools/og-debugger"],
+  ]) {
+    const expected = `${rule}\n  Content-Security-Policy: ${buildCloudflarePageContentSecurityPolicy(pathname)}`;
+    assert.ok(staticCloudflareHeaders.includes(expected), `static CSP grants the ad script only for ${rule}`);
+  }
+  assert.doesNotMatch(staticCloudflareCsp, /juvenilechoice\.com|(?:^|;\s*)connect-src[^;]*\shttps:(?:\s|;|$)/i, "static default CSP excludes the third-party ad and broad HTTPS access");
+});
+
+test("Cloud Phone CSP allowlists only the Quick Tunnel host pattern emitted by its runner", () => {
+  assert.ok(cloudPhoneRunnerScript.includes("https://[a-z0-9-]+\\.trycloudflare\\.com"),
+    "the runner currently recognizes one-label *.trycloudflare.com Quick Tunnel hosts");
+  const csp = cspDirectives(buildCloudflarePageContentSecurityPolicy("/cloudphone"));
+  assert.ok(csp.get("frame-src").includes("https://*.trycloudflare.com"));
+  assert.ok(csp.get("connect-src").includes("https://*.trycloudflare.com"));
+  assert.ok(staticCloudflareHeaders.includes("https://*.trycloudflare.com"));
+  assert.equal(staticCloudflareCsp.includes("trycloudflare.com"), false,
+    "ordinary pages do not receive the Cloud Phone tunnel exception");
 });
 
 test("Free AI case variants and legacy page aliases redirect to canonical lowercase URLs", async () => {

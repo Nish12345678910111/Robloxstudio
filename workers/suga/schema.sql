@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS public."AUTO_PINGER_DATA" (
     ping_region         TEXT NOT NULL DEFAULT 'us' CHECK (ping_region IN ('us', 'us-2', 'us-3')),
     enabled             BOOLEAN NOT NULL DEFAULT TRUE,
     next_ping_at        TIMESTAMPTZ,
+    manual_ping_requested_at TIMESTAMPTZ,
     last_result         TEXT CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
                             'http_response', 'http_error', 'keyword_match', 'keyword_missing', 'keyword_unverified',
                             'icmp_response', 'icmp_timeout', 'icmp_error', 'icmp_unavailable',
@@ -46,6 +47,8 @@ ALTER TABLE public."AUTO_PINGER_DATA"
 ALTER TABLE public."AUTO_PINGER_DATA"
     ADD COLUMN IF NOT EXISTS keyword TEXT
     CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200);
+ALTER TABLE public."AUTO_PINGER_DATA"
+    ADD COLUMN IF NOT EXISTS manual_ping_requested_at TIMESTAMPTZ;
 
 -- Re-home unsupported old queue assignments, then enforce the three US instance IDs.
 DO $$ DECLARE item RECORD; BEGIN

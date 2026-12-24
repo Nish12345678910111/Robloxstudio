@@ -1,8 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {PGlite} from '@electric-sql/pglite';
+import {createHash} from 'node:crypto';
 import {postgresTier} from '../src/postgresStorage.js';
 const file={scope:'42:42',id:'a'.repeat(24),filename:'sales.pdf',raw:'YQ==',extracted:'[]',bytes:6,created:123};
+const TELEGRAM_MEMORY_MARKER='nish-telegram-storage-v1';
+const TELEGRAM_FILE_MARKER='nish-telegram-byte-files-v1';
 const state=(files=[file])=>({version:3,tables:{chat_history:[{id:1,scope:'42:42',prompt:'archived question',answer:'complete answer',state:'completed',created:123}],records:[{scope:'42:42',body:'remember me'}],saved_files:files,user_preferences:[{scope:'42:42',value:'quiet'}]}});
 async function fixture(){
  const pg=new PGlite();let config;
@@ -17,8 +20,8 @@ test('physical PostgreSQL tables: restart, isolation, search, revision rollback 
  const {pg,tier,config,Pool}=await fixture();try{
   await tier.write('one',1,state());assert.deepEqual(config().ssl,{rejectUnauthorized:true});
   assert.deepEqual((await tier.read('one')).state,state());
-  const memory=(await pg.query('SELECT body FROM ai_memory')).rows[0].body;assert.equal(memory.tables.saved_files,undefined);
-  assert.equal((await pg.query('SELECT * FROM ai_database')).rows.length,1);
+  const memory=(await pg.query('SELECT body FROM telegram_ai_memory')).rows[0].body;assert.equal(memory.tables.saved_files,undefined);
+  assert.equal((await pg.query('SELECT * FROM telegram_ai_database')).rows.length,1);
   assert.equal(await tier.read('two'),null);assert.equal(await tier.readFile('one','43:43',{id:file.id}),null);
   assert.equal((await tier.searchFiles('one',file.scope,'sales pdf',[file.id])).length,1);
   assert.equal((await tier.searchFiles('one',file.scope,'sales',[])).length,0);
@@ -42,17 +45,41 @@ test('legacy checkpoints migrate atomically without losing files, memory or othe
   assert.equal((await pg.query('SELECT * FROM nish_checkpoints')).rows.length,0);
  }finally{await pg.close();}
 });
-test('unowned ai_database table is untouched and setup rolls back; failed migration retains checkpoint',async()=>{
+test('owned legacy Telegram table names are safely renamed without losing the existing snapshot',async()=>{
+ const {pg,tier}=await fixture();try{
+  await pg.exec(`CREATE TABLE ai_memory(tenant TEXT PRIMARY KEY,revision BIGINT NOT NULL,body JSONB NOT NULL);
+   COMMENT ON TABLE ai_memory IS '${TELEGRAM_MEMORY_MARKER}';
+   CREATE TABLE ai_database(tenant TEXT NOT NULL,scope TEXT NOT NULL,id TEXT NOT NULL,filename TEXT NOT NULL,content BYTEA NOT NULL,byte_length INTEGER NOT NULL,sha256 TEXT NOT NULL,extracted TEXT NOT NULL,bytes BIGINT NOT NULL,created BIGINT NOT NULL,ordinal INTEGER NOT NULL,PRIMARY KEY(tenant,scope,id));
+   COMMENT ON TABLE ai_database IS '${TELEGRAM_FILE_MARKER}'`);
+  const legacyBody=state();delete legacyBody.tables.saved_files;
+  const bytes=Buffer.from(file.raw,'base64');
+  await pg.query('INSERT INTO ai_memory VALUES($1,$2,$3)', ['one',7,JSON.stringify(legacyBody)]);
+  await pg.query('INSERT INTO ai_database VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[
+   'one',file.scope,file.id,file.filename,bytes,bytes.length,createHash('sha256').update(bytes).digest('hex'),file.extracted,file.bytes,file.created,0,
+  ]);
+  assert.deepEqual(await tier.read('one'),{revision:7,state:state()});
+  assert.equal((await pg.query("SELECT to_regclass('ai_memory') AS name")).rows[0].name,null);
+  assert.equal((await pg.query("SELECT to_regclass('ai_database') AS name")).rows[0].name,null);
+  assert.ok((await pg.query("SELECT to_regclass('telegram_ai_memory') AS name")).rows[0].name);
+  assert.ok((await pg.query("SELECT to_regclass('telegram_ai_database') AS name")).rows[0].name);
+ }finally{await pg.close();}
+});
+test('unowned ai_database remains untouched beside isolated Telegram storage; failed checkpoint migration retains its source',async()=>{
  const {pg,tier}=await fixture();try{
   await pg.exec("CREATE TABLE ai_database(secret TEXT); INSERT INTO ai_database VALUES('keep')");
-  await assert.rejects(()=>tier.read('one'),/unowned/);
+  assert.equal(await tier.read('one'),null, 'an unrelated legacy table does not block the new namespaced tables');
   assert.deepEqual((await pg.query('SELECT * FROM ai_database')).rows,[{secret:'keep'}]);
-  assert.equal((await pg.query("SELECT to_regclass('ai_memory') AS name")).rows[0].name,null);
-  await pg.exec('DROP TABLE ai_database; CREATE TABLE nish_checkpoints(tenant TEXT PRIMARY KEY,revision BIGINT,body JSONB)');
-  await pg.query('INSERT INTO nish_checkpoints VALUES($1,$2,$3)',['one',1,JSON.stringify(state([{...file,raw:null}]))]);
-  await assert.rejects(()=>tier.read('one'));
+  assert.ok((await pg.query("SELECT to_regclass('telegram_ai_memory') AS name")).rows[0].name);
+  await tier.write('one',1,state());
+  assert.deepEqual((await tier.read('one')).state,state());
+  assert.deepEqual((await pg.query('SELECT * FROM ai_database')).rows,[{secret:'keep'}]);
+
+  await pg.exec('CREATE TABLE nish_checkpoints(tenant TEXT PRIMARY KEY,revision BIGINT,body JSONB)');
+  await pg.query('INSERT INTO nish_checkpoints VALUES($1,$2,$3)',['two',1,JSON.stringify(state([{...file,raw:null}]))]);
+  await assert.rejects(()=>tier.read('two'));
   assert.equal((await pg.query('SELECT * FROM nish_checkpoints')).rows.length,1);
-  assert.equal((await pg.query("SELECT to_regclass('ai_database') AS name")).rows[0].name,null);
+  assert.equal((await pg.query('SELECT * FROM telegram_ai_database WHERE tenant=$1',['two'])).rows.length,0);
+  assert.deepEqual((await pg.query('SELECT * FROM ai_database')).rows,[{secret:'keep'}]);
  }finally{await pg.close();}
 });
 test('dual legacy/new authority blocks migration without deleting either copy',async()=>{
@@ -62,8 +89,8 @@ test('dual legacy/new authority blocks migration without deleting either copy',a
   await pg.query('INSERT INTO nish_checkpoints VALUES($1,$2,$3)',['one',1,JSON.stringify(state([]))]);
   await assert.rejects(()=>tier.read('one'),/Ambiguous storage migration/);
   assert.equal((await pg.query('SELECT * FROM nish_checkpoints')).rows.length,1);
-  assert.equal((await pg.query('SELECT * FROM ai_database')).rows.length,1);
-  assert.equal(Number((await pg.query('SELECT revision FROM ai_memory')).rows[0].revision),2);
+  assert.equal((await pg.query('SELECT * FROM telegram_ai_database')).rows.length,1);
+  assert.equal(Number((await pg.query('SELECT revision FROM telegram_ai_memory')).rows[0].revision),2);
  }finally{await pg.close();}
 });
 test('file row ordering survives reconstruction and unavailable PostgreSQL blocks durable overwrites',async()=>{
@@ -87,7 +114,7 @@ test('owned base64 rows migrate byte-for-byte into BYTEA, preserving revision an
   const raw=Buffer.from(Array.from({length:256},(_,i)=>i)),f={...file,raw:raw.toString('base64')};
   await tier.write('one',9,state([]));await tier.write('two',4,state([]));await oldFiles(pg);await oldFile(pg,'one',f);await oldFile(pg,'two');
   assert.deepEqual(await tier.read('one'),{revision:9,state:state([f])});
-  const row=(await pg.query('SELECT content,byte_length,pg_typeof(content)::text AS type FROM ai_database WHERE tenant=$1',['one'])).rows[0];
+  const row=(await pg.query('SELECT content,byte_length,pg_typeof(content)::text AS type FROM telegram_ai_database WHERE tenant=$1',['one'])).rows[0];
   assert.equal(row.type,'bytea');assert.equal(Number(row.byte_length),256);assert.deepEqual(Buffer.from(row.content),raw);
   assert.equal((await pg.query('SELECT * FROM files')).rows.length,1);
   assert.deepEqual((await tier.readFile('one',f.scope,{id:f.id})).raw,f.raw);
@@ -99,10 +126,10 @@ test('failed or ambiguous BYTEA migration rolls back without deleting the source
  const {pg,tier}=await fixture();try{
   await tier.write('one',1,state([]));await oldFiles(pg);await oldFile(pg,'one',{...file,raw:'not-base64'});
   await assert.rejects(()=>tier.read('one'),/Invalid file bytes/);
-  assert.equal((await pg.query('SELECT * FROM files')).rows.length,1);assert.equal((await pg.query('SELECT * FROM ai_database')).rows.length,0);
+  assert.equal((await pg.query('SELECT * FROM files')).rows.length,1);assert.equal((await pg.query('SELECT * FROM telegram_ai_database')).rows.length,0);
   await pg.query('UPDATE files SET raw=$1',[file.raw]);await tier.read('one');await oldFile(pg,'one');
   await assert.rejects(()=>tier.read('one'),/Ambiguous file migration/);assert.equal((await pg.query('SELECT * FROM files')).rows.length,1);
-  await pg.exec('DELETE FROM files');await pg.query('UPDATE ai_database SET sha256=$1',['0'.repeat(64)]);
+  await pg.exec('DELETE FROM files');await pg.query('UPDATE telegram_ai_database SET sha256=$1',['0'.repeat(64)]);
   await assert.rejects(()=>tier.readFile('one',file.scope,{id:file.id}),/integrity/);
  }finally{await pg.close();}
 });

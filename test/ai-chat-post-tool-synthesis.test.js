@@ -13,7 +13,7 @@ const AI_ENV = Object.freeze({
 });
 const PRIVATE_API_ENV = Object.freeze({
   ...AI_ENV,
-  DATABASE_CONNECTION_KEY: "local-test-connection-key",
+  DATABASE_CONNECTION_KEY: "local-test-connection-key-".padEnd(64, "l"),
 });
 const MOCK_PROVIDERS = Object.freeze([
   { key: "GROQ_API_KEY", apiKey: "mock-groq-key", url: "https://mock-groq.example/chat", model: "mock-groq-model", functionCalling: "supported", priority: 0 },

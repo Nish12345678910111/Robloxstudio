@@ -1,3 +1,6 @@
+import { PRODUCTION_PRESENCE_DISCLOSURE } from "./production-presence-disclosure.js";
+import { getProductionNetworkDisclosure } from "./production-network-disclosures.js";
+
 const EXPANSION_PREFIX = "expansion:";
 
 function makeTool(slug, title, description, experience, keywords = []) {
@@ -5,7 +8,7 @@ function makeTool(slug, title, description, experience, keywords = []) {
   const toolTitle = title.split(/[—–(]/)[0].trim();
   const dataNote = localProcessing
     ? "This workspace processes the input in your browser. Local files are not uploaded to a Nish server."
-    : "Requests are sent directly from your browser to the HTTPS URL you enter. They do not pass through a Nish server; the target server may receive your request and data.";
+    : getProductionNetworkDisclosure(experience);
   return Object.freeze({
     slug,
     title,
@@ -22,6 +25,8 @@ function makeTool(slug, title, description, experience, keywords = []) {
     faqs: Object.freeze([
       Object.freeze([`How do I use ${toolTitle}?`, `${description} Review the result in the workspace before saving it.`]),
       Object.freeze(["Where is my data processed?", dataNote]),
+      Object.freeze(["Does this production page send telemetry?", PRODUCTION_PRESENCE_DISCLOSURE]),
+      Object.freeze([`Can I rely on ${toolTitle}'s result without checking it?`, "Treat the output as a practical starting point. Review it and verify details that depend on current platform rules, professional guidance, or your own configuration before using it."]),
     ]),
     clientOnly: true,
   });
@@ -131,13 +136,15 @@ export const NISH1_PRODUCTION_SUITES = Object.freeze([
     ["voltage-divider-planner", "Loaded Voltage Divider Calculator", "Calculate unloaded and load-adjusted output voltage for a two-resistor divider.", "voltage-divider", ["voltage divider with load calculator"]],
     ["battery-runtime-estimator", "Battery Runtime & Energy Estimator", "Estimate nominal watt-hours and runtime from a battery capacity, voltage, load, and efficiency assumption.", "battery-runtime", ["battery life estimate watt hours"]],
     ["resistor-network-calculator", "Series & Parallel Resistor Network Calculator", "Combine a short list of resistors in series or parallel and optionally estimate total current at a chosen voltage.", "resistor-network", ["equivalent resistance calculator"]],
+    ["resistor-color-band-decoder", "4-Band Resistor Color Code Decoder", "Decode a four-band resistor's nominal resistance and tolerance range from its color bands.", "resistor-color-code", ["resistor color code calculator", "4 band resistor decoder"]],
   ]),
-  makeSuite("garden-studio", "Seedling", "Garden & Growing Planner", "Plan garden bed quantities, plant spacing, drip watering duration, and sowing or harvest dates with browser-only calculations.", "Web & Design", "❀", [
+  makeSuite("garden-studio", "Seedling", "Garden & Growing Planner", "Plan garden bed quantities, plant spacing, seed-starting dates, drip watering duration, and harvest windows with browser-only calculations.", "Web & Design", "❀", [
     ["soil-volume-planner", "Garden Bed Soil Volume Planner", "Estimate bed fill volume in liters and the number of bags needed from length, width, depth, and bag size.", "soil-volume", ["raised bed soil calculator"]],
     ["plant-spacing-calculator", "Garden Row & Plant Spacing Calculator", "Estimate the number of planting rows and plants from bed dimensions, spacing, and edge margins.", "plant-spacing", ["garden plant spacing calculator"]],
     ["succession-sowing-planner", "Succession Sowing Schedule Builder", "Create a dated sowing schedule from a first date, spacing interval, and number of sowings.", "succession-sow", ["succession planting schedule"]],
     ["irrigation-runtime-calculator", "Drip Irrigation Runtime Calculator", "Estimate water volume and run time for a target watering depth, garden area, and known emitter flow.", "irrigation-runtime", ["drip irrigation run time calculator"]],
     ["harvest-window-estimator", "Seed-to-Harvest Date Window Planner", "Estimate an earliest and latest harvest date from a sowing date and a user-supplied days-to-maturity range.", "harvest-window", ["seed harvest date estimator"]],
+    ["seed-starting-calendar", "Seed Starting & Hardening-Off Calendar", "Plan an indoor sowing date, hardening-off window, transplant date, and direct-sowing date from your local average last-frost date.", "seed-start-calendar", ["seed starting calendar by frost date", "hardening off schedule"]],
   ]),
   makeSuite("team-ops", "Teamframe", "Team Decision & Project Ops", "Make reviewable, browser-local decision matrices, risk registers, responsibility charts, scope lists, and capacity plans.", "Web & Design", "▦", [
     ["weighted-decision-matrix", "Weighted Decision Matrix Builder", "Rank options against weighted criteria using a compact, auditable score table.", "decision-matrix", ["weighted option comparison matrix"]],

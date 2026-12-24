@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
 import { NISH1_EXPERIENCES, runNish1ProductionTool } from "../cloudflare-pages/src/shared/nish1-production-processors.js";
 import { NISH1_TOOL_SAMPLES, makeNish1SampleFiles } from "../cloudflare-pages/src/shared/nish1-production-samples.js";
+import { getProductionNetworkDisclosure } from "../cloudflare-pages/src/shared/production-network-disclosures.js";
 import { getProductionPath, getProductionSeo, HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SEARCH_INTENT_KEYWORDS, PRODUCTION_SUITES, resolveProductionRoute } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
 import { DIRECTORY_ITEMS, getProductionsDirectorySeo, PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
 import { onRequest } from "../functions/_middleware.js";
@@ -20,7 +21,7 @@ test("the 25 Nish1 suites and their tool routes use only the /nish1/ family", ()
   const suites = PRODUCTION_SUITES.filter(suite => suite.slug.startsWith("nish1/"));
   const tools = suites.flatMap(suite => suite.tools);
   assert.equal(suites.length, 25);
-  assert.equal(tools.length, 70);
+  assert.equal(tools.length, 72);
   assert.deepEqual(suites.filter(suite => ["circuit-studio", "garden-studio", "team-ops", "interior-planner", "shipping-studio"].some(slug => suite.slug === `nish1/${slug}`)).map(suite => suite.slug), ["nish1/circuit-studio", "nish1/garden-studio", "nish1/team-ops", "nish1/interior-planner", "nish1/shipping-studio"]);
   assert.ok(tools.every(tool => tool.clientOnly === true));
   assert.ok(suites.every(suite => getProductionPath(suite.slug) === `/${suite.slug}`));
@@ -30,7 +31,7 @@ test("the 25 Nish1 suites and their tool routes use only the /nish1/ family", ()
   assert.equal(getProductionSeo("nish1/document-studio", "pdf-workbench").canonical, "https://nishproductions.pages.dev/nish1/document-studio/pdf-workbench");
   assert.ok(PRODUCTION_ROUTE_PATHS.includes("/bloxforge/luau-formatter"), "existing production URLs remain unchanged");
   assert.ok(!PRODUCTION_ROUTE_PATHS.includes("/nish1/bloxforge/luau-formatter"), "legacy suites are not migrated into the new family");
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 176);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 178);
 });
 
 test("directory, suite, and global navigation can find individual tool names", () => {
@@ -48,13 +49,13 @@ test("directory, suite, and global navigation can find individual tool names", (
   assert.match(globalSearch, /suite\.tools\.map\(tool => \(\{ title: tool\.title, href: getProductionPath\(suite\.slug, tool\.slug\)/);
 });
 
-test("600 unique search-intent keywords are distributed across relevant production metadata", () => {
+test("608 unique search-intent keywords are distributed across relevant production metadata", () => {
   const keywordSet = new Set(PRODUCTION_SEARCH_INTENT_KEYWORDS);
   const allKeywords = [...PRODUCTION_SEARCH_INTENT_KEYWORDS, ...PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS];
-  assert.equal(PRODUCTION_SEARCH_INTENT_KEYWORDS.length, 144 * 4);
+  assert.equal(PRODUCTION_SEARCH_INTENT_KEYWORDS.length, 146 * 4);
   assert.equal(PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS.length, 24);
-  assert.equal(allKeywords.length, 600);
-  assert.equal(new Set(allKeywords).size, 600);
+  assert.equal(allKeywords.length, 608);
+  assert.equal(new Set(allKeywords).size, 608);
 
   for (const suite of PRODUCTION_SUITES) {
     for (const tool of suite.tools) {
@@ -68,10 +69,10 @@ test("600 unique search-intent keywords are distributed across relevant producti
   assert.ok(PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS.every(keyword => directoryMetadata.keywords.includes(keyword)));
 });
 
-test("all 69 custom experience IDs are registered exactly once and route to a processor or preserved More Productions app", () => {
+test("all 71 custom experience IDs are registered exactly once and route to a processor or preserved More Productions app", () => {
   const tools = NISH1_PRODUCTION_SUITES.flatMap(suite => suite.tools);
   const ids = [...new Set(tools.map(tool => tool.experience))];
-  assert.equal(ids.length, 69);
+  assert.equal(ids.length, 71);
   assert.deepEqual(ids.filter(id => !NISH1_EXPERIENCES.includes(id)), []);
   assert.deepEqual(NISH1_EXPERIENCES.filter(id => !ids.includes(id)), []);
   assert.equal(new Set(NISH1_EXPERIENCES).size, NISH1_EXPERIENCES.length);
@@ -104,6 +105,47 @@ test("API Studio rejects insecure and private targets before any browser request
   await assert.rejects(() => runNish1ProductionTool("api-tester", { url: "https://user:pass@example.com" }), /credentials/);
 });
 
+test("API Studio request options match the destination, data, and cookie/referrer disclosure", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url: String(url), options });
+    return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
+  };
+  try {
+    await runNish1ProductionTool("api-tester", {
+      url: "https://api.example.test/v1/records?source=sample",
+      method: "POST",
+      headers: JSON.stringify({ Authorization: "Bearer sample-secret", "X-Request-Tag": "sample" }),
+      body: JSON.stringify({ name: "sample record" }),
+    });
+    await runNish1ProductionTool("api-response-viewer", {
+      url: "https://api.example.test/v1/records?format=json",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, "https://api.example.test/v1/records?source=sample");
+  assert.equal(requests[0].options.method, "POST");
+  assert.deepEqual(requests[0].options.headers, { Authorization: "Bearer sample-secret", "X-Request-Tag": "sample" });
+  assert.equal(requests[0].options.body, JSON.stringify({ name: "sample record" }));
+  assert.equal(requests[1].url, "https://api.example.test/v1/records?format=json");
+  assert.equal(requests[1].options.method, "GET");
+  assert.equal(requests[1].options.body, undefined);
+  for (const { options } of requests) {
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.referrerPolicy, "no-referrer");
+    assert.equal(options.redirect, "error");
+  }
+
+  assert.match(getProductionNetworkDisclosure("api-tester"), /selected method, optional custom request headers/);
+  assert.match(getProductionNetworkDisclosure("api-response-viewer"), /direct GET request/);
+  assert.match(getProductionNetworkDisclosure("api-tester"), /Browser-managed cookies and the referrer are omitted/);
+  assert.match(getProductionNetworkDisclosure("api-tester"), /no Nish proxy/i);
+});
+
 test("generated PDF sample exercises local signing and lossless optimization", async () => {
   const [file] = await makeNish1SampleFiles("pdf-sign", {});
   assert.ok(file);
@@ -127,7 +169,7 @@ test("all added suites render their client-side workspace with local samples, pr
   assert.match(suitePage, /Nish1ProductionToolWorkspace/);
   assert.match(workspace, /Try sample/);
   assert.match(workspace, /Requests go directly from your browser to the endpoint you choose/);
-  assert.match(workspace, /Direct HTTPS request · no Nish backend/);
+  assert.doesNotMatch(workspace, /Direct HTTPS request · no Nish backend|Local processing/);
   assert.match(samples, /makeNish1SampleFiles/);
   assert.match(samples, /makeSamplePdf/);
   assert.match(samples, /makeSampleImage/);
@@ -138,7 +180,7 @@ test("all added suites render their client-side workspace with local samples, pr
 
 test("Nish1 suite and tool pages are runtime-indexable through security middleware", async () => {
   const routes = NISH1_PRODUCTION_SUITES.flatMap(suite => [`/${suite.slug}`, ...suite.tools.map(tool => `/${suite.slug}/${tool.slug}`)]);
-  assert.equal(routes.length, 95);
+  assert.equal(routes.length, 97);
   for (const path of routes) {
     const response = await onRequest({
       request: new Request(`https://nishproductions.pages.dev${path}`),

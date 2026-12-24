@@ -1,9 +1,10 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { FREE_API_PROVIDER_TOOLS, configuredAIProviders, createFreeAIEnvironment, getFreeAIModelSelectionSnapshot, onRequestFreeGet, onRequestFreeOptions, onRequestFreePost } from "../functions/api/ai-chat.js";
 import { FREE_AI_API_PATH, FREE_AI_MAX_MODEL_CHOICES, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_IDS, FREE_AI_RANDOM_MODEL, FREE_AI_RANDOM_MODEL_IDS, getFreeAIPlaygroundModelSelection } from "../cloudflare-pages/src/shared/free-ai-models.js";
 import { consumeFreeAIRateLimit } from "../functions/_lib/free-ai-rate-limit.js";
+import { signClientIpHeaders, verifySignedClientIp } from "../functions/_lib/http.js";
 import { onRequest as pagesFreeAIRelay } from "../functions/nishaichat/free_ai/web/api.js";
 import { onRequest as legacyPagesFreeAIRelay } from "../functions/free_ai/web/api.js";
 import { configuredVisionProviders } from "../functions/api/vision.js";
@@ -24,6 +25,26 @@ const EXPECTED_PUBLIC_GEMINI_MODELS = Object.freeze(EXPECTED_PUBLIC_GEMINI_MODEL
 const SUNSET_IMAGE_REQUEST = "Create a detailed sunset-over-the-sea illustration with a glowing sun at the horizon, a colorful cloud-filled sky, reflected light across layered water, and a rocky foreground shoreline.";
 const SPARSE_SUNSET_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520" viewBox="0 0 800 520"><rect width="800" height="520" fill="#ffffff"/><path d="M0 440Q400 390 800 440L800 520H0Z" fill="#172e3c"/></svg>';
 const SUNSET_IMAGE_SVG = readFileSync(new URL("./fixtures/sunset-over-sea.svg", import.meta.url), "utf8").trim();
+const originalDatabaseConnectionKey = process.env.DATABASE_CONNECTION_KEY;
+const FREE_AI_PROXY_KEY = "free-ai-test-proxy-key-".padEnd(64, "x");
+const RELAY_ENV = Object.freeze({ DATABASE_CONNECTION_KEY: FREE_AI_PROXY_KEY });
+process.env.DATABASE_CONNECTION_KEY = FREE_AI_PROXY_KEY;
+after(() => {
+  if (originalDatabaseConnectionKey === undefined) delete process.env.DATABASE_CONNECTION_KEY;
+  else process.env.DATABASE_CONNECTION_KEY = originalDatabaseConnectionKey;
+});
+
+function trustedFreeAIHeaders(headers = {}) {
+  const address = headers["cf-connecting-ip"] || headers["x-forwarded-for"] || "203.0.113.70";
+  return {
+    ...headers,
+    ...signClientIpHeaders(address, FREE_AI_PROXY_KEY),
+    "x-ncp-api-proxy": "cloudflare-pages",
+    "x-database-connection-key": FREE_AI_PROXY_KEY,
+  };
+}
+
+const relayWithConfiguredSecret = options => pagesFreeAIRelay({ ...options, env: RELAY_ENV });
 
 function userMessageRequest({ body, headers = {} } = {}) {
   return new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api", {
@@ -1027,15 +1048,17 @@ test("Vercel public route returns generic status metadata and streams with Groq"
   const originalBazaarKey = process.env.BAZAARLINK_API_KEY;
   process.env.GROQ_API_KEY = "vercel-test-groq-key";
   delete process.env.BAZAARLINK_API_KEY;
-  const get = await vercelFreeAIGet(new Request("https://nishcloudphone.vercel.app/api/free-ai"));
+  const direct = await vercelFreeAIGet(new Request("https://nishcloudphone.vercel.app/api/free-ai"));
+  assert.equal(direct.status, 401, "the provider endpoint rejects direct Vercel-origin access");
+  const get = await vercelFreeAIGet(new Request("https://nishcloudphone.vercel.app/api/free-ai", { headers: trustedFreeAIHeaders() }));
   assert.equal(get.status, 200);
   const status = await get.json();
   assert.equal(status.authenticationRequired, false);
   assert.equal(status.endpoint, "/nishaichat/free_ai/web/api");
-  const head = await vercelFreeAIHead(new Request("https://nishcloudphone.vercel.app/api/free-ai", { method: "HEAD" }));
+  const head = await vercelFreeAIHead(new Request("https://nishcloudphone.vercel.app/api/free-ai", { method: "HEAD", headers: trustedFreeAIHeaders() }));
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");
-  const options = await vercelFreeAIOptions(new Request("https://nishcloudphone.vercel.app/api/free-ai", { method: "OPTIONS" }));
+  const options = await vercelFreeAIOptions(new Request("https://nishcloudphone.vercel.app/api/free-ai", { method: "OPTIONS", headers: trustedFreeAIHeaders() }));
   assert.equal(options.status, 204);
 
   const previousFetch = globalThis.fetch;
@@ -1050,7 +1073,7 @@ test("Vercel public route returns generic status metadata and streams with Groq"
   try {
     const response = await vercelFreeAIPost(new Request("https://nishcloudphone.vercel.app/api/free-ai", {
       method: "POST",
-      headers: { "content-type": "application/json", cookie: "ncp_session=ignored", "x-forwarded-for": `198.51.100.${Math.floor(Math.random() * 200) + 1}` },
+      headers: trustedFreeAIHeaders({ "content-type": "application/json", cookie: "ncp_session=ignored", "x-forwarded-for": `198.51.100.${Math.floor(Math.random() * 200) + 1}` }),
       body: JSON.stringify({ model: "gpt-oss-20b", messages: [{ role: "user", content: "Explain rainbows briefly." }], currentUserRequest: "Explain rainbows briefly." }),
     }));
     assert.equal(response.status, 200);
@@ -1079,10 +1102,10 @@ test("Vercel Free AI bounds concurrent streams and releases capacity when a clie
   process.env.GROQ_API_KEY = "capacity-test-groq-key";
   const makeRequest = index => new Request("https://nishcloudphone.vercel.app/api/free-ai", {
     method: "POST",
-    headers: {
+    headers: trustedFreeAIHeaders({
       "content-type": "application/json",
       "x-forwarded-for": `198.51.100.${index + 10}`,
-    },
+    }),
     body: JSON.stringify({
       model: "gpt-oss-20b",
       messages: [{ role: "user", content: "Keep this response open." }],
@@ -1146,7 +1169,7 @@ test("Pages relay uses a clean upstream request and does not forward a browser c
       },
       body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] }),
     });
-    const response = await pagesFreeAIRelay({ request });
+    const response = await relayWithConfiguredSecret({ request });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("access-control-allow-origin"), "*");
     assert.equal(response.headers.get("set-cookie"), null);
@@ -1155,9 +1178,10 @@ test("Pages relay uses a clean upstream request and does not forward a browser c
     assert.equal(captured.init.redirect, "follow");
     assert.equal(captured.init.headers.get("cookie"), null);
     assert.equal(captured.init.headers.get("authorization"), null);
-    assert.equal(captured.init.headers.get("x-forwarded-for"), "203.0.113.45");
-    assert.equal(captured.init.headers.get("x-database-connection-key"), null);
-    assert.equal(captured.init.headers.get("x-ncp-api-proxy"), null);
+    assert.equal(captured.init.headers.get("x-forwarded-for"), null, "the relay forwards only the signed client address");
+    assert.equal(verifySignedClientIp(new Request("https://nishcloudphone.vercel.app/api/free-ai", { headers: captured.init.headers }), RELAY_ENV), "203.0.113.45");
+    assert.equal(captured.init.headers.get("x-database-connection-key"), FREE_AI_PROXY_KEY);
+    assert.equal(captured.init.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
     assert.equal(captured.init.body.includes("Hello"), true);
   } finally {
     globalThis.fetch = previousFetch;
@@ -1171,7 +1195,7 @@ test("Pages relay correlates fetch failures without logging request or error con
   globalThis.fetch = async () => { throw new TypeError("network failure; private prompt must not be logged"); };
   console.error = value => logged.push(String(value));
   try {
-    const response = await pagesFreeAIRelay({
+    const response = await relayWithConfiguredSecret({
       request: new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1209,7 +1233,7 @@ test("Pages relay passes upstream HTTP errors through rather than mislabeling th
     headers: { "content-type": "application/json", "x-request-id": "vercel-request-id" },
   });
   try {
-    const response = await pagesFreeAIRelay({
+    const response = await relayWithConfiguredSecret({
       request: new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1240,7 +1264,7 @@ test("Pages relay forwards an SSE body incrementally without buffering it", asyn
   });
   globalThis.fetch = async () => new Response(sseBody, { headers: { "content-type": "text/event-stream" } });
   try {
-    const response = await pagesFreeAIRelay({
+    const response = await relayWithConfiguredSecret({
       request: new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1290,7 +1314,7 @@ test("Pages-to-Vercel Free AI POST streams a minimal chat completion end to end"
     ]);
   };
   try {
-    const response = await pagesFreeAIRelay({
+    const response = await relayWithConfiguredSecret({
       request: new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api", {
         method: "POST",
         headers: {

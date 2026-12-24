@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getProductionPresenceIdentity, PRODUCTION_PRESENCE_SLUGS } from "./production-presence-registry.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./liveTelemetryRoutes.js";
+import { SPA_NAVIGATION_EVENT } from "./spa-navigation.js";
 
 export const PRESENCE_HEARTBEAT_MS = 25_000;
 const PRESENCE_ENDPOINT = "/api/presence";
@@ -12,6 +13,7 @@ const EMPTY_SNAPSHOT = Object.freeze({
   liveNow: 0,
   services: Object.freeze({ devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 }),
   productionCounts: Object.freeze({}),
+  productionVisits: Object.freeze({}),
 });
 let fallbackNonce = "";
 
@@ -75,6 +77,7 @@ function sanitizeSnapshot(value) {
     liveNow: liveNow ?? 0,
     services,
     productionCounts: sanitizeProductionCounts(value?.productionCounts),
+    productionVisits: sanitizeProductionCounts(value?.productionVisits),
     observedAt: typeof value?.observedAt === "string" && Number.isFinite(Date.parse(value.observedAt)) ? value.observedAt : null,
     available: totalVisits !== null && liveNow !== null,
   };
@@ -89,7 +92,11 @@ export function useLivePresence() {
   useEffect(() => {
     const onPopState = () => setRoute(presenceRouteForPath(window.location.pathname));
     window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    window.addEventListener(SPA_NAVIGATION_EVENT, onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener(SPA_NAVIGATION_EVENT, onPopState);
+    };
   }, []);
 
   useEffect(() => {
@@ -114,7 +121,8 @@ export function useLivePresence() {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: payload("heartbeat"),
-          credentials: "same-origin",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
           cache: "no-store",
         });
         const data = await response.json().catch(() => null);
@@ -129,20 +137,15 @@ export function useLivePresence() {
       }
     }
 
-    function leaveBeacon() {
+    function leaveHeartbeat() {
       const body = payload("leave");
-      try {
-        if (typeof navigator.sendBeacon === "function") {
-          const accepted = navigator.sendBeacon(PRESENCE_ENDPOINT, new Blob([body], { type: "application/json" }));
-          if (accepted) return;
-        }
-      } catch {}
       try {
         void fetch(PRESENCE_ENDPOINT, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body,
-          credentials: "same-origin",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
           cache: "no-store",
           keepalive: true,
         }).catch(() => {});
@@ -161,14 +164,14 @@ export function useLivePresence() {
       if (document.visibilityState !== "hidden") void heartbeat();
     }, PRESENCE_HEARTBEAT_MS);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("pagehide", leaveBeacon);
+    window.addEventListener("pagehide", leaveHeartbeat);
     window.addEventListener("pageshow", onPageShow);
 
     return () => {
       disposed = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.removeEventListener("pagehide", leaveBeacon);
+      window.removeEventListener("pagehide", leaveHeartbeat);
       window.removeEventListener("pageshow", onPageShow);
     };
   }, [route?.service, route?.productionSlug]);

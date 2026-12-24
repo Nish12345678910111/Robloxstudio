@@ -216,6 +216,39 @@ test("the separate file-extraction handler returns bounded text without persisti
   assert.equal(unauthenticated.status, 401);
 });
 
+test("account file extraction consumes a durable hourly quota before reading or parsing upload bytes", async () => {
+  let ensureCalls = 0;
+  let limitCalls = 0;
+  let extractCalls = 0;
+  let limitEntries;
+  let limitNow;
+  const handler = createAIFileExtractionHandler({
+    getUserImpl: async () => ({ id: OWNER_A }),
+    dbConfiguredImpl: () => true,
+    ensureSchemaImpl: async () => { ensureCalls++; },
+    consumeRateLimitImpl: async (entries, _env, now) => {
+      limitCalls++;
+      limitEntries = entries;
+      limitNow = now;
+      return { limited: true, retryAfterSeconds: 120 };
+    },
+    extractImpl: async () => { extractCalls++; return { status: "ready", text: "should not run" }; },
+    now: () => 1_234_567,
+  });
+  const form = new FormData();
+  form.set("file", new File(["secret bytes"], "notes.txt", { type: "text/plain" }));
+  const response = await handler(makeRequest("/api/file-extract", { method: "POST", body: form }), {
+    DATABASE_URL: "postgres://file-extract-rate-test.invalid/db",
+  });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("retry-after"), "120");
+  assert.equal(ensureCalls, 1);
+  assert.equal(limitCalls, 1);
+  assert.equal(limitNow, 1_234_567);
+  assert.deepEqual(limitEntries, [{ key: JSON.stringify(["nish-file-extract", "account", OWNER_A]), limit: 30, windowMs: 60 * 60_000 }]);
+  assert.equal(extractCalls, 0, "throttled uploads never reach the CPU-heavy extractor");
+});
+
 test("persistent account memory rejects mixed-scheme origins before authentication or schema setup", async () => {
   const calls = { memoryAuth: 0, memorySchema: 0 };
   const memoryHandlers = createAIMemoryHandlers({

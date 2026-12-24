@@ -114,7 +114,7 @@ export async function onRequestGet({ request, env }) {
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   const user = await getUser(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
-  if (rateLimited(user.id, clientIp(request))) return json({ error: "Too many caption requests. Wait a minute and try again." }, 429);
+  if (rateLimited(user.id, clientIp(request, env))) return json({ error: "Too many caption requests. Wait a minute and try again." }, 429);
 
   const params = new URL(request.url).searchParams;
   const videoId = String(params.get("videoId") || "").trim();

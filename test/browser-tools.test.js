@@ -159,6 +159,8 @@ test("the catalog and individual workspaces are lazy, progressive, responsive, a
   const discord = read("../cloudflare-pages/src/shared/NishDiscordToolsPage.jsx");
   const app = read("../cloudflare-pages/src/main.jsx");
   const catalogCss = read("../cloudflare-pages/src/shared/browser-tools.css");
+  const routeCatalog = read("../cloudflare-pages/src/shared/browser-tools-catalog.js");
+  const guidance = read("../cloudflare-pages/src/shared/BrowserToolGuidance.jsx");
   const luauCss = read("../cloudflare-pages/src/shared/luau-auditor.css");
   const shell = read("../cloudflare-pages/index.html");
 
@@ -187,7 +189,11 @@ test("the catalog and individual workspaces are lazy, progressive, responsive, a
   assert.ok(app.includes('if (path === "/discord-webhook-sender")'));
   assert.match(catalogCss, /@media\(max-width:520px\)/);
   assert.match(luauCss, /@media\(max-width:480px\)/);
-  assert.match(catalog, /100% Browser/);
-  assert.match(catalog, /No Server/);
+  assert.match(guidance, /No Nish data-processing proxy/);
+  assert.match(guidance, /External requests are tool-specific/);
+  assert.match(routeCatalog, /the destination may receive the URL and request data/i);
+  assert.match(routeCatalog, /send requests directly from your browser to Discord/);
+  assert.match(catalog, /Some tools send direct requests to a service you choose/);
+  assert.doesNotMatch([guidance, routeCatalog, productionsDirectory, catalog].join("\n"), /100% Browser|No Server|No Nish API, proxy, or database/i);
   assert.match(shell, /<meta name="referrer" content="no-referrer-when-downgrade"\s*\/>/);
 });

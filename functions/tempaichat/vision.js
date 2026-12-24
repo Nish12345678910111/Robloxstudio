@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { json, readLimitedBody } from "../_lib/http.js";
+import { clientIp, json, readLimitedBody, signClientIpHeaders } from "../_lib/http.js";
 import { MAX_VISION_IMAGE_BYTES, MAX_VISION_REQUEST_BYTES, VisionInputError, validateVisionInput } from "../_lib/vision-image.js";
 import { formatByteLimit } from "../_lib/file-limits.js";
 import { resolveVercelAIUrl } from "./api.js";
@@ -103,8 +103,8 @@ async function relayVision({ request, env, fetchImpl, bodyText }) {
     "x-ncp-tempaichat-proxy": "bearer-api",
     "x-database-connection-key": connectionKey,
   });
-  const ip = String(request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "").split(",")[0].trim();
-  if (ip && ip.length <= 64 && !/[\s\u0000-\u001f]/.test(ip)) headers.set("x-forwarded-for", ip);
+  const signedIp = signClientIpHeaders(clientIp(request, env), connectionKey);
+  if (signedIp) for (const [name, value] of Object.entries(signedIp)) headers.set(name, value);
 
   const controller = new AbortController();
   const abortFromRequest = () => controller.abort(request.signal.reason || new Error("Request cancelled."));
@@ -177,7 +177,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch }) {
     return apiJson(request, safeError("Invalid image request.", "VISION_IMAGE_INVALID", 400), 400);
   }
 
-  const ip = String(request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "local").split(",")[0].trim();
+  const ip = clientIp(request, env);
   const limit = rateLimit(ip);
   if (limit.limited) return apiJson(request, safeError("Image understanding is being requested too often. Please try again shortly.", "VISION_RATE_LIMIT", 429), 429, { "retry-after": String(limit.retryAfterSeconds) });
 

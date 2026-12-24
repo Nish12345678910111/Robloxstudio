@@ -24,6 +24,7 @@ import { runExpandedNishDevTool } from "../cloudflare-pages/src/shared/nish-devt
 import { byteLength, bytesToBase64, formatBytes, runNishDevTool, sizeDelta } from "../cloudflare-pages/src/shared/nish-devtools-core.js";
 import { createNishDevToolRouteOptions, createNishDevToolRoutePayload } from "../cloudflare-pages/src/shared/nish-devtools-output-routing.js";
 import { matchesFileAccept } from "../cloudflare-pages/src/shared/nish-devtools-expanded-utils.js";
+import { NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES } from "../cloudflare-pages/src/shared/nish-devtools-network-disclosures.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -88,6 +89,30 @@ test("Nish DevTools exposes all 800 unique browser-local tool routes and 200 req
   assert.match(extraCatalog, /Fonts & Text/);
   assert.match(extraCatalog, /tone-generator/);
   assert.match(extraCatalog, /lua-json-converter/);
+  assert.equal(NISH_DEVTOOL_BY_SLUG.get("file-encryptor").controls.find(control => control.key === "password")?.type, "password");
+  assert.equal(EXPANDED_NISH_DEVTOOL_BY_SLUG.get("aes-text-encrypt-decrypt").controls.find(control => control.key === "password")?.type, "password");
+  const workspaces = read("../cloudflare-pages/src/shared/NishDevToolsExpandedWorkspaces.jsx");
+  assert.match(workspaces, /type === "password" \? "new-password"/);
+});
+
+test("direct-network DevTools name the destination and fields sent by each lookup", () => {
+  assert.deepEqual(Object.keys(NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES).sort(), [
+    "curl-runner-api-tester", "dns-whois-ssl-lookup", "graphql-playground-client", "my-public-ip-network-info", "youtube-thumbnail-downloader",
+  ]);
+  assert.match(NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES["curl-runner-api-tester"], /URL, HTTP method, and allowed custom headers/);
+  assert.match(NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES["curl-runner-api-tester"], /JSON body/);
+  assert.match(NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES["graphql-playground-client"], /GraphQL query, variables, and optional operation name/);
+  assert.match(NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES["dns-whois-ssl-lookup"], /Cloudflare DNS-over-HTTPS/);
+  assert.match(NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES["dns-whois-ssl-lookup"], /rdap\.org/);
+  assert.match(NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES["my-public-ip-network-info"], /ipify receives your public IP address/);
+  assert.match(NISH_DEVTOOLS_EXTERNAL_REQUEST_DISCLOSURES["youtube-thumbnail-downloader"], /img\.youtube\.com/);
+
+  const workspaces = read("../cloudflare-pages/src/shared/NishDevToolsExpandedWorkspaces.jsx");
+  const requested = read("../cloudflare-pages/src/shared/nish-devtools-requested-tools.js");
+  assert.match(workspaces, /getNishDevToolsExternalRequestDisclosure\(tool\.slug\)/);
+  assert.match(workspaces, /Cloudflare DNS-over-HTTPS/);
+  assert.match(requested, /api64\.ipify\.org/);
+  assert.match(requested, /img\.youtube\.com/);
 });
 
 test("DevTools output routing searches every other route and preserves text, SVG, and binary files safely", async () => {
@@ -278,7 +303,9 @@ test("Cloudflare DevTools routes, search, category filters, page metadata, and i
   assert.match(routes, /lazy\(\(\) => import\("\.\/shared\/NishDevToolsPage\.jsx"\)\)/);
   assert.match(routes, /parseNishToolDocumentRoute\(path\)/);
   assert.match(routes, /NishDevToolsDocumentsPage route=\{documentRoute\}/);
-  assert.match(page, /window\.history\.pushState/);
+  assert.match(page, /pushSpaRoute\(\{\}, destination\)/);
+  assert.match(page, /Review each tool's data-flow note before using external requests/);
+  assert.doesNotMatch(page, /Your files stay in this browser\. Nothing is uploaded\./);
   assert.match(page, /nd-drawer-documents-link/);
   assert.match(page, /nd-floating-drawer-toggle/);
   assert.match(page, /title="Browse Tools"/);
@@ -298,7 +325,7 @@ test("Cloudflare DevTools routes, search, category filters, page metadata, and i
   assert.match(styles, /\.nd-tool-document-link/);
   assert.match(styles, /\.nd-floating-drawer-toggle\{position:fixed/);
   assert.match(styles, /\.nd-hamburger-lines i\{width:18px;height:2px/);
-  assert.match(page, /window\.history\.pushState/);
+  assert.match(page, /pushSpaRoute\(\{\}, destination\)/);
   assert.ok(page.includes("usePageMeta(pageMetadata)"));
   assert.ok(page.includes("getNishDevToolSeo(tool)"));
   assert.ok(read("../cloudflare-pages/src/shared/usePageMeta.js").includes("applyDocumentSeo(metadata)"));

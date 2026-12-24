@@ -337,7 +337,7 @@ export function createVisionHandlers({
     }
 
     let rate;
-    const ip = clientIp(request);
+    const ip = clientIp(request, env);
     if (!trustedTempAIChat && dbConfigured(env)) {
       try {
         rate = await durableRateLimitImpl([

@@ -38,7 +38,7 @@ test("Vercel routes private chat through Cloud Phone auth and no longer exposes 
     new Request("https://nishcloudphone.vercel.app/api/realtime-chat"),
     { params: Promise.resolve({ path: ["realtime-chat"] }) },
   );
-  assert.equal(removed.status, 404);
+  assert.equal(removed.status, 401, "direct Vercel requests are rejected before route-existence lookup without the trusted Pages relay marker");
 });
 
 test("/chat renders the same Nish Chat component as Cloud Phone Users, with the shared account session", () => {

@@ -3,6 +3,8 @@ import {
   onRequestFreeOptions,
   onRequestFreePost,
 } from "../../../functions/api/ai-chat.js";
+import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
+import { json } from "../../../functions/_lib/http.js";
 
 async function browsePublicPage(...args) {
   const { browsePublicPage: renderPublicPage } = await import("../ai-chat/headless-browser.js");
@@ -22,6 +24,18 @@ const env = process.env;
 const MAX_ACTIVE_FREE_AI_REQUESTS = 4;
 const FREE_AI_CAPACITY_RETRY_SECONDS = 3;
 let activeFreeAIRequests = 0;
+
+function trustedPagesProxy(request) {
+  return request.headers.get("x-ncp-api-proxy") === "cloudflare-pages" &&
+    hasValidDatabaseConnectionKey(
+      request.headers.get("x-database-connection-key"),
+      String(env.DATABASE_CONNECTION_KEY || "").trim(),
+    );
+}
+
+function unauthorizedResponse() {
+  return json({ error: "unauthorized" }, 401);
+}
 
 function capacityLimitedResponse() {
   return new Response(JSON.stringify({
@@ -85,19 +99,23 @@ function holdCapacityUntilResponseEnds(response, release) {
 }
 
 export async function GET(request) {
+  if (!trustedPagesProxy(request)) return unauthorizedResponse();
   return onRequestFreeGet({ request, env });
 }
 
 export async function HEAD(request) {
-  const response = onRequestFreeGet({ request, env });
+  if (!trustedPagesProxy(request)) return new Response(null, { status: 401, headers: { "cache-control": "no-store" } });
+  const response = await onRequestFreeGet({ request, env });
   return new Response(null, { status: response.status, headers: response.headers });
 }
 
 export async function OPTIONS(request) {
+  if (!trustedPagesProxy(request)) return unauthorizedResponse();
   return onRequestFreeOptions({ request });
 }
 
 export async function POST(request) {
+  if (!trustedPagesProxy(request)) return unauthorizedResponse();
   if (activeFreeAIRequests >= MAX_ACTIVE_FREE_AI_REQUESTS) return capacityLimitedResponse();
 
   activeFreeAIRequests++;

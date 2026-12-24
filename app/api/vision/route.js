@@ -9,12 +9,11 @@ export const maxDuration = 90;
 const env = process.env;
 
 export async function POST(request) {
-  const proxyMarker = request.headers.get("x-ncp-api-proxy");
-  const trustedPagesProxy = proxyMarker === "cloudflare-pages" &&
+  const trustedPagesProxy = request.headers.get("x-ncp-api-proxy") === "cloudflare-pages" &&
     hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY);
   const tempAIChatMarker = request.headers.get("x-ncp-tempaichat-proxy");
   const trustedTempAIChat = trustedPagesProxy && tempAIChatMarker === "bearer-api";
-  if (proxyMarker !== null && !trustedPagesProxy) return json({ ok: false, error: "unauthorized", code: "UNAUTHORIZED" }, 401);
+  if (!trustedPagesProxy) return json({ ok: false, error: "unauthorized", code: "UNAUTHORIZED" }, 401);
   if (tempAIChatMarker !== null && !trustedTempAIChat) return json({ ok: false, error: "unauthorized", code: "UNAUTHORIZED" }, 401);
 
   return visionPost({ request, env, trustedTempAIChat });

@@ -648,13 +648,13 @@ export default function DiscordWebhookStudio() {
         <p className="dws-eyebrow"><span /> CLIENT-SIDE DISCORD WEBHOOK TOOL</p>
         <h1>Discord Webhook<br /><em>Sender &amp; Embed Builder</em></h1>
         <p className="dws-hero-lede">Inspect a webhook, compose messages and rich embeds, then send directly from this browser. Your request goes to Discord—never through a Nish Productions server.</p>
-        <div className="dws-hero-pills"><span>100% Browser</span><span>No Server</span><span>Native browser fetch</span><span>Live Discord preview</span><span>Local presets</span></div>
+        <div className="dws-hero-pills"><span>Browser UI</span><span>Direct to Discord</span><span>No Nish relay</span><span>Live Discord preview</span><span>Local presets</span></div>
       </div>
       <aside className="dws-secret-callout" role="note"><span aria-hidden="true">◈</span><div><b>A webhook URL is a secret</b><p>Anyone with its token may post to the channel and can modify or delete messages. Only paste a URL you control, and do not save secrets on shared devices.</p></div></aside>
     </section>
 
     <section className="dws-security-banner" aria-label="Privacy information">
-      <b>Browser → Discord</b><span>Requests use native <code>fetch()</code> directly to Discord. This tool has no backend, database, or proxy. Your webhook URL stays in this tab unless you explicitly save a local preset or copy a cURL command.</span>
+      <b>Browser → Discord</b><span>Requests use native <code>fetch()</code> directly to Discord. They do not pass through a Nish backend, database, or proxy. Discord receives the webhook URL and message you send. Your webhook URL stays in this tab unless you explicitly save a local preset or copy a cURL command.</span>
     </section>
 
     <div className="dws-workbench">
@@ -837,6 +837,6 @@ export default function DiscordWebhookStudio() {
       <p className="dws-guide-footnote">Use webhooks you own or are authorized to manage. A token is a bearer secret; rotate it in Discord if you accidentally expose it. This tool cannot guarantee security against compromised devices, browser extensions, or other local access.</p>
     </section>
 
-    <footer className="dws-footer"><a href="/home">← Nish Productions</a><span>Browser-only tool · Requests go directly to Discord</span><LegalPolicyLinks /></footer>
+    <footer className="dws-footer"><a href="/home">← Nish Productions</a><span>Browser-based tool · Requests go directly to Discord</span><LegalPolicyLinks /></footer>
   </main>;
 }

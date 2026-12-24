@@ -1,13 +1,19 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import UsersChat from "./UsersChat.jsx";
+import { pushSpaRoute } from "./spa-navigation.js";
 import AccountMenu from "./AccountMenu.jsx";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+import { CLOUD_PHONE_DATA_FLOW_DISCLOSURE } from "./phone-data-disclosure.js";
 const fmt = t => t ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+async function phoneAccessToken(password) {
+  if (!password) return "";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(password));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
 async function embedUrl(p) {
   if (!p.viewerUrl || !p.password) return p.viewerUrl;
-  try { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(p.password));
-    return p.viewerUrl + "?t=" + [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join(""); }
+  try { return p.viewerUrl + "?t=" + await phoneAccessToken(p.password); }
   catch { return p.viewerUrl; }
 }
 function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
@@ -15,8 +21,8 @@ function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
   const tok = frameUrl && frameUrl.includes("?t=") ? frameUrl.split("?t=")[1] : null;
   useEffect(() => { let on = true; embedUrl(p).then(u => { if (on) setFrameUrl(u); }); return () => { on = false; }; }, [p.viewerUrl, p.password]);
   const proxyScreen = p.viewerUrl && tok
-    ? p.viewerUrl + "/s/" + tok + "/vnc.html?autoconnect=true&resize=scale&host=&port=0&password=" + encodeURIComponent(p.password || "") + "&t=" + tok + "&path=/s/" + tok + "/websockify"
-    : p.viewerUrl && p.password ? p.viewerUrl + "/?password=" + encodeURIComponent(p.password) : frameUrl;
+    ? p.viewerUrl + "/s/" + tok + "/vnc.html?autoconnect=true&resize=scale&host=&port=0&t=" + tok + "&path=/s/" + tok + "/websockify"
+    : frameUrl;
   const screenUrl = p.viewerUrl && p.password ? proxyScreen : frameUrl;
   const live = p.status === "in_progress" && screenUrl;
   // A finished phone (its ~6h session ended, it errored, or it was stopped)
@@ -51,8 +57,11 @@ function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
     onToast?.("ok", "Reading Android crash log…");
     try {
       const url = new URL(p.viewerUrl.replace(/\/+$/, "") + "/crash-log");
-      url.searchParams.set(tok ? "t" : "password", tok || p.password || "");
-      const response = await fetch(url);
+      const token = tok || await phoneAccessToken(p.password || "");
+      const response = await fetch(url, {
+        credentials: "omit",
+        ...(token ? { headers: { "X-Phone-Token": token } } : {}),
+      });
       const log = await response.text();
       if (!response.ok) {
         onToast?.("warn", log.slice(0, 180) || "Could not read the Android crash log.");
@@ -83,6 +92,7 @@ function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
       <p><b>Url -</b> {p.viewerUrl ? <a href={frameUrl || p.viewerUrl} target="_blank" rel="noreferrer">{p.viewerUrl}</a> : "waiting for connection…"}</p>
       <p><b>Password -</b> {p.password ? <code>{p.password}</code> : "•••••••• (appears when initialized)"}</p>
     </div>
+    <p className="phone-privacy-note" role="note">{CLOUD_PHONE_DATA_FLOW_DISCLOSURE}</p>
     <div className="phoneWrap" ref={boxRef}>
       <button className="fsBtn" onClick={toggleFs}>{isFs ? "✕ Exit full screen" : "⛶ Full screen"}</button>
       <div className="phoneBox">
@@ -95,10 +105,10 @@ function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
       </div>
     </div>
     <footer className="cardFoot">
-      <span className="footLinks"><a href={`/cloudphone/${encodeURIComponent(p.phoneId)}`}>Open phone ↗</a>{p.tunnelUrl ? <a href={p.tunnelUrl + "/vnc.html?autoconnect=true&resize=scale&host=&port=0&password=" + encodeURIComponent(p.password || "")} target="_blank" rel="noreferrer">Fallback screen (noVNC) ↗</a> : p.viewerUrl ? <a href={proxyScreen || p.viewerUrl} target="_blank" rel="noreferrer">Fallback screen (noVNC) ↗</a> : null}</span>
+      <span className="footLinks"><a href={`/cloudphone/${encodeURIComponent(p.phoneId)}`}>Open phone ↗</a>{p.viewerUrl ? <a href={proxyScreen || frameUrl || p.viewerUrl} target="_blank" rel="noreferrer">Fallback screen (noVNC) ↗</a> : null}</span>
       <span className="footBtns">
         {live ? <button type="button" title="Download the latest Android crash trace after reproducing the problem" onClick={downloadCrashLog}>📄 Crash log</button> : null}
-        {live ? <label className="apkBtn">⬆ Install APK<input type="file" accept=".apk,application/vnd.android.package-archive" hidden onChange={async e => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; onToast?.("ok", "Installing " + f.name + " ..."); try { const r = await fetch(p.viewerUrl + "/install-apk?t=" + (tok || ""), { method: "POST", body: f }); const j = await r.json().catch(() => ({})); onToast?.(j.ok ? "ok" : "warn", j.message || "Install finished."); } catch { onToast?.("warn", "Could not reach the phone to install."); } }} /></label> : null}
+        {live ? <label className="apkBtn">⬆ Install APK<input type="file" accept=".apk,application/vnd.android.package-archive" hidden onChange={async e => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; onToast?.("ok", "Installing " + f.name + " ..."); try { const token = tok || await phoneAccessToken(p.password || ""); const r = await fetch(p.viewerUrl + "/install-apk", { method: "POST", body: f, credentials: "omit", headers: token ? { "X-Phone-Token": token } : {} }); const j = await r.json().catch(() => ({})); onToast?.(j.ok ? "ok" : "warn", j.message || "Install finished."); } catch { onToast?.("warn", "Could not reach the phone to install."); } }} /></label> : null}
         {(p.status === "in_progress" || p.status === "queued") && <button className="stop" onClick={() => onStop(p.runId)}>⏹ Stop Cloud Phone</button>}
         <button className="del" disabled={deleting} onClick={() => onDelete(p)}>{deleting ? "⌛ Deleting…" : "🗑 Delete Cloud Phone"}</button>
       </span>
@@ -227,7 +237,7 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
       <nav>
         <button className={view === "mine" ? "nav on" : "nav"} onClick={() => setView("mine")}>📱 My Cloud Phones</button>
         {user.role === "admin" && <button className={view === "all" ? "nav on" : "nav"} onClick={() => setView("all")}>🌍 Everyone's Cloud Phones</button>}
-        <button className={view === "users" ? "nav on" : "nav"} onClick={() => { setView("users"); if (location.pathname !== "/cloudphone") history.pushState({}, "", "/cloudphone"); }}>👥 Users</button>
+        <button className={view === "users" ? "nav on" : "nav"} onClick={() => { setView("users"); if (location.pathname !== "/cloudphone") pushSpaRoute({}, "/cloudphone"); }}>👥 Users</button>
       </nav>
       <label className="editionPicker"><span>Android image</span>
         <select value={phoneEdition} onChange={e => setPhoneEdition(e.target.value)}>

@@ -28,6 +28,7 @@
 .nish1-actions button.is-secondary,.nish1-timer button.is-secondary{border-color:rgba(155,176,218,.16);background:rgba(255,255,255,.035);color:#d3dbea}
 .nish1-warning,.nish1-note{margin:9px 0 0;color:#a8b5ca;font-size:8px;line-height:1.65}
 .nish1-warning{padding:9px 10px;border:1px solid rgba(232,184,102,.2);border-radius:8px;background:rgba(102,68,26,.12);color:#e7cc9c}
+.nish1-data-flow{font-size:10px;line-height:1.6}
 .nish1-message{margin:10px 0 0;padding:9px 10px;border-radius:8px;font-size:9px;line-height:1.6}
 .nish1-message.is-error{border:1px solid rgba(239,117,122,.28);background:rgba(150,41,54,.11);color:#ffc0c2}
 .nish1-result{display:block;width:100%;min-height:260px;resize:vertical;padding:11px;border:1px solid rgba(155,176,218,.14);border-radius:9px;background:#050a12;color:#dce4f2;font-size:9px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}

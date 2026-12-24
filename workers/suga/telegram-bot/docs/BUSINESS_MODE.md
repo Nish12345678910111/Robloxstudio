@@ -248,7 +248,7 @@ in order; if all fail, recent changes remain temporary. Revision conflicts stop 
 writes. Recovery to an earlier tier happens on a later changed-state save, not busy polling.
 `/storage` reports mode/configured/unverified tiers without credentials.
 
-PostgreSQL automatically creates owned `public.ai_database` and `public.ai_memory` tables,
+PostgreSQL automatically creates owned `public.telegram_ai_database` and `public.telegram_ai_memory` tables,
 with transactional migration from legacy `public.nish_checkpoints` tenant rows.
 Unowned pre-existing tables are rejected, not overwritten. See
 [setup and migration safety](TELEGRAM_DATABASE_FILES.md#automatic-setup-and-upgrade-safety).

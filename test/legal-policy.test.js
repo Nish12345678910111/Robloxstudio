@@ -12,6 +12,7 @@ const aiDatabaseManager = read("../cloudflare-pages/src/shared/AIDatabaseManager
 const aiChatPage = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
 const aiChatTools = read("../cloudflare-pages/src/shared/TempAIChatTools.jsx");
 const devtoolsWorkspaces = read("../cloudflare-pages/src/shared/NishDevToolsExpandedWorkspaces.jsx");
+const devtoolsNetworkDisclosures = read("../cloudflare-pages/src/shared/nish-devtools-network-disclosures.js");
 const browserToolDescriptions = read("../cloudflare-pages/src/shared/nish-ai-browser-tools.js");
 const chatToolDescriptions = read("../cloudflare-pages/src/shared/tempaichat-tools.js");
 const chatHistory = read("../cloudflare-pages/src/shared/tempaichat-history.js");
@@ -33,7 +34,7 @@ test("the home page keeps its productions directory without a More Productions b
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
   assert.doesNotMatch(home, /np-more-productions-link|More Productions/);
   assert.match(productionsDirectory, /className="production-home-link production-more-link" href="\/home\/productions\/more\/all" aria-label="Explore More Productions">More Productions/);
-  assert.match(home, /Footer policies[\s\S]*href="\/terms"[\s\S]*Terms of Service[\s\S]*href="\/privacy"[\s\S]*Privacy Policy/);
+  assert.match(home, /<footer className="np-site-footer">[\s\S]*<nav aria-label="Footer links"><a href="\/nishshed\/live_telementary">Live dashboard<\/a><a href="\/terms">Terms of Service<\/a><a href="\/privacy">Privacy Policy<\/a><\/nav>/);
 });
 
 test("all production and tool workspaces link to both shared policies", () => {
@@ -90,6 +91,8 @@ test("AI and tool interfaces avoid publishing internal provider and storage deta
   const chatToolCatalog = chatToolDescriptions.slice(0, chatToolDescriptions.indexOf("async function readJinaMarkdown"));
   assert.doesNotMatch(chatToolCatalog, /Jina|r\.jina\.ai|provider fallback|external AI-provider/i);
   assert.doesNotMatch(chatHistory, /result\.provider/);
-  assert.doesNotMatch(devtoolsWorkspaces, /Cloudflare.*DNS/i);
+  assert.match(devtoolsWorkspaces, /getNishDevToolsExternalRequestDisclosure/);
+  assert.match(devtoolsNetworkDisclosures, /Cloudflare DNS-over-HTTPS/);
+  assert.match(devtoolsNetworkDisclosures, /rdap\.org/);
   assert.doesNotMatch(devtoolsProcessor, /report\.dnsLookup = \{ provider:/);
 });

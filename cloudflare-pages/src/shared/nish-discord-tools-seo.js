@@ -19,13 +19,13 @@ const FAQ = {
   ],
   "poll-builder": [
     ["What does a Discord native poll payload include?", "It includes a poll question, two to ten answer choices, duration in hours, multiselect preference, and the poll layout type."],
-    ["Can I post a poll from this page?", "Yes. Provide a webhook URL and submit the generated payload directly to Discord. Browser CORS or Discord permissions may still block the request."],
+    ["Can I post a poll from this page?", "Yes. After you press Send and confirm, your browser sends the webhook URL and generated poll payload directly to Discord. Discord receives the request and posted poll; no Nish proxy is used. The URL is not kept in saved poll presets. Browser CORS or Discord permissions may still block the request."],
     ["Can a native poll be edited later?", "Discord poll behavior depends on the channel and API permissions. Save or export the payload before posting if you need a reusable draft."],
   ],
   "og-preview-debugger": [
     ["Why does URL inspection report CORS?", "A page must allow browser cross-origin access before this client-only inspector can read its HTML. There is no server-side fetch or proxy. Paste HTML manually when direct access is blocked."],
     ["Does the preview exactly match every social app?", "No. It is a local approximation based on common Open Graph and Twitter card tags. Each platform can cache or interpret metadata differently."],
-    ["Does this page crawl or store the URL?", "No. URL inspection starts only after you click Inspect and uses a direct browser GET. The tool does not store the page response on a server."],
+    ["Does this page crawl or store the URL?", "No. URL inspection starts only after you click Inspect and sends a direct browser GET to the selected public HTTPS URL. That site receives the URL path and query (the fragment is removed), your network address, and ordinary request metadata; browser cookies and the referrer are omitted. The request does not pass through a Nish proxy, and the tool does not store the page response on a server."],
   ],
   "timestamp-generator": [
     ["Which timestamp formats are available?", "The generator produces Discord's short time, long time, short date, long date, full date and time, and relative time tokens."],
@@ -118,7 +118,7 @@ export function getNishDiscordToolSeo(slug = "") {
   const tool = NISH_DISCORD_TOOL_BY_SLUG.get(resolvedSlug);
   if (tool?.slug === "webhook-sender") return DISCORD_WEBHOOK_STUDIO_SEO;
   const isHub = !tool;
-  const title = isHub ? `Nish Discord Tools | ${NISH_DISCORD_TOOLS.length} Free Browser-Only Discord Utilities` : `${tool.shortTitle} | Nish Discord Tools`;
+  const title = isHub ? `Nish Discord Tools | ${NISH_DISCORD_TOOLS.length} Free Browser-Based Discord Tools` : `${tool.shortTitle} | Nish Discord Tools`;
   const description = isHub
     ? `Explore ${NISH_DISCORD_TOOLS.length} browser-first Discord tools for webhooks, embeds, polls, bot development, server planning, images, and formatting. Local tools do not use a Nish API or database.`
     : tool.description;

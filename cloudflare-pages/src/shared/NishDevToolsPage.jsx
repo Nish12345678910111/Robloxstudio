@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { NISH_DEVTOOLS, NISH_DEVTOOLS_CATEGORIES, NISH_DEVTOOL_BY_SLUG } from "./nish-devtools-catalog.js";
 import { getBrowserToolRouteByPath, getBrowserToolRouteBySource } from "./browser-tools-catalog.js";
 import BrowserToolGuidance from "./BrowserToolGuidance.jsx";
+import { pushSpaRoute } from "./spa-navigation.js";
 import { NISH_DEVTOOL_DOCUMENT_BY_SLUG } from "./nish-devtools-documents.js";
 import { byteLength, formatBytes, runNishDevTool, sizeDelta } from "./nish-devtools-core.js";
 import { getNishDevToolSeo, NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
@@ -690,7 +691,7 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
 
   const navigate = useCallback(nextSlug => {
     const destination = toolHref(nextSlug, routeBase);
-    if (window.location.pathname !== destination) window.history.pushState({}, "", destination);
+    if (window.location.pathname !== destination) pushSpaRoute({}, destination);
     setSlug(nextSlug || "");
     setDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -931,11 +932,11 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
   const tourSteps = useMemo(() => tool ? [
     { title: `Start with ${tool.title}`, body: tool.description, selector: ".nd-tool-description" },
     { title: "Quick guide and sample", body: "Open the step-by-step instructions or load a safe sample. Samples are generated locally and stay in this browser.", selector: ".ndx-tool-guide" },
-    { title: tool.filesRequired ? "Choose local input" : "Enter your input", body: tool.filesRequired ? "Select a file from this device. It is processed in this browser and is not uploaded." : "Paste or type the value you want to process, then adjust any available settings.", selector: ".nd-input-panel" },
-    { title: "Run the tool", body: "Use the action button to validate and process your input. Errors appear here with a clear message; nothing is sent to a server.", selector: ".nd-action-row" },
+    { title: tool.filesRequired ? "Choose local input" : "Enter your input", body: tool.filesRequired ? "Select a file from this device. File-processing tools handle it in the browser; review this tool's notes before using any feature that sends a direct request." : "Paste or type the value you want to process, then adjust any available settings. Tools that query external services explain what is sent and where.", selector: ".nd-input-panel" },
+    { title: "Run the tool", body: "Use the action button to validate and process your input. Any request to an external endpoint is initiated from your browser and goes directly to that service, not through a Nish processing proxy. Review the tool's data-flow note before sending sensitive data.", selector: ".nd-action-row" },
     { title: "Review and copy the result", body: "Inspect the output, then copy, download, or route it to another browser tool when those actions are available.", selector: ".nd-output-panel" },
   ] : [
-    { title: "Welcome to Nish DevTools", body: "Browse browser-based developer, media, text, design, and everyday utilities. The current directory includes the full local tool catalog.", selector: ".nd-directory-heading" },
+    { title: "Welcome to Nish DevTools", body: "Browse browser-based developer, media, text, design, and everyday utilities. Most work is local; some tools make direct requests to public endpoints, as described in their data-flow notes.", selector: ".nd-directory-heading" },
     { title: "Find a tool", body: "Search by tool name, task, or keyword. Your search runs locally and does not require an account.", selector: ".nd-directory-search" },
     { title: "Filter by category", body: "Use category chips to narrow the directory. Filters combine with your search phrase.", selector: ".nd-directory .nd-category-pills" },
     { title: "Open a workspace", body: "Choose a tool card to open its dedicated route, sample, usage guide, validation, and output actions.", selector: ".nd-tool-cards" },
@@ -955,7 +956,7 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
         {!matchingTools.length && <p className="nd-no-results">No tools match that search. Try a shorter word.</p>}
         {visibleTools.length < matchingTools.length && <button type="button" className="nd-catalog-more" onClick={() => setVisibleCount(count => Math.min(matchingTools.length, count + CATALOG_BATCH_SIZE))}>Show more ({visibleTools.length}/{matchingTools.length})</button>}
       </nav>
-      <p className="nd-drawer-note">Your files stay in this browser.</p>
+      <p className="nd-drawer-note">Some tools make direct external requests. Review the data-flow note before using them.</p>
     </aside>
 
     <button type="button" className={`nd-floating-drawer-toggle${drawerOpen ? " is-open" : ""}`} aria-label={drawerOpen ? "Close tool browser" : "Browse Tools"} title="Browse Tools" aria-controls="nd-tool-drawer" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>
@@ -976,10 +977,10 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
       </header>
 
       {!tool ? <section className="nd-directory">
-        <div className="nd-directory-heading"><p className="nd-eyebrow">NISH DEVTOOLS</p><h1>{NISH_DEVTOOLS.length} tools.<br /><em>Right in your browser.</em></h1><p>Choose a tool to convert, format, or create files. Your files stay on this device.</p></div>
+        <div className="nd-directory-heading"><p className="nd-eyebrow">NISH DEVTOOLS</p><h1>{NISH_DEVTOOLS.length} tools.<br /><em>Right in your browser.</em></h1><p>Choose a browser tool to convert, format, or create. Most file operations are local; tools that contact public services make direct requests from your browser and identify the data flow before use.</p></div>
         <label className="nd-directory-search"><span aria-hidden="true">⌕</span><input aria-label={`Search ${NISH_DEVTOOLS.length} tools`} placeholder={TOOL_SEARCH_PLACEHOLDER} value={search} onChange={event => setSearch(event.target.value)} /></label>
         <div className="nd-category-pills" role="group" aria-label="Filter tools by category">{TOOL_FILTERS.map(filter => <button type="button" key={filter} className={category === filter ? "is-active" : ""} aria-pressed={category === filter} onClick={() => setCategory(filter)}>{filter}</button>)}</div>
-        <div className="nd-directory-summary"><span>Showing {visibleTools.length} of {matchingTools.length} tools</span><span className="nd-browser-note"><i /> Runs in your browser · No server</span></div>
+        <div className="nd-directory-summary"><span>Showing {visibleTools.length} of {matchingTools.length} tools</span><span className="nd-browser-note"><i /> Browser workspace · some direct requests</span></div>
         <div className="nd-catalog-progress" role="progressbar" aria-label="Tool catalog reveal progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={matchingTools.length ? Math.round(visibleTools.length / matchingTools.length * 100) : 0}><i style={{ width: `${matchingTools.length ? Math.round(visibleTools.length / matchingTools.length * 100) : 0}%` }} /></div>
         <div className="nd-tool-cards">{visibleTools.map(item => <a className="nd-tool-card" key={item.slug} href={toolHref(item.slug, routeBase)} onClick={event => { event.preventDefault(); navigate(item.slug); }}>
           <div className="nd-tool-card-top"><ToolIcon slug={item.slug} /><span className="nd-tool-category">{item.category}</span></div><h2>{item.title}</h2><p>{item.description}</p><span className="nd-card-open">Open tool <ArrowIcon /></span>
@@ -1020,7 +1021,7 @@ export default function NishDevToolsPage({ routeBase = ROOT_PATH } = {}) {
         {toolBrowserRoute && <BrowserToolGuidance route={toolBrowserRoute} />}
       </section>}
 
-      <footer className="nd-footer"><span>Your files stay in this browser. Nothing is uploaded.</span><LegalPolicyLinks /><a href="/home">← Back to projects</a></footer>
+      <footer className="nd-footer"><span>Browser-based workspace · Review each tool's data-flow note before using external requests.</span><LegalPolicyLinks /><a href="/home">← Back to projects</a></footer>
     </main>
   </div>;
 }

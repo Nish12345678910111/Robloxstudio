@@ -41,7 +41,7 @@ export const EXISTING_PRODUCTIONS = Object.freeze([
 
 export const DIRECTORY_ITEMS = Object.freeze([
   ...EXISTING_PRODUCTIONS.map(item => Object.freeze({ ...item, suiteSlug: "" })),
-  ...PRODUCTION_SUITES.map(suite => Object.freeze({ name: suite.title, shortName: suite.shortTitle, description: suite.description, category: suite.category, href: getProductionPath(suite.slug), icon: suite.icon, count: `${suite.tools.length} tools`, badge: "100% Browser", suiteSlug: suite.slug, searchTerms: suite.tools.map(tool => `${tool.title} ${tool.shortTitle} ${tool.slug} ${tool.description} ${tool.keywords.join(" ")}`).join(" ") })),
+  ...PRODUCTION_SUITES.map(suite => Object.freeze({ name: suite.title, shortName: suite.shortTitle, description: suite.description, category: suite.category, href: getProductionPath(suite.slug), icon: suite.icon, count: `${suite.tools.length} tools`, badge: "Browser UI", suiteSlug: suite.slug, searchTerms: suite.tools.map(tool => `${tool.title} ${tool.shortTitle} ${tool.slug} ${tool.description} ${tool.keywords.join(" ")}`).join(" ") })),
 ]);
 
 export function getProductionsDirectorySeo() {
@@ -53,9 +53,9 @@ export function getProductionsDirectorySeo() {
     canonical,
     siteName: "Nish Productions",
     jsonLd: { "@context": "https://schema.org", "@graph": [
-      { "@type": "CollectionPage", name: "All Nish Productions", description: "A searchable directory of browser-based Nish product suites.", url: canonical },
+      { "@type": "CollectionPage", name: "All Nish Productions", description: "A searchable directory of browser utilities, product suites, and account-backed Nish apps.", url: canonical },
       { "@type": "ItemList", name: "Nish Productions", numberOfItems: DIRECTORY_ITEMS.length, itemListElement: DIRECTORY_ITEMS.map((item, index) => ({ "@type": "ListItem", position: index + 1, name: item.name, url: `${NISH_DEVTOOLS_SITE_ORIGIN}${item.href}` })) },
-      { "@type": "FAQPage", mainEntity: [{ "@type": "Question", name: "Do browser tools require a Nish account?", acceptedAnswer: { "@type": "Answer", text: "Most listed utilities work directly in your browser. Product cards note where an account-based app is needed." } }, { "@type": "Question", name: "How do I find a production?", acceptedAnswer: { "@type": "Answer", text: "Use the live search field or choose a category filter, then open a suite card to launch its tools." } }] },
+      { "@type": "FAQPage", mainEntity: [{ "@type": "Question", name: "Do browser tools require a Nish account?", acceptedAnswer: { "@type": "Answer", text: "Many listed utilities work in a browser without an account. Product cards identify account-backed apps and restricted products." } }, { "@type": "Question", name: "Do tools send data to external services?", acceptedAnswer: { "@type": "Answer", text: "It depends on the tool. Local utilities process inputs in the browser; API and webhook tools can send direct requests to a destination you choose, and media previews can load from their source. Account-backed Nish apps use their own service flows. Open a tool's data-flow note before entering sensitive information." } }, { "@type": "Question", name: "How do I find a production?", acceptedAnswer: { "@type": "Answer", text: "Use the live search field or choose a category filter, then open a suite card to launch its tools." } }] },
     ] },
   };
 }

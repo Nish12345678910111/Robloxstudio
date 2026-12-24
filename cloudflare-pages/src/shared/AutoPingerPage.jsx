@@ -553,7 +553,7 @@ export default function AutoPingerPage() {
                 <div><span>SCHEDULE</span><b>{monitor.enabled ? INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds}s` : "Paused"}</b></div>
               </div>
               <div className="auto-pinger-monitor-actions">
-                <button type="button" className="auto-pinger-primary" onClick={() => void pingNow(monitor)} disabled={Boolean(busyKey)}>{busyKey === `ping:${monitor.id}` ? "Queuing…" : "Ping now"}</button>
+                <button type="button" className="auto-pinger-primary" onClick={() => void pingNow(monitor)} disabled={Boolean(busyKey) || !monitor.enabled} title={monitor.enabled ? "Queue one rate-limited check" : "Resume this monitor before requesting a manual check"}>{busyKey === `ping:${monitor.id}` ? "Queuing…" : "Ping now"}</button>
                 <button type="button" className="auto-pinger-secondary" onClick={() => void updateMonitor(monitor.id, { enabled: !monitor.enabled }, monitor.enabled ? "Monitor paused." : "Monitor resumed.")} disabled={Boolean(busyKey)}>{monitor.enabled ? "Pause" : "Resume"}</button>
                 <button type="button" className="auto-pinger-secondary" onClick={() => beginEdit(monitor)} disabled={Boolean(busyKey) || editingId === monitor.id}>Edit</button>
                 <button type="button" className="auto-pinger-danger" onClick={() => void deleteMonitor(monitor)} disabled={Boolean(busyKey)}>Delete</button>

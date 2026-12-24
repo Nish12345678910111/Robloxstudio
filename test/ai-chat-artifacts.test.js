@@ -121,7 +121,9 @@ test("AI artifact PostgreSQL writes are bounded, owner-scoped, quota-locked, and
     }
     if (normalized.startsWith("select count(*)::integer as artifact_count")) {
       const owned = [...records.values()].filter(item => item.userId === params[0] && Date.parse(item.expiresAt) > Date.now());
-      return { rows: [{ artifact_count: owned.length, storage_bytes: String(owned.reduce((sum, item) => sum + item.bytes.byteLength, 0)) }] };
+      const rowOverhead = Number(params[1]) || 0;
+      const storageBytes = owned.reduce((sum, item) => sum + item.bytes.byteLength + Buffer.byteLength(JSON.stringify(item.previewSpec) || "", "utf8") + rowOverhead, 0);
+      return { rows: [{ artifact_count: owned.length, storage_bytes: String(storageBytes) }] };
     }
     if (normalized.startsWith("insert into nish_ai_chat_artifacts_cloudphone")) {
       const [userId, requestKey, filename, bytes, sha256, pageCount, previewJson, ttlSeconds] = params;
@@ -162,9 +164,13 @@ test("AI artifact PostgreSQL writes are bounded, owner-scoped, quota-locked, and
     assert.equal(otherOwner.created, true, "one account cannot consume another owner's quota");
     assert.equal(records.size, 2);
     assert.equal(AI_CHAT_ARTIFACT_MAX_BYTES, 8 * 1024 * 1024);
-    assert.equal(AI_CHAT_ARTIFACT_MAX_COUNT, 10);
-    assert.equal(AI_CHAT_ARTIFACT_MAX_USER_BYTES, 32 * 1024 * 1024);
+    assert.equal(AI_CHAT_ARTIFACT_MAX_COUNT, 2);
+    assert.equal(AI_CHAT_ARTIFACT_MAX_USER_BYTES, 16 * 1024 * 1024);
     assert.equal(AI_CHAT_ARTIFACT_TTL_SECONDS, 86_400);
+    const usageQuery = calls.find(call => /select count\(\*\)::integer as artifact_count/i.test(call.sql));
+    assert.ok(usageQuery);
+    assert.match(usageQuery.sql, /octet_length\(preview_spec::text\)/i, "PDF preview metadata is included in per-owner storage accounting");
+    assert.ok(calls.some(call => /delete from nish_ai_chat_artifacts_cloudphone where user_id=\$1 and expires_at<=now\(\)/i.test(call.sql) && call.params[0] === OWNER_A), "expired rows owned by the saving account are pruned before quota checks");
     assert.ok(calls.some(call => /pg_advisory_xact_lock/.test(call.sql) && call.params[0] === `nish-ai-artifacts:${OWNER_A}`));
     const ownerSelects = calls.filter(call => /^\s*select\b/i.test(call.sql) && /nish_ai_chat_artifacts_cloudphone/i.test(call.sql));
     assert.ok(ownerSelects.every(call => call.sql.includes("user_id=$1") && [OWNER_A, OWNER_B].includes(call.params[0])), JSON.stringify(ownerSelects.map(call => ({ sql: call.sql, params: call.params }))));
@@ -261,7 +267,7 @@ test("Cloudflare Pages and the Vercel catch-all route generated PDF IDs to the a
   const pagesInvalid = await pagesArtifactGet({ request: invalidRequest, env: {}, params: { id: "not-a-uuid" } });
   assert.equal(pagesInvalid.status, 404);
   const vercelInvalid = await vercelCatchallGet(invalidRequest, { params: { path: ["ai-artifacts", "not-a-uuid"] } });
-  assert.equal(vercelInvalid.status, 404);
+  assert.equal(vercelInvalid.status, 401, "direct Vercel requests are rejected before route lookup unless they carry the trusted Pages relay marker");
 
   const validRequest = new Request(`${ORIGIN}/api/ai-artifacts/${PDF_ID}`, { headers: { origin: ORIGIN } });
   const pagesGet = await pagesArtifactGet({ request: validRequest, env: {}, params: { id: PDF_ID } });

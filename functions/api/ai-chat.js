@@ -7074,7 +7074,7 @@ export async function onRequestFreePost({ request, env = {}, browserImpl, public
   if (request.method.toUpperCase() !== "POST") return freeAIJson(request, { ok: false, error: "Method not allowed." }, 405, { allow: "GET, HEAD, POST, OPTIONS" });
   const contentType = String(request.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
   if (contentType !== "application/json") return freeAIJson(request, { ok: false, error: "Send a JSON request." }, 415);
-  const rateLimit = rateLimitImpl(clientIp(request), requestTime);
+  const rateLimit = rateLimitImpl(clientIp(request, env), requestTime);
   if (rateLimit.limited) {
     return freeAIJson(request, { ok: false, error: "The free API request limit has been reached. Please wait before retrying.", code: "FREE_AI_RATE_LIMIT" }, 429, {
       "retry-after": String(rateLimit.retryAfterSeconds),
@@ -7177,7 +7177,7 @@ export async function onRequestFreePost({ request, env = {}, browserImpl, public
       videoFrames,
       videoName,
       workspaceAttachments,
-      clientAddress: clientIp(request),
+      clientAddress: clientIp(request, env),
       generateTitle: false,
       directApiClient: true,
       strictToolAllowlist: true,
@@ -7234,8 +7234,8 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
       let summaryLimit;
       try {
         summaryLimit = typeof consumeAIConversationSummaryRateLimitImpl === "function"
-          ? await consumeAIConversationSummaryRateLimitImpl(user.id, clientIp(request), env, accountUser?.id || "")
-          : await consumeMainAIRequestRateLimit({ userId: user.id, accountUserId: accountUser?.id, ip: clientIp(request), env, action: "summarize" });
+          ? await consumeAIConversationSummaryRateLimitImpl(user.id, clientIp(request, env), env, accountUser?.id || "")
+          : await consumeMainAIRequestRateLimit({ userId: user.id, accountUserId: accountUser?.id, ip: clientIp(request, env), env, action: "summarize" });
       } catch {
         return json({ error: "Nish AI Chat's request limit could not be checked. Please retry shortly.", code: "AI_RATE_LIMIT_UNAVAILABLE" }, 503);
       }
@@ -7276,8 +7276,8 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
     let rateLimit;
     try {
       rateLimit = typeof consumeAIRateLimitImpl === "function"
-        ? await consumeAIRateLimitImpl(user.id, clientIp(request), env, accountUser?.id || "")
-        : await consumeMainAIRequestRateLimit({ userId: user.id, accountUserId: accountUser?.id, ip: clientIp(request), env });
+        ? await consumeAIRateLimitImpl(user.id, clientIp(request, env), env, accountUser?.id || "")
+        : await consumeMainAIRequestRateLimit({ userId: user.id, accountUserId: accountUser?.id, ip: clientIp(request, env), env });
     } catch {
       return json({ error: "Nish AI Chat's request limit could not be checked. Please retry shortly.", code: "AI_RATE_LIMIT_UNAVAILABLE" }, 503);
     }
@@ -7363,7 +7363,7 @@ export async function onRequestPost({ request, env, trustedTempAIChat = false, b
       videoFrames,
       videoName,
       workspaceAttachments,
-      clientAddress: clientIp(request),
+      clientAddress: clientIp(request, env),
       generateTitle: body?.generateTitle === true,
       directApiClient: trustedTempAIChat,
       selectedDatabaseId,

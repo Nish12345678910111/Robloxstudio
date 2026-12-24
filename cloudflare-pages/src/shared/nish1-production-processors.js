@@ -527,8 +527,8 @@ async function readResponsePreview(response, maximum = MAX_API_RESPONSE_BYTES) {
 
 export const NISH1_EXPERIENCES = Object.freeze([
   "pdf-compress", "pdf-convert", "pdf-sign", "pdf-ocr", "image-resize", "image-convert", "background-remover", "screenshot-annotator", "gif-maker", "audio-trimmer", "audio-convert", "video-trimmer", "video-details", "word-counter", "todo-list", "project-checklist", "pomodoro-timer", "focus-plan", "habit-report", "qr-generator", "qr-batch", "json-formatter", "json-to-csv", "text-diff", "text-cleaner", "regex-tester", "regex-library", "password-generator", "uuid-generator", "color-picker", "contrast-checker", "gradient-generator", "box-shadow-generator", "api-tester", "api-response-viewer", "html-formatter", "css-formatter", "csv-to-json", "csv-cleaner", "content-planner", "hashtag-organizer", "expansion:pdf-tools", "expansion:scratchpad", "expansion:habit-tracker",
-  "ohms-law", "led-resistor", "voltage-divider", "battery-runtime", "resistor-network",
-  "soil-volume", "plant-spacing", "succession-sow", "irrigation-runtime", "harvest-window",
+  "ohms-law", "led-resistor", "voltage-divider", "battery-runtime", "resistor-network", "resistor-color-code",
+  "soil-volume", "plant-spacing", "succession-sow", "irrigation-runtime", "harvest-window", "seed-start-calendar",
   "decision-matrix", "risk-register", "raci-matrix", "moscow-scope", "team-capacity",
   "wallpaper-roll", "tile-pack", "curtain-fabric", "doorway-fit", "trim-length",
   "dimensional-weight", "carton-fit", "shipment-weight", "void-fill", "pallet-load",
@@ -683,7 +683,7 @@ export async function runNish1ProductionTool(experience, values = {}, file = nul
     case "api-tester": case "api-response-viewer": {
       const url = safeDirectApiUrl(v.url); const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 10_000);
       try {
-        let options = { method: "GET", mode: "cors", credentials: "omit", redirect: "error", cache: "no-store", signal: controller.signal };
+        let options = { method: "GET", mode: "cors", credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", cache: "no-store", signal: controller.signal };
         if (experience === "api-tester") {
           const method = ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(v.method) ? v.method : "GET";
           const headers = v.headers ? JSON.parse(String(v.headers)) : {};
@@ -786,6 +786,21 @@ export async function runNish1ProductionTool(experience, values = {}, file = nul
       const voltage = optionalNumber(v.appliedVoltage, "Applied voltage (V)", 0.001, 100_000);
       return textResult(JSON.stringify({ mode, resistorCount: resistances.length, equivalentResistanceOhms: roundTo(equivalentOhms, 5), appliedVoltageV: voltage, estimatedTotalCurrentMilliAmps: voltage === null ? null : roundTo(voltage / equivalentOhms * 1000, 5), note: "Ideal resistor network; wiring, source limits, component tolerance, and power dissipation are not modeled." }, null, 2), "resistor-network-result.json", "application/json;charset=utf-8");
     }
+    case "resistor-color-code": {
+      const digitValues = { black: 0, brown: 1, red: 2, orange: 3, yellow: 4, green: 5, blue: 6, violet: 7, gray: 8, white: 9 };
+      const multipliers = { black: 1, brown: 10, red: 100, orange: 1000, yellow: 10000, green: 100000, blue: 1000000, violet: 10000000, gray: 100000000, white: 1000000000, gold: 0.1, silver: 0.01 };
+      const tolerances = { brown: 1, red: 2, green: 0.5, blue: 0.25, violet: 0.1, gray: 0.05, gold: 5, silver: 10, none: 20 };
+      const firstColor = String(v.firstBandColor || "");
+      const secondColor = String(v.secondBandColor || "");
+      const multiplierColor = String(v.multiplierColor || "");
+      const toleranceColor = String(v.toleranceColor || "");
+      if (!Object.prototype.hasOwnProperty.call(digitValues, firstColor) || !Object.prototype.hasOwnProperty.call(digitValues, secondColor)) throw new Error("Choose valid first and second significant-digit colors.");
+      if (!Object.prototype.hasOwnProperty.call(multipliers, multiplierColor)) throw new Error("Choose a valid multiplier band color.");
+      if (!Object.prototype.hasOwnProperty.call(tolerances, toleranceColor)) throw new Error("Choose a valid tolerance band color.");
+      const nominalOhms = (digitValues[firstColor] * 10 + digitValues[secondColor]) * multipliers[multiplierColor];
+      const tolerancePercent = tolerances[toleranceColor];
+      return textResult(JSON.stringify({ nominalResistanceOhms: roundTo(nominalOhms, 4), tolerancePercent, minimumResistanceOhms: roundTo(nominalOhms * (1 - tolerancePercent / 100), 4), maximumResistanceOhms: roundTo(nominalOhms * (1 + tolerancePercent / 100), 4), bandColors: [firstColor, secondColor, multiplierColor, toleranceColor], note: "Four-band nominal value estimate. Real component tolerance, temperature coefficient, measurement conditions, and resistor power rating are not checked." }, null, 2), "four-band-resistor-value.json", "application/json;charset=utf-8");
+    }
     case "soil-volume": {
       const length = requiredNumber(v.lengthM, "Bed length (m)", 0.001, 10_000);
       const width = requiredNumber(v.widthM, "Bed width (m)", 0.001, 10_000);
@@ -833,6 +848,16 @@ export async function runNish1ProductionTool(experience, values = {}, file = nul
       const earliestDays = requiredNumber(v.earliestMaturityDays, "Earliest maturity (days)", 1, 2000, true);
       const latestDays = requiredNumber(v.latestMaturityDays, "Latest maturity (days)", earliestDays, 3000, true);
       return textResult(JSON.stringify({ sowingDate: sowDate, earliestEstimatedHarvest: addDaysToIsoDate(sowDate, earliestDays), latestEstimatedHarvest: addDaysToIsoDate(sowDate, latestDays), earliestMaturityDays: earliestDays, latestMaturityDays: latestDays, note: "Calendar estimates use the user-provided maturity range; weather and cultivar conditions can shift actual harvest timing." }, null, 2), "harvest-window.json", "application/json;charset=utf-8");
+    }
+    case "seed-start-calendar": {
+      const lastFrostDate = String(v.lastFrostDate || "");
+      if (!validIsoDate(lastFrostDate)) throw new Error("Choose a valid average last-frost date for your location.");
+      const indoorStartDays = requiredNumber(v.indoorStartDaysBefore, "Indoor start lead time (days)", 0, 365, true);
+      const hardenOffDays = requiredNumber(v.hardenOffDays, "Hardening-off period (days)", 0, 60, true);
+      const transplantOffsetDays = requiredNumber(v.transplantDaysAfter, "Transplant offset from last frost (days)", -60, 180, true);
+      const directSowOffsetDays = requiredNumber(v.directSowDaysAfter, "Direct-sow offset from last frost (days)", -60, 180, true);
+      const transplantDate = addDaysToIsoDate(lastFrostDate, transplantOffsetDays);
+      return textResult(JSON.stringify({ averageLastFrostDate: lastFrostDate, startSeedsIndoors: addDaysToIsoDate(lastFrostDate, -indoorStartDays), beginHardeningOff: addDaysToIsoDate(transplantDate, -hardenOffDays), plannedTransplantDate: transplantDate, plannedDirectSowDate: addDaysToIsoDate(lastFrostDate, directSowOffsetDays), indoorStartDaysBeforeFrost: indoorStartDays, hardeningOffDays: hardenOffDays, transplantOffsetDays, directSowOffsetDays, note: "Planning calendar only. Use a locally appropriate frost date and adjust for crop variety, soil temperature, weather forecasts, and regional growing advice." }, null, 2), "seed-starting-calendar.json", "application/json;charset=utf-8");
     }
     case "decision-matrix": {
       const rows = delimitedRows(v.matrix, "decision matrix", { maxRows: 101, minColumns: 4 });

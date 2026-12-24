@@ -1,6 +1,7 @@
 const select = (key, label, values, initial = values[0]) => ({ key, label, type: "select", values, initial });
 const number = (key, label, initial, min = 0, max = 1_000_000, step = 1) => ({ key, label, type: "number", initial, min, max, step });
 const text = (key, label, initial = "") => ({ key, label, type: "text", initial });
+const password = (key, label, initial = "") => ({ key, label, type: "password", initial });
 const area = (key, label, initial = "") => ({ key, label, type: "textarea", initial });
 const date = (key, label, initial = "") => ({ key, label, type: "date", initial });
 const time = (key, label, initial = "09:00") => ({ key, label, type: "time", initial });
@@ -106,7 +107,7 @@ export const EXPANDED_CONTROLS_D = Object.freeze({
   "mouse-click-scroll-cps-test": [number("testSeconds", "Test duration (seconds)", 10, 3, 60, 1), select("mode", "Test", ["Click speed", "Scroll events", "Both"], "Both")],
   "webcam-mic-test-online": [select("test", "Test device", ["Camera preview", "Microphone level", "Camera and microphone"], "Camera and microphone"), check("mirror", "Mirror camera preview", true), check("noiseSuppression", "Request noise suppression", true)],
   "dead-pixel-screen-test": [check("includeGray", "Include gray and color bars", true)],
-  "aes-text-encrypt-decrypt": [select("mode", "Action", ["Encrypt", "Decrypt"], "Encrypt"), text("password", "Password (not saved)", ""), number("iterations", "PBKDF2 rounds", 210000, 100000, 600000, 10000)],
+  "aes-text-encrypt-decrypt": [select("mode", "Action", ["Encrypt", "Decrypt"], "Encrypt"), password("password", "Password (not saved)"), number("iterations", "PBKDF2 rounds", 210000, 100000, 600000, 10000)],
   "har-http-log-viewer": [text("filter", "Filter URL or status", ""), select("sort", "Sort by", ["Start time", "Duration", "Status", "URL"], "Start time"), check("showHeaders", "Show request and response headers", true)],
   "sql-in-browser-csv-query": [area("data", "Local CSV or JSON table data", "name,score\nAda,95\nLin,88\nSam,72"), area("query", "Read-only SELECT query", "SELECT name, score FROM data WHERE score >= 80 ORDER BY score DESC"), select("delimiter", "CSV delimiter", ["Comma", "Tab", "Semicolon"], "Comma")],
 });

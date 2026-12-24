@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { cookieValue } from "./http.js";
 import { findUserById } from "./db.js";
 
@@ -6,7 +7,17 @@ const encoder = new TextEncoder();
 const toBase64Url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const fromBase64Url = value => Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - value.length % 4) % 4)), c => c.charCodeAt(0));
 
-function secret(env) { return String(env.SESSION_SECRET || env.ADMIN_PASSWORD || ""); }
+function secret(env) {
+  const configured = String(env?.SESSION_SECRET || "");
+  if (configured) {
+    return Buffer.byteLength(configured, "utf8") >= 32 && configured.trim() ? configured : "";
+  }
+  const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "");
+  if (Buffer.byteLength(connectionKey, "utf8") < 32 || !connectionKey.trim()) return "";
+  // Reuse the already-required proxy secret only through a domain-separated
+  // signing key; raw transport credentials never sign account cookies.
+  return createHmac("sha256", connectionKey).update("nish-session-signing-v1", "utf8").digest("hex");
+}
 export const sessionSecretConfigured = env => Boolean(secret(env));
 async function hmacKey(value) {
   return crypto.subtle.importKey("raw", encoder.encode(value), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);

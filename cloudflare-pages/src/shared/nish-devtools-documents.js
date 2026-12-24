@@ -57,7 +57,7 @@ function buildSteps(tool) {
 function buildFeatures(tool) {
   const features = [
     `Focused ${tool.category.toLowerCase()} workflow: ${tool.description}`,
-    "Runs in the browser so the selected input is processed on this device rather than uploaded by Nish DevTools.",
+    "Runs in the browser without relaying inputs through a Nish processing proxy. If you choose an external lookup or API action, the destination may receive the URL or request data; check this tool's guide before submitting sensitive information.",
     ...controlFeatures(tool),
   ];
   if (tool.capture) features.push("Uses the browser's built-in media permission prompt for recording.");

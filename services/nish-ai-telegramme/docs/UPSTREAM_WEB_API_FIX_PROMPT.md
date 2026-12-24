@@ -17,7 +17,7 @@ ask for or expose real secrets, provider tokens, connection URLs or private user
    Present accurate current storage destinations, measured usage, quotas and temporary
    mode. Unknown provider/disk capacity must be marked unknown, not fabricated.
    Automatically create/migrate app-owned storage safely; do not repurpose another
-   application's `files`/`ai_memory` tables. Same URL is not authorization to read bot
+   application's `files`/`telegram_ai_memory` tables. Same URL is not authorization to read bot
    data. Keep user isolation, passwords and unrelated work intact.
 3. **Larger files:** implement bounded streaming/multipart or authenticated direct
    object-storage uploads if the deployment supports them; define supported limits,
@@ -175,10 +175,10 @@ handoff, not as a server-side Telegram action:
   source switch, SQL browsing, all-user dump or fabricated result. Registration in a
   prompt alone is not an implemented tool; test the actual schema and dispatcher.
 
-Telegram now stores originals in **public.ai_database.content BYTEA**, one file per row,
+Telegram now stores originals in **public.telegram_ai_database.content BYTEA**, one file per row,
 not buckets and not one row per byte. Its exact schema/ownership markers and safe
 migration are in docs/POSTGRES_BYTE_STORAGE.md in the Telegram repository. AI memory
-remains public.ai_memory. The bot preserves local-first fallback and internal SQLite
+remains public.telegram_ai_memory. The bot preserves local-first fallback and internal SQLite
 base64 compatibility; only PostgreSQL physical rows change to BYTEA.
 
 If you use the same database, do NOT auto-adopt/recreate the bot's table with an

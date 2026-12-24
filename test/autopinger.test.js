@@ -24,6 +24,7 @@ import { onRequest as pagesMiddleware } from "../functions/_middleware.js";
 const ORIGIN = "https://nishproductions.pages.dev";
 const OWNER = "b9c248e4-9c1a-4c3e-86e9-302b3a74e112";
 const MONITOR = "110ad872-2d32-4f67-927a-3ed3af9c2f7c";
+const TEST_DATABASE_CONNECTION_KEY = "pages-proxy-test-key-".padEnd(64, "p");
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 
 function request(path, { method = "GET", body, origin = method === "GET" ? undefined : ORIGIN } = {}) {
@@ -111,7 +112,7 @@ test("production Pages proxies Auto Pinger requests to Vercel without forwarding
       request: request("/api/autopinger/monitors"),
       env: {
         CF_PAGES_BRANCH: "main",
-        DATABASE_CONNECTION_KEY: "pages-proxy-test-key",
+        DATABASE_CONNECTION_KEY: TEST_DATABASE_CONNECTION_KEY,
         AUTO_PINGER_REGIONS: "us",
         AIVEN_DATABASE_URL: "postgres://pages-only-secret@example.invalid/db?sslmode=require",
       },
@@ -124,7 +125,7 @@ test("production Pages proxies Auto Pinger requests to Vercel without forwarding
     assert.equal(pagesHandlerCalls, 0);
     assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/autopinger/monitors");
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
-    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "pages-proxy-test-key");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), TEST_DATABASE_CONNECTION_KEY);
     assert.equal(upstreamRequest.headers.get("auto_pinger_regions"), null);
     assert.equal(upstreamRequest.headers.get("aiven_database_url"), null);
   } finally {
@@ -603,6 +604,19 @@ test("each configured US instance gets an independent authenticated health and m
   ]);
   assert.equal(JSON.stringify(data).includes(token), false, "the shared key is never returned to the signed-in browser");
   assert.doesNotMatch(JSON.stringify(data), /server-one\.example|server-two\.example|server-three\.example|Bearer|AUTO_PINGER_AUTH_KEY|d{16}/);
+
+  const cachedResponse = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
+  assert.deepEqual((await cachedResponse.json()).servers, data.servers);
+  assert.equal(healthCalls.length, 3, "a recent health result is reused for the configured 60-second cache window");
+  assert.equal(metricsCalls.length, 3, "the cached result includes its matching resource metrics");
+
+  const rotatedKeyResponse = await handlers.dispatch(request("/api/autopinger/servers/latency"), {
+    ...env,
+    AUTO_PINGER_AUTH_KEY: "c".repeat(64),
+  }, ["servers", "latency"], "GET");
+  assert.equal(rotatedKeyResponse.status, 200);
+  assert.equal(healthCalls.length, 6, "rotating the worker credential cannot reuse a probe authenticated with the previous key");
+  assert.equal(metricsCalls.length, 6, "metrics cache entries are also isolated across worker credentials");
 });
 
 test("a single health URL supplies metrics to only its own card", async () => {
@@ -883,6 +897,59 @@ test("storage changes an existing monitor's server region and queues its next pi
     targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "legacy-lane",
   }, env), error => error.code === "AUTOPINGER_INVALID_REGION");
   await store.close();
+});
+
+test("manual monitor pings enforce a database-backed cooldown and return a clear 429", async () => {
+  const queries = [];
+  let allowManualPing = true;
+  let monitorEnabled = true;
+  const poolFactory = () => connectThroughPoolQuery({
+    on() {},
+    async end() {},
+    async query(sqlValue, params = []) {
+      const sql = String(sqlValue).replace(/\s+/g, " ").trim();
+      queries.push({ sql, params: [...params] });
+      if (/^(BEGIN|COMMIT|ROLLBACK|DO|CREATE TABLE|CREATE INDEX|ALTER TABLE)/i.test(sql)
+        || sql.startsWith("SELECT pg_advisory_xact_lock")
+        || sql.startsWith("WITH migration AS")) return { rows: [] };
+      if (sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE}`)) {
+        assert.match(sql, /enabled IS TRUE/);
+        assert.match(sql, /manual_ping_requested_at IS NULL OR manual_ping_requested_at <= now\(\) - interval_seconds \* interval '1 second'/);
+        assert.match(sql, /last_checked_at IS NULL OR last_checked_at <= now\(\) - interval_seconds \* interval '1 second'/);
+        return { rows: allowManualPing && monitorEnabled ? [{ id: MONITOR }] : [] };
+      }
+      if (sql.startsWith(`SELECT enabled FROM public.${AUTO_PINGER_DATA_TABLE}`)) return { rows: [{ enabled: monitorEnabled }] };
+      throw new Error(`Unexpected query in manual-ping fixture: ${sql}`);
+    },
+  });
+  const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+  const env = { AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/pings?sslmode=require" };
+  try {
+    assert.equal(await store.requestImmediatePing(OWNER, MONITOR, env), true);
+    allowManualPing = false;
+    await assert.rejects(() => store.requestImmediatePing(OWNER, MONITOR, env), error => error.code === "AUTOPINGER_PING_COOLDOWN");
+    monitorEnabled = false;
+    await assert.rejects(() => store.requestImmediatePing(OWNER, MONITOR, env), error => error.code === "AUTOPINGER_MONITOR_DISABLED");
+    assert.ok(queries.some(({ sql }) => sql.includes("manual_ping_requested_at=now()")));
+  } finally { await store.close(); }
+
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    store: { requestImmediatePing: async () => { throw Object.assign(new Error("cooldown"), { code: "AUTOPINGER_PING_COOLDOWN" }); } },
+  });
+  const response = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}/ping`, { method: "POST" }), {}, ["monitors", MONITOR, "ping"], "POST");
+  assert.equal(response.status, 429);
+  assert.match((await response.json()).error, /pinged recently/i);
+
+  const pausedHandlers = createAutoPingerHandlers({
+    getUserImpl: async () => ({ id: OWNER }),
+    store: { requestImmediatePing: async () => { throw Object.assign(new Error("paused"), { code: "AUTOPINGER_MONITOR_DISABLED" }); } },
+  });
+  const paused = await pausedHandlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}/ping`, { method: "POST" }), {}, ["monitors", MONITOR, "ping"], "POST");
+  assert.equal(paused.status, 409);
+  assert.match((await paused.json()).error, /paused/i);
+  const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
+  assert.match(page, /disabled=\{Boolean\(busyKey\) \|\| !monitor\.enabled\}/);
 });
 
 test("Auto Pinger uses only the shared Aiven account database and ignores legacy shard bindings", () => {

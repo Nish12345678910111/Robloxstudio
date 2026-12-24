@@ -53,7 +53,7 @@ export default function ProductionsDirectoryPage() {
   return <div className="production-page production-directory-page">
     <header className="production-topbar"><a className="production-brand" href="/home"><span>n</span><b>Nish Productions</b></a><nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><span>All Productions</span></nav><a className="production-home-link production-more-link" href="/home/productions/more/all" aria-label="Explore More Productions">More Productions <b aria-hidden="true">↗</b></a></header>
     <main className="production-main">
-      <section className="production-directory-hero"><p className="production-eyebrow">NISH PRODUCTIONS · SUITE DIRECTORY</p><h1>Everything you can make.<br /><em>One launchpad.</em></h1><p>Pick a category, search for what you need, and open a focused workspace. Browser tools work on your device without a Nish API, proxy, or database.</p><div className="production-proof-pills"><span>{DIRECTORY_ITEMS.length} suites &amp; apps</span><span>100% browser tools available</span><span>One-click launch</span></div></section>
+      <section className="production-directory-hero"><p className="production-eyebrow">NISH PRODUCTIONS · SUITE DIRECTORY</p><h1>Everything you can make.<br /><em>One launchpad.</em></h1><p>Pick a category, search for what you need, and open a focused workspace. This directory includes browser utilities and account-backed Nish apps. Some tools process inputs locally; others can send direct requests to a destination you choose or load remote media. Check each product's data-flow notes before entering sensitive information.</p><div className="production-proof-pills"><span>{DIRECTORY_ITEMS.length} suites &amp; apps</span><span>Browser &amp; connected workflows</span><span>Tool-specific data notes</span></div></section>
       <section className="production-directory-controls" aria-label="Filter productions">
         <div className="production-selection-bar" ref={selectionBarRef}>
           <label className="production-search" htmlFor="production-picker"><span aria-hidden="true">⌕</span><input
@@ -95,6 +95,6 @@ export default function ProductionsDirectoryPage() {
       {!visible.length && <p className="production-empty">No productions match that search. Try a shorter phrase.</p>}
       <section className="production-directory-note"><b>Start with a suite</b><p>Open a suite to find a focused workspace, clear instructions, helpful examples, and answers to common questions. Use <kbd>Ctrl</kbd> or <kbd>⌘</kbd> + <kbd>K</kbd> anywhere to search the whole site.</p></section>
     </main>
-    <footer className="production-footer"><a href="/home">← Nish Productions</a><span>Client-side tools stay in the browser</span><LegalPolicyLinks /></footer>
+    <footer className="production-footer"><a href="/home">← Nish Productions</a><span>Browser tools, account-backed apps, and direct connections are labeled by product</span><LegalPolicyLinks /></footer>
   </div>;
 }
