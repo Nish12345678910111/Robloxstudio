@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { createBotHandler } from "../src/bot.js";
+import { createBotHandler, extractGroupPrompt } from "../src/bot.js";
 import { createConcurrencyLimiter, createUserRateLimiter } from "../src/rateLimiter.js";
 import { chunkTelegramMessage } from "../src/telegramClient.js";
 import { createAppServer } from "../src/server.js";
@@ -45,6 +45,95 @@ it('reads uploaded and reply files in memory and sends binary artifacts without 
   assert.equal(h.documents[0].bytes.toString(), '%PDF-1.4');
   assert.ok([...h.sent, ...h.edits].every(t => t.length <= 4096));
 });
+it('requires the exact group bot mention and preserves request text on either side of it', () => {
+  assert.equal(extractGroupPrompt({ text: '/start' }, 'testbot'), null);
+  assert.equal(extractGroupPrompt({ text: '/start@otherbot' }, 'testbot'), null);
+  assert.equal(extractGroupPrompt({ text: 'hello @testbotx' }, 'testbot'), null);
+  assert.deepEqual(extractGroupPrompt({ text: '/start@testbot' }, 'testbot'), { type: 'command', command: 'start', args: '' });
+  assert.deepEqual(extractGroupPrompt({ text: '@testbot What is 2 + 2?' }, 'testbot'), { type: 'chat', prompt: 'What is 2 + 2?' });
+  assert.deepEqual(extractGroupPrompt({ text: 'What is 2 + 2? @testbot' }, 'testbot'), { type: 'chat', prompt: 'What is 2 + 2?' });
+  assert.deepEqual(extractGroupPrompt({ text: '@testbot /login secret-value' }, 'testbot'), { type: 'command', command: 'login', args: 'secret-value' });
+  assert.equal(extractGroupPrompt({ text: 'follow-up without mention', reply_to_message: { from: { id: 42 } } }, 'testbot', 42), null);
+});
+
+it('routes addressed group start through business authentication and ignores unaddressed start', async () => {
+  const calls = [], sent = [];
+  let aiCalls = 0;
+  const bot = createBotHandler({
+    config: { streamEditIntervalMs: 400 },
+    botInfo: { id: 42, username: 'testbot' },
+    business: { handle: async input => {
+      calls.push(input);
+      if (input.command === 'start') { await input.send('This group is supported; private login is safer.'); return true; }
+      return true;
+    } },
+    telegram: { sendMessage: async (_chatId, text) => { sent.push(text); return { message_id: sent.length }; } },
+    rateLimiter: createUserRateLimiter({ maxPerMinute: 20 }),
+    concurrencyLimiter: createConcurrencyLimiter({ maxConcurrent: 1 }),
+    aiClient: { streamChat: async () => { aiCalls++; return { content: 'unexpected' }; } },
+  });
+  const update = text => bot.handleUpdate({ message: {
+    message_id: 1, from: { id: 11 }, chat: { id: -1001, type: 'supergroup' }, text,
+  } });
+  try {
+    await update('/start');
+    await update('/start@otherbot');
+    assert.equal(calls.length, 0, 'unaddressed commands and commands for another bot are ignored');
+    await update('/start@testbot');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].command, 'start');
+    assert.equal(calls[0].message.chat.type, 'supergroup');
+    assert.match(sent.at(-1), /This group is supported/);
+    assert.equal(aiCalls, 0, 'group /start is handled by business/auth logic, not AI');
+  } finally { bot.close(); }
+});
+
+it('never checks a group password until Telegram confirms its message was deleted', async () => {
+  const sent = [], businessCalls = [], deletions = [], logs = [];
+  let deleteConfirmed = false, aiCalls = 0;
+  const bot = createBotHandler({
+    config: { streamEditIntervalMs: 400 },
+    botInfo: { id: 42, username: 'testbot' },
+    business: { handle: async input => { businessCalls.push(input); return true; } },
+    telegram: {
+      sendMessage: async (_chatId, text) => { sent.push(text); return { message_id: sent.length }; },
+      editMessageText: async () => {},
+      deleteMessage: async (...args) => { deletions.push(args); return deleteConfirmed; },
+    },
+    rateLimiter: createUserRateLimiter({ maxPerMinute: 20 }),
+    concurrencyLimiter: createConcurrencyLimiter({ maxConcurrent: 1 }),
+    logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
+    aiClient: { streamChat: async () => { aiCalls++; return { content: 'unexpected' }; } },
+  });
+  const update = (message_id, update_id, text = '/login@testbot fake-group-password') => bot.handleUpdate({ update_id, message: {
+    message_id,
+    from: { id: 11 },
+    chat: { id: -1001, type: 'supergroup' },
+    text,
+  } });
+  try {
+    await update(1, 1001);
+    assert.equal(businessCalls.length, 0);
+    assert.equal(aiCalls, 0);
+    assert.match(sent.at(-1), /did not check that group password/i);
+    assert.doesNotMatch(sent.join('\n'), /fake-group-password/);
+
+    deleteConfirmed = true;
+    await update(2, 1002);
+    assert.equal(businessCalls.length, 1);
+    assert.equal(businessCalls[0].credentialMessageDeleted, true);
+    assert.equal(businessCalls[0].botUsername, 'testbot');
+    assert.equal(businessCalls[0].command, 'login');
+    assert.equal(businessCalls[0].args, 'fake-group-password');
+    assert.equal(businessCalls[0].rawText, '', 'the credential is not copied into ordinary message context');
+    assert.equal(businessCalls[0].text, '', 'the credential is not copied into the business text field');
+    assert.deepEqual(Object.keys(businessCalls[0].message).sort(), ['chat', 'from', 'message_id'], 'the original password-bearing Telegram body is withheld from business logic');
+    assert.equal(JSON.stringify(logs).includes('fake-group-password'), false, 'password is never written to application logs');
+    assert.equal(aiCalls, 0, 'login credentials never reach the AI client');
+    assert.equal(deletions.length, 2);
+  } finally { bot.close(); }
+});
+
 it('isolates users, keeps only temporary turns, clears context and ignores group chatter', async () => {
   const h = harness();
   await h.update('one'); await h.update('two');
@@ -55,8 +144,13 @@ it('isolates users, keeps only temporary turns, clears context and ignores group
   assert.equal(h.calls[3].messages.length, 1);
   await h.update('chatter', { chat: { id: -1, type: 'group' } });
   assert.equal(h.calls.length, 4);
-  await h.update('@testbot explain trees', { chat: { id: -1, type: 'group' } });
+  await h.update('/start', { chat: { id: -1, type: 'group' } });
+  assert.equal(h.calls.length, 4, 'unaddressed group commands are ignored');
+  await h.update('Please explain trees @testbot', { chat: { id: -1, type: 'group' } });
   assert.equal(h.calls.length, 5);
+  assert.equal(h.calls.at(-1).currentUserRequest, 'Please explain trees', 'prompt text before the mention is preserved');
+  await h.update('@testbot explain roots', { chat: { id: -1, type: 'group' } });
+  assert.equal(h.calls.length, 6);
 });
 it('chunks large Unicode replies', () => {
   for (const part of chunkTelegramMessage('hello 😀 '.repeat(3000))) assert.ok(part.length <= 4096);

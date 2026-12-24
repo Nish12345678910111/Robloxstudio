@@ -8,7 +8,7 @@ import { onRequestGet as phoneGet } from "../../../functions/api/phones/[id].js"
 import { onRequestPost as phoneStop } from "../../../functions/api/phones/[runId]/stop.js";
 import { onRequestDelete as phoneDelete } from "../../../functions/api/phones/[runId]/delete.js";
 import { onRequestGet as usersGet, onRequestPost as userPresencePost } from "../../../functions/api/users.js";
-import { handlePresenceRequest, presenceOptionsResponse } from "../../../functions/_lib/presence.js";
+import { handlePresenceRequest, presenceOptionsResponse, readPresenceSnapshot } from "../../../functions/_lib/presence.js";
 import { onRequestGet as chatGet, onRequestPost as chatPost, onRequestPatch as chatPatch, onRequestDelete as chatDelete } from "../../../functions/api/chat.js";
 import { onRequestGet as friendsGet, onRequestPost as friendsPost, onRequestPatch as friendsPatch, onRequestDelete as friendsDelete } from "../../../functions/api/friends.js";
 import { onRequestGet as messageRequestsGet, onRequestPost as messageRequestsPost } from "../../../functions/api/message-requests.js";
@@ -72,6 +72,17 @@ async function dispatch(request, context, method) {
     if (!trustedPagesProxy) return json({ error: "not found" }, 404);
     if (method === "OPTIONS") return presenceOptionsResponse(request, { trustedVercelProxy: true });
     return handlePresenceRequest({ request, env, trustedVercelProxy: true });
+  }
+  if (parts.length === 2 && parts[0] === "presence" && parts[1] === "snapshot") {
+    // This read-only aggregate avoids manufacturing a new browser heartbeat just
+    // to inspect counts. The Vercel origin is never a public unauthenticated route.
+    if (!trustedPagesProxy) return json({ error: "not found" }, 404);
+    if (method !== "GET") return json({ error: "method not allowed" }, 405, { allow: "GET" });
+    try {
+      return json(await readPresenceSnapshot({ env, trustedVercelProxy: true }));
+    } catch {
+      return json({ error: "Live telemetry is unavailable." }, 503);
+    }
   }
   if (parts.length === 1 && parts[0] === "message-requests" && method === "GET") return messageRequestsGet({ request, env });
   if (parts.length === 2 && parts[0] === "message-requests" && method === "POST") return messageRequestsPost({ request, env, params: { numericId: parts[1] } });

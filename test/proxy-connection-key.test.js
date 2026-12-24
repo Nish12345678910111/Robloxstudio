@@ -66,6 +66,9 @@ test("Vercel API catch-all exposes login, Create account, current-user, and logo
       liveNow: 0,
       services: { devtools: 0, aichat: 0, chat: 0, cloudphone: 0 },
     });
+    const snapshot = await dispatch("GET", ["presence", "snapshot"]);
+    assert.equal(snapshot.status, 503, "the aggregate read fails closed when its configured database is unavailable");
+    assert.deepEqual(await snapshot.json(), { error: "Live telemetry is unavailable." });
   } finally {
     if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = previousDatabaseUrl;
@@ -103,6 +106,15 @@ test("Vercel rejects marked Pages-proxy requests without the shared key", async 
     });
     const allowed = await vercelApiPost(validMarker, { params: Promise.resolve({ path: ["not-a-real-route"] }) });
     assert.equal(allowed.status, 404);
+
+    const directSnapshot = await vercelApiGet(new Request("https://nishcloudphone.vercel.app/api/presence/snapshot"), {
+      params: Promise.resolve({ path: ["presence", "snapshot"] }),
+    });
+    assert.equal(directSnapshot.status, 404, "the Vercel origin never exposes an unauthenticated telemetry read");
+    const forgedSnapshot = await vercelApiGet(new Request("https://nishcloudphone.vercel.app/api/presence/snapshot", {
+      headers: { "x-ncp-api-proxy": "cloudflare-pages", "x-database-connection-key": "wrong-test-key" },
+    }), { params: Promise.resolve({ path: ["presence", "snapshot"] }) });
+    assert.equal(forgedSnapshot.status, 401, "an invalid Pages marker/key is rejected before route dispatch");
   } finally {
     if (previous === undefined) delete process.env.DATABASE_CONNECTION_KEY;
     else process.env.DATABASE_CONNECTION_KEY = previous;

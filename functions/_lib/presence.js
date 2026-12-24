@@ -174,6 +174,18 @@ async function readSnapshot(client) {
   };
 }
 
+/** Read aggregate telemetry without creating or refreshing a visitor session. */
+export async function readPresenceSnapshot({ env, trustedVercelProxy = false }, dependencies = {}) {
+  const databaseConfig = presenceDatabaseConfig(env, trustedVercelProxy);
+  if (!databaseConfig) throw new Error("Live telemetry is not configured.");
+  const connect = dependencies.withClient || withDatabaseClient;
+  const snapshot = await connect(databaseConfig.databaseEnv, async client => {
+    await ensurePresenceSchema(client, databaseConfig.databaseUrl);
+    return readSnapshot(client);
+  });
+  return { ...snapshot, observedAt: new Date((dependencies.now || Date.now)()).toISOString(), sessionWindowSeconds: PRESENCE_TTL_SECONDS };
+}
+
 async function commitWithSnapshot(client, status = 200, retryAfter = null) {
   const snapshot = await readSnapshot(client);
   await client.query("COMMIT");

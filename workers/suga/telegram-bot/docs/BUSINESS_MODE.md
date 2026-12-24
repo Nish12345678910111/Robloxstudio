@@ -92,13 +92,22 @@ configured IDs; OAuth credentials never go to arbitrary source hosts, Nish or Op
 
 ## Authentication and ownership
 
-Only private chat can unlock the bot. `/start` preserves `Hi! How can I help you today!`
-then explains login. Operator: `/ownerlogin YOUR_OWNER_PASSWORD`, never in a group.
-The first valid owner login binds the single owner to that real sender; another
-sender cannot take ownership even with the owner password. Owner recovery requires
-an operator-controlled stopped-DB recovery; there is no in-chat ownership takeover.
-Employee: `/login YOUR_CHAT_PASSWORD`. A matching password grants private chat and
-personal notes/reminders; approval is required for structured business workflows.
+Private chat login: `/start` preserves `Hi! How can I help you today!` then explains
+private login. Operator: `/ownerlogin YOUR_OWNER_PASSWORD`, private chat only. The first
+valid owner login binds the single owner to that real sender; another sender cannot
+take ownership even with the owner password. Owner recovery requires an operator-
+controlled stopped-DB recovery; there is no in-chat ownership takeover. Employee:
+`/login YOUR_CHAT_PASSWORD`. A matching password grants private chat and personal
+notes/reminders; approval is required for structured business workflows.
+
+In groups, `/start` explains how to unlock that group. Group access and memory are
+scoped by both the actual group and sender; a private-chat session is not group access.
+The bot handles only exact `@botusername` mentions and commands addressed as
+`/command@botusername`. Group owner login is refused. A group `/login@botusername
+PASSWORD` is passed to password verification only when Telegram confirms deletion of
+the credential message; otherwise it is refused without checking the password. Since
+delete success does not guarantee removal from backups or clients, recommend private
+login instead. Credentials are excluded from ordinary message and AI context fields.
 
 Owner `/members` lists runtime IDs; `/approve ID` and `/revoke ID` propose changes
 requiring the owner's `/confirm TOKEN`. This is not an env ID allowlist. Employees

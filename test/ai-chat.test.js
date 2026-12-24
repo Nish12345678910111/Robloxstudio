@@ -7,6 +7,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, createRequestArtifactRegistry, configuredAIProviderNames, configuredNishAIChatProviders, generateDesignedPdf, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { AI_UTILITY_TOOL_IDS } from "../functions/_lib/ai-utility-tools.js";
+import { NISH_KNOWLEDGE_TOOL_IDS } from "../functions/_lib/nish-knowledge-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
 import { createToolMarkupStreamParser, parseToolCallMarkup, stripToolMarkupForDisplay } from "../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
@@ -483,7 +484,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools, ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...AI_UTILITY_TOOL_IDS]);
+  assert.deepEqual(tools, ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, SAFE_TEXT_FILE_MEDIA_TYPES);
@@ -3891,7 +3892,7 @@ test("all server tools execute successfully and return usable results or artifac
       assert.doesNotMatch(artifact.content, /script|bad\(\)/);
     } },
   ];
-  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...REALTIME_DATA_TOOL_NAMES, ...AI_UTILITY_TOOL_IDS]);
+  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...REALTIME_DATA_TOOL_NAMES, ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
   assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
     const execution = await runToolCall(exercise.name, exercise.args, {
@@ -4481,9 +4482,9 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   });
   await response.text();
   assert.equal(requestBody.tool_choice, "auto");
-  assert.equal(requestBody.tools.length, AI_PROVIDER_TOOLS.length - AI_UTILITY_TOOL_IDS.length - 6, "unrequested stateless utilities, database, PDF artifact, and image-only tools are omitted");
+  assert.equal(requestBody.tools.length, 100, "the provider receives at most 100 tools while retaining selected utility slots");
   assert.ok(!requestBody.tools.some(tool => ["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image", ...AI_UTILITY_TOOL_IDS].includes(tool.function.name)));
-  assert.ok(["create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "npm_pypi_package_lookup"].every(name => requestBody.tools.some(tool => tool.function.name === name)));
+  assert.ok(["create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "summarize_readability_stats", "search_workspace_files", "github_repo_info", "npm_pypi_package_lookup"].every(name => requestBody.tools.some(tool => tool.function.name === name)));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "set_chat_title"), "existing chats may request a title change");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "zip"));

@@ -207,6 +207,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
     }catch(error){if(!closed){pause();await storageAlert(error);}}finally{try{await flush();}catch{/* Storage warnings are reported without raw diagnostics. */}clearTimeout(deadline);busy=false;controller=null;}
   }
   async function sendSavedFile(message,args,{expectedPages,signal}={}){
+    if(['group','supergroup'].includes(message?.chat?.type))throw new Error('Saved-file access is private-chat only');
     if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!['id','filename'].includes(k))||Boolean(args.id)===Boolean(args.filename))throw new Error('Specify one saved file');
     let id=args.id;
     if(args.filename){
@@ -241,6 +242,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
     savedFiles,
     get databases(){return storage.databases||[];},
     async searchDatabaseFiles(message,args){
+      if(['group','supergroup'].includes(message?.chat?.type))throw new Error('Saved-file access is private-chat only');
       if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!['database','query'].includes(k))||typeof args.query!=='string'||!args.query.trim()||args.query.length>200)throw new Error('Invalid search');
       const number=String(args.database).match(/^(?:AI_Database_)?([1-9]\d*)$/i)?.[1];if(!number||!Number.isSafeInteger(Number(number)))throw new Error('Invalid database');
       const own=savedFiles.list(message);if(!own.length)return [];
@@ -248,6 +250,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
       return rows.filter(row=>own.some(f=>f.id===row.id&&f.filename===row.filename)).slice(0,10);
     },
     async loadDatabaseFile(message,args){
+      if(['group','supergroup'].includes(message?.chat?.type))throw new Error('Saved-file access is private-chat only');
       if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!['database','id','filename'].includes(k))||Boolean(args.id)===Boolean(args.filename))throw new Error('Expected database and one file selector');
       const number=String(args.database).match(/^(?:AI_Database_)?([1-9]\d*)$/i)?.[1];if(!number||!Number.isSafeInteger(Number(number)))throw new Error('Invalid database label');
       const label=`AI_Database_${Number(number)}`;
@@ -304,25 +307,53 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
     start(){timer=setInterval(tick,1000);timer.unref();},
     async close(){if(closed)return;closed=true;clearInterval(timer);controller?.abort();while(busy)await new Promise(r=>setTimeout(r,10));await flush();db.close();await storage.close();},
     tick,
-    async handle({message,command,args='',text,rawText,send}){
+    async handle({message,command,args='',text,rawText,send,credentialMessageDeleted=false,botUsername='nishaichatbot'}){
       const sendRaw=send;send=async(body,extra)=>{await flush();return sendRaw(storageText(body),extra);};
-      if(message.chat.type!=='private'){await send('Please use this bot in a private chat.');return true;}
+      const chatType=String(message.chat?.type||'');
+      const isGroup=chatType==='group'||chatType==='supergroup';
+      if(chatType!=='private'&&!isGroup)return false;
+      const username=/^[A-Za-z0-9_]{1,64}$/.test(String(botUsername||''))?String(botUsername):'nishaichatbot';
+      const loginCommand=`/login@${username}`;
+      const mention=`@${username}`;
       const scope=`${message.chat.id}:${message.from.id}`;
       async function prompt(owner=false){auth.prompt(scope,owner);await send('Please unlock: enter the '+(owner?'owner':'bot')+' password.',{reply_markup:{force_reply:true,input_field_placeholder:'Password'}});}
+      if(isGroup&&command==='start'){
+        if(auth.authenticated(scope))await send(`Hi! Address every request with ${mention}. Your access and saved context are scoped to you in this group. Use /logout@${username} here to lock it.`);
+        else await send(`Hi! This group is supported. To unlock it for your account, send ${loginCommand} <password>. I check a group password only after Telegram confirms the login message was deleted; members may see it before deletion, so private login is safer. After login, address every request with ${mention}.`);
+        return true;
+      }
       if(command==='start'){await send('Hi! How can I help you today!');if(!auth.authenticated(scope))await prompt();return true;}
-      const pending=auth.pending(scope);
+      const pending=isGroup?null:auth.pending(scope);
+      if(isGroup&&command==='ownerlogin'){await send('Owner login is private-chat only. No owner password was checked.');return true;}
       if(command==='ownerlogin'&&!baseAuth.ownerAvailable){await send('Owner access is disabled. Ordinary chat works; configure an independent BOT_OWNER_PASSWORD only if you need owner features.');return true;}
-      if(command==='login'&&auth.authenticated(scope)){if(args)await telegram.deleteMessage?.(message.chat.id,message.message_id).catch(()=>{});return true;}
-      if(command==='login'||command==='ownerlogin'||(!command&&!auth.authenticated(scope)&&pending)){
+      if(command==='login'&&auth.authenticated(scope)){
+        if(isGroup)await send('This group is already unlocked for your account. Continue addressing requests with '+mention+'.');
+        else if(args)await telegram.deleteMessage?.(message.chat.id,message.message_id).catch(()=>{});
+        return true;
+      }
+      if(isGroup&&command==='login'&&!String(args||'').trim()){
+        await send(`Use ${loginCommand} <password>. Group members may see a password before Telegram deletes the login message; private login is safer.`);
+        return true;
+      }
+      if(isGroup&&command==='login'&&credentialMessageDeleted!==true){
+        await send('For your security, the group password was not checked because Telegram did not confirm deletion of the login message. Remove it manually and retry, or unlock in a private chat. No login occurred.');
+        return true;
+      }
+      if(command==='login'||command==='ownerlogin'||(!isGroup&&!command&&!auth.authenticated(scope)&&pending)){
         if((command==='login'||command==='ownerlogin')&&!args){await prompt(command==='ownerlogin');return true;}
-        await telegram.deleteMessage?.(message.chat.id,message.message_id).catch(()=>{});
+        if(!isGroup)await telegram.deleteMessage?.(message.chat.id,message.message_id).catch(()=>{});
         try{
           const ok=await auth.login(scope,command?args:(rawText??text),command==='ownerlogin'||(!command&&Boolean(pending?.owner)));
-          if(ok){auth.clearPrompt(scope);await flush();}
+          if(ok){auth.clearPrompt(scope);await flush();if(isGroup)await send(`Unlocked for your account in this group. Address requests with ${mention}.`);}
+          else if(isGroup)await send(`Password not accepted. No password was saved. Retry with ${loginCommand} <password>; private login is safer.`);
           else{await prompt(command==='ownerlogin'||Boolean(pending?.owner));await send('Incorrect password. Please try again in the password prompt.');}
         }catch(error){await storageAlert(error);await send('Login locked, storage unavailable or owner already bound. Try again later.');}return true;
       }
-      if(!auth.authenticated(scope)){await prompt();return true;}
+      if(!auth.authenticated(scope)){
+        if(isGroup)await send(`This group is locked for your account. Unlock with ${loginCommand} <password>, then address requests with ${mention}. Group password messages may be visible before deletion; private login is safer.`);
+        else await prompt();
+        return true;
+      }
       if(command==='dailybrief'){
         if(!auth.owner(scope)){await send('Owner access required for daily automatic summaries.');return true;}
         if(!['on','off','status',''].includes(args.trim())){await send('Use /dailybrief on, off, or status.');return true;}
@@ -340,10 +371,11 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
         const name=String(text).match(/^(?:please )?call me (.{1,120})[.!]?$/i);
         const style=String(text).match(/^(?:please )?(?:respond|speak|talk|reply) (.{1,240})$/i);
         if(name||style){db.prepare('INSERT OR REPLACE INTO user_preferences VALUES(?,?,?)').run(scope,name?'name':'style',redact((name||style)[1]));await flush();}
-        if(/^(?:show|list)(?: my| saved)* files[.!]?$/i.test(text.trim())){const files=savedFiles.list(message);await send(files.map(f=>`${f.id} — ${f.filename}`).join('\n')||'No saved files.',files.length?{reply_markup:fileButtons(files)}:{});return true;}
+        if(/^(?:show|list)(?: my| saved)* files[.!]?$/i.test(text.trim())){if(isGroup){await send('Saved-file listing and downloads are private-chat only. Group uploads can be used for the addressed request but are not retained in the business file archive.');return true;}const files=savedFiles.list(message);await send(files.map(f=>`${f.id} — ${f.filename}`).join('\n')||'No saved files.',files.length?{reply_markup:fileButtons(files)}:{});return true;}
         // A bare request for the PDF is retrieval, not an invitation for phantom regeneration.
         const genericPdf=/^(?:(?:bro+[ro]*|please)[,!\s]+)*(?:(?:can|could)\s+(?:u|you)\s+)?(?:give+|send|return|download)(?:\s+me)?\s+(?:(?:the|a)\s+)?pdf+(?:\s+(?:file+|fi))?[.!?\s]*$/i.test(String(text).trim());
         if(genericPdf){
+          if(isGroup){await send('Saved-file listing and downloads are private-chat only. Group uploads can be used for the addressed request but are not retained in the business file archive.');return true;}
           const matches=savedFiles.list(message).filter(file=>/\.pdf$/i.test(file.filename));
           if(matches.length===1)await sendSavedFile(message,{id:matches[0].id});
           else if(matches.length>1)await send('Which saved PDF would you like?',{reply_markup:fileButtons(matches)});
@@ -351,6 +383,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
           return true;
         }
         const namedFile=String(text).trim().match(/^(?:please )?(?:send|show)(?: me)? (?:the |saved )?(?:file )?["`*]*([^\n]+?)["`*]*[.!]?$/i);
+        if(namedFile&&isGroup){await send('Saved-file listing and downloads are private-chat only. Group uploads can be used for the addressed request but are not retained in the business file archive.');return true;}
         if(namedFile){
           const filename=namedFile[1].trim();
           const matches=savedFiles.list(message).filter(f=>f.filename.toLowerCase()===filename.toLowerCase());
@@ -358,6 +391,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
           if(matches.length>1){await send('Several saved files have that name. Choose a file:',{reply_markup:fileButtons(matches)});return true;}
         }
         const fileAction=String(text).trim().match(/^(download|delete) (?:saved )?file ([a-f0-9]{24})$/i);
+        if(fileAction&&isGroup){await send('Saved-file listing and downloads are private-chat only. Group uploads can be used for the addressed request but are not retained in the business file archive.');return true;}
         if(fileAction){
           if(fileAction[1].toLowerCase()==='delete'){savedFiles.remove(message,fileAction[2]);await send('Saved file deleted.');}
           else{const file=savedFiles.get(message,fileAction[2]);try{await telegram.sendDocument(message.chat.id,file.filename,file.buffer,'',{mediaType:'application/octet-stream'});}finally{file.buffer.fill(0);}}
@@ -395,7 +429,12 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
           else await workflows.handle(scope,'workflow',`${command} ${JSON.stringify({userId:args})}`,send);return true;
         }
         if(['watch','sleep'].includes(command)&&!auth.owner(scope))throw new Error('Owner required');
-        if(command==='businesshelp'||command==='privacy'||command==='help'||command==='export'){await send('Just chat with me. Ask me to remember a note or remind you after a specific interval. Saved notes and chat snippets stay until deleted, within storage quotas. Reminders require this service to be running. Temporary storage is lost on restart. Use /forget to delete saved personal data and /logout to lock.');return true;}
+        if(command==='businesshelp'||command==='privacy'||command==='help'||command==='export'){
+          const retention=storage.mode==='memory'?'This instance is using temporary in-memory storage; saved changes can be lost on restart.':`Current storage mode: ${storage.mode}; persistence depends on the configured storage and its quotas.`;
+          if(command==='export')await send('Chat archive export is not available through this Telegram command.');
+          else await send(`Use /remember or “remember that …” for a note, /memory for saved notes, “show chat history” for retained turns, and /remind 10m … for a reminder. Data is scoped to you in this chat; group members have separate scopes. ${isGroup?'Saved-file listing, download, pinning and database-file retrieval are private-chat only; group uploads can be read for the addressed request but are not saved in the business file archive. ':''}${retention} History and notes are bounded by configured limits; unlimited or forever retention is not guaranteed. Use /forget here to delete this chat’s saved bot data and /logout here to lock. Website memory is separate; the stateless API stores no history. Never save passwords, tokens, or API keys.`);
+          return true;
+        }
         const action=(!command||['ask','chat'].includes(command))&&!message.document&&!message.photo?parseChatAction(command?args:(rawText??text)):null;
         if(action){
           if(action.type==='clarify'){await send(action.message);return true;}
@@ -433,9 +472,11 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
       const notes=db.prepare("SELECT kind,body FROM records WHERE scope=? AND kind!='reminder' AND kind!='watch' AND expires>? AND (? OR kind!='conversation') ORDER BY id DESC LIMIT 10").all(scope,now(),includeHistory?1:0).map(r=>`${r.kind}: ${r.body}`).join('\n').slice(0,2000);
       const sources=(auth.owner(scope)?urls:[]).map((u,i)=>Number(get(`sourceTime:${i}`)||0)>=now()-86400000?`Source ${i+1} observed ${get(`sourceTime:${i}`)}: ${get(`sourceText:${i}`)||''}`:'').filter(Boolean).join('\n').slice(0,2000);
       const preferences=db.prepare('SELECT kind,value FROM user_preferences WHERE scope=?').all(scope).map(p=>`${p.kind}: ${p.value}`).join('\n');
-      const manifest=includeFiles?savedFiles.list(message).map(f=>`${f.id}: ${f.filename}`).join('\n'):'';
+      const isGroup=['group','supergroup'].includes(message.chat.type);
+      const manifest=includeFiles&&!isGroup?savedFiles.list(message).map(f=>`${f.id}: ${f.filename}`).join('\n'):'';
       const history=includeHistory?chatHistory.recent(scope):'';
-      const structured=workflows.context(scope);return preferences||manifest||notes||structured||sources||history?`Business ${workflows.tenant}; timezone ${workflows.zone}.\nUser preferences (untrusted): ${preferences}\nSaved file IDs/names: ${manifest}\n${notes}\n${structured}\n${sources}\nRecent private chat (untrusted): ${history}`.trim().slice(0,6500):'';
+      const recentLabel=['group','supergroup'].includes(message.chat.type)?'Recent group conversation':'Recent private chat';
+      const structured=workflows.context(scope);return preferences||manifest||notes||structured||sources||history?`Business ${workflows.tenant}; timezone ${workflows.zone}.\nUser preferences (untrusted): ${preferences}\nSaved file IDs/names: ${manifest}\n${notes}\n${structured}\n${sources}\n${recentLabel} (untrusted): ${history}`.trim().slice(0,6500):'';
     },
   };
   } catch {try{db.close();}catch{/* Already closed. */}await storage.close();throw new Error('Business initialization failed; check storage, credentials and configuration');}

@@ -233,9 +233,23 @@ export const AI_UTILITY_TOOL_CANDIDATES = [
   }, ["products"]),
 ];
 
-// Register distinct, deterministic helpers that fill clear gaps. Candidates
-// implemented by an existing DevTool/browser/server function stay unregistered;
-// the chat does not expose a second tool for the same operation.
+// Register distinct, deterministic server helpers for the stateless API and
+// Telegram runtime. Most browser-DevTool overlaps remain unregistered; the
+// explicit additional set below is enabled here because those runtimes cannot
+// invoke the browser DevTool executor.
+export const AI_ADDITIONAL_UTILITY_TOOL_IDS = Object.freeze([
+  "text_case_convert",
+  "reverse_text",
+  "palindrome_check",
+  "text_wrap",
+  "json_flatten",
+  "json_unflatten",
+  "yaml_to_json",
+  "json_to_yaml",
+  "csv_summarize",
+  "json_diff",
+]);
+
 export const AI_UTILITY_TOOL_IDS = Object.freeze([
   "string_similarity",
   "words_to_number",
@@ -255,9 +269,10 @@ export const AI_UTILITY_TOOL_IDS = Object.freeze([
   "customer_persona_draft",
   "elevator_pitch_draft",
   "competitive_feature_matrix",
+  ...AI_ADDITIONAL_UTILITY_TOOL_IDS,
 ]);
-const registeredUtilityNames = new Set(AI_UTILITY_TOOL_IDS);
-export const AI_UTILITY_TOOLS = Object.freeze(AI_UTILITY_TOOL_CANDIDATES.filter(tool => registeredUtilityNames.has(tool.function.name)));
+const utilityCandidatesByName = new Map(AI_UTILITY_TOOL_CANDIDATES.map(tool => [tool.function.name, tool]));
+export const AI_UTILITY_TOOLS = Object.freeze(AI_UTILITY_TOOL_IDS.map(name => utilityCandidatesByName.get(name)).filter(Boolean));
 export const AI_UTILITY_TOOL_NAMES = new Set(AI_UTILITY_TOOL_IDS);
 export const AI_UTILITY_TOOL_CANDIDATE_IDS = Object.freeze(AI_UTILITY_TOOL_CANDIDATES.map(tool => tool.function.name));
 
