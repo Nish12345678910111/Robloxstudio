@@ -1,6 +1,8 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
 import { getBrowserToolRouteBySource, getBrowserToolSeo } from "./browser-tools-catalog.js";
 import { NISH1_PRODUCTION_SUITES } from "./nish1-production-catalog.js";
+import { PRODUCTION_PRESENCE_DISCLOSURE } from "./production-presence-disclosure.js";
+import { getProductionNetworkDisclosure } from "./production-network-disclosures.js";
 
 export type ProductionToolDefinition = {
   slug: string;
@@ -23,7 +25,20 @@ export type ProductionSuiteDefinition = {
   category: "Gaming" | "AI & Creators" | "Developer & Security" | "Web & Design";
   icon: string;
   tools: readonly ProductionToolDefinition[];
+  faqs?: readonly (readonly [string, string])[];
 };
+
+const PROMPT_HANDOFF_KINDS = new Set(["prompt-library", "system-prompt", "schema-builder", "image-prompt", "few-shot", "prompt-compare", "prompt-chain", "bug-prompt", "persona", "constraint-library"]);
+
+function buildProductionToolFlowFaq(kind: string): string {
+  if (["api-tester", "api-response-viewer", "youtube-thumbnail"].includes(kind)) {
+    return getProductionNetworkDisclosure(kind);
+  }
+  if (PROMPT_HANDOFF_KINDS.has(kind)) {
+    return "Choosing Open in Nish AI Chat explicitly hands the selected prompt to that separate account-backed app in this browser; it is not submitted automatically. If you send it from chat, that service processes the request with its configured AI providers.";
+  }
+  return "This tool's calculations and file operations do not make a direct external request. Any optional remote preview or handoff is described before you use it.";
+}
 
 function makeTool(slug: string, title: string, description: string, kind: string, keywords: string[] = []): ProductionToolDefinition {
   const shortTitle = title.split(/[—–(]/)[0].trim();
@@ -33,11 +48,13 @@ function makeTool(slug: string, title: string, description: string, kind: string
     guide: Object.freeze([
       `Start with ${shortTitle.toLowerCase()}: ${description}`,
       "Enter or choose your values in the first panel. Use the sample button if you want a safe example.",
-      "Review the result on this device, then copy it or download a local file. No Nish API or database is used.",
+      "Review the result on this device, then copy it or download a local file. Read the data-flow note for any optional preview or handoff.",
     ]),
     faqs: Object.freeze([
-      Object.freeze([`How do I use ${shortTitle}?`, `Enter the values shown in the form, review the browser-generated result, then copy or download it. ${description}`] as const),
-      Object.freeze([`Does ${shortTitle} upload my data?`, "No. This tool processes text, calculations, or selected files in your browser. It does not call a Nish server, backend proxy, or database." ] as const),
+      Object.freeze([`How do I use ${shortTitle}?`, `Enter the values shown in the form, review the result, then copy or download it. ${description}`] as const),
+      Object.freeze([`Where is ${shortTitle} data processed?`, `The tool's calculations and selected-file operations run in this browser. ${PRODUCTION_PRESENCE_DISCLOSURE}`] as const),
+      Object.freeze(["Can an optional action send data elsewhere?", buildProductionToolFlowFaq(kind)] as const),
+      Object.freeze([`Can I rely on ${shortTitle}'s result without checking it?`, "Treat the output as a practical starting point. Review the result and verify details that depend on current platform rules, professional guidance, or your own configuration before using it." ] as const),
     ]),
     clientOnly: true as const,
   });
@@ -195,14 +212,34 @@ function buildProductionSearchIntentKeywords(tool: ProductionToolDefinition): re
 }
 
 const BASE_PRODUCTION_SUITES: readonly ProductionSuiteDefinition[] = Object.freeze([BLOXFORGE, CRAFTCORE, PROMPTVAULT, CREATORKIT, SHIELD, WEBCRAFT, STUDYLAB, ...NISH1_PRODUCTION_SUITES]);
+
+function buildProductionSuiteFaqs(suite: ProductionSuiteDefinition): readonly (readonly [string, string])[] {
+  const toolNames = suite.tools.map(tool => tool.shortTitle).join(", ");
+  const hasDirectApiTools = suite.tools.some(tool => tool.experience === "api-tester" || tool.experience === "api-response-viewer");
+  const hasRemoteMedia = suite.tools.some(tool => tool.kind === "youtube-thumbnail");
+  const hasPromptHandoff = suite.slug === "ai-prompts";
+  const dataFlows = [
+    "Most calculations and local-file processing happen in your browser.",
+        ...(hasDirectApiTools ? suite.tools.filter(tool => ["api-tester", "api-response-viewer"].includes(tool.experience || "")).map(tool => `${tool.shortTitle}: ${getProductionNetworkDisclosure(tool.experience || "")}`) : []),
+        ...(hasRemoteMedia ? [getProductionNetworkDisclosure("youtube-thumbnail")] : []),
+    ...(hasPromptHandoff ? ["PromptVault's Open in Nish AI Chat control transfers selected prompt text to that account-backed app only when you choose it; the handoff is not automatically submitted to an AI provider."] : []),
+    PRODUCTION_PRESENCE_DISCLOSURE,
+  ].join(" ");
+  return Object.freeze([
+    Object.freeze([`What can I do with ${suite.shortTitle}?`, `${suite.description} The suite includes ${toolNames}.`] as const),
+    Object.freeze([`Do I need an account or installation for ${suite.shortTitle}?`, "No account or software installation is required for these browser tool workspaces. Open a tool in a modern browser with JavaScript enabled; its page explains any browser-specific requirements and optional service connections."] as const),
+    Object.freeze(["Where is my input processed, and what can leave the browser?", dataFlows] as const),
+  ]);
+}
+
 export const PRODUCTION_SEARCH_INTENT_KEYWORDS: readonly string[] = Object.freeze(BASE_PRODUCTION_SUITES.flatMap(suite => suite.tools.flatMap(tool => buildProductionSearchIntentKeywords(tool))));
-export const PRODUCTION_SUITES: readonly ProductionSuiteDefinition[] = Object.freeze(BASE_PRODUCTION_SUITES.map(suite => Object.freeze({
-  ...suite,
-  tools: Object.freeze(suite.tools.map(tool => Object.freeze({
+export const PRODUCTION_SUITES: readonly ProductionSuiteDefinition[] = Object.freeze(BASE_PRODUCTION_SUITES.map(suite => {
+  const tools = Object.freeze(suite.tools.map(tool => Object.freeze({
     ...tool,
     keywords: Object.freeze([...new Set([...tool.keywords, ...buildProductionSearchIntentKeywords(tool)])]),
-  }))),
-})));
+  })));
+  return Object.freeze({ ...suite, tools, faqs: suite.faqs || buildProductionSuiteFaqs({ ...suite, tools }) });
+}));
 export const PRODUCTIONS_BY_SLUG = new Map(PRODUCTION_SUITES.map(suite => [suite.slug, suite]));
 export const PRODUCTION_TOOL_BY_PATH = new Map(PRODUCTION_SUITES.flatMap(suite => suite.tools.map(tool => [`/${suite.slug}/${tool.slug}`, { suite, tool }] as const)));
 export const PRODUCTION_CATEGORIES = Object.freeze(["All", "Gaming", "AI & Creators", "Developer & Security", "Web & Design"] as const);
@@ -235,15 +272,15 @@ export function getProductionSeo(suiteSlug: string, toolSlug = "") {
     return Object.freeze({ ...browserMetadata, keywords: Object.freeze([...new Set([...browserMetadata.keywords, ...(tool?.keywords || [])])]) });
   }
   const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${tool ? getProductionPath(suite.slug, tool.slug) : getProductionPath(suite.slug)}`;
-  const title = tool ? `${tool.title} | ${suite.shortTitle} | Nish Productions` : `${suite.title} | Browser-Only Tools`;
-  const description = tool ? tool.description : `${suite.description} Explore ${suite.tools.length} free client-side tools in Nish ${suite.shortTitle}.`;
-  const faqItems = tool ? tool.faqs : [[`What is ${suite.shortTitle}?`, suite.description], ["Do these tools use a server?", "No. Suite tools run in the browser and do not require a Nish API, backend proxy, or database."]];
+  const title = tool ? `${tool.title} | ${suite.shortTitle} | Nish Productions` : `${suite.title} | Browser Tools`;
+  const description = tool ? tool.description : `${suite.description} Explore ${suite.tools.length} browser-based workspaces in Nish ${suite.shortTitle}.`;
+  const faqItems = tool ? tool.faqs : (suite.faqs || buildProductionSuiteFaqs(suite));
   const appNode = tool
     ? { "@type": "SoftwareApplication", name: tool.title, description, url: canonical, applicationCategory: "UtilitiesApplication", operatingSystem: "Any modern web browser", browserRequirements: "JavaScript enabled", isAccessibleForFree: true, offers: { "@type": "Offer", price: "0", priceCurrency: "USD" } }
     : { "@type": "CollectionPage", name: suite.title, description, url: canonical, mainEntity: { "@type": "ItemList", numberOfItems: suite.tools.length, itemListElement: suite.tools.map((item, index) => ({ "@type": "ListItem", position: index + 1, name: item.title, url: `${NISH_DEVTOOLS_SITE_ORIGIN}${getProductionPath(suite.slug, item.slug)}` })) } };
   const faq = { "@type": "FAQPage", mainEntity: faqItems.map(([question, answer]) => ({ "@type": "Question", name: question, acceptedAnswer: { "@type": "Answer", text: answer } })) };
   const breadcrumb = { "@type": "BreadcrumbList", itemListElement: [{ "@type": "ListItem", position: 1, name: "Nish Productions", item: `${NISH_DEVTOOLS_SITE_ORIGIN}/home` }, { "@type": "ListItem", position: 2, name: suite.shortTitle, item: `${NISH_DEVTOOLS_SITE_ORIGIN}/${suite.slug}` }, ...(tool ? [{ "@type": "ListItem", position: 3, name: tool.shortTitle, item: canonical }] : [])] };
-  return Object.freeze({ title, description, canonical, siteName: "Nish Productions", keywords: [...(tool?.keywords || []), suite.shortTitle, "browser-only tools", "free online utility"], jsonLd: { "@context": "https://schema.org", "@graph": [appNode, breadcrumb, faq] }, tool, suite, faqs: faqItems });
+  return Object.freeze({ title, description, canonical, siteName: "Nish Productions", keywords: [...(tool?.keywords || []), suite.shortTitle, "browser tools", "free online utility"], jsonLd: { "@context": "https://schema.org", "@graph": [appNode, breadcrumb, faq] }, tool, suite, faqs: faqItems });
 }
 
 export const PRODUCTION_ROUTE_PATHS: readonly string[] = Object.freeze([

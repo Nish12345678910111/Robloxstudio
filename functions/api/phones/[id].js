@@ -11,6 +11,8 @@ export async function onRequestGet({ request, env, params }) {
   try {
     await ensureSchema(env);
     const phone = await getPhoneForUser(user, String(params.id || ""), env);
-    return phone ? json({ phone }) : json({ error: "not found" }, 404);
+    if (!phone) return json({ error: "not found" }, 404);
+    const { tunnel_url: _legacyDirectTunnelUrl, ...safePhone } = phone;
+    return json({ phone: safePhone });
   } catch { return json({ error: "not found" }, 404); }
 }

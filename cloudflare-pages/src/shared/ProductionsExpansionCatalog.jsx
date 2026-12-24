@@ -69,10 +69,10 @@ export default function ProductionsExpansionCatalog() {
 
     <main className="production-main productions-expansion-main">
       <section className="production-directory-hero" aria-labelledby="more-productions-heading">
-        <p className="production-eyebrow">NISH · BROWSER-ONLY DIRECTORY</p>
-        <h1 id="more-productions-heading">More Productions.<br /><em>Made for your browser.</em></h1>
-        <p>Explore existing production suites and new focused utilities. Search, filter, and sort in this page; tools that process files or text run locally without a Nish server, proxy, or database.</p>
-        <div className="production-proof-pills"><span>100% client-side</span><span>No backend</span><span>Local files stay local</span></div>
+        <p className="production-eyebrow">NISH · TOOL CATALOG</p>
+        <h1 id="more-productions-heading">More Productions.<br /><em>Built for focused work.</em></h1>
+        <p>Explore existing suites and new browser utilities. Most tools process text and files locally; some optional features send direct requests to a service you choose, load remote media, or hand a prompt to Nish AI Chat when you select that action. Each workspace explains its data flow before use.</p>
+        <div className="production-proof-pills"><span>Local and connected workflows</span><span>Direct requests where selected</span><span>Tool-specific data notes</span></div>
       </section>
 
       <section className="production-directory-controls" aria-label="Search and filter productions">
@@ -93,7 +93,7 @@ export default function ProductionsExpansionCatalog() {
 
       <section className="production-directory-grid" aria-label="Production catalog">
         {visible.map(item => <article className="production-card" key={item.key}>
-          <div className="production-card-top"><span className="production-card-icon" aria-hidden="true">{item.icon}</span><span className={`production-card-badge${item.isNew ? " is-new" : ""}`}>{item.isNew ? "NEW" : "LOCAL"}</span></div>
+          <div className="production-card-top"><span className="production-card-icon" aria-hidden="true">{item.icon}</span><span className={`production-card-badge${item.isNew ? " is-new" : ""}`}>{item.isNew ? "NEW" : "BROWSER UI"}</span></div>
           <p className="production-card-category">{item.category} · {item.kind}</p>
           <h2>{item.title}</h2>
           <p className="production-card-description">{item.description}</p>

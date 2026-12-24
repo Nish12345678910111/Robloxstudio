@@ -87,8 +87,8 @@ function LuauAuditorTool({ route }) {
       <section className="luau-auditor-hero">
         <p className="browser-tools-eyebrow">ROBLOX · STATIC REVIEW</p>
         <h1>{route.title}</h1>
-        <p>{route.description} Your source never leaves this browser tab.</p>
-        <div className="luau-auditor-badges"><span>✓ 100% Browser</span><span>◇ No Server</span><span>Static checks only</span><span>Never executes code</span></div>
+        <p>{route.description} The source is scanned locally and is not submitted to an external service.</p>
+        <div className="luau-auditor-badges"><span>Browser-processed</span><span>No Nish processing proxy</span><span>Static checks only</span><span>Never executes code</span></div>
       </section>
 
       <section className="luau-auditor-workspace" aria-label="Luau source audit workspace">
@@ -118,7 +118,7 @@ function LuauAuditorTool({ route }) {
         </div>
       </section>
       <BrowserToolGuidance route={route} />
-      <footer className="luau-auditor-footer"><a href="/home/productions">← All Productions</a><span>Local processing · No Nish API · No database</span><LegalPolicyLinks /></footer>
+      <footer className="luau-auditor-footer"><a href="/home/productions">← All Productions</a><span>Static analysis in this browser · No Nish processing proxy</span><LegalPolicyLinks /></footer>
     </main>
   </div>;
 }

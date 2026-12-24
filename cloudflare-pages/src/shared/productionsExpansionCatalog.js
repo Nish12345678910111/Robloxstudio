@@ -138,11 +138,11 @@ export function getProductionsMoreSeo(pathname = PRODUCTIONS_MORE_HUB_PATH) {
   const canonicalPath = tool?.path || PRODUCTIONS_MORE_HUB_PATH;
   const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${canonicalPath}`;
   const title = tool ? `${tool.title} | Nish Productions` : "More Productions | Browser Tools & Studios | Nish Productions";
-  const description = tool?.description || "Search production suites and browser utilities plus 12 new client-side tools for PDFs, media, design, developers, productivity, Roblox, and Discord.";
-  const keywords = tool?.keywords || ["More Productions", "browser tools", "browser-only utilities", "Nish Productions", "client-side tools"];
+  const description = tool?.description || "Search production suites and browser utilities plus 12 new local tools for PDFs, media, design, developers, productivity, Roblox, and Discord.";
+  const keywords = tool?.keywords || ["More Productions", "browser tools", "client-side utilities", "Nish Productions", "local browser tools"];
   const faqItems = tool?.faqs || [
-    ["What is More Productions?", "A searchable, browser-only catalog of Nish production suites and a new collection of local utilities for documents, media, design, productivity, and developer workflows."],
-    ["Do the new tools upload files or text?", "No. The new utilities process selected files and text in this browser. They do not use a Nish API, backend proxy, or database."],
+    ["What is More Productions?", "A searchable catalog of Nish browser utilities and production suites. Most tools process text or files locally, while optional external requests, remote previews, and prompt handoffs are explained on the relevant workspace page."],
+    ["Do the new utilities upload files or text?", "The new PDF, media, drawing, and text utilities process their selected inputs in this browser and do not upload them to a Nish data-processing endpoint. Other suites in this catalog can offer direct requests to external endpoints or explicit handoffs; review each workspace's data-flow note."],
   ];
   const howToSteps = tool?.guide || [
     "Search the catalog or choose one of the six categories to narrow the list.",

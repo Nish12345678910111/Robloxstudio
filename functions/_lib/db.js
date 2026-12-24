@@ -7,6 +7,9 @@ const root = globalThis;
 const pools = root.__ncpPagesPools || (root.__ncpPagesPools = new Map());
 const schemaRuns = root.__ncpPagesSchemaRuns || (root.__ncpPagesSchemaRuns = new Map());
 export const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+export const MAX_USER_ACCOUNT_COUNT = 25_000;
+export const MAX_PHONE_HISTORY_ROWS_PER_USER = 50;
+export const PHONE_CREATE_COOLDOWN_SECONDS = 8;
 const AUTH_RATE_LIMIT_RETENTION_MS = 10 * 60_000;
 const dbUrl = env => String(env.AIVEN_DATABASE_URL || env.DATABASE_URL || "");
 export const dbConfigured = env => Boolean(dbUrl(env));
@@ -189,6 +192,7 @@ const DDL = [
   `CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx ON push_subscriptions_cloudphone(user_id)`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS signup_ip TEXT`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS last_ip TEXT`,
+  `CREATE INDEX IF NOT EXISTS users_cloudphone_signup_ip_idx ON users_cloudphone (signup_ip, created_at DESC)`,
   `CREATE TABLE IF NOT EXISTS nish_ai_chat_artifacts_cloudphone (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id UUID NOT NULL REFERENCES users_cloudphone(id) ON DELETE CASCADE,
@@ -451,6 +455,15 @@ export async function createUser(name, username, password, ip, env) {
   try {
     await client.query("BEGIN");
     inTransaction = true;
+    // Serialize new accounts across isolates so the static global ceiling is
+    // enforced even when several registrations race at the final slot.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["ncp-user-account-cap-v1"]);
+    const accountCount = await client.query("SELECT COUNT(*)::bigint AS account_count FROM users_cloudphone");
+    if (Number(accountCount.rows?.[0]?.account_count) >= MAX_USER_ACCOUNT_COUNT) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+      return { accountLimitReached: true };
+    }
     if (ip) {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`ncp-signup:${ip}`]);
       const { rows } = await client.query(
@@ -509,7 +522,10 @@ export async function revokeUserSessions(id, env) {
 }
 
 export async function touchLogin(id, env) { return query(env, `UPDATE users_cloudphone SET last_login_at=now(),last_seen_at=now() WHERE id=$1`, [id]); }
-export async function touchPresence(id, env) { return query(env, `UPDATE users_cloudphone SET last_seen_at=now() WHERE id=$1`, [id]); }
+export async function touchPresence(id, env) {
+  return query(env, `UPDATE users_cloudphone SET last_seen_at=now()
+    WHERE id=$1 AND (last_seen_at IS NULL OR last_seen_at <= now()-interval '30 seconds')`, [id]);
+}
 export async function findUserByNumericId(numericId, env) {
   const { rows } = await query(env, `SELECT id,numeric_id,name,username,role,last_seen_at FROM users_cloudphone WHERE numeric_id=$1 LIMIT 1`, [numericId]);
   return rows[0] || null;
@@ -518,7 +534,7 @@ export async function listUsers(env) {
   const { rows } = await query(env, `SELECT numeric_id,name,username,role,created_at,last_seen_at,
     COALESCE(last_seen_at,last_login_at) AS last_online_at,
     COALESCE(last_seen_at > now()-interval '90 seconds',false) AS online
-    FROM users_cloudphone ORDER BY COALESCE(last_seen_at > now()-interval '90 seconds',false) DESC, COALESCE(last_seen_at,last_login_at,created_at) DESC, numeric_id ASC`);
+    FROM users_cloudphone ORDER BY COALESCE(last_seen_at > now()-interval '90 seconds',false) DESC, COALESCE(last_seen_at,last_login_at,created_at) DESC, numeric_id ASC LIMIT 1000`);
   return rows;
 }
 
@@ -644,28 +660,105 @@ export async function respondMessageRequest(recipientId, senderId, action, env) 
     WHERE recipient_id=$1 AND sender_id=$2 AND status='pending' RETURNING status`, [recipientId,senderId,status]);
   return Boolean(rows[0]);
 }
+export const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 5;
+const PUSH_ENDPOINT_RE = /^https:\/\//i;
+const PUSH_KEY_RE = /^[A-Za-z0-9_-]+={0,2}$/;
+
 export async function savePushSubscription(userId, subscription, env) {
-  const { rows } = await query(env, `INSERT INTO push_subscriptions_cloudphone(user_id,endpoint,p256dh,auth)
-    VALUES($1,$2,$3,$4) ON CONFLICT(endpoint) DO UPDATE SET user_id=EXCLUDED.user_id,
-      p256dh=EXCLUDED.p256dh,auth=EXCLUDED.auth,updated_at=now()
-    RETURNING id`, [userId,subscription.endpoint,subscription.keys.p256dh,subscription.keys.auth]);
-  return rows[0] || null;
+  const owner = String(userId || "");
+  const endpoint = String(subscription?.endpoint || "");
+  const p256dh = String(subscription?.keys?.p256dh || "");
+  const auth = String(subscription?.keys?.auth || "");
+  if (!owner || endpoint.length > 2048 || !PUSH_ENDPOINT_RE.test(endpoint)
+    || p256dh.length < 16 || p256dh.length > 256 || !PUSH_KEY_RE.test(p256dh)
+    || auth.length < 16 || auth.length > 128 || !PUSH_KEY_RE.test(auth)) {
+    throw Object.assign(new TypeError("Push subscription fields are invalid."), { code: "PUSH_SUBSCRIPTION_INVALID" });
+  }
+  let parsedEndpoint;
+  try { parsedEndpoint = new URL(endpoint); } catch {}
+  if (!parsedEndpoint || parsedEndpoint.protocol !== "https:" || parsedEndpoint.username || parsedEndpoint.password) {
+    throw Object.assign(new TypeError("Push subscription endpoint is invalid."), { code: "PUSH_SUBSCRIPTION_INVALID" });
+  }
+
+  const client = await pool(env).connect();
+  let transaction = false;
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    transaction = true;
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`ncp-push-subscriptions:${owner}`]);
+    const existing = await client.query("SELECT user_id FROM push_subscriptions_cloudphone WHERE endpoint=$1 FOR UPDATE", [endpoint]);
+    if (existing.rows[0] && String(existing.rows[0].user_id) !== owner) {
+      throw Object.assign(new Error("This push endpoint is already attached to another account."), { code: "PUSH_SUBSCRIPTION_OWNED" });
+    }
+    if (!existing.rows[0]) {
+      const count = await client.query("SELECT count(*)::integer AS subscription_count FROM push_subscriptions_cloudphone WHERE user_id=$1", [owner]);
+      if (Number(count.rows[0]?.subscription_count) >= MAX_PUSH_SUBSCRIPTIONS_PER_USER) {
+        throw Object.assign(new Error("This account has reached its push subscription limit."), { code: "PUSH_SUBSCRIPTION_LIMIT" });
+      }
+    }
+    const saved = await client.query(`INSERT INTO push_subscriptions_cloudphone(user_id,endpoint,p256dh,auth)
+      VALUES($1,$2,$3,$4) ON CONFLICT(endpoint) DO UPDATE SET
+        p256dh=EXCLUDED.p256dh,auth=EXCLUDED.auth,updated_at=now()
+      WHERE push_subscriptions_cloudphone.user_id=EXCLUDED.user_id
+      RETURNING id`, [owner, endpoint, p256dh, auth]);
+    if (!saved.rows[0]) throw Object.assign(new Error("This push endpoint is already attached to another account."), { code: "PUSH_SUBSCRIPTION_OWNED" });
+    await client.query("COMMIT");
+    transaction = false;
+    return saved.rows[0];
+  } catch (error) {
+    if (isConnectionError(error)) releaseError = error;
+    if (transaction) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(releaseError); }
 }
 export async function listPushSubscriptions(userId, env) {
-  const { rows } = await query(env, `SELECT endpoint,p256dh,auth FROM push_subscriptions_cloudphone WHERE user_id=$1`, [userId]);
+  const { rows } = await query(env, `SELECT endpoint,p256dh,auth FROM push_subscriptions_cloudphone WHERE user_id=$1 LIMIT ${MAX_PUSH_SUBSCRIPTIONS_PER_USER}`, [userId]);
   return rows;
 }
-export async function deletePushSubscription(endpoint, env) {
-  return query(env, `DELETE FROM push_subscriptions_cloudphone WHERE endpoint=$1`, [endpoint]);
+export async function deletePushSubscription(endpoint, userId, env) {
+  return query(env, `DELETE FROM push_subscriptions_cloudphone WHERE endpoint=$1 AND user_id=$2`, [endpoint, userId]);
 }
 
-export async function saveLastIp(id, ip, env) { return query(env, `UPDATE users_cloudphone SET last_ip=$2 WHERE id=$1`, [id, ip]); }
-export async function deleteUserAccount(id, env) { return query(env, `DELETE FROM users_cloudphone WHERE id=$1`, [id]); }
+export async function saveLastIp(id, ip, env) {
+  return query(env, `UPDATE users_cloudphone SET last_ip=$2
+    WHERE id=$1 AND last_ip IS DISTINCT FROM $2`, [id, ip]);
+}
+
+export async function deleteUserAccount(id, env) {
+  const client = await pool(env).connect();
+  let transaction = false;
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    transaction = true;
+    // Auto Pinger may not have been initialized in this database. Isolate the
+    // optional cleanup so a missing worker table does not abort account removal.
+    await client.query("SAVEPOINT nish_account_monitor_cleanup");
+    try {
+      await client.query('DELETE FROM public."AUTO_PINGER_DATA" WHERE user_id=$1', [id]);
+      await client.query("RELEASE SAVEPOINT nish_account_monitor_cleanup");
+    } catch (error) {
+      await client.query("ROLLBACK TO SAVEPOINT nish_account_monitor_cleanup").catch(() => {});
+      await client.query("RELEASE SAVEPOINT nish_account_monitor_cleanup").catch(() => {});
+      if (error?.code !== "42P01") throw error;
+    }
+    const result = await client.query("DELETE FROM users_cloudphone WHERE id=$1 RETURNING id", [id]);
+    await client.query("COMMIT");
+    transaction = false;
+    return result;
+  } catch (error) {
+    if (isConnectionError(error)) releaseError = error;
+    if (transaction) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(releaseError); }
+}
 
 export const AI_CHAT_ARTIFACT_MAX_BYTES = 8 * 1024 * 1024;
-export const AI_CHAT_ARTIFACT_MAX_COUNT = 10;
-export const AI_CHAT_ARTIFACT_MAX_USER_BYTES = 32 * 1024 * 1024;
+export const AI_CHAT_ARTIFACT_MAX_COUNT = 2;
+export const AI_CHAT_ARTIFACT_MAX_USER_BYTES = 16 * 1024 * 1024;
 export const AI_CHAT_ARTIFACT_TTL_SECONDS = 24 * 60 * 60;
+const AI_CHAT_ARTIFACT_ROW_OVERHEAD_BYTES = 512;
 const AI_CHAT_ARTIFACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class AIChatArtifactQuotaError extends Error {
@@ -719,7 +812,7 @@ export async function saveAIChatArtifact(userId, requestKey, artifact, env, limi
   if (!/^[A-Za-z0-9_. ()-]{1,116}\.pdf$/i.test(filename) || filename.includes("..")) throw new TypeError("PDF filename is invalid.");
   if (artifact?.mediaType !== "application/pdf" || !bytes?.byteLength || bytes.byteLength > maxBytes) throw new RangeError(`Generated PDF bytes must contain 1-${maxBytes} bytes.`);
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new TypeError("Generated PDF checksum is invalid.");
-  if (!Number.isInteger(pageCount) || pageCount < 1 || pageCount > 12 || previewSpec?.pageCount !== pageCount || !previewJson || previewJson.length > 180_000) {
+  if (!Number.isInteger(pageCount) || pageCount < 1 || pageCount > 12 || previewSpec?.pageCount !== pageCount || !previewJson || Buffer.byteLength(previewJson, "utf8") > 180_000) {
     throw new TypeError("Generated PDF page metadata is invalid.");
   }
   if (!Number.isSafeInteger(maxCount) || maxCount < 1 || !Number.isSafeInteger(maxUserBytes) || maxUserBytes < 1 || !Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1) {
@@ -735,6 +828,9 @@ export async function saveAIChatArtifact(userId, requestKey, artifact, env, limi
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`nish-ai-artifacts:${userId}`]);
       await client.query(`DELETE FROM nish_ai_chat_artifacts_cloudphone
         WHERE id IN (SELECT id FROM nish_ai_chat_artifacts_cloudphone WHERE expires_at <= now() ORDER BY expires_at LIMIT 100)`);
+      // A per-owner sweep keeps expired previews from blocking a fresh quota
+      // check even when a shared cleanup batch is already exhausted.
+      await client.query("DELETE FROM nish_ai_chat_artifacts_cloudphone WHERE user_id=$1 AND expires_at<=now()", [userId]);
       const existing = await client.query(
         `SELECT ${AI_CHAT_ARTIFACT_RETURNING} FROM nish_ai_chat_artifacts_cloudphone
          WHERE user_id=$1 AND request_key=$2 AND expires_at>now() LIMIT 1 FOR UPDATE`, [userId, key]);
@@ -744,12 +840,14 @@ export async function saveAIChatArtifact(userId, requestKey, artifact, env, limi
         return { ...aiChatArtifactRecord(existing.rows[0]), created: false };
       }
       const usage = await client.query(
-        `SELECT count(*)::integer AS artifact_count, COALESCE(sum(octet_length(file_bytes)),0)::bigint AS storage_bytes
-         FROM nish_ai_chat_artifacts_cloudphone WHERE user_id=$1 AND expires_at>now()`, [userId]);
+        `SELECT count(*)::integer AS artifact_count,
+          COALESCE(sum(octet_length(file_bytes) + octet_length(preview_spec::text) + $2),0)::bigint AS storage_bytes
+         FROM nish_ai_chat_artifacts_cloudphone WHERE user_id=$1 AND expires_at>now()`, [userId, AI_CHAT_ARTIFACT_ROW_OVERHEAD_BYTES]);
       const count = Number(usage.rows[0]?.artifact_count) || 0;
       const usedBytes = Number(usage.rows[0]?.storage_bytes) || 0;
+      const newArtifactBytes = bytes.byteLength + Buffer.byteLength(previewJson, "utf8") + AI_CHAT_ARTIFACT_ROW_OVERHEAD_BYTES;
       if (count >= maxCount) throw new AIChatArtifactQuotaError("AI_CHAT_ARTIFACT_COUNT_QUOTA_EXCEEDED");
-      if (usedBytes + bytes.byteLength > maxUserBytes) throw new AIChatArtifactQuotaError();
+      if (usedBytes + newArtifactBytes > maxUserBytes) throw new AIChatArtifactQuotaError();
       const inserted = await client.query(
         `INSERT INTO nish_ai_chat_artifacts_cloudphone
           (user_id,request_key,filename,media_type,file_bytes,sha256,page_count,preview_spec,expires_at)
@@ -822,7 +920,8 @@ export async function deleteAIMemoryNotes(userId, env) {
   return query(env, `DELETE FROM nish_ai_memory_cloudphone WHERE user_id=$1`, [userId]);
 }
 
-// The user row lock makes the 5-phone cap atomic across concurrent requests.
+// The user row lock serializes the active-session cap, per-account cooldown,
+// and small retained history across serverless isolates.
 export async function createPhoneRow(ownerId, phoneId, edition, env, maxActive = null) {
   const client = await pool(env).connect();
   let inTransaction = false, releaseError;
@@ -830,10 +929,24 @@ export async function createPhoneRow(ownerId, phoneId, edition, env, maxActive =
     await client.query("BEGIN");
     inTransaction = true;
     await client.query(`SELECT id FROM users_cloudphone WHERE id=$1 FOR UPDATE`, [ownerId]);
+    await client.query(`DELETE FROM phones_cloudphone
+      WHERE owner_id=$1 AND (deleted_at IS NOT NULL OR status IN ('completed','failed','stopped','busy'))
+        AND updated_at < now()-interval '7 days'`, [ownerId]);
+    const latest = await client.query(`SELECT created_at FROM phones_cloudphone
+      WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 1`, [ownerId]);
+    const lastCreatedAt = latest.rows[0]?.created_at ? new Date(latest.rows[0].created_at).getTime() : 0;
+    if (lastCreatedAt > 0 && Date.now() - lastCreatedAt < PHONE_CREATE_COOLDOWN_SECONDS * 1_000) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+      return { rateLimited: true };
+    }
+    const history = await client.query("SELECT count(*)::integer AS c FROM phones_cloudphone WHERE owner_id=$1", [ownerId]);
+    if (Number(history.rows[0]?.c) >= MAX_PHONE_HISTORY_ROWS_PER_USER) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+      return { historyLimitReached: true };
+    }
     if (maxActive !== null) {
-      // The free-account cap is for concurrently active phones, not historical
-      // cards. Completed/failed/stopped sessions remain visible in the dashboard
-      // but must not consume a slot for the next phone.
       const { rows } = await client.query(
         `SELECT count(*)::int AS c FROM phones_cloudphone
          WHERE owner_id=$1 AND deleted_at IS NULL
@@ -858,8 +971,8 @@ export async function createPhoneRow(ownerId, phoneId, edition, env, maxActive =
 
 export async function listPhoneRows(user, env) {
   const { rows } = user.role === "admin"
-    ? await query(env, `SELECT p.*,u.username AS owner_username FROM phones_cloudphone p LEFT JOIN users_cloudphone u ON u.id=p.owner_id WHERE p.deleted_at IS NULL ORDER BY p.created_at DESC`)
-    : await query(env, `SELECT p.*,u.username AS owner_username FROM phones_cloudphone p LEFT JOIN users_cloudphone u ON u.id=p.owner_id WHERE p.deleted_at IS NULL AND p.owner_id=$1 ORDER BY p.created_at DESC`, [user.id]);
+    ? await query(env, `SELECT p.*,u.username AS owner_username FROM phones_cloudphone p LEFT JOIN users_cloudphone u ON u.id=p.owner_id WHERE p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 200`)
+    : await query(env, `SELECT p.*,u.username AS owner_username FROM phones_cloudphone p LEFT JOIN users_cloudphone u ON u.id=p.owner_id WHERE p.deleted_at IS NULL AND p.owner_id=$1 ORDER BY p.created_at DESC LIMIT 200`, [user.id]);
   return rows;
 }
 export async function listOwnerPhoneRows(ownerId, env) {

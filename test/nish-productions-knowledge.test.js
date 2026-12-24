@@ -34,10 +34,10 @@ test("the generated Nish production snapshot stays synchronized with its catalog
     directoryEntries: 39,
     standaloneProductions: 7,
     productionSuites: 32,
-    suiteTools: 144,
+    suiteTools: 146,
     existingBrowserUtilities: 46,
     newBrowserTools: 12,
-    moreCatalogEntries: 234,
+    moreCatalogEntries: 236,
   });
 });
 
@@ -60,7 +60,7 @@ test("ten Nish knowledge tools are distinct server tools available to Telegram a
 test("the overview and catalog tools distinguish build-time production counts from live usage", async () => {
   const overview = await executeNishKnowledgeTool("nish_productions_overview", {});
   assert.equal(overview.name, "Nish Productions");
-  assert.equal(overview.counts.moreCatalogEntries, 234);
+  assert.equal(overview.counts.moreCatalogEntries, 236);
   assert.equal(overview.counts.productionSuites, 32);
   assert.match(overview.countExplanation, /not live users, visits, or production usage/i);
   assert.match(overview.catalogSnapshot, /Build-time repository catalog snapshot/);

@@ -7,6 +7,11 @@ import { buildDiscordWebhookEndpoint, normalizeDiscordWebhookUrl, validateDiscor
 
 const EMPTY_STATE = Object.freeze({});
 const DEFAULT_PAYLOAD = JSON.stringify({ content: "Hello from a browser-only Discord tool.", allowed_mentions: { parse: [] } }, null, 2);
+const DIRECT_DISCORD_REQUEST_DISCLOSURES = Object.freeze({
+  "webhook-batch-sender": "After you confirm Send queue, your browser sends the webhook URL and each selected message JSON directly to Discord, where the messages may be posted and stored. The URL stays in component memory; no Nish relay is used.",
+  "webhook-cleaner": "After you confirm, your browser sends the webhook URL, selected message IDs, and (for Edit) replacement JSON directly to Discord. This can edit or delete messages. The URL stays in component memory; no Nish relay is used.",
+  "rules-generator": "Building the rules embed is local. Only after you press Send and confirm does your browser send the webhook URL and generated rules JSON directly to Discord, where it may be posted and stored. The URL stays in component memory; no Nish relay is used.",
+});
 const COLOR_SURFACES = Object.freeze([
   ["Dark", "#313338"], ["Ash", "#2B2D31"], ["Onyx", "#232428"], ["Light", "#FFFFFF"],
 ]);
@@ -743,6 +748,7 @@ export default function NishDiscordAdvancedTool({ tool }) {
   })();
 
   const activeStatus = values.status || "online";
+  const directDiscordDisclosure = DIRECT_DISCORD_REQUEST_DISCLOSURES[tool.slug] || "";
   const primaryActions = (() => {
     if (tool.slug === "webhook-batch-sender") return <><button type="button" className="ndx-discord-button ndx-discord-send" disabled={busy} onClick={() => void sendWebhookQueue()}>{busy ? "Queue running…" : "Send queue to Discord"}</button>{busy && <button type="button" className="ndx-discord-button ndx-discord-danger" onClick={() => abortRef.current?.abort()}>Stop queue</button>}</>;
     if (tool.slug === "webhook-cleaner") return <><button type="button" className="ndx-discord-button ndx-discord-send" disabled={busy} onClick={() => void sendWebhookEdits()}>{busy ? "Processing…" : "Run direct Discord requests"}</button>{busy && <button type="button" className="ndx-discord-button ndx-discord-danger" onClick={() => abortRef.current?.abort()}>Stop batch</button>}</>;
@@ -769,14 +775,14 @@ export default function NishDiscordAdvancedTool({ tool }) {
   </>;
 
   return <>
-    <section className="ndx-discord-workspace-intro ndx-a-workspace-intro"><p className="ndx-discord-eyebrow">CLIENT-SIDE TOOL · NO NISH API OR DATABASE</p><h2>{tool.shortTitle}</h2><p>{tool.description}</p><div><span>Browser-local processing</span><span>No account required</span><span>Review before export</span></div></section>
+    <section className="ndx-discord-workspace-intro ndx-a-workspace-intro"><p className="ndx-discord-eyebrow">{directDiscordDisclosure ? "BROWSER WORKSPACE · DIRECT DISCORD ACTION" : "BROWSER-LOCAL TOOL · NO NISH PROCESSING PROXY"}</p><h2>{tool.shortTitle}</h2><p>{tool.description}</p><div>{directDiscordDisclosure ? <><span>Local input &amp; preview</span><span>Send only after confirmation</span><span>No Nish relay</span></> : <><span>Browser-local processing</span><span>No account required</span><span>Review before export</span></>}</div></section>
     <div className={`ndx-a-workbench${mobileTab === "preview" ? " is-mobile-preview" : ""}`}>
       <div className="ndx-a-mobile-tabs" role="tablist" aria-label="Tool workspace panels"><button type="button" role="tab" aria-selected={mobileTab === "input"} className={mobileTab === "input" ? "is-active" : ""} onClick={() => setMobileTab("input")}>Input &amp; Result</button><button type="button" role="tab" aria-selected={mobileTab === "preview"} className={mobileTab === "preview" ? "is-active" : ""} onClick={() => setMobileTab("preview")}>Preview</button></div>
       <div className="ndx-a-editor-column">
-        <section className="ndx-discord-card ndx-discord-input-card ndx-a-input-card"><div className="ndx-discord-card-heading"><div><span>LOCAL WORKSPACE</span><h2>Input &amp; settings</h2></div><div className="ndx-a-heading-actions"><span className="ndx-discord-local-badge">NO SERVER</span><button type="button" className="ndx-discord-button ndx-discord-muted" onClick={loadSample}>Try sample</button></div></div>
+        <section className="ndx-discord-card ndx-discord-input-card ndx-a-input-card"><div className="ndx-discord-card-heading"><div><span>{directDiscordDisclosure ? "INPUT & SETTINGS" : "LOCAL WORKSPACE"}</span><h2>Input &amp; settings</h2></div><div className="ndx-a-heading-actions"><span className="ndx-discord-local-badge">{directDiscordDisclosure ? "DIRECT TO DISCORD" : "LOCAL ONLY"}</span><button type="button" className="ndx-discord-button ndx-discord-muted" onClick={loadSample}>Try sample</button></div></div>
           <div className="ndx-a-fields">{inputFields}</div>
+          {directDiscordDisclosure && <p className="ndx-a-privacy-hint">{directDiscordDisclosure}</p>}
           <div className="ndx-discord-actions">{primaryActions}<button type="button" className="ndx-discord-button ndx-discord-muted" disabled={busy} onClick={clear}>Clear</button></div>
-          {tool.slug === "rules-generator" && <p className="ndx-a-privacy-hint">The webhook URL is kept in memory only and used only if you press Send and confirm. No credentials are saved.</p>}
           {error && <p className="ndx-discord-error" role="alert">{error}</p>}
           {notice && !error && <p className="ndx-discord-notice" role="status">{notice}</p>}
           {queueLog.length > 0 && <ol className="ndx-a-queue-log" aria-live="polite">{queueLog.map(item => <li key={item.id || item.index} className={item.ok ? "is-ok" : "is-error"}><b>{item.index || item.id}</b><span>{item.message}</span>{item.status && <small>HTTP {item.status}</small>}</li>)}</ol>}

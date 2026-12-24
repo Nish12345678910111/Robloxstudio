@@ -7,7 +7,7 @@ export { AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DAT
 export const AI_DATABASE_UPLOAD_TTL_SECONDS = 30 * 60;
 export const AI_DATABASE_MAX_FILE_COUNT = 50;
 export const AI_DATABASE_DEFAULT_QUOTA_BYTES = 25 * 1024 * 1024;
-export const AI_DATABASE_MAX_QUOTA_BYTES = 1024 * 1024 * 1024;
+export const AI_DATABASE_MAX_QUOTA_BYTES = 25 * 1024 * 1024;
 export const AI_DATABASE_MAX_MEMORY_NOTES = 20;
 export const AI_DATABASE_MAX_MEMORY_CHARS = 10_000;
 export const AI_DATABASE_MAX_MEMORY_NOTE_CHARS = 500;
@@ -358,7 +358,7 @@ async function targetFileMatchesLegacySource(client, sourceName, fileId) {
   return rows[0] || null;
 }
 
-async function migrateLegacyFileSource(client, sourceName) {
+async function migrateLegacyFileSource(client, sourceName, databaseKey, maxStorageBytes) {
   const sourceTable = await inspectTable(client, sourceName);
   if (!sourceTable) return null;
   const stateResult = await client.query(`SELECT source_name,status,cursor_id,migrated_count,pending_count,pending_reason
@@ -421,6 +421,7 @@ async function migrateLegacyFileSource(client, sourceName) {
 
     await client.query("SAVEPOINT ai_database_legacy_file");
     try {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-files:${databaseKey}:${row.user_id}`]);
       const byteResult = await client.query(`SELECT file_bytes FROM public.${sourceName}
         WHERE id=$1 AND user_id=$2${source?.columns?.has("deleted_at") ? " AND deleted_at IS NULL" : ""}
         FOR SHARE`, [row.id, row.user_id]);
@@ -438,6 +439,22 @@ async function migrateLegacyFileSource(client, sourceName) {
       if (existing) {
         if (!Object.values(existing).every(value => value === true)) throw Object.assign(new Error("A destination file ID already contains different data."), { migrationPending: true });
       } else {
+        const usage = await client.query(`SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes
+          FROM public.${AI_DATABASE_TABLE} WHERE user_id=$1`, [row.user_id]);
+        const uploads = await client.query(`SELECT count(*)::integer AS upload_count,
+            COALESCE(sum(expected_size + $2),0)::bigint AS reserved_bytes
+          FROM public.nish_ai_manager_file_uploads WHERE user_id=$1 AND expires_at>now()`, [row.user_id, AI_FILE_MAX_EXTRACTED_BYTES]);
+        const fileCount = Number(usage.rows[0]?.file_count) || 0;
+        const usedBytes = Number(usage.rows[0]?.storage_bytes) || 0;
+        const reservedCount = Number(uploads.rows[0]?.upload_count) || 0;
+        const reservedBytes = Number(uploads.rows[0]?.reserved_bytes) || 0;
+        if (fileCount + reservedCount >= AI_DATABASE_MAX_FILE_COUNT) {
+          throw Object.assign(new Error("The destination file quota is full; the legacy source remains intact."), { migrationPending: true });
+        }
+        const migrationQuotaBytes = Math.min(Number(maxStorageBytes) || AI_DATABASE_DEFAULT_QUOTA_BYTES, AI_DATABASE_MAX_QUOTA_BYTES);
+        if (usedBytes + reservedBytes + declaredStorageBytes > migrationQuotaBytes) {
+          throw Object.assign(new Error("The destination storage allowance would be exceeded; the legacy source remains intact."), { migrationPending: true });
+        }
         const inserted = await client.query(`INSERT INTO public.${AI_DATABASE_TABLE} (${FILE_COPY_COLUMNS})
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
           ON CONFLICT(id) DO NOTHING
@@ -449,7 +466,6 @@ async function migrateLegacyFileSource(client, sourceName) {
           if (Number(inserted.rows[0].file_size) !== bytes.byteLength || String(inserted.rows[0].sha256 || "").toLowerCase() !== actualSha256) {
             throw Object.assign(new Error("Destination byte count or SHA-256 did not validate."), { migrationPending: true });
           }
-          state.migratedCount++;
         } else {
           const concurrentCopy = await targetFileMatchesLegacySource(client, sourceName, row.id);
           if (!concurrentCopy || !Object.values(concurrentCopy).every(value => value === true)) {
@@ -457,6 +473,16 @@ async function migrateLegacyFileSource(client, sourceName) {
           }
         }
       }
+
+      const verifiedCopy = await targetFileMatchesLegacySource(client, sourceName, row.id);
+      if (!verifiedCopy || !Object.values(verifiedCopy).every(value => value === true)) {
+        throw Object.assign(new Error("The destination copy did not match the legacy source; the source remains intact."), { migrationPending: true });
+      }
+      const removed = await client.query(`DELETE FROM public.${sourceName}
+        WHERE id=$1 AND user_id=$2${source?.columns?.has("deleted_at") ? " AND deleted_at IS NULL" : ""}
+        RETURNING id`, [row.id, row.user_id]);
+      if (!removed.rows?.length) throw Object.assign(new Error("The verified source row could not be safely removed."), { migrationPending: true });
+      state.migratedCount++;
       await client.query("RELEASE SAVEPOINT ai_database_legacy_file");
     } catch (error) {
       await client.query("ROLLBACK TO SAVEPOINT ai_database_legacy_file").catch(() => {});
@@ -476,12 +502,12 @@ async function migrateLegacyFileSource(client, sourceName) {
   return { source: sourceName, ...state };
 }
 
-async function migrateLegacyFiles(client, targetHasFiles) {
+async function migrateLegacyFiles(client, targetHasFiles, databaseKey, maxStorageBytes) {
   if (!targetHasFiles) return [];
   const status = [];
   for (const sourceName of FILE_MIGRATION_SOURCES) {
     try {
-      const result = await migrateLegacyFileSource(client, sourceName);
+      const result = await migrateLegacyFileSource(client, sourceName, databaseKey, maxStorageBytes);
       if (result) status.push(result);
     } catch (error) {
       if (/^08|^ECONN|^ETIMEDOUT|^EPIPE/.test(String(error?.code || ""))) throw error;
@@ -625,7 +651,7 @@ async function runLegacyFileMigrations(target) {
     await client.query("SET LOCAL lock_timeout = '4s'");
     const databaseKey = createHash("sha256").update(target.url).digest("hex");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-database-schema:${databaseKey}`]);
-    const migrations = await migrateLegacyFiles(client, true);
+    const migrations = await migrateLegacyFiles(client, true, databaseKey, target.maxStorageBytes);
     await client.query("COMMIT");
     transaction = false;
     const pending = migrations.filter(item => item.status !== "complete");
@@ -702,14 +728,13 @@ export async function listAIDatabaseFiles(targetValue, userId, env) {
   return withAIDatabaseClient(target.url, async client => {
     // Expired staging rows are safe to remove more than once if a read must be retried.
     await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
-    const [filesResult, usageResult, sizeResult] = await Promise.all([
+    const [filesResult, usageResult] = await Promise.all([
       client.query(`SELECT file.id,file.filename,file.extension,file.media_type,octet_length(file.file_bytes)::integer AS file_size,file.sha256,
           file.extraction_mode,file.extraction_status,char_length(file.extracted_text)::integer AS extracted_chars,file.created_at,file.storage_bytes,
           EXISTS(SELECT 1 FROM public.ai_database_pins pin WHERE pin.user_id=file.user_id AND pin.file_id=file.id) AS is_pinned
         FROM public.ai_database file WHERE file.user_id=$1 ORDER BY file.created_at DESC,file.id DESC LIMIT $2`, [owner, target.maxFiles]),
       client.query(`SELECT count(*)::integer AS file_count,COALESCE(sum(storage_bytes),0)::bigint AS storage_bytes
         FROM public.ai_database WHERE user_id=$1`, [owner]),
-      client.query("SELECT pg_database_size(current_database())::bigint AS database_size_bytes").catch(() => ({ rows: [{ database_size_bytes: null }] })),
     ]);
     const fileCount = Number(usageResult.rows[0]?.file_count) || 0;
     const storageBytes = Number(usageResult.rows[0]?.storage_bytes) || 0;
@@ -721,7 +746,6 @@ export async function listAIDatabaseFiles(targetValue, userId, env) {
       maxFiles: target.maxFiles,
       maxStorageBytes,
       fileStorageRemainingBytes: Math.max(0, maxStorageBytes - storageBytes),
-      databaseSizeBytes: sizeResult.rows[0]?.database_size_bytes === null ? null : Number(sizeResult.rows[0]?.database_size_bytes) || 0,
       storageLimitSource: env?.[`AI_DATABASE_MAX_STORAGE_BYTES_${target.index}`] || env?.AI_DATABASE_MAX_STORAGE_BYTES ? "configured" : "application-file-vault-default",
       storageMigration,
     };
@@ -791,7 +815,8 @@ export async function appendAIDatabaseFileUploadChunk(targetValue, userId, uploa
   try {
     await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
     const { rows } = await client.query(`UPDATE public.nish_ai_manager_file_uploads
-        SET upload_bytes=upload_bytes || $1,expires_at=now()+($6 * interval '1 second')
+        SET upload_bytes=upload_bytes || $1,
+            expires_at=LEAST(now()+($6 * interval '1 second'), created_at+interval '2 hours')
       WHERE id=$2 AND user_id=$3 AND expected_size=$4 AND octet_length(upload_bytes)=$5 AND expires_at>now()
         AND $5+octet_length($1)<=expected_size
       RETURNING octet_length(upload_bytes)::integer AS bytes_received`,
@@ -1264,8 +1289,15 @@ export async function recordAIApiAuthenticationAttempt(address, valid, env = {},
   try {
     await client.query(API_AUTH_DDL);
     await client.query(API_AUTH_DISTRIBUTED_DDL);
+    await client.query("CREATE INDEX IF NOT EXISTS nish_ai_api_auth_attempts_updated_idx ON nish_ai_api_auth_attempts(updated_at)");
     await client.query("BEGIN");
     inTransaction = true;
+    await client.query(`DELETE FROM nish_ai_api_auth_attempts
+      WHERE ctid IN (
+        SELECT ctid FROM nish_ai_api_auth_attempts
+        WHERE updated_at < NOW() - INTERVAL '2 hours'
+        ORDER BY updated_at LIMIT 100
+      )`);
     // Take per-address then shared locks in the same order for every attempt.
     // This keeps individual IP lockouts and the cross-IP budget race-safe.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`nish-ai-api-auth:${addressHash}`]);

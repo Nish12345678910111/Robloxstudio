@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { PRODUCTION_SUITES, PRODUCTION_ROUTE_PATHS, getProductionSeo } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
+import { getProductionsDirectorySeo } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
+import { getProductionsMoreSeo } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
 import { makeProductionToolSampleFile, PRODUCTION_TOOL_SAMPLES } from "../cloudflare-pages/src/shared/production-tool-samples.js";
 import { PRODUCTION_PROCESSOR_KINDS, runProductionProcessor } from "../cloudflare-pages/src/shared/production-tool-processors.js";
 
@@ -48,16 +50,16 @@ function validateOpenSshKey(armored, expectedType) {
   assert.deepEqual([...padding], Array.from({ length: padding.length }, (_, index) => index + 1));
 }
 
-test("production registry preserves legacy routes and declares 25 Nish1 suites with 70 tools", () => {
+test("production registry preserves legacy routes and declares 25 Nish1 suites with 72 tools", () => {
   const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools);
   const legacy = tools.filter(tool => !tool.experience);
   const custom = tools.filter(tool => tool.experience);
   assert.equal(PRODUCTION_SUITES.length, 32);
   assert.equal(legacy.length, 74);
-  assert.equal(custom.length, 70);
-  assert.equal(tools.length, 144);
+  assert.equal(custom.length, 72);
+  assert.equal(tools.length, 146);
   assert.equal(new Set(tools.map(tool => `${PRODUCTION_SUITES.find(suite => suite.tools.includes(tool)).slug}/${tool.slug}`)).size, tools.length);
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 176);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 178);
   assert.equal(new Set(PRODUCTION_ROUTE_PATHS).size, PRODUCTION_ROUTE_PATHS.length);
   assert.ok(tools.every(tool => tool.clientOnly === true));
   assert.ok(tools.every(tool => getProductionSeo(PRODUCTION_SUITES.find(suite => suite.tools.includes(tool)).slug, tool.slug)?.canonical.startsWith("https://nishproductions.pages.dev/")));

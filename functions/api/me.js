@@ -26,14 +26,19 @@ function publicAccount(user) {
 }
 
 export async function onRequestGet({ request, env }) {
-  const ip = clientIp(request);
-  try { await ensureSchema(env); } catch { return json({ error: "Service setup is in progress. Please try again shortly." }, 503); }
   const user = await getUser(request, env);
-  if (user) {
-    await saveLastIp(user.id, ip, env).catch(() => {});
-    return json({ user, configured: Boolean(env.AIVEN_DATABASE_URL || env.DATABASE_URL), tokenReady: tokenConfigured(env) });
+  if (!user) {
+    // Keep authentication failures indistinguishable from service configuration.
+    return json({ error: "unauthorized" }, 401);
   }
-  return json({ error: "unauthorized", configured: Boolean(env.AIVEN_DATABASE_URL || env.DATABASE_URL), tokenReady: tokenConfigured(env) }, 401);
+  // The account dashboard needs the existing workflow readiness signal. The
+  // last-IP write only occurs when the address actually changes.
+  await saveLastIp(user.id, clientIp(request, env), env).catch(() => {});
+  return json({
+    user,
+    configured: Boolean(env.AIVEN_DATABASE_URL || env.DATABASE_URL),
+    tokenReady: tokenConfigured(env),
+  });
 }
 
 export async function onRequestPatch({ request, env }) {
@@ -91,7 +96,7 @@ export async function onRequestPatch({ request, env }) {
 
 export async function onRequestDelete({ request, env }) {
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
-  const ip = clientIp(request);
+  const ip = clientIp(request, env);
   const user = await getUser(request, env);
   if (!user) return json({ error: "unauthorized" }, 401);
   if (user.role === "admin") return json({ error: "The administrator account cannot be deleted through self-service." }, 403);

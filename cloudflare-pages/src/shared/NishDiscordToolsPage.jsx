@@ -231,7 +231,7 @@ function ToolHowTo({ tool }) {
   ];
   return <section className="ndx-discord-howto" aria-labelledby="ndx-discord-howto-title">
     <p className="ndx-discord-eyebrow">STEP-BY-STEP GUIDE</p><h2 id="ndx-discord-howto-title">How to use {tool.shortTitle}</h2>
-    <div className="browser-tool-guidance-badges"><span>100% Browser</span><span>No Server</span><span>Direct requests only when you choose</span></div>
+    <div className="browser-tool-guidance-badges"><span>Browser-based workspace</span><span>No Nish processing proxy</span><span>Direct requests only when you choose</span></div>
     <ol>{steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}</ol>
   </section>;
 }
@@ -308,7 +308,7 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
     { title: "Inspect the preview", body: "The preview updates in this browser. It is a local guide, not a guarantee that Discord will render every client identically.", selector: ".ndx-discord-preview-card" },
     { title: "Copy or download", body: "Validate the result, then copy text or save a local file. Web requests, when available, are sent directly to the selected service.", selector: ".ndx-discord-result-card" },
   ] : [
-    { title: "Welcome to Nish Discord Tools", body: "Build Discord messages and community assets with responsive browser-only utilities.", selector: ".ndx-discord-hero" },
+    { title: "Welcome to Nish Discord Tools", body: "Build Discord messages and community assets with browser-based utilities. Read each tool's guide to see whether it stores anything locally or sends a direct request to Discord or another endpoint.", selector: ".ndx-discord-hero" },
     { title: "Search and filter", body: "Find a tool by name or category. Search and category filters stay in this browser.", selector: ".ndx-discord-search" },
     { title: "Save a shortcut", body: "Pin frequently used tools on this device. Shortcuts are stored in localStorage only.", selector: ".ndx-discord-shortcuts" },
     { title: "Open a dedicated builder", body: "Each card opens a focused page with a visual workspace, examples, copy or export actions, and a short FAQ.", selector: ".ndx-discord-tool-grid" },
@@ -563,7 +563,7 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
       {visibleTools.length < matchingTools.length && <button type="button" className="browser-tools-more" onClick={() => setVisibleCount(count => Math.min(matchingTools.length, count + DISCORD_CATALOG_BATCH_SIZE))}>Show {Math.min(DISCORD_CATALOG_BATCH_SIZE, matchingTools.length - visibleTools.length)} more tools <span>({visibleTools.length}/{matchingTools.length})</span></button>}
       <ToolFaq items={getNishDiscordToolSeo("").jsonLd["@graph"].at(-1).mainEntity.map(item => [item.name, item.acceptedAnswer.text])} />
     </main> : <main className="ndx-discord-main ndx-discord-detail">
-      <section className="ndx-discord-workspace-intro"><p className="ndx-discord-eyebrow">{tool.category} · TOOL {String(tool.number).padStart(2, "0")}</p><h1>{tool.title}</h1><p>{tool.description}</p><div><span>100% client-side</span><span>Local examples</span><span>Copy-ready output</span></div></section>
+      <section className="ndx-discord-workspace-intro"><p className="ndx-discord-eyebrow">{tool.category} · TOOL {String(tool.number).padStart(2, "0")}</p><h1>{tool.title}</h1><p>{tool.description}</p><div>{["poll-builder", "og-preview-debugger"].includes(tool.slug) ? <><span>Browser-based workspace</span><span>Optional direct request</span><span>No Nish relay</span></> : <><span>Browser-local processing</span><span>Local examples</span><span>Copy-ready output</span></>}</div></section>
       {tool.advanced ? <NishDiscordAdvancedTool key={tool.slug} tool={tool} /> : <>
       <section className="ndx-discord-workbench">
         <div className="ndx-discord-editor-column">
@@ -575,11 +575,11 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
               <label className="ndx-discord-field">Answer choices <small>One per line · 2–10 choices</small><textarea rows={5} value={form.answers} onChange={event => updateField(setForm, "answers", event.target.value)} placeholder="Choice one\nChoice two" /></label>
               <div className="ndx-discord-fields-two"><label className="ndx-discord-field">Duration in hours<input type="number" min="1" max="168" step="1" value={form.duration} onChange={event => updateField(setForm, "duration", event.target.value)} /></label><label className="ndx-discord-field">Message text <small>Optional · 2,000 max</small><input maxLength={2000} value={form.pollContent} onChange={event => updateField(setForm, "pollContent", event.target.value)} placeholder="Add context before the poll" /></label></div>
               <label className="ndx-discord-check"><input type="checkbox" checked={form.allowMultiselect} onChange={event => updateField(setForm, "allowMultiselect", event.target.checked)} /><span>Allow members to choose multiple answers</span></label>
-              <label className="ndx-discord-field">Webhook URL for direct send <small>Optional · sent to Discord only when you press Send; never saved in poll presets</small><input type="password" autoComplete="off" value={form.webhookUrl || ""} onChange={event => updateField(setForm, "webhookUrl", event.target.value)} placeholder="https://discord.com/api/webhooks/…" /></label>
+              <label className="ndx-discord-field">Webhook URL for direct send <small>Optional · Discord receives this URL and the poll payload only after you press Send and confirm; the URL is not saved in poll presets</small><input type="password" autoComplete="off" value={form.webhookUrl || ""} onChange={event => updateField(setForm, "webhookUrl", event.target.value)} placeholder="https://discord.com/api/webhooks/…" /></label>
             </>}
 
             {tool.slug === "og-preview-debugger" && <>
-              <label className="ndx-discord-field">Public page URL <small>Direct browser GET; CORS may block access</small><div className="ndx-discord-inline"><input type="url" value={form.pageUrl} onChange={event => updateField(setForm, "pageUrl", event.target.value)} placeholder="https://example.com/page" /><button type="button" className="ndx-discord-button" disabled={busy} onClick={() => void inspectOgUrl()}>{busy ? "Inspecting…" : "Inspect URL"}</button></div></label>
+              <label className="ndx-discord-field">Public page URL <small>Sent as a direct browser GET to that site, including its path and query; the fragment is removed. The site can see your IP and standard request metadata. Browser cookies and referrer are omitted; CORS may block access.</small><div className="ndx-discord-inline"><input type="url" value={form.pageUrl} onChange={event => updateField(setForm, "pageUrl", event.target.value)} placeholder="https://example.com/page" /><button type="button" className="ndx-discord-button" disabled={busy} onClick={() => void inspectOgUrl()}>{busy ? "Inspecting…" : "Inspect URL"}</button></div></label>
               <label className="ndx-discord-field">Or paste HTML source <textarea rows={9} maxLength={1_000_000} value={form.html} onChange={event => updateField(setForm, "html", event.target.value)} placeholder="Paste a page's HTML source here. This is parsed as text, not executed." /></label>
               <p className="ndx-discord-note">No server-side fetch is used. Public pages without CORS permission cannot be read from this browser; paste their metadata HTML instead.</p>
             </>}
@@ -657,6 +657,6 @@ export default function NishDiscordToolsPage({ slug = "" } = {}) {
       <ToolFaq items={tool.faqs} />
     </main>}
 
-    <footer className="ndx-discord-footer"><a href="/home">← Nish Productions</a><span>Browser-only tools · Optional external requests stay direct</span><LegalPolicyLinks /></footer>
+        <footer className="ndx-discord-footer"><a href="/home">← Nish Productions</a><span>Browser-based tools · Optional external requests go directly to their destination</span><LegalPolicyLinks /></footer>
   </div>;
 }

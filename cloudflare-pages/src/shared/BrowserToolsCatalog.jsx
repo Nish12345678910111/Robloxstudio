@@ -31,9 +31,9 @@ export default function BrowserToolsCatalog({ deployment = "cloudflare", standal
       <div>
         <p className="browser-tools-eyebrow">NISH · BROWSER TOOLS</p>
         <h2 id="browser-tools-heading">Small tools.<br /><em>Right in your browser.</em></h2>
-        <p>Find focused utilities for Discord, developer workflows, Roblox creators, media, and everyday tasks. Processing stays on this device—no Nish server, proxy, or database.</p>
+        <p>Find focused utilities for Discord, developer workflows, Roblox creators, media, and everyday tasks. Most processing runs in your browser. Some tools send direct requests to a service you choose or load public remote media; review each tool's data-flow notes before use.</p>
       </div>
-      <div className="browser-tools-trust" aria-label="Privacy badges"><span>✓ 100% Browser</span><span>◇ No Server</span><span>↗ Free to use</span></div>
+      <div className="browser-tools-trust" aria-label="Privacy badges"><span>Browser-based utilities</span><span>No Nish processing proxy</span><span>External actions are tool-specific</span></div>
     </div>
     <label className="browser-tools-search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search browser tools" placeholder="Search by tool or task…" value={search} onChange={event => setSearch(event.target.value)} /></label>
     <div className="browser-tools-filters" role="group" aria-label="Filter browser tools by category">
@@ -46,7 +46,7 @@ export default function BrowserToolsCatalog({ deployment = "cloudflare", standal
         <div className="browser-tools-card-top"><span className="browser-tools-icon" aria-hidden="true">{item.icon}</span><span className="browser-tools-category">{item.category}</span></div>
         <h3><a href={cloudflareHref(item.path, deployment)}>{item.title}</a></h3>
         <p>{item.description}</p>
-        <div className="browser-tools-card-footer"><span>100% Browser · No Server</span><a href={cloudflareHref(item.path, deployment)} aria-label={`Open ${item.title}`}>Open tool <b aria-hidden="true">↗</b></a></div>
+        <div className="browser-tools-card-footer"><span>Browser processing · see data notes</span><a href={cloudflareHref(item.path, deployment)} aria-label={`Open ${item.title}`}>Open tool <b aria-hidden="true">↗</b></a></div>
       </article>)}
     </div>
     {filtered.length === 0 && <p className="browser-tools-empty">Nothing matches that search. Try a shorter phrase or choose All tools.</p>}

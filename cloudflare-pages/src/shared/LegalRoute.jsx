@@ -3,6 +3,8 @@
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import { usePageMeta } from "./usePageMeta.js";
 import { getLegalSeo } from "./legal-seo.js";
+import { PRESENCE_DATA_FLOW_DISCLOSURE } from "./production-presence-disclosure.js";
+import { CLOUD_PHONE_DATA_FLOW_DISCLOSURE } from "./phone-data-disclosure.js";
 
 const PRODUCTS = "Cloud Phone, Nish Chat, Nish AI Chat, Nish DevTools, Nish Discord Tools, BloxForge, PDF Studio, production suites, and browser-based tools";
 
@@ -20,8 +22,10 @@ export default function LegalRoute({ privacy = false }) {
         <p>We process account details such as your name and username, authentication and security information, and the content you choose to submit. When you use community features, we process friend connections, requests, blocks, group membership, and messages needed to provide those features.</p>
         <h2>Service and security information</h2>
         <p>Our services may process network and device information, such as an IP address, browser details, timestamps, and feature activity, to keep accounts secure, prevent abuse, troubleshoot problems, and operate the services. We do not sell personal information.</p>
+        <h2>Presence and visit counts</h2>
+        <p>{PRESENCE_DATA_FLOW_DISCLOSURE}</p>
         <h2>Cloud Phone and community features</h2>
-        <p>Cloud Phone session details are processed so your session can start and connect. Sessions are temporary and may be reviewed by authorized staff when needed for service safety, abuse prevention, or support. Community messages are not end-to-end encrypted; people in a conversation can read them, and authorized staff may access them for safety or service operation.</p>
+        <p>Cloud Phone session details are processed so your session can start and connect. {CLOUD_PHONE_DATA_FLOW_DISCLOSURE} Sessions are temporary and may be reviewed by authorized staff when needed for service safety, abuse prevention, or support. Community messages are not end-to-end encrypted; people in a conversation can read them, and authorized staff may access them for safety or service operation.</p>
         <h2>Nish AI Chat and AI features</h2>
         <p>Saved chat history, chat names, and workspace files are stored in your browser on this device by default. The messages and context you submit are sent to the service to generate a response and may be processed by external AI services. If one service cannot complete a request, another may be used. Clearing browser data removes local saved history but cannot retract information already sent for processing. Do not submit passwords, payment details, or confidential information.</p>
         <h2>Browser tools and external services</h2>

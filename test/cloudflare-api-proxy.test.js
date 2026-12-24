@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { onRequest } from "../functions/_middleware.js";
+import { verifySignedClientIp } from "../functions/_lib/http.js";
+
+const proxyKey = value => String(value).padEnd(64, "p");
 
 const realFetch = globalThis.fetch;
 
@@ -29,7 +32,7 @@ test("owner-scoped generated PDF downloads proxy to Vercel with the browser sess
           accept: "application/pdf",
         },
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "artifact-proxy-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("artifact-proxy-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(response.status, 200);
@@ -37,7 +40,7 @@ test("owner-scoped generated PDF downloads proxy to Vercel with the browser sess
     assert.equal(upstreamRequest.method, "GET");
     assert.equal(upstreamRequest.headers.get("cookie"), "ncp_session=owner-session-cookie");
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
-    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "artifact-proxy-key");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), proxyKey("artifact-proxy-key"));
     assert.equal(upstreamRequest.headers.get("origin"), "https://nishcloudphone.vercel.app");
     assert.equal(response.headers.get("content-type"), "application/pdf");
     assert.equal(response.headers.get("x-artifact-sha256"), "a".repeat(64));
@@ -86,7 +89,7 @@ test("production API requests proxy to Vercel with trusted auth and sanitized fo
       request,
       env: {
         CF_PAGES_BRANCH: "main",
-        DATABASE_CONNECTION_KEY: "pages-to-vercel-test-key",
+        DATABASE_CONNECTION_KEY: proxyKey("pages-to-vercel-test-key"),
         GROQ_API_KEY: "pages-provider-secret",
       },
       next: async () => {
@@ -100,9 +103,12 @@ test("production API requests proxy to Vercel with trusted auth and sanitized fo
     assert.equal(upstreamRequest.method, "POST");
     assert.equal(upstreamRequest.headers.get("origin"), "https://nishcloudphone.vercel.app");
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
-    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "pages-to-vercel-test-key");
-    assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "203.0.113.5");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), proxyKey("pages-to-vercel-test-key"));
+    assert.equal(upstreamRequest.headers.get("x-forwarded-for"), null, "unsigned forwarding headers are never sent to Vercel");
     assert.equal(upstreamRequest.headers.get("x-ncp-client-ip"), "203.0.113.5", "the trusted relay replaces client-supplied identity headers with Cloudflare's connecting IP");
+    assert.ok(upstreamRequest.headers.get("x-ncp-client-ip-timestamp"));
+    assert.ok(upstreamRequest.headers.get("x-ncp-client-ip-signature"));
+    assert.equal(verifySignedClientIp(upstreamRequest, { DATABASE_CONNECTION_KEY: proxyKey("pages-to-vercel-test-key") }), "203.0.113.5");
     assert.equal(upstreamRequest.headers.get("cookie"), "ncp_session=existing");
     assert.equal(upstreamRequest.headers.get("host"), null);
     assert.equal(upstreamRequest.headers.get("content-length"), null);
@@ -152,7 +158,7 @@ test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side p
       request,
       env: {
         CF_PAGES_BRANCH: "main",
-        DATABASE_CONNECTION_KEY: "trusted-ai-route-key",
+        DATABASE_CONNECTION_KEY: proxyKey("trusted-ai-route-key"),
         GROQ_API_KEY: "configured-groq-secret",
         OPENAI_API_KEY: "configured-openai-secret",
         GEMINI_API_KEY: "",
@@ -169,10 +175,11 @@ test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side p
     assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
     assert.equal(upstreamRequest.headers.get("cookie"), "ncp_session=session-cookie-from-browser", "the browser session is forwarded for Vercel to validate");
     assert.equal(upstreamRequest.headers.get("x-ncp-tempaichat-proxy"), null, "session-authenticated UI traffic never uses the service-token marker");
-    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), "trusted-ai-route-key");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), proxyKey("trusted-ai-route-key"));
     assert.equal(upstreamRequest.headers.get("cf-connecting-ip"), null);
-    assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "203.0.113.6");
+    assert.equal(upstreamRequest.headers.get("x-forwarded-for"), null);
     assert.equal(upstreamRequest.headers.get("x-ncp-client-ip"), "203.0.113.6");
+    assert.equal(verifySignedClientIp(upstreamRequest, { DATABASE_CONNECTION_KEY: proxyKey("trusted-ai-route-key") }), "203.0.113.6");
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -192,7 +199,7 @@ test("retired account-wide file endpoints return 404 without proxying uploads", 
           headers: { origin: "https://nishproductions.pages.dev" },
           ...(body ? { body } : {}),
         }),
-        env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "retired-file-proxy-key" },
+        env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("retired-file-proxy-key") },
         next: async () => new Response("unexpected Pages route"),
       });
       assert.equal(response.status, 404);
@@ -221,7 +228,7 @@ test("the production Pages proxy bounds the transient multipart file-extraction 
         headers: { origin: "https://nishproductions.pages.dev" },
         body: form,
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "extract-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("extract-proxy-test-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(response.status, 200);
@@ -235,7 +242,7 @@ test("the production Pages proxy bounds the transient multipart file-extraction 
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "multipart/form-data; boundary=unused" },
         body: new Uint8Array(4 * 1024 * 1024 + 64 * 1024 + 1),
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "extract-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("extract-proxy-test-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(oversized.status, 413);
@@ -262,7 +269,7 @@ test("the production Pages proxy preserves bounded 3 MiB numbered-database chunk
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/octet-stream", "content-range": `bytes 0-${chunk.byteLength - 1}/${chunk.byteLength}` },
         body: chunk,
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "chunk-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("chunk-proxy-test-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(forwarded.status, 200);
@@ -277,7 +284,7 @@ test("the production Pages proxy preserves bounded 3 MiB numbered-database chunk
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/octet-stream", "content-range": `bytes 0-${3 * 1024 * 1024}/${3 * 1024 * 1024 + 1}` },
         body: new Uint8Array(3 * 1024 * 1024 + 1),
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "chunk-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("chunk-proxy-test-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(oversizedChunk.status, 413);
@@ -289,7 +296,7 @@ test("the production Pages proxy preserves bounded 3 MiB numbered-database chunk
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
         body: new Uint8Array(8 * 1024 + 1),
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "chunk-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("chunk-proxy-test-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(oversizedSessionRequest.status, 413);
@@ -301,7 +308,7 @@ test("the production Pages proxy preserves bounded 3 MiB numbered-database chunk
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "multipart/form-data; boundary=unused" },
         body: new Uint8Array(4 * 1024 * 1024 + 64 * 1024 + 1),
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "chunk-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("chunk-proxy-test-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(oversizedDirect.status, 413, "the 16 MiB file maximum does not raise the direct-request body limit");
@@ -326,7 +333,7 @@ test("the production Pages proxy bounds account-memory writes before forwarding"
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
         body: new Uint8Array(16_385),
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "memory-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("memory-proxy-test-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(tooLarge.status, 413);
@@ -339,7 +346,7 @@ test("the production Pages proxy bounds account-memory writes before forwarding"
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
         body: payload,
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "memory-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("memory-proxy-test-key") },
       next: async () => new Response("unexpected Pages route"),
     });
     assert.equal(forwarded.status, 200);
@@ -363,7 +370,7 @@ test("cross-origin and failed production API relays fail safely", async () => {
         headers: { origin: "https://attacker.example", "content-type": "application/json" },
         body: "{}",
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "shared-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("shared-key") },
       next: async () => new Response("not reached"),
     });
     assert.equal(blocked.status, 403);
@@ -371,7 +378,7 @@ test("cross-origin and failed production API relays fail safely", async () => {
 
     const missingOrigin = await onRequest({
       request: new Request("https://nishproductions.pages.dev/api/auth", { method: "POST", body: "{}" }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "shared-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("shared-key") },
       next: async () => new Response("not reached"),
     });
     assert.equal(missingOrigin.status, 403);
@@ -383,7 +390,7 @@ test("cross-origin and failed production API relays fail safely", async () => {
         headers: { origin: "https://nishproductions.pages.dev" },
         body: "{}",
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "shared-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("shared-key") },
       next: async () => new Response("not reached"),
     });
     assert.equal(failed.status, 503);
@@ -410,7 +417,7 @@ test("preview and non-API requests continue through the Pages pipeline without p
     for (const item of cases) {
       const response = await onRequest({
         request: item.request,
-        env: { CF_PAGES_BRANCH: item.branch, DATABASE_CONNECTION_KEY: "shared-key" },
+        env: { CF_PAGES_BRANCH: item.branch, DATABASE_CONNECTION_KEY: proxyKey("shared-key") },
         next: async () => new Response(item.body),
       });
       assert.equal(await response.text(), item.body);
@@ -438,7 +445,7 @@ test("production Pages proxy preserves bounded vision requests and rejects overs
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
         body: validBody,
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "vision-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("vision-proxy-test-key") },
       next: async () => new Response("Pages handler should not handle the production API."),
     });
     assert.equal(response.status, 200);
@@ -453,7 +460,7 @@ test("production Pages proxy preserves bounded vision requests and rejects overs
         headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
         body: tooLargeBody,
       }),
-      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: "vision-proxy-test-key" },
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("vision-proxy-test-key") },
       next: async () => new Response("not reached"),
     });
     assert.equal(oversized.status, 413);

@@ -21,6 +21,8 @@ function installFakePostgres() {
         const lower = sql.toLowerCase();
         if (["begin", "commit", "rollback"].includes(lower)
           || lower.startsWith("create table if not exists")
+          || lower.startsWith("create index if not exists nish_ai_api_auth_attempts_updated_idx")
+          || lower.startsWith("delete from nish_ai_api_auth_attempts where ctid in")
           || lower.startsWith("select pg_advisory_xact_lock")) return { rows: [] };
         if (lower.startsWith("select window_started_at,failure_count,locked_until from nish_ai_api_auth_attempts")) {
           const row = state.byAddress.get(String(params[0]));

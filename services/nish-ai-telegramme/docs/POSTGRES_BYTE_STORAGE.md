@@ -1,6 +1,6 @@
 # Original bytes in PostgreSQL rows
 
-“AI database” is the display name; the physical SQL table is **public.ai_database**
+“AI database” is the display name; the physical SQL table is **public.telegram_ai_database**
 (lowercase, underscore, no quoted space). One file is one row, not one row per byte.
 `content BYTEA` stores the original byte array. There is no bucket client, bucket URL
 or bucket fallback in this bot. No new connection environment variable is required.
@@ -19,11 +19,11 @@ New rows have a database length check, 2 MiB original-byte maximum, and full SHA
 Reads validate actual bytes/length/hash. Search sees only owned filename/extracted text;
 raw bytes are decoded on demand by supported parsers, never dumped into an AI prompt.
 Credentials/configs remain inert and extracted secret values are redacted as documented.
-Remaining state/preferences/auth/chat history stay in `public.ai_memory` JSONB.
+Remaining state/preferences/auth/chat history stay in `public.telegram_ai_memory` JSONB.
 
 The role needs CREATE on public and ownership/DML/COMMENT rights on these bot tables.
-Table ownership markers are `nish-telegram-byte-files-v1` for ai_database and
-`nish-telegram-storage-v1` for ai_memory. Existing incompatible/unowned target tables
+Table ownership markers are `nish-telegram-byte-files-v1` for telegram_ai_database and
+`nish-telegram-storage-v1` for telegram_ai_memory. Existing incompatible/unowned target tables
 are rejected, never dropped or adopted by adding a comment. Other applications must
 use a separate schema/database unless there is an explicitly compatible identity/schema
 contract; a shared password or URL is not authorization to read each other's files.
@@ -37,7 +37,7 @@ Startup probes each configured PostgreSQL target using a transaction advisory lo
 2. If public.files has this bot's old storage-v1 marker, migrate only this tenant's
    base64 rows into BYTEA. Verify the stored bytes and SHA-256 before deleting that
    tenant's old file rows. Other tenants remain until their own migration.
-3. Legacy public.nish_checkpoints tenant snapshots also migrate into ai_memory plus
+3. Legacy public.nish_checkpoints tenant snapshots also migrate into telegram_ai_memory plus
    BYTEA file rows with byte verification before removing that tenant's checkpoint.
 4. Commit the whole operation, or roll back on any decoding, integrity, permission,
    schema or write failure. Legacy tables themselves are not dropped.
@@ -74,8 +74,8 @@ Set `AI_MEMORY_DATABASE_MIRROR=true` in the **Telegram service's Suga environmen
 and redeploy. Keep the existing numbered PostgreSQL URLs; do not paste secrets into
 chat. Default `false` preserves the original local-first/failover-only behavior.
 With mirroring enabled, a successful local checkpoint is also written to each
-configured PostgreSQL tier: memory/business state goes to `public.ai_memory`, and
-original saved-file bytes go to `public.ai_database`. This mirrors the bounded
+configured PostgreSQL tier: memory/business state goes to `public.telegram_ai_memory`, and
+original saved-file bytes go to `public.telegram_ai_database`. This mirrors the bounded
 checkpoint, not just notes. Use only databases authorized to hold that data.
 The bot's existing `storage` command reports database mirror status separately
 from the primary storage mode. A local success alone does not mean the mirror

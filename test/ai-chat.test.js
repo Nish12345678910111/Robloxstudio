@@ -23,7 +23,7 @@ import { onRequest as tempAIChatApiHandler, resolveVercelAIUrl } from "../functi
 import { onRequest as tempAIChatApiSlash, onRequestOptions as tempAIChatApiOptions } from "../functions/tempaichat/api/index.js";
 import { onRequest as nishAIChatApi, onRequestOptions as nishAIChatApiOptions } from "../functions/nishaichat/api.js";
 import { onRequest as nishAIChatApiSlash, onRequestOptions as nishAIChatApiSlashOptions } from "../functions/nishaichat/api/index.js";
-import { readLimitedBody } from "../functions/_lib/http.js";
+import { readLimitedBody, signClientIpHeaders, verifySignedClientIp } from "../functions/_lib/http.js";
 import { fetchPublicJson } from "../app/api/ai-chat/headless-browser.js";
 import { SAFE_TEXT_FILE_MEDIA_TYPES } from "../functions/_lib/ai-text-files.js";
 import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
@@ -32,6 +32,7 @@ import { FREE_AI_PAGE_PATH } from "../cloudflare-pages/src/shared/free-ai-models
 import { createEditedTurnVersion, switchTurnVersion, synchronizeTurnVersions } from "../cloudflare-pages/src/shared/nish-ai-chat-versions.js";
 
 const testTempAIChatToken = purpose => `test-tempaichat-${purpose}-0123456789abcdef0123456789abcdef`;
+const databaseConnectionKey = purpose => String(purpose).padEnd(64, "d");
 const SUNSET_IMAGE_REQUEST = "Create a detailed sunset-over-the-sea illustration with a glowing sun at the horizon, a colorful cloud-filled sky, reflected light across layered water, and a rocky foreground shoreline.";
 const SPARSE_SUNSET_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520" viewBox="0 0 800 520"><rect width="800" height="520" fill="#ffffff"/><path d="M0 440Q400 390 800 440L800 520H0Z" fill="#172e3c"/></svg>';
 const SUNSET_IMAGE_SVG = readFileSync(new URL("./fixtures/sunset-over-sea.svg", import.meta.url), "utf8").trim();
@@ -2842,13 +2843,14 @@ test("authenticated main chat enforces the durable account/IP limiter before pro
   let providerCalled = false;
   let limiterArguments;
   const origin = "https://nishcloudphone.test";
+  const connectionKey = databaseConnectionKey("main-chat-rate-limit");
   const response = await aiChat({
     request: new Request(`${origin}/api/ai-chat`, {
       method: "POST",
-      headers: { origin, "content-type": "application/json", "cf-connecting-ip": "203.0.113.91" },
+      headers: { ...signClientIpHeaders("203.0.113.91", connectionKey), origin, "content-type": "application/json" },
       body: JSON.stringify({ messages: [{ role: "user", content: "Please answer briefly." }] }),
     }),
-    env: { BAZAARLINK_API_KEY: "main-chat-rate-limit-test-key" },
+    env: { DATABASE_CONNECTION_KEY: connectionKey, BAZAARLINK_API_KEY: "main-chat-rate-limit-test-key" },
     getUserImpl: async () => ({ id: "durable-chat-rate-user" }),
     ensureSchemaImpl: async () => {},
     listAIMemoryNotesImpl: async () => [],
@@ -2896,18 +2898,19 @@ test("chat fails closed when the durable account/IP limiter cannot be checked", 
 
 test("conversation-summary requests use the separate durable account/IP limiter before provider work", async () => {
   const origin = "https://nishcloudphone.test";
+  const connectionKey = databaseConnectionKey("summary-durable-rate-limit");
   let limiterArguments;
   const response = await aiChat({
     request: new Request(`${origin}/api/ai-chat`, {
       method: "POST",
-      headers: { origin, "content-type": "application/json", "cf-connecting-ip": "203.0.113.93" },
+      headers: { ...signClientIpHeaders("203.0.113.93", connectionKey), origin, "content-type": "application/json" },
       body: JSON.stringify({
         action: "summarize",
         previousSummary: "",
         messages: [{ role: "user", content: "Please summarize this short chat." }],
       }),
     }),
-    env: { GROQ_API_KEY: "summary-durable-rate-limit-test-key" },
+    env: { DATABASE_CONNECTION_KEY: connectionKey, GROQ_API_KEY: "summary-durable-rate-limit-test-key" },
     getUserImpl: async () => ({ id: "durable-summary-rate-user" }),
     ensureSchemaImpl: async () => {},
     consumeAIConversationSummaryRateLimitImpl: async (...args) => {
@@ -5049,7 +5052,7 @@ test("Cloudflare Workers AI silently falls through its compatible 20B and 120B c
 
 test("trusted Vercel availability endpoint returns a generic estimate without provider diagnostics", async () => {
   const origin = "https://nishcloudphone.vercel.app";
-  const connectionKey = "provider-health-connection-key";
+  const connectionKey = databaseConnectionKey("provider-health-connection-key");
   const env = {
     DATABASE_CONNECTION_KEY: connectionKey,
     OPENROUTER_API_KEY: "private-openrouter-secret",
@@ -5269,7 +5272,7 @@ test("API web verifier and direct clients retain valid Bearer access during auth
 
 test("direct API chat reaches Vercel with a valid Bearer token when auth-attempt storage is unavailable", async () => {
   const token = testTempAIChatToken("chat-auth-store-outage");
-  const connectionKey = "pages-vercel-auth-store-outage-test-key";
+  const connectionKey = databaseConnectionKey("pages-vercel-auth-store-outage-test-key");
   const events = [
     { type: "content", delta: "Hello from the API." },
     { type: "done" },
@@ -5341,7 +5344,7 @@ test("TempAIChat direct API requires a configured Bearer token but permits short
 
 test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL is configured", async () => {
   const token = testTempAIChatToken("relay");
-  const connectionKey = "pages-to-vercel-key";
+  const connectionKey = databaseConnectionKey("pages-to-vercel-key");
   const responseEvents = [
     { type: "content", delta: "Hello through Vercel." },
     { type: "done" },
@@ -5380,7 +5383,8 @@ test("Cloudflare AI requests stay on the authenticated Vercel relay when its URL
   assert.equal(requests[0].options.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
   assert.equal(requests[0].options.headers.get("x-database-connection-key"), connectionKey);
   assert.equal(requests[0].options.headers.get("x-ncp-ai-groq-key"), null, "provider credentials stay server-side in the Pages environment");
-  assert.equal(requests[0].options.headers.get("x-forwarded-for"), "203.0.113.88");
+  assert.equal(requests[0].options.headers.get("x-forwarded-for"), null, "raw forwarding headers are not used as an IP trust signal");
+  assert.equal(verifySignedClientIp(new Request(requests[0].url, { headers: requests[0].options.headers }), { DATABASE_CONNECTION_KEY: connectionKey }), "203.0.113.88");
   assert.equal(requests[0].options.headers.get("cf-ray"), null);
   assert.equal(requests[0].options.headers.get("host"), null);
   assert.equal(requests[0].options.headers.get("content-length"), null);
@@ -5442,7 +5446,7 @@ test("TempAIChat strips diagnostic flags and keeps relay failures generic", asyn
         debugProviderFailures: true,
       }),
     }),
-    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "diagnostics-relay-key" },
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: databaseConnectionKey("diagnostics-relay-key") },
     fetchImpl: async (_url, options) => {
       forwardedBody = JSON.parse(options.body);
       return new Response(JSON.stringify({ error: "private relay failure", provider: "private-vendor", status: 403 }), {
@@ -5482,7 +5486,7 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
     }),
     env: {
       TEMPAICHAT_API_TOKEN: token,
-      DATABASE_CONNECTION_KEY: "canonical-health-connection-key",
+      DATABASE_CONNECTION_KEY: databaseConnectionKey("canonical-health-connection-key"),
       BAZAARLINK_API_KEY: "pages-bazaarlink-secret",
     },
     fetchImpl: async () => assert.fail("the authenticated reachability check must not query Vercel or an AI provider"),
@@ -5519,7 +5523,7 @@ test("Cloudflare /nishaichat/api is the canonical Bearer relay, with slash alias
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(requestBody),
     }),
-    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "canonical-route-test-key" },
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: databaseConnectionKey("canonical-route-test-key") },
     fetchImpl: async (url, options) => {
       upstreamUrl = String(url);
       forwardedBody = JSON.parse(options.body);
@@ -5557,7 +5561,7 @@ test("Pages file API returns safe client validation statuses without leaking ups
         },
         body: JSON.stringify({ messages: [{ role: "user", content: "Inspect the upload." }] }),
       }),
-      env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "file-validation-relay-key" },
+      env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: databaseConnectionKey("file-validation-relay-key") },
       fetchImpl: async () => new Response(JSON.stringify({ error: "private upstream validation details" }), {
         status: upstreamStatus,
         headers: { "content-type": "application/json" },
@@ -5595,7 +5599,7 @@ test("Pages direct API preserves a genuine CLI handoff event without treating st
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.227" },
       body: JSON.stringify({ messages: [{ role: "user", content: "Print the virtual working directory." }] }),
     }),
-    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "cli-handoff-relay-key" },
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: databaseConnectionKey("cli-handoff-relay-key") },
     fetchImpl: async () => vercelEventStream([heartbeat, requestInfo, status, handoff]),
   });
   assert.equal(response.status, 200);
@@ -5629,7 +5633,7 @@ test("Pages direct API preserves a genuine CLI handoff event without treating st
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.228" },
       body: JSON.stringify(resumeBody),
     }),
-    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "cli-handoff-relay-key" },
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: databaseConnectionKey("cli-handoff-relay-key") },
     fetchImpl: async (_url, options) => {
       forwardedResumeBody = JSON.parse(options.body);
       return vercelEventStream([
@@ -5685,7 +5689,7 @@ test("Cloudflare /tempaichat/api routes enforce Bearer auth, expose generic reac
     }),
     env: {
       TEMPAICHAT_API_TOKEN: healthToken,
-      DATABASE_CONNECTION_KEY: "health-pages-to-vercel-key",
+      DATABASE_CONNECTION_KEY: databaseConnectionKey("health-pages-to-vercel-key"),
       GROQ_API_KEY: "health-groq-provider-secret",
     },
     fetchImpl: async () => assert.fail("the reachability check must not query Vercel or an AI provider"),
@@ -5730,7 +5734,7 @@ test("Cloudflare /tempaichat/api routes enforce Bearer auth, expose generic reac
       },
       body: requestBody,
     }),
-    env: { DATABASE_CONNECTION_KEY: "tempaichat-api-test-connection-key", BAZAARLINK_API_KEY: "tempaichat-api-test-key", ...(envToken ? { TEMPAICHAT_API_TOKEN: envToken } : {}) },
+    env: { DATABASE_CONNECTION_KEY: databaseConnectionKey("tempaichat-api-test-connection-key"), BAZAARLINK_API_KEY: "tempaichat-api-test-key", ...(envToken ? { TEMPAICHAT_API_TOKEN: envToken } : {}) },
     fetchImpl: async () => vercelEventStream([
       { type: "content", delta: "Hello from the bearer API." },
       { type: "done" },
@@ -5763,7 +5767,7 @@ test("TempAIChat hides provider diagnostics from terminal Vercel SSE errors", as
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ messages: [{ role: "user", content: "Say hello" }] }),
     }),
-    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "terminal-error-relay-key" },
+    env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: databaseConnectionKey("terminal-error-relay-key") },
     fetchImpl: async () => vercelEventStream([{
       type: "error",
       error: "The AI service is temporarily unavailable. Please try again.",
@@ -5809,7 +5813,7 @@ test("Cloudflare TempAIChat relays without Pages-side provider keys and keeps Ve
         },
         body: JSON.stringify(item.body),
       }),
-      env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: "pages-to-vercel-failure-key" },
+      env: { TEMPAICHAT_API_TOKEN: token, DATABASE_CONNECTION_KEY: databaseConnectionKey("pages-to-vercel-failure-key") },
       fetchImpl: async url => {
         urls.push(String(url));
         return new Response(JSON.stringify({ error: { message: "private upstream diagnostic" } }), {
@@ -5840,7 +5844,7 @@ test("TempAIChat fails closed on an invalid Vercel URL instead of using Pages pr
     }),
     env: {
       TEMPAICHAT_API_TOKEN: token,
-      DATABASE_CONNECTION_KEY: "invalid-vercel-url-relay-key",
+      DATABASE_CONNECTION_KEY: databaseConnectionKey("invalid-vercel-url-relay-key"),
       VERCEL_AI_URL: "https://invalid.vercel.app/not-an-api-route",
       GROQ_API_KEY: "pages-must-not-be-used-groq-secret",
     },
@@ -5858,7 +5862,7 @@ test("TempAIChat fails closed on an invalid Vercel URL instead of using Pages pr
 
 test("TempAIChat keeps AI provider failover on Vercel and never switches to the Pages pool", async () => {
   const token = testTempAIChatToken("vercel-only");
-  const connectionKey = "vercel-only-connection-key";
+  const connectionKey = databaseConnectionKey("vercel-only-connection-key");
   const relayCalls = [];
   const relayFailure = {
     type: "error",

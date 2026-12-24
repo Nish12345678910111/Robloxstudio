@@ -19,17 +19,21 @@ export const maxDuration = 300;
 
 const env = process.env;
 
+function trustedPagesProxy(request) {
+  return request.headers.get("x-ncp-api-proxy") === "cloudflare-pages" &&
+    hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY);
+}
+
 export async function GET(request) {
+  if (!trustedPagesProxy(request)) return json({ error: "unauthorized" }, 401);
   return getTrustedAIProviderHealth({ request, env });
 }
 
 export async function POST(request) {
-  const proxyMarker = request.headers.get("x-ncp-api-proxy");
-  const trustedPagesProxy = proxyMarker === "cloudflare-pages" &&
-    hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY);
+  const trustedPages = trustedPagesProxy(request);
   const tempAIChatMarker = request.headers.get("x-ncp-tempaichat-proxy");
-  const trustedTempAIChat = trustedPagesProxy && tempAIChatMarker === "bearer-api";
-  if (proxyMarker !== null && !trustedPagesProxy) return json({ error: "unauthorized" }, 401);
+  const trustedTempAIChat = trustedPages && tempAIChatMarker === "bearer-api";
+  if (!trustedPages) return json({ error: "unauthorized" }, 401);
   if (tempAIChatMarker !== null && !trustedTempAIChat) return json({ error: "unauthorized" }, 401);
 
   return aiChatPost({

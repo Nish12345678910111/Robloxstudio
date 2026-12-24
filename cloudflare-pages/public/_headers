@@ -1,11 +1,47 @@
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: https: blob:; connect-src 'self' https:; font-src 'self' data:; media-src 'self' data: blob: https:; frame-src 'self' blob: https:; worker-src 'self' blob: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: SAMEORIGIN
   X-Permitted-Cross-Domain-Policies: none
   Permissions-Policy: camera=(), microphone=(self), display-capture=(self), geolocation=()
   Strict-Transport-Security: max-age=63072000; includeSubDomains
+
+/home/account
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https://juvenilechoice.com; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob: https://juvenilechoice.com; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/home/account/login
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https://juvenilechoice.com; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob: https://juvenilechoice.com; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/home/account/signup
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https://juvenilechoice.com; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob: https://juvenilechoice.com; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/home/account/register
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https://juvenilechoice.com; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob: https://juvenilechoice.com; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/cloudphone
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https://*.trycloudflare.com https://juvenilechoice.com; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob: https://*.trycloudflare.com https://juvenilechoice.com; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/cloudphone/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https://*.trycloudflare.com; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob: https://*.trycloudflare.com; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/user/*/chat
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https://juvenilechoice.com; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob: https://juvenilechoice.com; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/nish1/api-studio/api-tester
+  Content-Security-Policy: default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https:; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/nish1/api-studio/api-response-viewer
+  Content-Security-Policy: default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https:; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/nishdevtools/curl-runner-api-tester
+  Content-Security-Policy: default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https:; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/nishdevtools/graphql-playground-client
+  Content-Security-Policy: default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https:; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/nishdiscordtools/og-debugger
+  Content-Security-Policy: default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://img.youtube.com https://cdn.discordapp.com; connect-src 'self' https://api.github.com https://cloudflare-dns.com https://discord.com https://discordapp.com https://noembed.com https://www.youtube.com https:; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
 
 /sitemap.xml
   Content-Type: application/xml; charset=utf-8

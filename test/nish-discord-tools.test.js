@@ -47,6 +47,25 @@ test("Discord tool SEO uses canonical aliases, concise descriptions, FAQ markup,
   assert.equal(NISH_DISCORD_TOOL_BY_SLUG.get("webhook-sender").slug, "webhook-sender");
 });
 
+test("direct Discord and Open Graph requests disclose their destination and transmitted data", () => {
+  const page = read("../cloudflare-pages/src/shared/NishDiscordToolsPage.jsx");
+  const advanced = read("../cloudflare-pages/src/shared/NishDiscordAdvancedTool.jsx");
+  const pollFaq = getNishDiscordToolSeo("poll-builder").jsonLd["@graph"].at(-1).mainEntity.map(item => item.acceptedAnswer.text).join(" ");
+  const ogFaq = getNishDiscordToolSeo("og-preview-debugger").jsonLd["@graph"].at(-1).mainEntity.map(item => item.acceptedAnswer.text).join(" ");
+
+  assert.match(pollFaq, /webhook URL and generated poll payload directly to Discord/);
+  assert.match(ogFaq, /URL path and query/);
+  assert.match(ogFaq, /network address/);
+  assert.match(page, /Optional direct request/);
+  assert.match(page, /Discord receives this URL and the poll payload/);
+  assert.match(page, /site can see your IP and standard request metadata/);
+  assert.match(advanced, /DIRECT_DISCORD_REQUEST_DISCLOSURES/);
+  assert.match(advanced, /DIRECT TO DISCORD/);
+  assert.match(advanced, /component memory; no Nish relay/);
+  assert.doesNotMatch(page, /100% client-side/);
+  assert.doesNotMatch(advanced, /NO SERVER/);
+});
+
 test("poll presets strip webhook URLs on save and clean secrets from older local presets", () => {
   const legacy = [
     { id: "poll-1", slug: "discord-poll-builder", name: "Poll", webhookUrl: "top-level-secret", form: { question: "Lunch?", webhookUrl: "https://discord.com/api/webhooks/private-secret", duration: 24 } },

@@ -10825,6 +10825,12 @@
     <priority>0.7</priority>
   </url>
   <url>
+    <loc>https://nishproductions.pages.dev/nish1/circuit-studio/resistor-color-band-decoder</loc>
+    <lastmod>2026-12-12</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
     <loc>https://nishproductions.pages.dev/nish1/garden-studio</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
@@ -10856,6 +10862,12 @@
   </url>
   <url>
     <loc>https://nishproductions.pages.dev/nish1/garden-studio/harvest-window-estimator</loc>
+    <lastmod>2026-12-12</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://nishproductions.pages.dev/nish1/garden-studio/seed-starting-calendar</loc>
     <lastmod>2026-12-12</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>

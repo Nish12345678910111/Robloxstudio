@@ -25,6 +25,7 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
     ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region IN ('us','us-2','us-3')),
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     next_ping_at TIMESTAMPTZ,
+    manual_ping_requested_at TIMESTAMPTZ,
     last_result TEXT CONSTRAINT auto_pinger_last_result_check CHECK (last_result IS NULL OR last_result IN (
       'http_response','http_error','keyword_match','keyword_missing','keyword_unverified',
       'icmp_response','icmp_timeout','icmp_error','icmp_unavailable','timeout','dns_error',
@@ -38,6 +39,7 @@ export const AUTO_PINGER_MONITOR_SCHEMA_DDL = Object.freeze([
   `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS ping_region TEXT NOT NULL DEFAULT '${AUTO_PINGER_DEFAULT_REGION}' CHECK (ping_region IN ('us','us-2','us-3'))`,
   `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS monitor_type TEXT NOT NULL DEFAULT 'http' CHECK (monitor_type IN ('http','keyword','icmp'))`,
   `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS keyword TEXT CHECK (keyword IS NULL OR char_length(keyword) BETWEEN 1 AND 200)`,
+  `ALTER TABLE public.${AUTO_PINGER_DATA_TABLE} ADD COLUMN IF NOT EXISTS manual_ping_requested_at TIMESTAMPTZ`,
   `DO $$ DECLARE item RECORD; BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.${AUTO_PINGER_DATA_TABLE}'::regclass AND conname='auto_pinger_last_result_check_v3') THEN
       FOR item IN SELECT c.conname FROM pg_constraint c
@@ -490,10 +492,22 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     try {
       await prepareSchema(database);
       const { rows } = await poolFor(database).query(
-        `UPDATE public.${AUTO_PINGER_DATA_TABLE} SET next_ping_at=now(),updated_at=now() WHERE user_id=$1 AND id=$2 RETURNING id`,
+        `UPDATE public.${AUTO_PINGER_DATA_TABLE}
+         SET next_ping_at=now(),updated_at=now(),manual_ping_requested_at=now()
+         WHERE user_id=$1 AND id=$2
+           AND enabled IS TRUE
+           AND (manual_ping_requested_at IS NULL OR manual_ping_requested_at <= now() - interval_seconds * interval '1 second')
+           AND (last_checked_at IS NULL OR last_checked_at <= now() - interval_seconds * interval '1 second')
+         RETURNING id`,
         [owner, id]);
-      return Boolean(rows[0]);
+      if (rows[0]) return true;
+      const existing = await poolFor(database).query(
+        `SELECT enabled FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1 AND id=$2 LIMIT 1`, [owner, id]);
+      if (existing.rows[0]?.enabled === false) throw autoPingerError("AUTOPINGER_MONITOR_DISABLED");
+      if (existing.rows[0]) throw autoPingerError("AUTOPINGER_PING_COOLDOWN");
+      return false;
     } catch (error) {
+      if (["AUTOPINGER_MONITOR_DISABLED", "AUTOPINGER_PING_COOLDOWN"].includes(error?.code)) throw error;
       safeLogError(logger, "database-ping-queue-failed", error);
       throw autoPingerError("AUTOPINGER_WRITE_UNAVAILABLE");
     }

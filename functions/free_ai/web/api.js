@@ -1,4 +1,5 @@
-import { json, readLimitedBody } from "../../_lib/http.js";
+import { hasValidDatabaseConnectionKey } from "../../_lib/connection-key.js";
+import { clientIp, json, readLimitedBody, signClientIpHeaders } from "../../_lib/http.js";
 
 const VERCEL_FREE_AI_URL = "https://nishcloudphone.vercel.app/api/free-ai";
 const MAX_FREE_AI_BODY_BYTES = 4 * 1024 * 1024;
@@ -48,26 +49,28 @@ function logRelayFailure(requestId, stage, error) {
   } catch {}
 }
 
-function trustedClientAddress(request) {
-  const address = String(request.headers.get("cf-connecting-ip") || "").trim();
-  return address && address.length <= 64 && !/[\s,\u0000-\u001f\u007f]/.test(address) ? address : "";
-}
-
-async function relay(request) {
+async function relay(request, env = {}) {
   const method = request.method.toUpperCase();
   if (method === "OPTIONS") return cors(new Response(null, { status: 204 }));
   if (!new Set(["GET", "HEAD", "POST"]).has(method)) return publicError("Method not allowed.", 405, { allow: "GET, HEAD, POST, OPTIONS" });
 
+  const connectionKey = String(env.DATABASE_CONNECTION_KEY || "").trim();
+  if (!hasValidDatabaseConnectionKey(connectionKey, connectionKey)) {
+    return publicError("The free AI service is temporarily unavailable. Please retry.", 503, { "retry-after": "3" });
+  }
+
   const headers = new Headers({
     accept: method === "POST" ? "text/event-stream, application/json" : "application/json",
   });
+  headers.set("x-ncp-api-proxy", "cloudflare-pages");
+  headers.set("x-database-connection-key", connectionKey);
   if (method === "POST") {
     const contentType = String(request.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
     if (contentType !== "application/json") return publicError("Send a JSON request.", 415);
     headers.set("content-type", "application/json; charset=utf-8");
   }
-  const address = trustedClientAddress(request);
-  if (address) headers.set("x-forwarded-for", address);
+  const signedIp = signClientIpHeaders(clientIp(request, env), connectionKey);
+  if (signedIp) for (const [name, value] of Object.entries(signedIp)) headers.set(name, value);
 
   // This URL is fixed to our Vercel project; follow its canonical deployment redirect rather than reporting it as a transport outage.
   const init = { method, headers, redirect: "follow", signal: request.signal };
@@ -109,6 +112,6 @@ export function onRequestOptions() {
   return cors(new Response(null, { status: 204 }));
 }
 
-export async function onRequest({ request }) {
-  return relay(request);
+export async function onRequest({ request, env }) {
+  return relay(request, env);
 }

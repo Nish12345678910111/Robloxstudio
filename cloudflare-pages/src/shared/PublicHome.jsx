@@ -16,19 +16,19 @@ function getFeaturedProjects(deployment) {
       name: "Nish Cloud Phone",
       category: "Cloud Android · Administrator-only",
       description: "Cloud Phone is locked to administrator accounts. Sign in with an administrator account to open a private cloud Android session.",
-      href: cloudflareHref("/cloudphone/", deployment), action: "Locked · administrator access", mark: "☁", tone: "blue", status: "LOCKED", featured: true, service: "cloudphone", footLabel: "LOCKED · ADMINISTRATORS ONLY",
+      href: cloudflareHref("/cloudphone/", deployment), action: "Locked · administrator access", mark: "☁", tone: "blue", status: "LOCKED", featured: true, footLabel: "LOCKED · ADMINISTRATORS ONLY",
     },
     {
       name: "Nish Chat",
       category: "Community · Administrator-only",
       description: "Nish Chat is locked to administrator accounts. Sign in with an administrator account to manage member conversations.",
-      href: cloudflareHref("/chat/", deployment), action: "Locked · administrator access", mark: "✦", tone: "blue", status: "LOCKED", featured: false, service: "chat", footLabel: "LOCKED · ADMINISTRATORS ONLY",
+      href: cloudflareHref("/chat/", deployment), action: "Locked · administrator access", mark: "✦", tone: "blue", status: "LOCKED", featured: false, footLabel: "LOCKED · ADMINISTRATORS ONLY",
     },
     {
       name: "Nish AI Chat",
       category: "AI · Web search · Files",
       description: "Chat with AI, search the public web, create files, and use browser-saved history and a virtual workspace.",
-      href: cloudflareHref("/nishaichat/", deployment), action: "Open Nish AI Chat", mark: "✧", tone: "blue", status: "PUBLISHED", featured: false, service: "aichat", footLabel: "AI WORKSPACE · BROWSER-FIRST",
+      href: cloudflareHref("/nishaichat/", deployment), action: "Open Nish AI Chat", mark: "✧", tone: "blue", status: "PUBLISHED", featured: false, footLabel: "AI WORKSPACE · BROWSER-FIRST",
     },
   ];
 }
@@ -75,11 +75,7 @@ function CloudPhonePreview({ productionCount = 3 }) {
   );
 }
 
-function ProjectCard({ project, index, presence }) {
-  const tracksPresence = typeof project.service === "string" && project.service.length > 0;
-  const liveCount = tracksPresence && presence?.available === true && Number.isSafeInteger(presence.services?.[project.service])
-    ? presence.services[project.service]
-    : null;
+function ProjectCard({ project, index }) {
   return (
     <article className={`np-project-card tone-${project.tone}${project.featured ? " is-featured" : ""}`} style={{ "--card-index": index }}>
       <div className="np-project-topline">
@@ -92,7 +88,6 @@ function ProjectCard({ project, index, presence }) {
       <div className="np-project-bottom">
         <div className="np-project-card-meta">
           <span className="np-project-featured-label">{project.footLabel || "BROWSER APP · ANDROID"}</span>
-          {presence && tracksPresence && <span className={`np-project-live-count${liveCount === null ? " is-pending" : ""}`} aria-label={liveCount === null ? `${project.name} live count unavailable` : `${liveCount} live on ${project.name}`}><i />{liveCount === null ? "LIVE —" : `${liveCount} LIVE`}</span>}
         </div>
         <a className="np-project-link" href={project.href}>{project.action}<ArrowIcon /></a>
       </div>
@@ -100,45 +95,7 @@ function ProjectCard({ project, index, presence }) {
   );
 }
 
-const TELEMETRY_SERVICES = [
-  { key: "cloudphone", label: "Cloud Phone" },
-  { key: "chat", label: "Nish Chat" },
-  { key: "aichat", label: "Nish AI Chat" },
-  { key: "devtools", label: "Nish DevTools" },
-  { key: "productions", label: "Other productions" },
-  { key: "nish1", label: "Nish1 productions" },
-];
-
-function LiveTelemetry({ presence }) {
-  const available = presence?.available === true;
-  const statusLabel = available ? "UPDATING EVERY 25 SECONDS" : presence?.status === "unavailable" ? "TELEMETRY UNAVAILABLE" : "WAITING FOR TELEMETRY";
-  const metric = value => available && Number.isSafeInteger(value) ? value.toLocaleString() : "—";
-  return (
-    <div className="np-live-telemetry" role="region" aria-label="Live site telemetry">
-      <div className="np-live-telemetry-heading">
-        <span className="np-live-telemetry-kicker"><i /> CONTROL ROOM <b>/</b> LIVE TELEMETRY</span>
-        <span className={`np-live-telemetry-state${available ? " is-active" : ""}`}>{statusLabel}</span>
-      </div>
-      <div className="np-live-telemetry-body">
-        <div className="np-live-telemetry-metrics" aria-live="polite">
-          <div className="np-live-telemetry-metric"><span>TOTAL VISITS</span><b>{metric(presence?.totalVisits)}</b></div>
-          <div className="np-live-telemetry-divider" aria-hidden="true" />
-          <div className="np-live-telemetry-metric is-live"><span>LIVE NOW</span><b>{metric(presence?.liveNow)}</b></div>
-        </div>
-        <div className="np-live-telemetry-services" aria-label="Live sessions by project">
-          {TELEMETRY_SERVICES.map(({ key, label }) => (
-            <span className={`np-live-service-pill service-${key}`} key={key}>
-              <i aria-hidden="true" /><span>{label}</span><b>{metric(presence?.services?.[key])}</b>
-            </span>
-          ))}
-        </div>
-      </div>
-      <a className="np-live-telemetry-link" href="/nishshed/live_telementary">Open the live dashboard <ArrowIcon diagonal /></a>
-    </div>
-  );
-}
-
-export default function PublicHome({ deployment = "cloudflare", presence = null }) {
+export default function PublicHome({ deployment = "cloudflare" }) {
   const featuredProjects = getFeaturedProjects(deployment);
   const publishedProjectCount = featuredProjects.filter(project => project.status === "PUBLISHED").length;
   const lockedProjectCount = featuredProjects.filter(project => project.status === "LOCKED").length;
@@ -245,12 +202,11 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
         </section>
 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
-          {deployment === "cloudflare" && <LiveTelemetry presence={presence} />}
           <div className="np-projects-heading">
             <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">Three productions.<br /><em>Access clearly shown.</em></h2><p>Cloud Phone and Nish Chat require administrator access; Nish AI Chat remains available.</p></div>
             <a className="np-projects-jump" href={cloudflareHref("/chat/", deployment)}>Nish Chat · Admin only <span aria-hidden="true">↗</span></a>
           </div>
-          <div className="np-project-grid" id="featured-project-cards">{featuredProjects.map((project, index) => <ProjectCard key={project.name} project={project} index={index} presence={deployment === "cloudflare" ? presence : null} />)}</div>
+          <div className="np-project-grid" id="featured-project-cards">{featuredProjects.map((project, index) => <ProjectCard key={project.name} project={project} index={index} />)}</div>
           <a className="np-view-all-productions" href={cloudflareHref("/home/productions", deployment)}><span>View All Productions</span><b aria-hidden="true">→</b></a>
         </section>
 
@@ -259,7 +215,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
       <footer className="np-site-footer">
         <a className="np-brand np-footer-brand" href="/home"><span className="np-brand-mark" aria-hidden="true">n</span><span className="np-brand-copy">Nish <b>Productions</b><small>CLOUD PHONE · NISH CHAT · AI CHAT</small></span></a>
         <p>Projects and tools for the community.</p>
-        <nav aria-label="Footer policies"><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a></nav>
+        <nav aria-label="Footer links"><a href="/nishshed/live_telementary">Live dashboard</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a></nav>
         <span className="np-copyright">© {new Date().getFullYear()} Nish Productions</span>
       </footer>
     </div>

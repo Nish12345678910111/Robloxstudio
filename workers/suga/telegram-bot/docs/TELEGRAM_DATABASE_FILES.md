@@ -50,9 +50,9 @@ when explicitly requested. URLs/credentials never go into that preview.
 
 ## Actual storage contract and authority
 
-Supported source: this bot's owned `public.ai_database` table, with columns
+Supported source: this bot's owned `public.telegram_ai_database` table, with columns
 `tenant,scope,id,filename,content,byte_length,sha256,extracted,bytes,created,ordinal`. Remaining version3
-state is stored in `public.ai_memory(tenant,revision,body)`; files are not in its body.
+state is stored in `public.telegram_ai_memory(tenant,revision,body)`; files are not in its body.
 Legacy `public.nish_checkpoints` tenant rows migrate automatically and transactionally.
 `content` is original PostgreSQL BYTEA, `extracted` is a JSON string of text workspace files.
 Working snapshots still use base64 internally; see [BYTEA migration details](POSTGRES_BYTE_STORAGE.md).
@@ -114,10 +114,10 @@ needs CREATE on public plus SELECT/INSERT/UPDATE/DELETE and COMMENT on its bot t
 Setup, legacy tenant migration and each operation run on one connection in a transaction,
 serialized by a transaction advisory lock. A failed migration rolls back, retaining the
 legacy row. Successful migration removes only that tenant's old checkpoint row; it does
-not drop the legacy table or touch another tenant. A legacy row plus a new ai_memory row
+not drop the legacy table or touch another tenant. A legacy row plus a new telegram_ai_memory row
 for the same tenant is ambiguous and blocks operation rather than guessing a winner.
 
-The memory table uses ownership comment `nish-telegram-storage-v1`; `ai_database`
+The memory table uses ownership comment `nish-telegram-storage-v1`; `telegram_ai_database`
 uses `nish-telegram-byte-files-v1`. Existing target tables without the expected marker are rejected, even if its columns look similar. Do not add the
 marker to another app's tables to bypass this protection. Incompatible schemas or revoked
 permissions fail safely; startup uncertainty blocks durable overwrites. No other app's
@@ -149,9 +149,9 @@ For the memory/archive module, the new logical SQLite `chat_history` table store
 state, not just the earlier 650/800-character conversation summaries. Separately, the
 AI handler's temporary conversational context is RAM-only and expires; it is not the
 business module's durable archive. Neither store is a complete Telegram message log. It is checkpointed automatically into
-PostgreSQL **`public.ai_memory.body.tables.chat_history`** when a database is the chosen
+PostgreSQL **`public.telegram_ai_memory.body.tables.chat_history`** when a database is the chosen
 write tier, or into the local SQLite checkpoint when local storage wins. Files remain
-in `public.ai_database` as BYTEA rows. This does not force replication to PostgreSQL while local is healthy.
+in `public.telegram_ai_database` as BYTEA rows. This does not force replication to PostgreSQL while local is healthy.
 Existing historical snippets are preserved; text never previously saved cannot be
 reconstructed. Password commands, Telegram UI/status messages, tool diagnostics,
 hidden reasoning and all Telegram message history are not a chat export.
@@ -184,7 +184,7 @@ private-chat authentication and ownership and retrieves the saved original.
 
 For Neon, configure the same PostgreSQL URL aliases documented above on the bot service.
 Ask “find sales in database 1”; the existing scoped `search_database_files` tool queries
-`ai_database` filename/extracted text with parameterized SQL and current-owned IDs.
+`telegram_ai_database` filename/extracted text with parameterized SQL and current-owned IDs.
 `pin_file` with a selected database verifies the source's bytes against the current
 owned file before presenting the card; it does not silently substitute another source.
 The button downloads the current authorized saved original, not an arbitrary live SQL row.

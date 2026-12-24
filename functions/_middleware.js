@@ -1,4 +1,5 @@
-import { json, readLimitedBody, sameOrigin } from "./_lib/http.js";
+import { json, readLimitedBody, sameOrigin, signClientIpHeaders } from "./_lib/http.js";
+import { buildCloudflarePageContentSecurityPolicy } from "./_lib/page-csp.js";
 import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
 import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
@@ -20,6 +21,8 @@ import {
 
 const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
 const PRESENCE_MAX_REQUEST_BYTES = 2_048;
+const DEFAULT_API_BODY_MAX_REQUEST_BYTES = 16 * 1024;
+const FREE_AI_BODY_MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 const AI_FILE_EXTRACT_MAX_REQUEST_BYTES = AI_FILE_MAX_REQUEST_BYTES;
 const AI_DATABASE_UPLOAD_CHUNK_MAX_REQUEST_BYTES = AI_DATABASE_UPLOAD_CHUNK_BYTES;
 const AI_MEMORY_UPDATE_MAX_REQUEST_BYTES = MAX_AI_MEMORY_UPDATE_REQUEST_BYTES;
@@ -73,7 +76,6 @@ const HOP_BY_HOP_HEADERS = new Set([
   "upgrade",
 ]);
 const SECURITY_HEADERS = {
-  "Content-Security-Policy": "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://juvenilechoice.com; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: https: blob:; connect-src 'self' https:; font-src 'self' data:; media-src 'self' data: blob: https:; frame-src 'self' blob: https:; worker-src 'self' blob: https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; upgrade-insecure-requests",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "SAMEORIGIN",
@@ -130,6 +132,9 @@ function isPublicIndexablePage(pathname) {
 function withSecurityHeaders(response, pathname, sandboxMode = "") {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+  headers.set("Content-Security-Policy", pathname === "/api" || pathname.startsWith("/api/")
+    ? "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+    : buildCloudflarePageContentSecurityPolicy(pathname));
   if (pathname === ISOLATED_SANDBOX_PATH) {
     // The dedicated iframe endpoint has its own restrictive response CSP. Its
     // sandboxed origin may run user-preview code without weakening the site CSP.
@@ -164,7 +169,7 @@ function isProductionApiRequest(request, env) {
   return pathname === "/api" || pathname.startsWith("/api/");
 }
 
-function cleanProxyHeaders(request) {
+async function cleanProxyHeaders(request, connectionKey) {
   const headers = new Headers(request.headers);
   const connectionTokens = String(headers.get("connection") || "").split(",")
     .map(name => name.trim().toLowerCase()).filter(Boolean);
@@ -178,16 +183,18 @@ function cleanProxyHeaders(request) {
   headers.delete("x-ncp-api-proxy");
   headers.delete("x-ncp-tempaichat-proxy");
   headers.delete("x-ncp-client-ip");
+  headers.delete("x-ncp-client-ip-timestamp");
+  headers.delete("x-ncp-client-ip-signature");
   headers.delete("x-database-connection-key");
   headers.delete("x-forwarded-for");
   for (const providerHeader of Object.values(AI_PROVIDER_KEY_HEADERS)) headers.delete(providerHeader);
 
   const connectingIp = String(request.headers.get("cf-connecting-ip") || "").trim();
-  if (connectingIp && connectingIp.length <= 64 && !/[\s,\u0000-\u001f]/.test(connectingIp)) {
-    headers.set("x-forwarded-for", connectingIp);
-    // Vercel does not retain Cloudflare's cf-connecting-ip header. This
-    // server-owned header is re-created only from the trusted Pages request.
-    headers.set("x-ncp-client-ip", connectingIp);
+  const signedIp = signClientIpHeaders(connectingIp, connectionKey);
+  if (signedIp) {
+    // Do not forward unsigned client forwarding headers. Vercel accepts this
+    // server-signed address only while its timestamp remains fresh.
+    for (const [name, value] of Object.entries(signedIp)) headers.set(name, value);
   }
   return headers;
 }
@@ -254,7 +261,7 @@ async function proxyApiRequest(request, env) {
   }
 
   const upstreamUrl = new URL(`${sourceUrl.pathname}${sourceUrl.search}`, VERCEL_API_ORIGIN);
-  const headers = cleanProxyHeaders(request);
+  const headers = await cleanProxyHeaders(request, connectionKey);
   headers.set("x-ncp-api-proxy", "cloudflare-pages");
   headers.set("x-database-connection-key", connectionKey);
 
@@ -318,6 +325,12 @@ async function proxyApiRequest(request, env) {
         const tooLarge = error instanceof RangeError;
         return json({ error: tooLarge ? `AI chat request bodies are limited to ${formatByteLimit(AI_CHAT_REQUEST_MAX_BYTES)}. Reduce attachment or context sizes and try again.` : "Invalid AI chat request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
+    } else if (sourceUrl.pathname === "/api/free-ai" && method === "POST") {
+      try { init.body = await readLimitedArrayBuffer(request, FREE_AI_BODY_MAX_REQUEST_BYTES); }
+      catch (error) {
+        const tooLarge = error instanceof RangeError;
+        return json({ error: tooLarge ? "Free AI request bodies are limited to 4 MiB." : "Invalid Free AI request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+      }
     } else if (/^\/api\/autopinger(?:\/|$)/.test(sourceUrl.pathname) && (method === "POST" || method === "PATCH")) {
       try { init.body = await readLimitedArrayBuffer(request, 8_192); }
       catch (error) {
@@ -325,7 +338,11 @@ async function proxyApiRequest(request, env) {
         return json({ error: tooLarge ? "Auto Pinger request is too large." : "Invalid Auto Pinger request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else {
-      init.body = await request.arrayBuffer();
+      try { init.body = await readLimitedArrayBuffer(request, DEFAULT_API_BODY_MAX_REQUEST_BYTES); }
+      catch (error) {
+        const tooLarge = error instanceof RangeError;
+        return json({ error: tooLarge ? "API request bodies are limited to 16 KiB." : "Invalid API request body." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+      }
     }
   }
   return fetch(new Request(upstreamUrl, init));

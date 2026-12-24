@@ -2,11 +2,10 @@ import { useMemo } from "react";
 import { PRODUCTION_SUITES, getProductionPath } from "./productionsRegistry.ts";
 import { usePageMeta } from "./usePageMeta.js";
 import { LIVE_TELEMETRY_PAGE_META } from "./live-telemetry-seo.js";
+import { PRESENCE_DATA_FLOW_DISCLOSURE } from "./production-presence-disclosure.js";
 import "./live-telemetry-dashboard.css";
 
 const SERVICE_CARDS = Object.freeze([
-  { key: "nish1", label: "Nish1 productions", short: "NISH1", tone: "violet" },
-  { key: "productions", label: "Other browser productions", short: "PRODUCTIONS", tone: "blue" },
   { key: "devtools", label: "Nish DevTools", short: "DEVTOOLS", tone: "amber" },
   { key: "aichat", label: "Nish AI Chat", short: "AI CHAT", tone: "pink" },
   { key: "chat", label: "Nish Chat", short: "CHAT", tone: "cyan" },
@@ -27,22 +26,32 @@ function formatObservedAt(value) {
   return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }).format(new Date(value));
 }
 
-function SuiteRow({ suite, count, available }) {
-  const liveCount = available ? safeCount(count) : null;
+function ProductionMetricCard({ suite, liveCount, visitCount, available, index }) {
   return (
-    <a className={`telemetry-suite-row${suite.slug.startsWith("nish1/") ? " is-nish1" : ""}`} href={getProductionPath(suite.slug)}>
-      <span className="telemetry-suite-icon" aria-hidden="true">{suite.icon}</span>
-      <span className="telemetry-suite-copy">
-        <b>{suite.shortTitle}</b>
-        <small>{suite.category} <i>·</i> {suite.tools.length} browser tools</small>
-      </span>
-      <span className={`telemetry-suite-count${liveCount === null ? " is-pending" : ""}`}>
-        <i aria-hidden="true" />
-        <b>{liveCount === null ? "—" : liveCount.toLocaleString()}</b>
-        <small>LIVE</small>
-      </span>
-      <span className="telemetry-suite-arrow" aria-hidden="true">↗</span>
-    </a>
+    <article className="telemetry-production-card" style={{ "--card-index": index }}>
+      <div className="telemetry-production-card-heading">
+        <span className="telemetry-production-icon" aria-hidden="true">{suite.icon}</span>
+        <div className="telemetry-production-copy">
+          <small>{suite.category}</small>
+          <h3>{suite.shortTitle}</h3>
+          <span>{suite.tools.length} browser tools</span>
+        </div>
+        <span className="telemetry-production-accent" aria-hidden="true" />
+      </div>
+      <div className="telemetry-production-metrics" aria-label={`${suite.shortTitle} metrics`}>
+        <div className="telemetry-production-metric">
+          <span>ALL-TIME VISITS</span>
+          <b>{displayCount(visitCount, available)}</b>
+        </div>
+        <div className="telemetry-production-metric is-live">
+          <span>ACTIVE SESSIONS</span>
+          <b>{displayCount(liveCount, available)}</b>
+        </div>
+      </div>
+      <a className="telemetry-open-production" href={getProductionPath(suite.slug)}>
+        Open production <span aria-hidden="true">↗</span>
+      </a>
+    </article>
   );
 }
 
@@ -52,7 +61,7 @@ export default function LiveTelemetryDashboard({ presence = null }) {
   const suites = useMemo(() => [...PRODUCTION_SUITES].sort((first, second) => first.shortTitle.localeCompare(second.shortTitle)), []);
   const nish1Count = safeCount(presence?.services?.nish1);
   const legacyCount = safeCount(presence?.services?.productions);
-  const productionViewerCount = nish1Count === null || legacyCount === null ? null : nish1Count + legacyCount;
+  const productionSessionCount = nish1Count === null || legacyCount === null ? null : nish1Count + legacyCount;
   const refreshedAt = formatObservedAt(presence?.observedAt);
 
   return (
@@ -85,19 +94,19 @@ export default function LiveTelemetryDashboard({ presence = null }) {
 
         <section className="telemetry-overview" aria-label="Site overview">
           <article className="telemetry-stat-card is-highlight">
-            <span className="telemetry-stat-label"><i /> CURRENTLY LIVE</span>
+            <span className="telemetry-stat-label"><i /> ACTIVE SESSIONS</span>
             <b className="telemetry-stat-value">{displayCount(presence?.liveNow, available)}</b>
-            <small>active browser sessions across all products</small>
+            <small>browser sessions across all products</small>
           </article>
           <article className="telemetry-stat-card">
             <span className="telemetry-stat-label">ALL-TIME VISITS</span>
             <b className="telemetry-stat-value">{displayCount(presence?.totalVisits, available)}</b>
-            <small>unique browser sessions recorded</small>
+            <small>aggregate visit events recorded</small>
           </article>
           <article className="telemetry-stat-card">
-            <span className="telemetry-stat-label">PRODUCTION VIEWERS</span>
-            <b className="telemetry-stat-value">{displayCount(productionViewerCount, available)}</b>
-            <small>across all browser production suites</small>
+            <span className="telemetry-stat-label">ACTIVE PRODUCTION SESSIONS</span>
+            <b className="telemetry-stat-value">{displayCount(productionSessionCount, available)}</b>
+            <small>sessions across browser production suites</small>
           </article>
           <article className="telemetry-stat-card telemetry-updated-card">
             <span className="telemetry-stat-label">SNAPSHOT OBSERVED</span>
@@ -109,7 +118,7 @@ export default function LiveTelemetryDashboard({ presence = null }) {
         <section className="telemetry-service-section" aria-labelledby="telemetry-services-title">
           <div className="telemetry-section-heading">
             <div><p>01 <i /> PROJECT PULSE</p><h2 id="telemetry-services-title">By service</h2></div>
-            <span>LIVE VIEWERS <i /></span>
+            <span>ACTIVE SESSIONS <i /></span>
           </div>
           <div className="telemetry-service-grid">
             {SERVICE_CARDS.map(({ key, label, short, tone }) => (
@@ -128,15 +137,24 @@ export default function LiveTelemetryDashboard({ presence = null }) {
             <div><p>02 <i /> BROWSER-ONLY SUITES</p><h2 id="telemetry-productions-title">Production pulse</h2></div>
             <span>{suites.length} SUITES <i /></span>
           </div>
-          <p className="telemetry-section-note">One aggregate live count per suite. Open any suite to explore its local-first tools.</p>
-          <div className="telemetry-suite-list">
-            {suites.map(suite => <SuiteRow key={suite.slug} suite={suite} count={presence?.productionCounts?.[suite.slug]} available={available} />)}
+          <p className="telemetry-section-note">Cards separate all-time visits from active sessions. The same browser tab is deduplicated for 24 hours per suite; these are activity counts, not a people count.</p>
+          <div className="telemetry-production-grid">
+            {suites.map((suite, index) => (
+              <ProductionMetricCard
+                key={suite.slug}
+                suite={suite}
+                index={index}
+                liveCount={presence?.productionCounts?.[suite.slug]}
+                visitCount={presence?.productionVisits?.[suite.slug]}
+                available={available}
+              />
+            ))}
           </div>
         </section>
 
         <section className="telemetry-privacy-note" aria-label="Privacy and refresh details">
           <span aria-hidden="true">◈</span>
-          <p><b>Aggregate by design.</b> Session fingerprints and keyed network hashes remain server-side for short-lived counting and abuse protection. The dashboard receives only counts, production slugs, and a snapshot timestamp; active sessions expire after 45 seconds.</p>
+          <p><b>Aggregate by design.</b> {PRESENCE_DATA_FLOW_DISCLOSURE} The dashboard receives counts by service and production, plus a snapshot timestamp; active sessions expire after 45 seconds.</p>
           <a href="/home">← Back to Nish Productions</a>
         </section>
       </main>

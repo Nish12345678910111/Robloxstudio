@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getUser } from "../_lib/auth.js";
 import { json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import {
@@ -200,6 +201,12 @@ function serverError(error, logger, operation) {
   if (error?.code === "AUTOPINGER_STORAGE_FULL") {
     return json({ error: "Monitor storage is temporarily full. Your target was not saved; please try again later." }, 503);
   }
+  if (error?.code === "AUTOPINGER_MONITOR_DISABLED") {
+    return json({ error: "This monitor is paused. Resume it before requesting a manual check." }, 409);
+  }
+  if (error?.code === "AUTOPINGER_PING_COOLDOWN") {
+    return json({ error: "This monitor was pinged recently. Wait for its next scheduled interval before requesting another check." }, 429);
+  }
   return json({ error: "There was a server error. Please try again shortly." }, 503);
 }
 
@@ -243,6 +250,59 @@ export function createAutoPingerHandlers({
     } catch { /* Health diagnostics must never affect server status responses. */ }
   }
 
+  const latencyResultCache = new Map();
+  async function cachedLatencyResult(target, region, authKey) {
+    // Partition on a one-way fingerprint so key rotation cannot reuse a stale
+    // health result without retaining the shared key in the cache key.
+    const authFingerprint = createHash("sha256").update(authKey, "utf8").digest("hex");
+    const key = JSON.stringify([region, target.url, authFingerprint]);
+    const now = Date.now();
+    const cached = latencyResultCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.promise || cached.value;
+
+    const entry = { expiresAt: now + 60_000, value: null, promise: null };
+    entry.promise = (async () => {
+      let probe = null;
+      try {
+        probe = await probeHealthImpl(target.url, region, {
+          authKey, timeoutMs: 1_800,
+          onDiagnostic: diagnostic => logHealthProbeDiagnostic(region, diagnostic),
+        });
+      } catch {
+        logHealthProbeDiagnostic(region, {
+          httpStatus: null, contentType: "missing", bodyBytes: 0,
+          bodyShape: { type: "no_response" }, accepted: false, failure: "probe_error",
+        });
+      }
+      const healthy = probe?.status === "healthy" && Number.isFinite(probe.latencyMs) && probe.latencyMs >= 0 && probe.latencyMs <= 300_000;
+      const checkedAt = typeof probe?.checkedAt === "string" && Number.isFinite(Date.parse(probe.checkedAt))
+        ? probe.checkedAt : new Date().toISOString();
+      if (!healthy) return { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt };
+
+      let metrics = null;
+      try { metrics = await probeMetricsImpl(target.url, authKey, region, { timeoutMs: 1_800 }); }
+      catch { metrics = null; }
+      const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
+        ? Math.round(value * 10) / 10 : null;
+      const cpuPercent = validPercent(metrics?.cpuPercent);
+      const memoryPercent = validPercent(metrics?.memoryPercent);
+      const metricsAvailable = metrics?.ok === true && (cpuPercent != null || memoryPercent != null);
+      return {
+        status: "healthy", latencyMs: Math.round(probe.latencyMs),
+        cpuPercent: metricsAvailable ? cpuPercent : null,
+        memoryPercent: metricsAvailable ? memoryPercent : null,
+        metricsAvailable, metricsApplicable: true, checkedAt,
+      };
+    })();
+    latencyResultCache.set(key, entry);
+    if (latencyResultCache.size > 64) latencyResultCache.delete(latencyResultCache.keys().next().value);
+    try {
+      entry.value = await entry.promise;
+      entry.expiresAt = Date.now() + (entry.value.status === "healthy" ? 60_000 : 15_000);
+      return entry.value;
+    } finally { entry.promise = null; }
+  }
+
   async function dispatch(request, env = {}, path = [], method = request.method) {
     const verb = String(method || "GET").toUpperCase();
     const parts = Array.isArray(path) ? path.map(value => String(value || "")) : [];
@@ -258,29 +318,6 @@ export function createAutoPingerHandlers({
       const healthTargets = parseAutoPingerHealthTargets(env, servers);
       const authKey = String(env.AUTO_PINGER_AUTH_KEY || "").trim();
       const canAccessHealth = authKey.length >= 32 && authKey.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey);
-      const healthCache = new Map();
-      const runHealthProbe = (target, expectedRegion) => {
-        const key = `${expectedRegion}\u0000${target.url}`;
-        if (!healthCache.has(key)) {
-          healthCache.set(key, Promise.resolve().then(() => probeHealthImpl(target.url, expectedRegion, {
-            authKey,
-            timeoutMs: 1_800,
-            signal: request.signal,
-            onDiagnostic: diagnostic => logHealthProbeDiagnostic(expectedRegion, diagnostic),
-          })).catch(() => {
-            logHealthProbeDiagnostic(expectedRegion, {
-              httpStatus: null,
-              contentType: "missing",
-              bodyBytes: 0,
-              bodyShape: { type: "no_response" },
-              accepted: false,
-              failure: "probe_error",
-            });
-            return null;
-          }));
-        }
-        return healthCache.get(key);
-      };
       const checks = await Promise.all(servers.map(async server => {
         const target = healthTargets.get(server.id);
         if (!target || target.status !== "configured") {
@@ -298,31 +335,8 @@ export function createAutoPingerHandlers({
         if (!canAccessHealth) {
           return { id: server.id, status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null };
         }
-        const probe = await runHealthProbe(target, server.id);
-        const healthy = probe?.status === "healthy" && Number.isFinite(probe.latencyMs) && probe.latencyMs >= 0 && probe.latencyMs <= 300_000;
-        const checkedAt = typeof probe?.checkedAt === "string" && Number.isFinite(Date.parse(probe.checkedAt)) ? probe.checkedAt : new Date().toISOString();
-        if (!healthy) {
-          return { id: server.id, status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt };
-        }
-        let metrics = null;
-        try { metrics = await probeMetricsImpl(target.url, authKey, server.id, { timeoutMs: 1_800, signal: request.signal }); }
-        catch { metrics = null; }
-        const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
-          ? Math.round(value * 10) / 10
-          : null;
-        const cpuPercent = validPercent(metrics?.cpuPercent);
-        const memoryPercent = validPercent(metrics?.memoryPercent);
-        const metricsAvailable = metrics?.ok === true && (cpuPercent != null || memoryPercent != null);
-        return {
-          id: server.id,
-          status: "healthy",
-          latencyMs: Math.round(probe.latencyMs),
-          cpuPercent: metricsAvailable ? cpuPercent : null,
-          memoryPercent: metricsAvailable ? memoryPercent : null,
-          metricsAvailable,
-          metricsApplicable: true,
-          checkedAt,
-        };
+        const checked = await cachedLatencyResult(target, server.id, authKey);
+        return { id: server.id, ...checked };
       }));
       return json({ servers: checks });
     }

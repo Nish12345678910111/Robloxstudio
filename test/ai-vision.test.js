@@ -11,6 +11,7 @@ import { onRequest as tempVisionSlashRelay } from "../functions/tempaichat/visio
 import { sanitizeStoredMessage } from "../cloudflare-pages/src/shared/nish-ai-chat-store.js";
 import { restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
 import { POST as vercelVisionRoutePost } from "../app/api/vision/route.js";
+import { verifySignedClientIp } from "../functions/_lib/http.js";
 
 const PNG_BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
 const imageRequestBody = (overrides = {}) => ({ imageBase64: Buffer.from(PNG_BYTES).toString("base64"), mediaType: "image/png", ...overrides });
@@ -313,7 +314,7 @@ test("vision provider errors stay generic and do not expose provider response bo
 
 test("direct Bearer vision relay authenticates, bounds and pins the Vercel handoff", async () => {
   const token = "vision-relay-test-0123456789abcdef0123456789abcdef";
-  const connectionKey = "vision-pages-vercel-connection-key";
+  const connectionKey = "vision-pages-vercel-connection-key-".padEnd(64, "v");
   let upstreamUrl = "";
   let upstreamRequest;
   const body = imageRequestBody();
@@ -345,7 +346,8 @@ test("direct Bearer vision relay authenticates, bounds and pins the Vercel hando
   assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
   assert.equal(upstreamRequest.headers.get("x-ncp-tempaichat-proxy"), "bearer-api");
   assert.equal(upstreamRequest.headers.get("x-database-connection-key"), connectionKey);
-  assert.equal(upstreamRequest.headers.get("x-forwarded-for"), "203.0.113.54");
+  assert.equal(upstreamRequest.headers.get("x-forwarded-for"), null);
+  assert.equal(verifySignedClientIp(new Request(upstreamUrl, { headers: upstreamRequest.headers }), { DATABASE_CONNECTION_KEY: connectionKey }), "203.0.113.54");
   assert.equal(upstreamRequest.headers.get("authorization"), null, "the public Bearer token is never sent to Vercel");
   assert.equal(upstreamRequest.body, JSON.stringify(body));
   assert.equal(response.headers.get("access-control-allow-origin"), "https://nishproductions.pages.dev");

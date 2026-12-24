@@ -32,7 +32,9 @@ async function dispatch(request, context, method) {
   const proxyMarker = request.headers.get("x-ncp-api-proxy");
   const trustedPagesProxy = proxyMarker === "cloudflare-pages" &&
     hasValidDatabaseConnectionKey(request.headers.get("x-database-connection-key"), env.DATABASE_CONNECTION_KEY);
-  if (proxyMarker !== null && !trustedPagesProxy) return json({ error: "unauthorized" }, 401);
+  // This app serves only the trusted Cloudflare Pages relay. Reject absent as
+  // well as malformed markers so direct Vercel requests cannot spoof client IPs.
+  if (!trustedPagesProxy) return json({ error: "unauthorized" }, 401);
 
   const route = await context?.params || {};
   const parts = Array.isArray(route.path) ? route.path : [];

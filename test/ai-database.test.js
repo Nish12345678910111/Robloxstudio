@@ -232,8 +232,19 @@ class FakePostgres {
       }
       return { rows: [] };
     }
-    if (lower.startsWith("select pg_database_size")) return { rows: [{ database_size_bytes: "4096" }] };
     if (lower.startsWith("delete from public.nish_ai_manager_file_uploads where expires_at<=now()")) return { rows: [], rowCount: 0 };
+    if (lower.startsWith("delete from public.") && /returning id$/.test(lower)) {
+      const sourceName = lower.match(/^delete from public\.([a-z0-9_]+)/)?.[1];
+      if (sourceName && this.legacyRows.has(sourceName)) {
+        const [id, owner] = params;
+        const current = this.legacyRows.get(sourceName) || [];
+        const removed = current.filter(row => row.id === id && row.user_id === owner
+          && (!lower.includes("deleted_at is null") || row.deleted_at == null));
+        this.legacyRows.set(sourceName, current.filter(row => !removed.includes(row)));
+        return { rows: removed.map(row => ({ id: row.id })), rowCount: removed.length };
+      }
+    }
+    if (lower.startsWith("select pg_database_size")) return { rows: [{ database_size_bytes: "4096" }] };
     if (lower.startsWith("select count(*)::integer as upload_count")) {
       const [owner, excludedId] = params;
       const allowance = Number(params.at(-1)) || 0;
@@ -430,7 +441,7 @@ function chatRequest(body) {
   });
 }
 
-test("numbered database discovery preserves sparse indices and existing optional quota settings", () => {
+test("numbered database discovery preserves sparse indices while capping optional quota settings", () => {
   const env = {
     AI_DATABASE_URL_1: postgresUrl("one"),
     AI_DATABASE_URL_2: "",
@@ -442,8 +453,8 @@ test("numbered database discovery preserves sparse indices and existing optional
     AI_DATABASE_MAX_STORAGE_BYTES_3: String(64 * 1024 * 1024),
   };
   assert.deepEqual(listAIDatabaseTargets(env).map(item => item.id), ["AI_Database_1", "AI_Database_3"]);
-  assert.equal(listAIDatabaseTargets(env)[0].maxStorageBytes, 40 * 1024 * 1024);
-  assert.equal(listAIDatabaseTargets(env)[1].maxStorageBytes, 64 * 1024 * 1024);
+  assert.equal(listAIDatabaseTargets(env)[0].maxStorageBytes, AI_DATABASE_DEFAULT_QUOTA_BYTES, "deployment overrides cannot lift the hard-coded per-user database ceiling");
+  assert.equal(listAIDatabaseTargets(env)[1].maxStorageBytes, AI_DATABASE_DEFAULT_QUOTA_BYTES, "numbered targets share the same bounded quota ceiling");
   assert.equal(listAIDatabaseTargets({ AI_DATABASE_URL_1: postgresUrl("default") })[0].maxStorageBytes, AI_DATABASE_DEFAULT_QUOTA_BYTES);
   assert.throws(() => getAIDatabaseTarget(env, "AI_Database_2"), { code: "AI_DATABASE_NOT_FOUND" });
 });
@@ -582,6 +593,10 @@ test("numbered AI database uploads accept ordered 3 MiB chunks up to 16 MiB and 
     assert.equal(await appendAIDatabaseFileUploadChunk(target, OWNER_A, uploadId, {
       offset: AI_DATABASE_UPLOAD_CHUNK_BYTES, total: bytes.byteLength, bytes: second,
     }, env), bytes.byteLength);
+    const appendUpdate = fake.stateFor(env.AI_DATABASE_URL_1).queryLog.find(({ sql }) => /UPDATE public\.nish_ai_manager_file_uploads/i.test(sql));
+    assert.ok(appendUpdate);
+    assert.match(appendUpdate.sql, /expires_at=LEAST\(now\(\)\+\(\$6 \* interval '1 second'\), created_at\+interval '2 hours'\)/i,
+      "the sliding 30-minute expiry never extends the absolute two-hour upload deadline");
     const staged = await getAIDatabaseFileUpload(target, OWNER_A, uploadId, env);
     assert.equal(staged.bytes.byteLength, bytes.byteLength);
     assert.ok(Buffer.from(staged.bytes).equals(Buffer.from(bytes)));
@@ -677,7 +692,8 @@ test("migration copies only legacy records with explicit owners and rejects conf
     assert.ok(candidateScan);
     assert.match(candidateScan.sql, /source\.user_id is not null/i);
     assert.ok(state.fileMigrationRows.get("nish_ai_database_files").status === "complete");
-    assert.equal(state.legacyRows.get("nish_ai_database_files").length, 2, "migration preserves the source table");
+    assert.equal(state.legacyRows.get("nish_ai_database_files").length, 1, "only the validated owned copy is removed; the unowned source row remains for manual review");
+    assert.equal(state.legacyRows.get("nish_ai_database_files")[0].user_id, null);
 
     const conflictUrl = postgresUrl("conflicting-legacy-migration");
     const conflictEnv = { AI_DATABASE_URL_1: conflictUrl };
@@ -735,7 +751,7 @@ test("completed legacy migrations never resurrect account data deleted from a sh
     await deleteAIDatabaseUserData(OWNER_A, env);
     assert.equal(state.fileRows.length, 0);
     assert.equal(state.memoryRows.length, 0);
-    assert.equal(state.legacyRows.get("nish_ai_files_cloudphone").length, 1, "the legacy source is retained for migration and is not deleted with the numbered-vault copy");
+    assert.equal(state.legacyRows.get("nish_ai_files_cloudphone").length, 0, "a verified copied source is removed so its bytes are not stored twice");
 
     globalThis.__nishAIDatabaseSchemas.delete(url);
     await ensureAIDatabaseSchema(target, env);
@@ -782,8 +798,8 @@ test("incompatible public schemas are rejected before any schema DDL or data mig
 
 test("database-manager web login verifies the shared Bearer password server-side and issues an HttpOnly owner-scoped session", async () => {
   const password = "the-same-server-side-api-bearer-password";
-  const secret = "test-only-session-secret";
-  const connectionKey = "test-pages-vercel-connection-key";
+  const secret = "test-only-session-secret-that-is-long-enough-123456";
+  const connectionKey = "test-pages-vercel-connection-key-".padEnd(64, "d");
   const now = Date.now();
   const received = [];
   const handlers = createAIDatabaseHandlers({
@@ -889,8 +905,27 @@ test("database-manager web login verifies the shared Bearer password server-side
   assert.equal(switchedAccountDatabaseReads, 0, "an owner-A password cookie cannot authorize a later owner-B account session");
 });
 
+test("database-manager sessions derive their cookie key from the existing proxy secret when SESSION_SECRET is absent", async () => {
+  const connectionKey = "existing-proxy-key-for-derived-ai-vault-session-0123456789";
+  const now = Date.now();
+  const handlers = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, purpose: "web-login" }), { headers: { "content-type": "application/json" } }),
+  });
+  const response = await handlers.session(apiRequest("/session", {
+    method: "POST",
+    body: { password: "existing-bearer-password" },
+  }), { DATABASE_CONNECTION_KEY: connectionKey });
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  const sessionRequest = new Request("https://nish.test/api/ai-database", { headers: { cookie } });
+  assert.equal(verifyAIDatabaseWebSession(sessionRequest, { DATABASE_CONNECTION_KEY: connectionKey }, now, OWNER_A), true);
+  assert.equal(verifyAIDatabaseWebSession(sessionRequest, { SESSION_SECRET: "different-session-key-for-domain-separation-test-0123456789" }, now, OWNER_A), false, "the derived key cannot be replayed under a distinct account-session secret");
+});
+
 test("database-manager API session and shared Bearer password never substitute for an account owner", async () => {
-  const secret = "test-only-session-secret";
+  const secret = "test-only-session-secret-that-is-long-enough-123456";
   const now = Date.now();
   const target = { id: "AI_Database_1", label: "AI_Database_1", index: 1, url: postgresUrl("api-redacted", "private-test-url-marker"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024 };
   const owners = [];
@@ -980,7 +1015,7 @@ test("database-manager API session and shared Bearer password never substitute f
 });
 
 test("protected download URLs omit vault identifiers and resolve an owner-scoped file by ID", async () => {
-  const secret = "test-only-session-secret";
+  const secret = "test-only-session-secret-that-is-long-enough-123456";
   const now = Date.now();
   const targets = [
     { id: "AI_Database_1", index: 1, url: postgresUrl("download-one"), maxFiles: 50, maxStorageBytes: 1_000 },
@@ -1011,7 +1046,7 @@ test("protected download URLs omit vault identifiers and resolve an owner-scoped
 });
 
 test("database-manager API hides PostgreSQL errors and internal schema diagnostics", async () => {
-  const secret = "test-only-session-secret";
+  const secret = "test-only-session-secret-that-is-long-enough-123456";
   const now = Date.now();
   const target = { id: "AI_Database_1", index: 1, url: postgresUrl("protocol-error-api"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024 };
   const handlers = createAIDatabaseHandlers({
@@ -1046,7 +1081,7 @@ test("database-manager API hides PostgreSQL errors and internal schema diagnosti
 });
 
 test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered chunk requests", async () => {
-  const secret = "test-only-session-secret";
+  const secret = "test-only-session-secret-that-is-long-enough-123456";
   const now = Date.now();
   const target = {
     id: "AI_Database_1", label: "AI_Database_1", index: 1,
@@ -1137,7 +1172,7 @@ test("numbered database upload routes enforce 16 MiB sessions and 3 MiB ordered 
 });
 
 test("numbered database completion extracts text from files larger than the shared attachment input limit", async () => {
-  const secret = "test-only-session-secret";
+  const secret = "test-only-session-secret-that-is-long-enough-123456";
   const now = Date.now();
   const target = { id: "AI_Database_1", label: "AI_Database_1", index: 1, url: postgresUrl("large-completion"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024 };
   const cookie = sessionCookie(secret, now);

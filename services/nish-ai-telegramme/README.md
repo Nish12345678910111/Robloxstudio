@@ -333,7 +333,7 @@ Configure `AI_DATABASE_URL_1`, `AI_DATABASE_URL_2`, etc. as Sensitive variables 
 has no small target-count cap; query/turn/storage limits still apply. Existing
 `DATABASE_URL` is slot1 and must match `AI_DATABASE_URL_1` if both are set.
 
-PostgreSQL auto-creates `public.ai_database` for uploads and `public.ai_memory` for other
+PostgreSQL auto-creates `public.telegram_ai_database` for uploads and `public.telegram_ai_memory` for other
 state, with transactional legacy-checkpoint migration and unowned-table protection.
 Only this bot's schema and currently owned saved files are readable; no
 arbitrary SQL/table browsing or silent other-database fallback. File bytes and ownership
@@ -390,7 +390,7 @@ password change locks access. A working durable store is required—RAM-only ope
 or an ephemeral local disk cannot promise persistent login.
 
 AI requests and visible replies now have a full-text, redacted, **per-user** archive in
-the logical `chat_history` table (PostgreSQL: `ai_memory.body.tables.chat_history`).
+the logical `chat_history` table (PostgreSQL: `telegram_ai_memory.body.tables.chat_history`).
 Recent private context loads automatically; `recall_chat_memory` can search older
 private exchanges. This is bounded storage, not unlimited chat retention, a Telegram
 export, or access to another user's conversations. See
@@ -513,9 +513,9 @@ still require upstream diagnosis when automatic recovery cannot complete the rep
 
 ### PostgreSQL byte rows and selective file cards
 
-New PostgreSQL uploads use **`public.ai_database`** with original bytes in **`content BYTEA`**,
+New PostgreSQL uploads use **`public.telegram_ai_database`** with original bytes in **`content BYTEA`**,
 length and SHA-256 integrity fields, tenant/user scope and extracted text. AI memory stays
-in `public.ai_memory`. The adapter safely migrates this bot's older base64 `public.files`
+in `public.telegram_ai_memory`. The adapter safely migrates this bot's older base64 `public.files`
 rows and legacy checkpoints per tenant, inside one transaction; unrelated tables are
 untouched and schema/authority conflicts fail safely. This bot uses no storage bucket.
 See [schema, migration and local-first limits](docs/POSTGRES_BYTE_STORAGE.md).

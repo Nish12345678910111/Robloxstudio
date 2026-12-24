@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileDropzone, useObjectUrl } from "./NishDevToolsWorkspaces.jsx";
 import { formatBytes } from "./nish-devtools-core.js";
 import ToolSelectPopup from "./ToolSelectPopup.jsx";
+import { getNishDevToolsExternalRequestDisclosure } from "./nish-devtools-network-disclosures.js";
 
 function ControlField({ tool, control, options, setOption, disabled = false }) {
   const id = `ndx-${tool.slug}-${control.key}`;
@@ -609,7 +610,7 @@ function CodeDataWorkspace(props) {
       {hasFileInput && <FileDropzone files={files} accept={tool.accept} multiple={tool.multiple} inputRef={inputRef} onAccept={acceptFiles} onRemove={removeFile} onMove={moveFile} />}
       {takesInput && <label className="ndx-document-input"><span>{INPUT_LABELS[tool.slug]}</span><textarea rows={tool.slug === "markdown-table-of-contents" || tool.slug === "sql-table-er-diagrammer" ? 8 : 6} value={input} onChange={event => onInputChange(event.target.value)} placeholder={INPUT_PLACEHOLDERS[tool.slug]} spellCheck="false" autoComplete="off" /></label>}
       <Controls tool={tool} options={options} setOption={setOption} />
-      {isExternal && <p className="ndx-safety-note">This tool sends the URL, domain, or lookup request you choose to a public service. Responses are untrusted and may be blocked by browser CORS rules. No credentials are included.</p>}
+      {isExternal && <p className="ndx-safety-note">{getNishDevToolsExternalRequestDisclosure(tool.slug)} Browser CORS rules may block the request.</p>}
       {tool.slug === "browser-terminal-cmd-runner" && <p className="ndx-safety-note">This is a small in-memory command simulator, not a shell. It cannot access your device, operating system, network, or files outside the JSON workspace.</p>}
       {tool.slug === "wifi-qr-code-printable" && <p className="ndx-safety-note">The generated QR code contains your Wi-Fi password. Only print or share the result with people you trust.</p>}
       <ActionButtons onRun={onRun} onClear={onClear} working={working} label={isExternal ? "Run public lookup" : "Create locally"} />
@@ -617,7 +618,7 @@ function CodeDataWorkspace(props) {
     </Panel>
     <Panel className="ndx-secondary">
       <WorkspaceHeading step={isExternal ? "Network" : "Local"} title={isExternal ? "Review before running" : "Your data stays in this tab"} />
-      {isExternal ? <><div className="ndx-info-card"><span>01</span><div><b>Request is explicit</b><small>Only the public URL or lookup value in this form is sent.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Responses are untrusted</b><small>Review results as external data; some APIs disable browser access.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Process locally</b><small>Text and generated files are handled by this browser tab.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Export only when ready</b><small>Download or copy the result after checking it.</small></div></div></>}
+      {isExternal ? <><div className="ndx-info-card"><span>01</span><div><b>Review the request fields</b><small>Read the tool-specific note above to see the destination and data sent; the destination may log it.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Responses are untrusted</b><small>Review results as external data; some APIs disable browser access.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Process locally</b><small>Text and generated files are handled by this browser tab.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Export only when ready</b><small>Download or copy the result after checking it.</small></div></div></>}
     </Panel>
   </div>;
 }
@@ -768,14 +769,14 @@ function DeveloperUserToolWorkspace(props) {
         </div>
         <div className="ndx-user-settings-card"><div className="ndx-user-settings-heading"><b>Run configuration</b><small>Arguments and format options</small></div><Controls tool={tool} options={options} setOption={setOption} /></div>
       </div>
-      {isDnsTool && <p className="ndx-safety-note">“Inspect URL only” stays in this tab. If you select a public DNS lookup and run it, only the hostname and record type are sent to a public DNS-over-HTTPS service; the URL path, query, fragment, and credentials are not sent. DNS answers are untrusted external data.</p>}
+      {isDnsTool && <p className="ndx-safety-note">“Inspect URL only” stays in this tab. If you select a public DNS lookup and run it, only the hostname and record type are sent directly to Cloudflare DNS-over-HTTPS; the URL path, query, fragment, and credentials are not sent. Cloudflare receives your browser's network address, and DNS answers are untrusted external data.</p>}
       {tool.userToolProcessor === "browser-terminal-cmd-runner" && <p className="ndx-safety-note">This is an in-memory command simulator, not a shell. It cannot access your device, operating system, network, or files outside the selected virtual workspace.</p>}
       <ActionButtons onRun={onRun} onClear={onClear} working={working} label={fileMissing ? "Choose a local file" : sendsDnsRequest ? "Run public DNS lookup" : "Run / transform"} disabled={fileMissing} />
       <UserToolFeedback error={error} outputPanel={outputPanel} />
     </Panel>
     <Panel className="ndx-secondary">
       <WorkspaceHeading step="Workspace" title={sendsDnsRequest ? "Review external data" : "Inspect & verify"} />
-      {sendsDnsRequest ? <><div className="ndx-info-card"><span>01</span><div><b>Minimal public request</b><small>Only the hostname and record type go to a public DNS service; response records remain untrusted.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>No credential forwarding</b><small>URL paths, queries, fragments, and credentials are never included.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Review the source</b><small>Use the editor or drop local project files to inspect structured input.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Keep code bounded</b><small>Execution and network access are limited by each tool's documented sandbox.</small></div></div></>}
+      {sendsDnsRequest ? <><div className="ndx-info-card"><span>01</span><div><b>Minimal public request</b><small>Only the hostname and record type go directly to Cloudflare DNS-over-HTTPS; response records remain untrusted.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>No credential forwarding</b><small>URL paths, queries, fragments, and credentials are never included.</small></div></div></> : <><div className="ndx-info-card"><span>01</span><div><b>Review the source</b><small>Use the editor or drop local project files to inspect structured input.</small></div></div><div className="ndx-info-card"><span>02</span><div><b>Keep code bounded</b><small>Execution and network access are limited by each tool's documented sandbox.</small></div></div></>}
       <p className="ndx-description">{tool.notes}</p>
     </Panel>
   </div>;

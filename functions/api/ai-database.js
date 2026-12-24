@@ -4,7 +4,7 @@ import { getUser } from "../_lib/auth.js";
 import { hasValidDatabaseConnectionKey } from "../_lib/connection-key.js";
 import { formatByteLimit, AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES } from "../_lib/file-limits.js";
 import { recordAIApiAuthenticationAttempt, appendAIDatabaseFileUploadChunk, deleteAIDatabaseFile, deleteAIDatabaseFileUpload, getAIDatabaseFile, getAIDatabaseFileUpload, getAIDatabaseFileUploadStatus, getAIDatabaseTarget, listAIDatabaseFiles, listAIDatabaseMemoryNotes, listAIDatabaseTargets, saveAIDatabaseFile, startAIDatabaseFileUpload, addAIDatabaseMemoryNote, deleteAIDatabaseMemoryNote, clearAIDatabaseMemoryNotes, AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_MAX_MEMORY_NOTE_CHARS, AI_DATABASE_UPLOAD_CHUNK_BYTES, AI_DATABASE_UPLOAD_TTL_SECONDS } from "../_lib/ai-database.js";
-import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
+import { clientIp, json, readLimitedBody, sameOrigin, signClientIpHeaders } from "../_lib/http.js";
 
 const SESSION_COOKIE = "nish_ai_api_web_session";
 const SESSION_TTL_SECONDS = 4 * 60 * 60;
@@ -15,7 +15,17 @@ const PRIVATE_QUERY_KEY = /(?:api.?key|token|secret|password|passwd|authorizatio
 const encoder = new TextEncoder();
 
 function sessionSecret(env) {
-  return String(env?.SESSION_SECRET || env?.DATABASE_CONNECTION_KEY || "");
+  const configuredSessionSecret = String(env?.SESSION_SECRET || "");
+  if (configuredSessionSecret) {
+    return Buffer.byteLength(configuredSessionSecret, "utf8") >= 32 && configuredSessionSecret.trim()
+      ? configuredSessionSecret
+      : "";
+  }
+  const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "");
+  if (Buffer.byteLength(connectionKey, "utf8") < 32 || !connectionKey.trim()) return "";
+  // Reuse the existing proxy secret only through a purpose-specific key; the
+  // transport credential itself never signs database-manager cookies.
+  return createHmac("sha256", connectionKey).update("nish-ai-database-web-session-v1", "utf8").digest("hex");
 }
 
 function base64url(value) {
@@ -65,22 +75,13 @@ function cookieHeader(value, maxAge = SESSION_TTL_SECONDS) {
   return `${SESSION_COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/api/ai-database; Max-Age=${maxAge}`;
 }
 
-function webClientIp(request) {
-  const source = request.headers.get("x-forwarded-for") || request.headers.get("x-vercel-forwarded-for") || request.headers.get("cf-connecting-ip") || request.headers.get("x-real-ip") || "unknown";
-  const value = String(source).split(",")[0]?.trim() || "unknown";
-  return value.length <= 128 && !/[\u0000-\u0020\u007f]/.test(value) ? value : "unknown";
+function webClientIp(request, env) {
+  const value = clientIp(request, env);
+  return value === "local" ? "unknown" : value;
 }
 
 function signedIpHeaders(ip, env, now = Date.now()) {
-  const secret = String(env?.DATABASE_CONNECTION_KEY || "");
-  if (!secret) return null;
-  const timestamp = String(now);
-  const signature = createHmac("sha256", secret).update(`${ip}.${timestamp}`).digest("base64url");
-  return {
-    "x-ncp-client-ip": ip,
-    "x-ncp-client-ip-timestamp": timestamp,
-    "x-ncp-client-ip-signature": signature,
-  };
+  return signClientIpHeaders(ip, env?.DATABASE_CONNECTION_KEY, now);
 }
 
 function sessionError(message, status = 400) {
@@ -268,7 +269,7 @@ export function createAIDatabaseHandlers({
     const password = typeof body.password === "string" ? body.password : "";
     if (!password || password.length > 4_096 || /\s/.test(password)) return sessionError("Enter the same Nish AI API password used for Bearer authentication.", 401);
 
-    const ip = webClientIp(request);
+    const ip = webClientIp(request, env);
     const signedHeaders = signedIpHeaders(ip, env, now());
     if (!signedHeaders) return sessionError("Secure sign-in is temporarily unavailable.", 503);
     const controller = new AbortController();
@@ -676,7 +677,7 @@ export function createAIDatabaseHandlers({
     try { body = await parseJson(request, 1_024); }
     catch { return json({ ok: false, error: "Invalid auth attempt." }, 400); }
     if (typeof body.valid !== "boolean") return json({ ok: false, error: "Invalid auth attempt." }, 400);
-    const address = request.headers.get("x-forwarded-for") || clientIp(request);
+    const address = clientIp(request, env);
     try {
       const result = await attemptImpl(address, body.valid, env, now());
       if (result.locked) return json({ ok: false, locked: true, retryAfterSeconds: result.retryAfterSeconds }, 429, { "retry-after": String(result.retryAfterSeconds) });

@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { withDatabaseClient } from "./db.js";
-import { json, readLimitedBody } from "./http.js";
+import { json, readLimitedBody, verifySignedClientIp } from "./http.js";
 import { PRODUCTION_PRESENCE_SLUGS } from "../../cloudflare-pages/src/shared/production-presence-registry.js";
 
 export const PRESENCE_SERVICES = Object.freeze(["home", "cloudphone", "chat", "aichat", "devtools", "productions", "nish1"]);
@@ -9,10 +9,18 @@ export const PRESENCE_TTL_SECONDS = 45;
 export const PRESENCE_AGGREGATE_CACHE_TTL_SECONDS = 10;
 export const HEARTBEAT_INTERVAL_SECONDS = 15;
 export const MAX_ACTIVE_SESSIONS_PER_IP = 5;
+export const MAX_PRESENCE_VISITS_PER_IP_PER_DAY = 100;
+export const MAX_PRESENCE_VISITS_PER_DAY = 100_000;
+export const MAX_PRESENCE_PRODUCTION_VISITS_PER_IP_PER_DAY = 500;
+export const MAX_PRESENCE_PRODUCTION_VISITS_PER_DAY = 100_000;
+// A rolling one-day dedupe window matches the daily visit budget: a tab is
+// counted once per day, and keys stop consuming storage after that window.
+export const PRESENCE_VISIT_KEY_TTL_HOURS = 24;
+const PRESENCE_VISIT_BUDGET_LOCK = "nish-presence-visit-budget-v1";
 const MAX_REQUEST_BYTES = 2048;
 const VISIT_METRIC_KEY = "total_visits";
-const PRESENCE_AGGREGATE_CACHE_KEY = "public-aggregate-v1";
-const PRESENCE_AGGREGATE_CACHE_LOCK = "nish-presence-aggregate-v1";
+const PRESENCE_AGGREGATE_CACHE_KEY = "public-aggregate-v3";
+const PRESENCE_AGGREGATE_CACHE_LOCK = "nish-presence-aggregate-v3";
 const DEVELOPMENT_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const PRESENCE_SERVICES_SET = new Set(PRESENCE_SERVICES);
 const PRODUCTION_PRESENCE_SLUG_SET = new Set(PRODUCTION_PRESENCE_SLUGS);
@@ -44,8 +52,30 @@ const SCHEMA_SQL = [
   // mistaken for a first visit when the same tab sends another heartbeat.
   `CREATE TABLE IF NOT EXISTS presence_visit_keys (
     session_hash TEXT PRIMARY KEY,
+    ip_hash TEXT,
     first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+  `ALTER TABLE presence_visit_keys ADD COLUMN IF NOT EXISTS ip_hash TEXT`,
+  `CREATE INDEX IF NOT EXISTS presence_visit_keys_first_seen_idx ON presence_visit_keys (first_seen)`,
+  `CREATE INDEX IF NOT EXISTS presence_visit_keys_ip_first_seen_idx ON presence_visit_keys (ip_hash, first_seen)`,
+  `CREATE TABLE IF NOT EXISTS presence_production_visit_keys (
+    session_hash TEXT NOT NULL,
+    production_slug TEXT NOT NULL,
+    ip_hash TEXT,
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (session_hash, production_slug)
+  )`,
+  `ALTER TABLE presence_production_visit_keys ADD COLUMN IF NOT EXISTS ip_hash TEXT`,
+  `CREATE INDEX IF NOT EXISTS presence_production_visit_keys_slug_idx ON presence_production_visit_keys (production_slug, first_seen)`,
+  `CREATE INDEX IF NOT EXISTS presence_production_visit_keys_first_seen_idx ON presence_production_visit_keys (first_seen)`,
+  `CREATE INDEX IF NOT EXISTS presence_production_visit_keys_ip_first_seen_idx ON presence_production_visit_keys (ip_hash, first_seen)`,
+  `CREATE TABLE IF NOT EXISTS presence_production_metrics (
+    production_slug TEXT PRIMARY KEY,
+    total_visits BIGINT NOT NULL DEFAULT 0 CHECK (total_visits >= 0)
+  )`,
+  `INSERT INTO presence_production_metrics (production_slug, total_visits)
+   SELECT production_slug, COUNT(*)::bigint FROM presence_production_visit_keys
+   GROUP BY production_slug ON CONFLICT (production_slug) DO NOTHING`,
   // Only service-level and production-level aggregate counts are cached.
   // No visitor, IP, session, or user-supplied route detail is stored here.
   `CREATE TABLE IF NOT EXISTS presence_aggregate_cache (
@@ -65,6 +95,7 @@ export function emptyPresenceSnapshot() {
     liveNow: 0,
     services: { devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 },
     productionCounts: {},
+    productionVisits: {},
   };
 }
 
@@ -104,11 +135,13 @@ export function presenceOptionsResponse(request, { trustedVercelProxy = false } 
 }
 
 function secretFromEnv(env) {
-  for (const name of ["SESSION_SALT", "JWT_SECRET", "SESSION_SECRET"]) {
-    const value = String(env?.[name] || "").trim();
-    if (value.length >= 32) return value;
-  }
-  return "";
+  const configuredSessionSecret = String(env?.SESSION_SECRET || "");
+  const master = configuredSessionSecret || String(env?.DATABASE_CONNECTION_KEY || "");
+  if (Buffer.byteLength(master, "utf8") < 32 || !master.trim()) return "";
+  if (configuredSessionSecret && Buffer.byteLength(configuredSessionSecret, "utf8") < 32) return "";
+  // Keep presence pseudonyms independently domain-separated without adding a
+  // deployment secret or persisting the source identity.
+  return createHmac("sha256", master).update("nish-presence-aggregate-v1", "utf8").digest("hex");
 }
 
 export function derivePresenceHashes({ ip, userAgent, nonce, secret }) {
@@ -167,7 +200,7 @@ function countAsNumber(value) {
 }
 
 async function readSnapshot(client) {
-  const [metricResult, countsResult, productionRowsResult] = await Promise.all([
+  const [metricResult, countsResult, productionRowsResult, productionVisitRowsResult] = await Promise.all([
     client.query("SELECT total_count FROM site_metrics WHERE metric_key = $1", [VISIT_METRIC_KEY]),
     client.query(
       `SELECT COUNT(*)::bigint AS live_now,
@@ -189,12 +222,21 @@ async function readSnapshot(client) {
        GROUP BY production_slug`,
       ["productions", "nish1"],
     ),
+    client.query(
+      `SELECT production_slug, total_visits
+       FROM presence_production_metrics`,
+    ),
   ]);
   const counts = countsResult.rows?.[0] || {};
   const productionCounts = Object.fromEntries(PRODUCTION_PRESENCE_SLUGS.map(slug => [slug, 0]));
   for (const row of productionRowsResult.rows || []) {
     const slug = String(row.production_slug || "");
     if (PRODUCTION_PRESENCE_SLUG_SET.has(slug)) productionCounts[slug] = countAsNumber(row.live_now);
+  }
+  const productionVisits = Object.fromEntries(PRODUCTION_PRESENCE_SLUGS.map(slug => [slug, 0]));
+  for (const row of productionVisitRowsResult.rows || []) {
+    const slug = String(row.production_slug || "");
+    if (PRODUCTION_PRESENCE_SLUG_SET.has(slug)) productionVisits[slug] = countAsNumber(row.total_visits);
   }
   return {
     totalVisits: countAsNumber(metricResult.rows?.[0]?.total_count ?? 0),
@@ -208,6 +250,7 @@ async function readSnapshot(client) {
       nish1: countAsNumber(counts.nish1),
     },
     productionCounts,
+    productionVisits,
   };
 }
 
@@ -221,11 +264,16 @@ function cacheSnapshot(value) {
   for (const [slug, count] of Object.entries(snapshot.productionCounts || {}).slice(0, PRODUCTION_PRESENCE_SLUGS.length)) {
     if (PRODUCTION_PRESENCE_SLUG_SET.has(slug)) productionCounts[slug] = countAsNumber(count);
   }
+  const productionVisits = {};
+  for (const [slug, count] of Object.entries(snapshot.productionVisits || {}).slice(0, PRODUCTION_PRESENCE_SLUGS.length)) {
+    if (PRODUCTION_PRESENCE_SLUG_SET.has(slug)) productionVisits[slug] = countAsNumber(count);
+  }
   return {
     totalVisits: countAsNumber(snapshot.totalVisits),
     liveNow: countAsNumber(snapshot.liveNow),
     services: Object.fromEntries(SERVICE_COUNT_ORDER.map(key => [key, countAsNumber(snapshot.services?.[key])])),
     productionCounts,
+    productionVisits,
   };
 }
 
@@ -323,6 +371,118 @@ async function activeSessionCountForIp(client, ipHash) {
   return countAsNumber(result.rows?.[0]?.active_count);
 }
 
+function visitKeyRetentionInterval() {
+  return `INTERVAL '${PRESENCE_VISIT_KEY_TTL_HOURS} hours'`;
+}
+
+async function visitKeyExists(client, table, sessionHash, productionSlug = null) {
+  const productionClause = productionSlug === null ? "" : " AND production_slug=$2";
+  const params = productionSlug === null ? [sessionHash] : [sessionHash, productionSlug];
+  const result = await client.query(
+    `SELECT 1 FROM ${table}
+     WHERE session_hash=$1${productionClause}
+       AND first_seen > NOW() - ${visitKeyRetentionInterval()}
+     LIMIT 1`,
+    params,
+  );
+  return Boolean(result.rows?.length);
+}
+
+async function pruneExpiredVisitKeys(client, table) {
+  await client.query(
+    `DELETE FROM ${table}
+     WHERE ctid IN (
+       SELECT ctid FROM ${table}
+       WHERE first_seen <= NOW() - ${visitKeyRetentionInterval()}
+       ORDER BY first_seen LIMIT 500
+     )`,
+  );
+}
+
+async function visitKeyBudgetAvailable(client, table, ipHash, perIpLimit, globalLimit) {
+  const ipCount = await client.query(
+    `SELECT COUNT(*)::integer AS visit_count FROM ${table}
+     WHERE ip_hash=$1 AND first_seen > NOW() - ${visitKeyRetentionInterval()}`,
+    [ipHash],
+  );
+  if (countAsNumber(ipCount.rows?.[0]?.visit_count) >= perIpLimit) return false;
+  const globalCount = await client.query(
+    `SELECT COUNT(*)::integer AS visit_count FROM ${table}
+     WHERE first_seen > NOW() - ${visitKeyRetentionInterval()}`,
+  );
+  return countAsNumber(globalCount.rows?.[0]?.visit_count) < globalLimit;
+}
+
+async function recordSiteVisit(client, sessionHash, ipHash) {
+  if (await visitKeyExists(client, "presence_visit_keys", sessionHash)) return false;
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [PRESENCE_VISIT_BUDGET_LOCK]);
+  await client.query(
+    `DELETE FROM presence_visit_keys
+     WHERE session_hash=$1 AND first_seen <= NOW() - ${visitKeyRetentionInterval()}`,
+    [sessionHash],
+  );
+  await pruneExpiredVisitKeys(client, "presence_visit_keys");
+  if (!await visitKeyBudgetAvailable(
+    client,
+    "presence_visit_keys",
+    ipHash,
+    MAX_PRESENCE_VISITS_PER_IP_PER_DAY,
+    MAX_PRESENCE_VISITS_PER_DAY,
+  )) return false;
+  const inserted = await client.query(
+    `INSERT INTO presence_visit_keys (session_hash, ip_hash, first_seen)
+     VALUES ($1, $2, NOW())
+     ON CONFLICT (session_hash) DO NOTHING
+     RETURNING session_hash`,
+    [sessionHash, ipHash],
+  );
+  if (!inserted.rows?.length) return false;
+  await client.query(
+    `INSERT INTO site_metrics (metric_key, total_count)
+     VALUES ($1, 1)
+     ON CONFLICT (metric_key)
+     DO UPDATE SET total_count = site_metrics.total_count + 1`,
+    [VISIT_METRIC_KEY],
+  );
+  return true;
+}
+
+async function recordProductionVisit(client, sessionHash, ipHash, productionSlug) {
+  if (!productionSlug || !PRODUCTION_PRESENCE_SLUG_SET.has(productionSlug)) return false;
+  if (await visitKeyExists(client, "presence_production_visit_keys", sessionHash, productionSlug)) return false;
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [PRESENCE_VISIT_BUDGET_LOCK]);
+  await client.query(
+    `DELETE FROM presence_production_visit_keys
+     WHERE session_hash=$1 AND production_slug=$2
+       AND first_seen <= NOW() - ${visitKeyRetentionInterval()}`,
+    [sessionHash, productionSlug],
+  );
+  await pruneExpiredVisitKeys(client, "presence_production_visit_keys");
+  if (!await visitKeyBudgetAvailable(
+    client,
+    "presence_production_visit_keys",
+    ipHash,
+    MAX_PRESENCE_PRODUCTION_VISITS_PER_IP_PER_DAY,
+    MAX_PRESENCE_PRODUCTION_VISITS_PER_DAY,
+  )) return false;
+  const inserted = await client.query(
+    `INSERT INTO presence_production_visit_keys (session_hash, production_slug, ip_hash, first_seen)
+     VALUES ($1, $2, $3, NOW())
+     ON CONFLICT (session_hash, production_slug) DO NOTHING
+     RETURNING session_hash`,
+    [sessionHash, productionSlug, ipHash],
+  );
+  if (!inserted.rows?.length) return false;
+  await client.query(
+    `INSERT INTO presence_production_metrics (production_slug, total_visits)
+     VALUES ($1, 1)
+     ON CONFLICT (production_slug)
+     DO UPDATE SET total_visits = presence_production_metrics.total_visits + 1`,
+    [productionSlug],
+  );
+  return true;
+}
+
 function productionRouteFields(service, productionSlug) {
   const hasSlug = productionSlug !== null && productionSlug !== undefined;
   if (PRODUCTION_PRESENCE_SERVICE_SET.has(service)) {
@@ -362,7 +522,7 @@ export async function recordPresenceWithClient(client, { sessionHash, ipHash, se
     }
 
     const existing = await client.query(
-      `SELECT is_active,
+      `SELECT is_active, production_slug,
         GREATEST(0, CEIL(15 - EXTRACT(EPOCH FROM (NOW() - last_seen))))::integer AS retry_after
        FROM live_sessions
        WHERE session_hash = $1 AND ip_hash = $2
@@ -377,6 +537,7 @@ export async function recordPresenceWithClient(client, { sessionHash, ipHash, se
         transactionOpen = false;
         return result;
       }
+      await recordProductionVisit(client, sessionHash, ipHash, production.productionSlug);
       if (retryAfter > 0) {
         // A tab can navigate immediately after sending its leave beacon. Allow
         // it back without refreshing last_seen or counting a second visit.
@@ -413,22 +574,7 @@ export async function recordPresenceWithClient(client, { sessionHash, ipHash, se
       [sessionHash, ipHash, service, production.productionSlug],
     );
     if (inserted.rows?.length) {
-      const firstVisit = await client.query(
-        `INSERT INTO presence_visit_keys (session_hash, first_seen)
-         VALUES ($1, NOW())
-         ON CONFLICT (session_hash) DO NOTHING
-         RETURNING session_hash`,
-        [sessionHash],
-      );
-      if (firstVisit.rows?.length) {
-        await client.query(
-          `INSERT INTO site_metrics (metric_key, total_count)
-           VALUES ($1, $2)
-           ON CONFLICT (metric_key)
-           DO UPDATE SET total_count = site_metrics.total_count + EXCLUDED.total_count`,
-          [VISIT_METRIC_KEY, 1],
-        );
-      }
+      await recordSiteVisit(client, sessionHash, ipHash);
     } else {
       // A concurrent duplicate insert is idempotent; only refresh a matching
       // identity, and never associate its row with an unrelated IP hash.
@@ -437,6 +583,7 @@ export async function recordPresenceWithClient(client, { sessionHash, ipHash, se
         [sessionHash, ipHash, service, production.productionSlug],
       );
     }
+    await recordProductionVisit(client, sessionHash, ipHash, production.productionSlug);
 
     const result = await commitWithSnapshot(client);
     transactionOpen = false;
@@ -485,13 +632,12 @@ export async function handlePresenceRequest({ request, env, trustedVercelProxy =
     return json({ error: "Invalid production route." }, 400, headers);
   }
 
-  // Direct Pages requests use Cloudflare's native header. For the trusted
-  // Pages-to-Vercel relay, middleware strips any client-supplied copy and
-  // recreates this dedicated header from that Cloudflare-controlled value.
-  // Never trust x-forwarded-for or a browser-provided fallback here.
-  const ip = String(trustedVercelProxy
-    ? request.headers.get("x-ncp-client-ip") || ""
-    : request.headers.get("cf-connecting-ip") || "").trim();
+  // Direct Pages requests use Cloudflare's native header. The trusted
+  // Pages-to-Vercel relay must provide a fresh HMAC signed with the existing
+  // DATABASE_CONNECTION_KEY; unsigned forwarding headers are never accepted.
+  const ip = trustedVercelProxy
+    ? verifySignedClientIp(request, env)
+    : String(request.headers.get("cf-connecting-ip") || "").trim();
   if (!ip || ip.length > 64 || /[\s,\u0000-\u001f]/.test(ip)) return json({ error: "Client IP unavailable." }, 400, headers);
   const userAgent = String(request.headers.get("user-agent") || "").trim().slice(0, 512);
   if (!userAgent) return json({ error: "User-Agent required." }, 400, headers);

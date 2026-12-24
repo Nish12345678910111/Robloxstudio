@@ -1,8 +1,8 @@
 export const BROWSER_TOOLS_ORIGIN = "https://nishproductions.pages.dev";
 
 const questions = (title, description) => Object.freeze([
-  Object.freeze([`How do I use ${title}?`, `Enter or choose the local input, run the tool, and review its result. ${description}`]),
-  Object.freeze([`Does ${title} upload my data?`, "No. Processing happens in this browser tab. The tool does not call a Nish server, backend proxy, or database; any direct third-party request is clearly initiated by you." ]),
+  Object.freeze([`How do I use ${title}?`, `Enter or choose the input, run the tool, and review its result. ${description} If the tool offers an external request, check its destination and data before submitting.`]),
+  Object.freeze([`Where does ${title} send my data?`, "The workbench runs in this browser and does not relay your input through a Nish data-processing proxy. Some tools can send a direct request to a third-party service or load a remote preview when you choose that action; the destination may receive the URL and request data. Read the tool-specific description before continuing."]),
 ]);
 
 const CREATOR_TOOL_SLUGS = new Set(["luau-auditor", "easing-studio", "mc-gradient", "roblox-colors", "audio-studio", "sprite-packer", "srt-formatter", "yt-preview", "font-generator", "ascii-art"]);
@@ -15,11 +15,11 @@ const route = (family, slug, title, description, source, keywords = [], override
   return Object.freeze({
     path, slug, family, title, shortTitle, description, source: Object.freeze(source), category,
     icon: family === "nishdiscordtools" ? "◈" : family === "devtools" ? "⌘" : "✦",
-    keywords: Object.freeze([...new Set([title, slug.replaceAll("-", " "), typeLabel, "100% browser", "no server", ...keywords])]),
+    keywords: Object.freeze([...new Set([title, slug.replaceAll("-", " "), typeLabel, "browser-based utility", "client-side tool", ...keywords])]),
     guide: Object.freeze(overrides.guide || [
       `Choose a sample or enter the values for ${title.toLowerCase()}.`,
       "Run the tool and check its validation notes and browser-generated preview.",
-      "Copy or download the result when it looks right. Your input stays in this tab.",
+      "Copy or download the result when it looks right. If the tool offers a direct external request or remote preview, review its destination and data first.",
     ]),
     faqs: Object.freeze(overrides.faqs || questions(title, description)),
     clientOnly: true,

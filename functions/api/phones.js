@@ -1,12 +1,15 @@
+import { randomBytes } from "node:crypto";
 import { getUser, tokenConfigured } from "../_lib/auth.js";
 import { adminOnlyResponse } from "../_lib/admin-access.js";
 import { createPhoneRow, dbConfigured, deletePhoneRow, ensureSchema, linkRun, listPhoneRows, setPhoneStatus } from "../_lib/db.js";
 import { cancelRun, cloudPhoneWorkflowEnv, deleteRun, dispatchPhone, findRunsByPhoneIds, getRunStatus, listPhones } from "../_lib/github.js";
-import { json, sameOrigin } from "../_lib/http.js";
+import { json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import { reconcilePhoneRuns } from "../_lib/phone-ownership.js";
 
 const BUSY = "Many users are using free cloud phones, try again later.";
 const MAX_FREE = 5;
+const MAX_ADMIN_ACTIVE = 10;
+const MAX_PHONE_REQUEST_BYTES = 8 * 1024;
 const PHONE_EDITIONS = new Set(["android11", "android15", "android15-arm64"]);
 const lastCreate = new Map();
 const storedStatus = status => status === "running" ? "in_progress"
@@ -171,7 +174,7 @@ export async function onRequestGet({ request, env }) {
       status: run?.status || storedStatus(row.status),
       conclusion: run?.conclusion || null, createdAt: run?.createdAt || row.created_at,
       viewerUrl: row.viewer_url || run?.viewerUrl || null, updatedAt: run?.updatedAt || row.updated_at || null,
-      tunnelUrl: row.tunnel_url || run?.tunnelUrl || null, password: row.phone_password || run?.password || null,
+      password: row.phone_password || run?.password || null,
     });
   }
   if (user.role === "admin") {
@@ -191,7 +194,17 @@ export async function onRequestPost({ request, env }) {
   if (!dbConfigured(env)) return json({ error: "Service setup is in progress. Please try again shortly." }, 503);
   if (!tokenConfigured(env)) return json({ error: BUSY }, 503);
 
-  const requestBody = await request.json().catch(() => ({}));
+  if (!/^application\/json(?:\s*;|$)/i.test(String(request.headers.get("content-type") || ""))) {
+    return json({ error: "Send a JSON cloud-phone request." }, 415);
+  }
+  let requestBody;
+  try {
+    requestBody = JSON.parse(await readLimitedBody(request, MAX_PHONE_REQUEST_BYTES));
+    if (!requestBody || typeof requestBody !== "object" || Array.isArray(requestBody)) throw new Error("Invalid JSON object.");
+  } catch (error) {
+    const tooLarge = error instanceof RangeError;
+    return json({ error: tooLarge ? "Cloud-phone request is too large." : "Invalid cloud-phone request." }, tooLarge ? 413 : 400);
+  }
   // Older clients that omit an edition now receive the faster Android 11 x86_64 image.
   const edition = String(requestBody.edition || "android11");
   if (!PHONE_EDITIONS.has(edition)) return json({ error: "Unsupported Android edition." }, 400);
@@ -201,17 +214,22 @@ export async function onRequestPost({ request, env }) {
   lastCreate.set(user.id, now);
   try {
     await ensureSchema(env);
-    const phoneId = "phone-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
-    let row = await createPhoneRow(user.id, phoneId, edition, env, user.role === "admin" ? null : MAX_FREE);
+    const phoneId = `phone-${randomBytes(16).toString("hex")}`;
+    const maxActive = user.role === "admin" ? MAX_ADMIN_ACTIVE : MAX_FREE;
+    let row = await createPhoneRow(user.id, phoneId, edition, env, maxActive);
+    if (row?.rateLimited) return json({ error: "Your cloud phone is already starting. Give it a few seconds before creating another." }, 429);
+    if (row?.historyLimitReached) return json({ error: "This account has reached its retained cloud-phone history limit. Remove older entries or try again after retention cleanup." }, 409);
     if (!row && user.role !== "admin") {
       // The transactional DB cap is authoritative. If it rejects the create,
       // reconcile completed/failed/orphaned runs and retry once before showing
       // the limit warning. Live or unverifiable runs continue to count.
       const currentRows = await listPhoneRows(user, env);
       await reconcileQuotaRows(currentRows, env);
-      row = await createPhoneRow(user.id, phoneId, edition, env, MAX_FREE);
+      row = await createPhoneRow(user.id, phoneId, edition, env, maxActive);
+      if (row?.rateLimited) return json({ error: "Your cloud phone is already starting. Give it a few seconds before creating another." }, 429);
+      if (row?.historyLimitReached) return json({ error: "This account has reached its retained cloud-phone history limit. Remove older entries or try again after retention cleanup." }, 409);
     }
-    if (!row) return json({ error: "You already have 5 active cloud phones. Stop or delete an active phone before creating another.", code: "LIMIT" }, 409);
+    if (!row) return json({ error: `You already have ${maxActive} active cloud phones. Stop or delete an active phone before creating another.`, code: "LIMIT" }, 409);
     try { await dispatchPhone(phoneId, workflowEnv, edition); }
     catch (error) {
       if (error?.code === "DISPATCH_UNKNOWN") {

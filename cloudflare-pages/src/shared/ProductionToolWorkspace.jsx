@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import GuidedTour from "./GuidedTour.jsx";
 import { runProductionProcessor } from "./production-tool-processors.js";
 import { getProductionPath } from "./productionsRegistry.ts";
-import ProductionLiveCount from "./ProductionLiveCount.jsx";
 import { buildNishPromptHandoffHash, NISH_AI_PROMPT_HANDOFF_KEY, normalizeNishPromptHandoff } from "./nish-ai-prompt-handoff.js";
+import { PRODUCTION_PRESENCE_DISCLOSURE } from "./production-presence-disclosure.js";
+import { getProductionNetworkDisclosure } from "./production-network-disclosures.js";
 import { makeProductionToolSampleFile, PRODUCTION_TOOL_SAMPLES } from "./production-tool-samples.js";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
@@ -120,7 +121,7 @@ function openInNishAIChat(prompt) {
   }
 }
 
-export default function ProductionToolWorkspace({ suite, tool, metadata, presence = null }) {
+export default function ProductionToolWorkspace({ suite, tool, metadata }) {
   const [form, setForm] = useState(() => getValues(tool));
   const [file, setFile] = useState(null);
   const [fileUrl, setFileUrl] = useState("");
@@ -243,7 +244,7 @@ export default function ProductionToolWorkspace({ suite, tool, metadata, presenc
   return <>
     <header className="production-topbar"><a className="production-brand" href="/home"><span>n</span><b>Nish Productions</b></a><nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><a href="/home/productions">Productions</a><i>/</i><a href={getProductionPath(suite.slug)}>{suite.shortTitle}</a><i>/</i><span>{tool.shortTitle}</span></nav><a className="production-home-link" href={getProductionPath(suite.slug)}>← Suite tools</a><GuidedTour tourId={`production-tool-${suite.slug}-${tool.slug}`} steps={tourSteps} subject="this browser tool" label="Tool guide" /></header>
     <main className="production-main production-tool-main">
-      <section className="production-tool-intro"><p className="production-eyebrow">{suite.shortTitle.toUpperCase()} · TOOL · BROWSER-ONLY</p><h1>{tool.title}</h1><p>{tool.description}</p><div className="production-proof-pills"><span>100% Browser</span><span>No Server</span><span>Sample included</span><ProductionLiveCount suite={suite} presence={presence} /></div></section>
+      <section className="production-tool-intro"><p className="production-eyebrow">{suite.shortTitle.toUpperCase()} · BROWSER TOOL</p><h1>{tool.title}</h1><p>{tool.description}</p></section>
       {tool.kind === "prompt-library" ? <section className="production-prompt-directory"><label className="production-search"><span aria-hidden="true">⌕</span><input type="search" value={form.search || ""} onChange={event => setField("search", event.target.value)} placeholder="Search prompts by task…" /></label><div className="production-prompt-grid">{promptList.map(prompt => <article className="production-prompt-card" key={prompt.title}><p className="production-card-category">{prompt.category}</p><h2>{prompt.title}</h2><p>{prompt.user}</p><details><summary>Preview system instruction</summary><pre>{prompt.system}</pre></details><div className="production-card-bottom"><button className="production-button production-button-secondary" type="button" onClick={() => void copyText(prompt.user, "Prompt")}>Copy Prompt</button><button className="production-button" type="button" onClick={() => openInNishAIChat({ ...prompt, source: tool.slug })}>Open in Nish AI Chat ↗</button></div></article>)}</div></section> : <div className={`production-workbench${mobilePanel === "result" ? " is-mobile-result" : ""}`}>
         <div className="production-mobile-tabs" role="tablist" aria-label="Workspace panels"><button type="button" role="tab" aria-selected={mobilePanel === "input"} className={mobilePanel === "input" ? "is-active" : ""} onClick={() => setMobilePanel("input")}>1. Input</button><button type="button" role="tab" aria-selected={mobilePanel === "result"} className={mobilePanel === "result" ? "is-active" : ""} onClick={() => setMobilePanel("result")}>2. Result</button></div>
         <section className="production-panel production-input-panel" data-tour="production-input"><div className="production-panel-heading"><div><span>STEP 1</span><h2>Enter your input</h2></div><button type="button" className="production-button production-button-secondary" onClick={sample}>Try Sample</button></div>
@@ -279,8 +280,8 @@ export default function ProductionToolWorkspace({ suite, tool, metadata, presenc
           </section>
         </div>
       </div>}
-      <section className="production-howto" aria-labelledby="production-howto-heading"><div className="production-panel-heading"><div><span>GET STARTED</span><h2 id="production-howto-heading">How to use {tool.shortTitle}</h2></div><button className="production-button production-button-secondary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("nish:replay-guided-tour", { detail: { id: `production-tool-${suite.slug}-${tool.slug}` } }))}>How to Use ↻</button></div><ol>{tool.guide.map((step, index) => <li key={index}>{step}</li>)}</ol><p className="production-note">This tool runs in your browser. It does not use a Nish server, backend proxy, or database. Review platform-specific limits before publishing generated output.</p><div className="production-faq-grid">{tool.faqs.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}</div></section>
+      <section className="production-howto" aria-labelledby="production-howto-heading"><div className="production-panel-heading"><div><span>GET STARTED</span><h2 id="production-howto-heading">How to use {tool.shortTitle}</h2></div><button className="production-button production-button-secondary" type="button" onClick={() => window.dispatchEvent(new CustomEvent("nish:replay-guided-tour", { detail: { id: `production-tool-${suite.slug}-${tool.slug}` } }))}>How to Use ↻</button></div><ol>{tool.guide.map((step, index) => <li key={index}>{step}</li>)}</ol><p className="production-note">The calculations and selected-file processing run in this browser. {PRODUCTION_PRESENCE_DISCLOSURE} {tool.kind === "youtube-thumbnail" && getProductionNetworkDisclosure("youtube-thumbnail")}{suite.slug === "ai-prompts" && "If you choose Open in Nish AI Chat, the selected prompt is handed off to that separate app; it is not submitted automatically."} Review the tool FAQs for these optional data flows and verify platform-specific limits before publishing generated output.</p><div className="production-faq-grid">{tool.faqs.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}</div></section>
     </main>
-    <footer className="production-footer"><a href={getProductionPath(suite.slug)}>← {suite.shortTitle}</a><span>Local processing · no Nish backend</span><LegalPolicyLinks /></footer>
+    <footer className="production-footer"><a href={getProductionPath(suite.slug)}>← {suite.shortTitle}</a><LegalPolicyLinks /></footer>
   </>;
 }

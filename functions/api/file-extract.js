@@ -1,4 +1,5 @@
 import { getUser } from "../_lib/auth.js";
+import { consumeDatabaseRateLimits, dbConfigured, ensureSchema } from "../_lib/db.js";
 import { aiFileCapability, aiFileContextText, aiFileSafeFilename, AI_FILE_MAX_BYTES, extractAIFileText, normalizeAIFileExtension } from "../_lib/ai-file-extract.js";
 import { AI_FILE_MAX_REQUEST_BYTES, formatByteLimit } from "../_lib/file-limits.js";
 import { json, sameOrigin } from "../_lib/http.js";
@@ -35,6 +36,10 @@ function genericUtf8(bytes) {
 export function createAIFileExtractionHandler({
   getUserImpl = getUser,
   extractImpl = extractAIFileText,
+  dbConfiguredImpl = dbConfigured,
+  ensureSchemaImpl = ensureSchema,
+  consumeRateLimitImpl = consumeDatabaseRateLimits,
+  now = Date.now,
 } = {}) {
   return async function extract(request, env = {}) {
     const fetchSite = String(request.headers.get("sec-fetch-site") || "").toLowerCase();
@@ -42,6 +47,23 @@ export function createAIFileExtractionHandler({
     const user = await getUserImpl(request, env);
     if (!user) return json({ ok: false, error: "Sign in to attach files to Nish AI Chat." }, 401);
     if (request.method.toUpperCase() !== "POST") return json({ ok: false, error: "Method not allowed." }, 405, { allow: "POST, OPTIONS" });
+
+    if (dbConfiguredImpl(env)) {
+      let rateLimit;
+      try {
+        await ensureSchemaImpl(env);
+        const nowValue = typeof now === "function" ? now() : Number(now);
+        rateLimit = await consumeRateLimitImpl([
+          { key: JSON.stringify(["nish-file-extract", "account", String(user.id)]), limit: 30, windowMs: 60 * 60_000 },
+        ], env, nowValue);
+      } catch {
+        return json({ ok: false, error: "File extraction protection is temporarily unavailable. Please try again shortly." }, 503);
+      }
+      if (rateLimit?.limited) {
+        const retryAfter = Math.max(1, Number(rateLimit.retryAfterSeconds) || 60);
+        return json({ ok: false, error: "The hourly file-extraction limit has been reached. Try again later." }, 429, { "retry-after": String(retryAfter) });
+      }
+    }
 
     let bodyBytes;
     try { bodyBytes = await readBoundedBytes(request, MAX_REQUEST_BYTES); }

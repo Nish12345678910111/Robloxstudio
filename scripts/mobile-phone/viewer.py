@@ -17,6 +17,9 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
+import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -26,6 +29,42 @@ SCREEN_READY_FILE = os.environ.get("PHONE_SCREEN_READY_FILE", "")
 PASSWORD = os.getenv("PHONE_PASSWORD", "")
 SERIAL = os.environ.get("ADB_SERIAL", "emulator-5554")
 TOKEN = hashlib.sha256(PASSWORD.encode()).hexdigest() if PASSWORD else ""
+LOGIN_MAX_FAILURES = 5
+LOGIN_WINDOW_SECONDS = 60
+LOGIN_COOLDOWN_SECONDS = 60
+
+
+class LoginAttemptLimiter:
+    """Bound guesses against the phone password across viewer threads."""
+
+    def __init__(self, max_failures=LOGIN_MAX_FAILURES, window_seconds=LOGIN_WINDOW_SECONDS,
+                 cooldown_seconds=LOGIN_COOLDOWN_SECONDS, clock=time.monotonic):
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self.cooldown_seconds = cooldown_seconds
+        self.clock = clock
+        self.failures = deque()
+        self.locked_until = 0.0
+        self.lock = threading.Lock()
+
+    def accept(self, password_matches):
+        now = self.clock()
+        with self.lock:
+            if now < self.locked_until:
+                return False
+            while self.failures and now - self.failures[0] >= self.window_seconds:
+                self.failures.popleft()
+            if password_matches:
+                self.failures.clear()
+                return True
+            self.failures.append(now)
+            if len(self.failures) >= self.max_failures:
+                self.failures.clear()
+                self.locked_until = now + self.cooldown_seconds
+            return False
+
+
+LOGIN_LIMITER = LoginAttemptLimiter()
 ADB = shutil.which("adb") or next((p for p in (
     "/usr/local/lib/android/sdk/platform-tools/adb",
     os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
@@ -82,14 +121,14 @@ h1{font-size:22px;margin:0 0 8px}p{color:#9aabcd}input,button{width:100%;padding
 input{border:1px solid #34476f;background:#070b16;color:#fff;margin:12px 0}button{border:0;background:#3973f6;color:#fff;font-weight:700;cursor:pointer}
 #error{min-height:1.3em;color:#ff8fab}
 </style></head><body><main><h1>☁️📱 NishCloudPhone</h1>
-<p>Enter the phone password to open the noVNC screen.</p>
+<p>Enter the phone password to open the noVNC screen. The screen may ask for the password again.</p>
 <form id="form"><input id="password" type="password" autocomplete="current-password" placeholder="Phone password" required>
 <button>Connect to phone</button></form><p id="error" role="alert"></p></main>
 <script>document.querySelector('#form').addEventListener('submit',async e=>{e.preventDefault();
  const password=document.querySelector('#password').value;const error=document.querySelector('#error');error.textContent='';
  try{const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
  if(!r.ok){error.textContent='Wrong password';return;}const d=await r.json();const u=new URL(d.t?'/s/'+encodeURIComponent(d.t)+'/vnc.html':'/vnc/vnc.html',location.href);
- u.searchParams.set('autoconnect','true');u.searchParams.set('resize','scale');u.searchParams.set('host','');u.searchParams.set('port','0');u.searchParams.set('password',password);if(d.t){u.searchParams.set('t',d.t);u.searchParams.set('path','/s/'+d.t+'/websockify');}location.replace(u);
+ u.searchParams.set('autoconnect','true');u.searchParams.set('resize','scale');u.searchParams.set('host','');u.searchParams.set('port','0');if(d.t){u.searchParams.set('t',d.t);u.searchParams.set('path','/s/'+d.t+'/websockify');}location.replace(u);
  }catch(_){error.textContent='Could not reach the phone. Please try again.';}});</script></body></html>"""
 
 STARTING_PAGE = """<!doctype html><html><head><meta charset=utf-8>
@@ -127,15 +166,12 @@ def token_path(path):
 
 
 def authed(handler):
-    if not PASSWORD:
-        return True
+    if not PASSWORD or not TOKEN:
+        return False
     if token_path(handler.path) is not None:
         return True
     query = _query(handler.path)
-    supplied_password = (query.get("password") or [""])[0]
-    supplied_token = (query.get("t") or [""])[0]
-    if supplied_password and hmac.compare_digest(supplied_password, PASSWORD):
-        return True
+    supplied_token = handler.headers.get("X-Phone-Token", "") or (query.get("t") or [""])[0]
     if supplied_token and hmac.compare_digest(supplied_token, TOKEN):
         return True
     cookie = handler.headers.get("Cookie", "")
@@ -156,8 +192,6 @@ def no_vnc_url():
     prefix = f"/s/{TOKEN}" if TOKEN else ""
     params = {"autoconnect": "true", "resize": "scale", "host": "", "port": "0",
               "path": f"{prefix}/websockify" if prefix else "websockify"}
-    if PASSWORD:
-        params["password"] = PASSWORD
     if TOKEN:
         params["t"] = TOKEN
     return f"{prefix}/vnc.html?" + urlencode(params)
@@ -169,13 +203,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None):
+    def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None, set_cookie=False):
         data = body.encode() if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        cookie = session_cookie()
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        cookie = session_cookie() if set_cookie else None
         if cookie:
             self.send_header("Set-Cookie", cookie)
         for key, value in (extra or {}).items():
@@ -184,11 +220,13 @@ class Handler(BaseHTTPRequestHandler):
         if data:
             self.wfile.write(data)
 
-    def _redirect(self, path):
+    def _redirect(self, path, set_cookie=False):
         self.send_response(302)
         self.send_header("Location", path)
         self.send_header("Cache-Control", "no-store")
-        cookie = session_cookie()
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        cookie = session_cookie() if set_cookie else None
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", "0")
@@ -219,11 +257,13 @@ class Handler(BaseHTTPRequestHandler):
             data = response.read()
             self.send_response(response.status)
             for key, value in response.getheaders():
-                if key.lower() in ("connection", "transfer-encoding", "content-length", "cache-control", "set-cookie"):
+                if key.lower() in ("connection", "transfer-encoding", "content-length", "cache-control", "set-cookie", "referrer-policy", "x-content-type-options"):
                     continue
                 self.send_header(key, value)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
             cookie = session_cookie()
             if cookie:
                 self.send_header("Set-Cookie", cookie)
@@ -273,6 +313,8 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def do_GET(self):
+        if not PASSWORD or not TOKEN:
+            return self._send(503, "Phone viewer is not configured.", "text/plain; charset=utf-8")
         path = urlsplit(self.path).path
         is_websocket = "websocket" in (self.headers.get("Upgrade") or "").lower()
         if not authed(self):
@@ -304,10 +346,12 @@ class Handler(BaseHTTPRequestHandler):
         if is_websocket:
             return self._proxy_ws()
         if path in ("/", "/index.html", "/vnc", "/vnc/vnc.html"):
-            return self._redirect(no_vnc_url())
+            return self._redirect(no_vnc_url(), set_cookie=True)
         return self._proxy_http()
 
     def do_HEAD(self):
+        if not PASSWORD or not TOKEN:
+            return self._send(503, "Phone viewer is not configured.", "text/plain; charset=utf-8")
         # noVNC uses GET for its assets; keep HEAD requests inside the same
         # password gate rather than exposing the backend directly.
         if not authed(self):
@@ -320,11 +364,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "POST, GET, HEAD, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Phone-Token")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_POST(self):
+        if not PASSWORD or not TOKEN:
+            return self._send(503, "Phone viewer is not configured.", "text/plain; charset=utf-8")
         path = urlsplit(self.path).path
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -343,11 +392,13 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(raw_body or b"{}")
             except Exception:
                 body = {}
+            if not isinstance(body, dict):
+                body = {}
             supplied = str(body.get("password", ""))
-            ok = hmac.compare_digest(supplied, PASSWORD) if PASSWORD else True
-            if not ok:
+            matches = hmac.compare_digest(supplied, PASSWORD)
+            if not LOGIN_LIMITER.accept(matches):
                 return self._send(401, json.dumps({"error": "wrong password"}), "application/json")
-            return self._send(200, json.dumps({"t": TOKEN}), "application/json")
+            return self._send(200, json.dumps({"t": TOKEN}), "application/json", set_cookie=True)
         if not authed(self):
             self.close_connection = True
             return self._send(401, "login first", extra={"Connection": "close"})

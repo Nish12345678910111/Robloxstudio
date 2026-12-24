@@ -214,8 +214,8 @@ test("public DNS mode discloses a fixed, minimal request and blocks local hostna
     globalThis.fetch = originalFetch;
   }
   const workspace = read("../cloudflare-pages/src/shared/NishDevToolsExpandedWorkspaces.jsx");
-  assert.match(workspace, /Only the hostname and record type are sent to a public DNS-over-HTTPS service/i);
-  assert.doesNotMatch(workspace, /Cloudflare.*DNS/i, "the UI explains the external DNS request without naming an infrastructure provider");
+  assert.match(workspace, /Only the hostname and record type are sent directly to Cloudflare DNS-over-HTTPS/i);
+  assert.match(workspace, /Cloudflare receives your browser's network address/i);
   assert.match(workspace, /Public DNS request/);
 });
 

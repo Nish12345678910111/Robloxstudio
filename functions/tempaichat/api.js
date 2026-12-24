@@ -1,4 +1,4 @@
-import { clientIp, json, readLimitedBody } from "../_lib/http.js";
+import { clientIp, json, readLimitedBody, signClientIpHeaders } from "../_lib/http.js";
 import { MAX_AI_CHAT_REQUEST_BYTES, formatByteLimit } from "../_lib/file-limits.js";
 import { matchesBearerToken, recordTempAIAuthenticationAttempt, suppliedBearerToken, verifySignedClientIp } from "../_lib/tempaichat-auth.js";
 
@@ -230,11 +230,9 @@ function createVercelHeaders(request, env, endpoint, body) {
   // trusted Vercel-to-Pages credentials are added separately below.
   const cookie = request.headers.get("cookie");
   if (cookie) headers.set("cookie", cookie);
-  const connectingIp = String(request.headers.get("cf-connecting-ip") || "").trim();
-  if (connectingIp && connectingIp.length <= 64 && !/[\s,\u0000-\u001f]/.test(connectingIp)) {
-    headers.set("x-forwarded-for", connectingIp);
-  }
   const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
+  const signedIp = signClientIpHeaders(clientIp(request, env), connectionKey);
+  if (signedIp) for (const [name, value] of Object.entries(signedIp)) headers.set(name, value);
   if (connectionKey) {
     headers.set("x-ncp-api-proxy", "cloudflare-pages");
     headers.set("x-ncp-tempaichat-proxy", "bearer-api");
@@ -426,7 +424,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
   const expectedToken = String(env.TEMPAICHAT_API_TOKEN || "");
   const tokenMatches = matchesBearerToken(suppliedBearerToken(request), expectedToken);
   const authNow = typeof now === "function" ? now() : Number(now) || Date.now();
-  const trustedClientIp = verifySignedClientIp(request, env, authNow) || clientIp(request);
+  const trustedClientIp = verifySignedClientIp(request, env, authNow) || clientIp(request, env);
   const fallbackLock = getFallbackAuthLock(trustedClientIp, authNow, tokenMatches);
   if (fallbackLock.locked) {
     return rateLimitedResponse(request, fallbackLock.retryAfterSeconds, "Too many incorrect API passwords. Try again in one hour.", "TEMPAICHAT_AUTH_LOCKED");
@@ -481,7 +479,7 @@ export async function onRequest({ request, env = {}, fetchImpl = fetch, authAtte
     return apiJson(request, { ok: false, error: "Invalid Nish AI Chat request." }, 400);
   }
 
-  const ip = clientIp(request);
+  const ip = clientIp(request, env);
   if (body.action === "summarize") {
     const limit = checkRateLimit(summaryBuckets, ip, SUMMARY_REQUESTS_PER_MINUTE);
     if (limit.limited) return rateLimitedResponse(request, limit.retryAfterSeconds);

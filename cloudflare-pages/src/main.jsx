@@ -134,7 +134,7 @@ function RouteContent() {
   const lowerPath = path.toLowerCase();
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <AccountPortalRedirect mode="login" defaultNext="/home" />;
-  if (path === "/home") return <PublicHome presence={presence} />;
+  if (path === "/home") return <PublicHome />;
   if (path === LIVE_TELEMETRY_DASHBOARD_PATH) return <Suspense fallback={<Loading text="Loading live telemetry…" />}><LiveTelemetryDashboard presence={presence} /></Suspense>;
   if (lowerPath === PRODUCTIONS_MORE_BASE_PATH.toLowerCase()) {
     return <RouteRedirect to={`${PRODUCTIONS_MORE_HUB_PATH}${window.location.search}${window.location.hash}`} text="Opening More Productions…" />;
@@ -149,13 +149,13 @@ function RouteContent() {
   if (autoPingerRedirect) return <RouteRedirect to={autoPingerRedirect} text="Opening the canonical Auto Pinger dashboard…" />;
   if (lowerPath === AUTO_PINGER_PAGE_PATH) return <Suspense fallback={<Loading text="Loading Auto Pinger…" />}><AutoPingerPage /></Suspense>;
   const productionRoute = resolveProductionRoute(path);
-  if (productionRoute) return <Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} presence={presence} /></Suspense>;
+  if (productionRoute) return <Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} /></Suspense>;
   const browserToolRoute = getBrowserToolRouteByPath(path);
   if (browserToolRoute && browserToolRoute.family !== "nishdiscordtools") {
     const routeContent = browserToolRoute.source.type === "devtool"
       ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><NishDevToolsPage routeBase={`/${browserToolRoute.family}`} /></Suspense>
       : browserToolRoute.source.type === "production"
-        ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><ProductionSuitePage suiteSlug={browserToolRoute.source.suiteSlug} toolSlug={browserToolRoute.source.toolSlug} presence={presence} /></Suspense>
+        ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><ProductionSuitePage suiteSlug={browserToolRoute.source.suiteSlug} toolSlug={browserToolRoute.source.toolSlug} /></Suspense>
         : browserToolRoute.source.type === "custom" && browserToolRoute.source.key === "luau-auditor"
           ? <Suspense fallback={<Loading text={`Loading ${browserToolRoute.title}…`} />}><LuauAuditorTool route={browserToolRoute} /></Suspense>
           : <main className="wrap"><div className="notFound"><h1>Tool route not configured</h1><p className="muted">This browser tool does not have a registered client-side workspace yet.</p><a href={PRODUCTIONS_MORE_HUB_PATH}>Browse tools</a></div></main>;

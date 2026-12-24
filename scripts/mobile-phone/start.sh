@@ -6,6 +6,7 @@
 #  The password-gated noVNC proxy + tunnel + Url/Password go live FIRST.
 # =============================================================================
 set -euo pipefail
+umask 077
 
 SESSION_MINUTES="${SESSION_MINUTES:-300}"
 RAM_MB="${RAM_MB:-8192}"
@@ -72,10 +73,11 @@ PW_FILE="$WORKDIR_PHONE/.pw"
 if [ -z "${VNC_PASSWORD:-}" ] && [ -f "$PW_FILE" ]; then
   VNC_PASSWORD="$(cat "$PW_FILE")"
 fi
-if [ -z "${VNC_PASSWORD:-}" ]; then
-  VNC_PASSWORD="$(openssl rand -hex 4)"
+if [ -z "${VNC_PASSWORD:-}" ] || [ "${#VNC_PASSWORD}" -lt 32 ]; then
+  VNC_PASSWORD="$(openssl rand -hex 16)"
 fi
 printf %s "$VNC_PASSWORD" > "$PW_FILE"
+chmod 600 "$PW_FILE"
 export VNC_PASSWORD
 SERIAL="emulator-5554"
 if [ "$CVD_MODE" = "1" ]; then SERIAL="localhost:6520"; fi
@@ -149,7 +151,6 @@ fi
 # Password-gated noVNC proxy + tunnel + saved credentials BEFORE SDK work.
 # The viewer stays on its startup page until the scrcpy display is ready.
 LIVE_ALREADY=0
-TUNNEL_URL=""
 if [ "${PHASE:-}" = "2" ] && [ -f viewer.pid ] && kill -0 "$(cat viewer.pid)" 2>/dev/null \
    && [ -f cloudflared-viewer.pid ] && kill -0 "$(cat cloudflared-viewer.pid)" 2>/dev/null; then
   LIVE_ALREADY=1  # phase 1 already brought the screen service up
@@ -170,14 +171,14 @@ for _ in $(seq 1 45); do
   [ -n "$VIEWER_URL" ] && break; sleep 2
 done
 if [ -n "${AIVEN_DATABASE_URL:-}" ] && [ -n "${PHONE_ID:-}" ]; then
-  VIEWER_URL="$VIEWER_URL" TUNNEL_URL="$TUNNEL_URL" PHONE_PASSWORD="$VNC_PASSWORD" PHONE_ID="$PHONE_ID" \
+  VIEWER_URL="$VIEWER_URL" PHONE_PASSWORD="$VNC_PASSWORD" PHONE_ID="$PHONE_ID" \
     python3 "$REPO_ROOT/scripts/mobile-phone/save_phone.py" >/dev/null 2>&1 || true
 fi
 fi
 # Phase 1 may have started the viewer before the database was reachable.
 # Retry once during phase 2, still before the keep-alive polling step begins.
 if [ "$LIVE_ALREADY" = "1" ] && [ -n "${AIVEN_DATABASE_URL:-}" ] && [ -n "${PHONE_ID:-}" ]; then
-  VIEWER_URL="$VIEWER_URL" TUNNEL_URL="$TUNNEL_URL" PHONE_PASSWORD="$VNC_PASSWORD" PHONE_ID="$PHONE_ID" \
+  VIEWER_URL="$VIEWER_URL" PHONE_PASSWORD="$VNC_PASSWORD" PHONE_ID="$PHONE_ID" \
     python3 "$REPO_ROOT/scripts/mobile-phone/save_phone.py" >/dev/null 2>&1 || true
 fi
 if [ "$LIVE_ALREADY" = "0" ]; then (
@@ -521,22 +522,6 @@ if ! vnc_ports_ready; then
   tail -n 40 websockify.log 2>/dev/null || true
   exit 1
 fi
-: > cloudflared-novnc.log
-cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:6080" > cloudflared-novnc.log 2>&1 &
-echo $! > cloudflared-novnc.pid
-NOVNC_URL=""
-for _ in $(seq 1 45); do
-  NOVNC_URL="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cloudflared-novnc.log | head -n1 || true)"
-  [ -n "$NOVNC_URL" ] && break
-  sleep 2
-done
-if [ -n "$NOVNC_URL" ] && [ -n "${AIVEN_DATABASE_URL:-}" ] && [ -n "${PHONE_ID:-}" ]; then
-  VIEWER_URL="$VIEWER_URL" TUNNEL_URL="$NOVNC_URL" PHONE_PASSWORD="$VNC_PASSWORD" PHONE_ID="$PHONE_ID" \
-    python3 "$REPO_ROOT/scripts/mobile-phone/save_phone.py" >/dev/null 2>&1 || true
-elif [ -z "$NOVNC_URL" ]; then
-  echo "Direct noVNC tunnel unavailable; the primary viewer tunnel remains active." >> supervisor.log
-fi
-
 adb start-server >/dev/null 2>&1 || true
 (
   BOOTED=0

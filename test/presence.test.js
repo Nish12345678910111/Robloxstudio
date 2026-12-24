@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   derivePresenceHashes,
   emptyPresenceSnapshot,
@@ -9,22 +10,32 @@ import {
   readPresenceSnapshot,
   recordPresenceWithClient,
   PRESENCE_AGGREGATE_CACHE_TTL_SECONDS,
+  PRESENCE_VISIT_KEY_TTL_HOURS,
+  MAX_PRESENCE_VISITS_PER_DAY,
+  MAX_PRESENCE_VISITS_PER_IP_PER_DAY,
+  MAX_PRESENCE_PRODUCTION_VISITS_PER_DAY,
+  MAX_PRESENCE_PRODUCTION_VISITS_PER_IP_PER_DAY,
   PRESENCE_SERVICES,
 } from "../functions/_lib/presence.js";
+import { signClientIpHeaders } from "../functions/_lib/http.js";
 import { onRequest as presenceOnRequest, onRequestOptions } from "../functions/api/presence.js";
 import { onRequestPost as userPresenceOnRequestPost } from "../functions/api/users/presence.js";
 import { presenceRouteForPath, presenceServiceForPath, PRESENCE_HEARTBEAT_MS } from "../cloudflare-pages/src/shared/useLivePresence.js";
 import { PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
 import { PRODUCTION_PRESENCE_SLUGS, getProductionPresenceIdentity } from "../cloudflare-pages/src/shared/production-presence-registry.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "../cloudflare-pages/src/shared/liveTelemetryRoutes.js";
+import { SPA_NAVIGATION_EVENT, pushSpaRoute } from "../cloudflare-pages/src/shared/spa-navigation.js";
 
 const ORIGIN = "https://nishproductions.pages.dev";
 const STRONG_TEST_SALT = "presence-test-secret-that-is-long-enough-123456";
+const TEST_CONNECTION_KEY = "presence-proxy-connection-key-".padEnd(64, "p");
 const TEST_IP = "203.0.113.29";
 const TEST_AGENT = "Presence unit test browser";
 const TEST_NONCE = "01ab23cd45ef678901ab23cd";
 const BASE_SERVICES = { devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 };
 const BASE_PRODUCTION_COUNTS = Object.fromEntries(PRODUCTION_PRESENCE_SLUGS.map(slug => [slug, 0]));
+const BASE_PRODUCTION_VISITS = Object.fromEntries(PRODUCTION_PRESENCE_SLUGS.map(slug => [slug, 0]));
+const VISIT_KEY_TTL_MS = PRESENCE_VISIT_KEY_TTL_HOURS * 60 * 60_000;
 
 function makePresenceRequest({
   body = { service: "cloudphone", nonce: TEST_NONCE },
@@ -54,7 +65,13 @@ class MemoryPresenceClient {
   constructor() {
     this.now = 0;
     this.sessions = new Map();
-    this.visitKeys = new Set();
+    this.visitKeys = new Map();
+    this.productionVisitKeys = new Map();
+    this.productionVisitTotals = new Map();
+    this.visitCountOverrides = {
+      site: { perIp: null, global: null },
+      production: { perIp: null, global: null },
+    };
     this.totalVisits = 0;
     this.aggregateCache = null;
     this.aggregateRefreshCount = 0;
@@ -71,7 +88,9 @@ class MemoryPresenceClient {
     if (normalized === "begin") {
       this.transaction = {
         sessions: new Map([...this.sessions].map(([key, value]) => [key, { ...value }])),
-        visitKeys: new Set(this.visitKeys),
+        visitKeys: new Map([...this.visitKeys].map(([key, value]) => [key, { ...value }])),
+        productionVisitKeys: new Map([...this.productionVisitKeys].map(([key, value]) => [key, { ...value }])),
+        productionVisitTotals: new Map(this.productionVisitTotals),
         totalVisits: this.totalVisits,
         aggregateCache: this.aggregateCache ? structuredClone(this.aggregateCache) : null,
         aggregateRefreshCount: this.aggregateRefreshCount,
@@ -83,6 +102,8 @@ class MemoryPresenceClient {
       if (this.transaction) {
         this.sessions = this.transaction.sessions;
         this.visitKeys = this.transaction.visitKeys;
+        this.productionVisitKeys = this.transaction.productionVisitKeys;
+        this.productionVisitTotals = this.transaction.productionVisitTotals;
         this.totalVisits = this.transaction.totalVisits;
         this.aggregateCache = this.transaction.aggregateCache;
         this.aggregateRefreshCount = this.transaction.aggregateRefreshCount;
@@ -133,7 +154,7 @@ class MemoryPresenceClient {
       const session = this.sessions.get(sessionHash);
       if (!session || session.ipHash !== ipHash) return { rows: [] };
       const ageSeconds = (this.now - session.lastSeen) / 1000;
-      return { rows: [{ is_active: session.isActive, retry_after: Math.max(0, Math.ceil(15 - ageSeconds)) }] };
+      return { rows: [{ is_active: session.isActive, production_slug: session.productionSlug, retry_after: Math.max(0, Math.ceil(15 - ageSeconds)) }] };
     }
     if (normalized.startsWith("select count(*)::integer as active_count")) {
       const [ipHash] = params;
@@ -148,18 +169,83 @@ class MemoryPresenceClient {
       this.sessions.set(sessionHash, { ipHash, service, productionSlug, lastSeen: this.now, isActive: true });
       return { rows: [{ session_hash: sessionHash }] };
     }
+    if (normalized.startsWith("delete from presence_visit_keys")) {
+      if (normalized.includes("ctid in")) {
+        let removed = 0;
+        for (const [key, value] of this.visitKeys) {
+          if (value.firstSeen <= this.now - VISIT_KEY_TTL_MS && removed < 500) { this.visitKeys.delete(key); removed++; }
+        }
+      } else {
+        const [sessionHash] = params;
+        const value = this.visitKeys.get(sessionHash);
+        if (value?.firstSeen <= this.now - VISIT_KEY_TTL_MS) this.visitKeys.delete(sessionHash);
+      }
+      return { rows: [] };
+    }
+    if (normalized.startsWith("delete from presence_production_visit_keys")) {
+      if (normalized.includes("ctid in")) {
+        let removed = 0;
+        for (const [key, value] of this.productionVisitKeys) {
+          if (value.firstSeen <= this.now - VISIT_KEY_TTL_MS && removed < 500) { this.productionVisitKeys.delete(key); removed++; }
+        }
+      } else {
+        const [sessionHash, productionSlug] = params;
+        const key = `${sessionHash}:${productionSlug}`;
+        const value = this.productionVisitKeys.get(key);
+        if (value?.firstSeen <= this.now - VISIT_KEY_TTL_MS) this.productionVisitKeys.delete(key);
+      }
+      return { rows: [] };
+    }
+    if (normalized.startsWith("select 1 from presence_visit_keys")) {
+      const value = this.visitKeys.get(params[0]);
+      return { rows: value?.firstSeen > this.now - VISIT_KEY_TTL_MS ? [{ present: 1 }] : [] };
+    }
+    if (normalized.startsWith("select 1 from presence_production_visit_keys")) {
+      const value = this.productionVisitKeys.get(`${params[0]}:${params[1]}`);
+      return { rows: value?.firstSeen > this.now - VISIT_KEY_TTL_MS ? [{ present: 1 }] : [] };
+    }
+    if (normalized.startsWith("select count(*)::integer as visit_count from presence_visit_keys")) {
+      const perIp = normalized.includes("where ip_hash=$1");
+      const matching = [...this.visitKeys.values()].filter(value => value.firstSeen > this.now - VISIT_KEY_TTL_MS);
+      const count = perIp ? matching.filter(value => value.ipHash === params[0]).length : matching.length;
+      const override = perIp ? this.visitCountOverrides.site.perIp : this.visitCountOverrides.site.global;
+      return { rows: [{ visit_count: override ?? count }] };
+    }
+    if (normalized.startsWith("select count(*)::integer as visit_count from presence_production_visit_keys")) {
+      const perIp = normalized.includes("where ip_hash=$1");
+      const matching = [...this.productionVisitKeys.values()].filter(value => value.firstSeen > this.now - VISIT_KEY_TTL_MS);
+      const count = perIp ? matching.filter(value => value.ipHash === params[0]).length : matching.length;
+      const override = perIp ? this.visitCountOverrides.production.perIp : this.visitCountOverrides.production.global;
+      return { rows: [{ visit_count: override ?? count }] };
+    }
     if (normalized.startsWith("insert into presence_visit_keys")) {
-      const [sessionHash] = params;
+      const [sessionHash, ipHash] = params;
       if (this.visitKeys.has(sessionHash)) return { rows: [] };
-      this.visitKeys.add(sessionHash);
+      this.visitKeys.set(sessionHash, { ipHash, firstSeen: this.now });
       return { rows: [{ session_hash: sessionHash }] };
     }
+    if (normalized.startsWith("insert into presence_production_visit_keys")) {
+      const [sessionHash, productionSlug, ipHash] = params;
+      const key = `${sessionHash}:${productionSlug}`;
+      if (this.productionVisitKeys.has(key)) return { rows: [] };
+      this.productionVisitKeys.set(key, { ipHash, firstSeen: this.now });
+      return { rows: [{ session_hash: sessionHash, production_slug: productionSlug }] };
+    }
     if (normalized.startsWith("insert into site_metrics")) {
-      this.totalVisits += Number(params[1]);
+      this.totalVisits += Number(params[1] ?? 1);
+      return { rows: [] };
+    }
+    if (normalized.startsWith("insert into presence_production_metrics") && normalized.includes("select production_slug, count(*)")) return { rows: [] };
+    if (normalized.startsWith("insert into presence_production_metrics")) {
+      const [productionSlug] = params;
+      this.productionVisitTotals.set(productionSlug, (this.productionVisitTotals.get(productionSlug) || 0) + 1);
       return { rows: [] };
     }
     if (normalized.startsWith("select total_count from site_metrics")) {
       return { rows: this.totalVisits ? [{ total_count: this.totalVisits }] : [] };
+    }
+    if (normalized.startsWith("select production_slug, total_visits from presence_production_metrics")) {
+      return { rows: [...this.productionVisitTotals].map(([production_slug, total_visits]) => ({ production_slug, total_visits })) };
     }
     if (normalized.startsWith("select production_slug, count(*)::bigint as live_now")) {
       const [productions, nish1] = params;
@@ -211,15 +297,48 @@ test("presence maps every production route and keeps the existing 25-second hear
   assert.equal(PRESENCE_HEARTBEAT_MS, 25_000);
 });
 
+test("SPA navigation refreshes presence service after pushState route changes", () => {
+  const originalWindow = globalThis.window;
+  const listeners = new Map();
+  globalThis.window = {
+    location: { pathname: "/cloudphone" },
+    history: { pushState(_state, _title, url) { this.pathname = String(url); globalThis.window.location.pathname = String(url); } },
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    removeEventListener(type) { listeners.delete(type); },
+    dispatchEvent(event) { listeners.get(event.type)?.(event); },
+  };
+  try {
+    let route = presenceRouteForPath(window.location.pathname);
+    const updateRoute = () => { route = presenceRouteForPath(window.location.pathname); };
+    window.addEventListener(SPA_NAVIGATION_EVENT, updateRoute);
+    const hookSource = readFileSync(new URL("../cloudflare-pages/src/shared/useLivePresence.js", import.meta.url), "utf8");
+    const chatSource = readFileSync(new URL("../cloudflare-pages/src/shared/UsersChat.jsx", import.meta.url), "utf8");
+    const dashboardSource = readFileSync(new URL("../cloudflare-pages/src/shared/Dashboard.jsx", import.meta.url), "utf8");
+
+    assert.equal(route.service, "cloudphone");
+    pushSpaRoute({ chat: true }, "/user/42/chat");
+    assert.equal(route.service, "chat");
+    pushSpaRoute({}, "/cloudphone");
+    assert.equal(route.service, "cloudphone");
+    assert.match(hookSource, /addEventListener\(SPA_NAVIGATION_EVENT, onPopState\)/);
+    assert.match(chatSource, /pushSpaRoute\(\{ chat: true \}, profilePath\(id\)\)/);
+    assert.match(dashboardSource, /pushSpaRoute\(\{\}, "\/cloudphone"\)/);
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+  }
+});
+
 test("browser-only production heartbeats carry only a registered suite slug and return aggregate counts", async () => {
   const client = new MemoryPresenceClient();
   const response = await handlePresenceRequest({
     request: makePresenceRequest({ body: { service: "nish1", productionSlug: "nish1/garden-studio", nonce: TEST_NONCE } }),
-    env: { DATABASE_URL: "postgres://presence-test.example/production-route", SESSION_SALT: STRONG_TEST_SALT },
+    env: { DATABASE_URL: "postgres://presence-test.example/production-route", SESSION_SECRET: STRONG_TEST_SALT },
   }, { withClient: async (_env, operation) => operation(client) });
   const snapshot = await response.json();
   assert.equal(response.status, 200);
   assert.deepEqual(snapshot.productionCounts, { ...BASE_PRODUCTION_COUNTS, "nish1/garden-studio": 1 });
+  assert.deepEqual(snapshot.productionVisits, { ...BASE_PRODUCTION_VISITS, "nish1/garden-studio": 1 });
   assert.equal(snapshot.services.nish1, 1);
   assert.doesNotMatch(JSON.stringify(snapshot), /sessionHash|ipHash|productionPath|203\.0\.113\.29/);
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("production_slug")));
@@ -309,7 +428,7 @@ test("unset or unreachable presence storage fails soft without revealing configu
   let connectCalls = 0;
   const noDatabase = await handlePresenceRequest({
     request: makePresenceRequest(),
-    env: { SESSION_SALT: STRONG_TEST_SALT, AIVEN_DATABASE_URL: "postgres://legacy-test.invalid/presence" },
+    env: { SESSION_SECRET: STRONG_TEST_SALT, AIVEN_DATABASE_URL: "postgres://legacy-test.invalid/presence" },
   }, { withClient: async () => { connectCalls += 1; throw new Error("should not connect"); } });
   assert.equal(noDatabase.status, 200);
   assert.deepEqual(await noDatabase.json(), emptyPresenceSnapshot());
@@ -317,7 +436,7 @@ test("unset or unreachable presence storage fails soft without revealing configu
 
   const unavailable = await handlePresenceRequest({
     request: makePresenceRequest(),
-    env: { DATABASE_URL: "postgres://test.invalid/presence", SESSION_SALT: STRONG_TEST_SALT },
+    env: { DATABASE_URL: "postgres://test.invalid/presence", SESSION_SECRET: STRONG_TEST_SALT },
   }, { withClient: async () => { connectCalls += 1; throw new Error("connection password=must-not-leak"); } });
   assert.equal(unavailable.status, 200);
   const unavailableText = await unavailable.text();
@@ -329,7 +448,7 @@ test("unset or unreachable presence storage fails soft without revealing configu
 test("presence rejects invalid services, oversized payloads, and missing Cloudflare IPs before database access", async () => {
   let connectCalls = 0;
   const dependencies = { withClient: async () => { connectCalls += 1; throw new Error("not expected"); } };
-  const env = { DATABASE_URL: "postgres://test.invalid/presence", SESSION_SALT: STRONG_TEST_SALT };
+  const env = { DATABASE_URL: "postgres://test.invalid/presence", SESSION_SECRET: STRONG_TEST_SALT };
 
   const badService = await handlePresenceRequest({
     request: makePresenceRequest({ body: { service: "admin", nonce: TEST_NONCE } }), env,
@@ -374,13 +493,14 @@ test("trusted Vercel presence uses the Pages-owned client IP header after Cloudf
         origin,
         "content-type": "application/json",
         "user-agent": TEST_AGENT,
-        "x-ncp-client-ip": TEST_IP,
+        ...signClientIpHeaders(TEST_IP, TEST_CONNECTION_KEY),
       },
       body: JSON.stringify({ service: "aichat", nonce: TEST_NONCE }),
     }),
     env: {
       AIVEN_DATABASE_URL: "postgres://presence-test.example/trusted-vercel-presence",
       SESSION_SECRET: STRONG_TEST_SALT,
+      DATABASE_CONNECTION_KEY: TEST_CONNECTION_KEY,
     },
     trustedVercelProxy: true,
   }, {
@@ -396,6 +516,7 @@ test("trusted Vercel presence uses the Pages-owned client IP header after Cloudf
     liveNow: 1,
     services: { ...BASE_SERVICES, aichat: 1 },
     productionCounts: BASE_PRODUCTION_COUNTS,
+    productionVisits: BASE_PRODUCTION_VISITS,
   });
   assert.equal(helperEnvironment.AIVEN_DATABASE_URL, "postgres://presence-test.example/trusted-vercel-presence");
   assert.ok(client.queryLog.some(({ sql, params }) => sql.includes("pg_advisory_xact_lock") && /^[a-f0-9]{64}$/.test(params[0])));
@@ -414,7 +535,7 @@ test("direct Pages presence never trusts a caller-supplied Vercel client-IP head
       },
       body: JSON.stringify({ service: "home", nonce: TEST_NONCE }),
     }),
-    env: { DATABASE_URL: "postgres://presence-test.example/untrusted", SESSION_SALT: STRONG_TEST_SALT },
+    env: { DATABASE_URL: "postgres://presence-test.example/untrusted", SESSION_SECRET: STRONG_TEST_SALT },
   }, { withClient: async () => { connectCalls += 1; throw new Error("not expected"); } });
 
   assert.equal(response.status, 400);
@@ -452,13 +573,14 @@ test("read-only presence snapshot uses the trusted database without creating a v
     liveNow: 1,
     services: { ...BASE_SERVICES, aichat: 1 },
     productionCounts: BASE_PRODUCTION_COUNTS,
+    productionVisits: BASE_PRODUCTION_VISITS,
     observedAt: new Date(now).toISOString(),
     sessionWindowSeconds: 45,
   });
   assert.equal(helperEnvironment.AIVEN_DATABASE_URL, "postgres://presence-test.example/read-only-snapshot");
   assert.equal(client.totalVisits, 1234);
   assert.equal(client.sessions.size, 1);
-  assert.ok(!client.queryLog.some(({ sql }) => /^(?:insert|update|delete)\s+(?:into\s+)?(?:live_sessions|site_metrics|presence_visit_keys)/.test(sql)));
+  assert.ok(!client.queryLog.some(({ sql }) => /^(?:insert|update|delete)\s+(?:into\s+)?(?:live_sessions|site_metrics|presence_visit_keys|presence_production_visit_keys)/.test(sql)));
 
   let connectCalls = 0;
   await assert.rejects(readPresenceSnapshot({ env: { AIVEN_DATABASE_URL: "" }, trustedVercelProxy: true }, {
@@ -511,7 +633,8 @@ test("presence returns per-production aggregates without exposing visitor or net
   assert.equal(result.snapshot.services.nish1, 1);
   assert.equal(result.snapshot.services.productions, 0);
   assert.deepEqual(result.snapshot.productionCounts, { ...BASE_PRODUCTION_COUNTS, "nish1/circuit-studio": 1 });
-  assert.deepEqual(Object.keys(result.snapshot).sort(), ["liveNow", "productionCounts", "services", "totalVisits"].sort());
+  assert.deepEqual(result.snapshot.productionVisits, { ...BASE_PRODUCTION_VISITS, "nish1/circuit-studio": 1 });
+  assert.deepEqual(Object.keys(result.snapshot).sort(), ["liveNow", "productionCounts", "productionVisits", "services", "totalVisits"].sort());
   assert.doesNotMatch(JSON.stringify(result.snapshot), new RegExp(`${fingerprint(901)}|${fingerprint(902)}`));
   assert.equal(client.sessions.get(fingerprint(901)).productionSlug, "nish1/circuit-studio");
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("group by production_slug")));
@@ -525,7 +648,7 @@ test("presence handler only uses DATABASE_URL, persists keyed visit data, and pa
     env: {
       DATABASE_URL: "postgres://presence-test.example/presence-db",
       AIVEN_DATABASE_URL: "postgres://legacy-test.example/should-not-be-used",
-      SESSION_SALT: STRONG_TEST_SALT,
+      SESSION_SECRET: STRONG_TEST_SALT,
     },
   }, {
     withClient: async (databaseEnv, operation) => {
@@ -540,12 +663,14 @@ test("presence handler only uses DATABASE_URL, persists keyed visit data, and pa
     liveNow: 1,
     services: { ...BASE_SERVICES, chat: 1 },
     productionCounts: BASE_PRODUCTION_COUNTS,
+    productionVisits: BASE_PRODUCTION_VISITS,
   });
   assert.equal(helperEnvironment.DATABASE_URL, "postgres://presence-test.example/presence-db");
   assert.equal(helperEnvironment.AIVEN_DATABASE_URL, "");
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists site_metrics")));
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists live_sessions")));
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists presence_visit_keys")));
+  assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists presence_production_visit_keys")));
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("pg_advisory_xact_lock")));
   const statements = JSON.stringify(client.queryLog);
   for (const rawValue of [TEST_IP, TEST_AGENT, TEST_NONCE, STRONG_TEST_SALT, "legacy-test.example"]) {
@@ -554,7 +679,7 @@ test("presence handler only uses DATABASE_URL, persists keyed visit data, and pa
   assert.ok(client.queryLog.some(({ sql, params }) => sql.includes("insert into live_sessions") && /^[a-f0-9]{64}$/.test(params[0])));
 });
 
-test("presence heartbeats enforce the 15-second interval, leave state, and dedupe after TTL pruning", async () => {
+test("presence heartbeats enforce the 15-second interval and dedupe visits for the 24-hour key TTL", async () => {
   const client = new MemoryPresenceClient();
   const identity = derivePresenceHashes({ ip: TEST_IP, userAgent: TEST_AGENT, nonce: TEST_NONCE, secret: STRONG_TEST_SALT });
   const session = { ...identity, service: "cloudphone" };
@@ -592,6 +717,60 @@ test("presence heartbeats enforce the 15-second interval, leave state, and dedup
   assert.equal(afterPrune.snapshot.liveNow, 1);
   assert.equal(afterPrune.snapshot.totalVisits, 1);
   assert.equal(client.visitKeys.size, 1);
+
+  client.advance(VISIT_KEY_TTL_MS);
+  const afterVisitTtl = await recordPresenceWithClient(client, session);
+  assert.equal(afterVisitTtl.status, 200);
+  assert.equal(afterVisitTtl.snapshot.totalVisits, 2, "the same tab can count again only after its 24-hour visit key expires");
+  assert.equal(client.visitKeys.size, 1, "the expired row is replaced rather than accumulated");
+});
+
+test("daily site and production visit budgets cap counters while live presence stays available", async () => {
+  const ipHash = "c".repeat(64);
+  const siteIpLimited = new MemoryPresenceClient();
+  siteIpLimited.visitCountOverrides.site.perIp = MAX_PRESENCE_VISITS_PER_IP_PER_DAY;
+  const siteIpResult = await recordPresenceWithClient(siteIpLimited, {
+    sessionHash: fingerprint(201), ipHash, service: "devtools",
+  });
+  assert.equal(siteIpResult.status, 200);
+  assert.equal(siteIpResult.snapshot.liveNow, 1);
+  assert.equal(siteIpResult.snapshot.totalVisits, 0);
+  assert.equal(siteIpLimited.visitKeys.size, 0);
+  assert.equal(siteIpLimited.sessions.size, 1, "a visit-counter budget does not suppress the live heartbeat");
+
+  const siteGlobalLimited = new MemoryPresenceClient();
+  siteGlobalLimited.visitCountOverrides.site.global = MAX_PRESENCE_VISITS_PER_DAY;
+  const siteGlobalResult = await recordPresenceWithClient(siteGlobalLimited, {
+    sessionHash: fingerprint(202), ipHash, service: "devtools",
+  });
+  assert.equal(siteGlobalResult.status, 200);
+  assert.equal(siteGlobalResult.snapshot.totalVisits, 0);
+  assert.equal(siteGlobalLimited.visitKeys.size, 0);
+  assert.ok(siteGlobalLimited.queryLog.some(({ sql }) => sql.startsWith("select count(*)::integer as visit_count from presence_visit_keys")));
+
+  const productionSlug = PRODUCTION_PRESENCE_SLUGS.find(slug => !slug.startsWith("nish1/"));
+  assert.ok(productionSlug);
+  const productionService = "productions";
+  const productionIpLimited = new MemoryPresenceClient();
+  productionIpLimited.visitCountOverrides.production.perIp = MAX_PRESENCE_PRODUCTION_VISITS_PER_IP_PER_DAY;
+  const productionIpResult = await recordPresenceWithClient(productionIpLimited, {
+    sessionHash: fingerprint(203), ipHash, service: productionService, productionSlug,
+  });
+  assert.equal(productionIpResult.status, 200);
+  assert.equal(productionIpResult.snapshot.totalVisits, 1, "the independent site counter still records the visit");
+  assert.equal(productionIpResult.snapshot.productionVisits[productionSlug], 0);
+  assert.equal(productionIpLimited.productionVisitKeys.size, 0);
+
+  const productionGlobalLimited = new MemoryPresenceClient();
+  productionGlobalLimited.visitCountOverrides.production.global = MAX_PRESENCE_PRODUCTION_VISITS_PER_DAY;
+  const productionGlobalResult = await recordPresenceWithClient(productionGlobalLimited, {
+    sessionHash: fingerprint(204), ipHash, service: productionService, productionSlug,
+  });
+  assert.equal(productionGlobalResult.status, 200);
+  assert.equal(productionGlobalResult.snapshot.totalVisits, 1);
+  assert.equal(productionGlobalResult.snapshot.productionVisits[productionSlug], 0);
+  assert.equal(productionGlobalLimited.productionVisitKeys.size, 0);
+  assert.ok(productionGlobalLimited.queryLog.some(({ sql }) => sql.startsWith("select count(*)::integer as visit_count from presence_production_visit_keys")));
 });
 
 test("presence admits no more than five recent sessions for one keyed IP", async () => {
