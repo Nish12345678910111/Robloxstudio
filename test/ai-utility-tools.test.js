@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  AI_ADDITIONAL_UTILITY_TOOL_IDS,
   AI_UTILITY_TOOL_CANDIDATE_IDS,
   AI_UTILITY_TOOL_IDS,
   AI_UTILITY_TOOLS,
@@ -36,10 +37,21 @@ const EXPECTED_REGISTERED_IDS = Object.freeze([
   "customer_persona_draft",
   "elevator_pitch_draft",
   "competitive_feature_matrix",
+  "text_case_convert",
+  "reverse_text",
+  "palindrome_check",
+  "text_wrap",
+  "json_flatten",
+  "json_unflatten",
+  "yaml_to_json",
+  "json_to_yaml",
+  "csv_summarize",
+  "json_diff",
 ]);
 
-// These candidates are already covered by a dedicated DevTool. Keep a single
-// implementation rather than registering a second AI function for the same job.
+// These candidates also have browser DevTool counterparts. Ten are explicitly
+// registered here as server-side tools so the stateless API and Telegram can use
+// them without asking a browser session to run DevTool code.
 const EXISTING_DEVTOOL_COVERAGE = Object.freeze({
   word_frequency_count: "word-frequency-analyzer",
   text_case_convert: "case-converter",
@@ -189,6 +201,66 @@ const EXERCISES = [
     ] },
     verify: result => assert.deepEqual(result.featureMatrix[0], { feature: "Offline mode", products: [{ name: "A", status: "yes" }, { name: "B", status: "unknown" }] }),
   },
+  {
+    name: "text_case_convert",
+    args: { text: "Hello world", style: "snake" },
+    invalid: { text: "Hello world", style: "unknown" },
+    verify: result => assert.equal(result.text, "hello_world"),
+  },
+  {
+    name: "reverse_text",
+    args: { text: "one two three", mode: "words" },
+    invalid: { text: "one two", mode: "paragraphs" },
+    verify: result => assert.equal(result.text, "three two one"),
+  },
+  {
+    name: "palindrome_check",
+    args: { text: "A man, a plan, a canal: Panama" },
+    invalid: { text: "   " },
+    verify: result => assert.equal(result.isPalindrome, true),
+  },
+  {
+    name: "text_wrap",
+    args: { text: "One two three four five", width: 10 },
+    invalid: { text: "Some words", width: 5 },
+    verify: result => assert.ok(result.text.split("\n").every(line => Array.from(line).length <= 10)),
+  },
+  {
+    name: "json_flatten",
+    args: { json: '{"name":"Ada","scores":[1,2]}' },
+    invalid: { json: "not-json" },
+    verify: result => { assert.equal(result.envelope.format, "nish-flat-json-v1"); assert.equal(JSON.parse(result.flattened).entries.length, 3); },
+  },
+  {
+    name: "json_unflatten",
+    args: { flattened: '{"format":"nish-flat-json-v1","rootType":"object","containers":[{"path":[],"kind":"object"}],"entries":[{"path":["name"],"value":"Ada"}]}' },
+    invalid: { flattened: "{}" },
+    verify: result => assert.equal(JSON.stringify(result.value), '{"name":"Ada"}'),
+  },
+  {
+    name: "yaml_to_json",
+    args: { yaml: "name: Ada\nactive: true" },
+    invalid: { yaml: "name: [unterminated" },
+    verify: result => assert.deepEqual(JSON.parse(result.json), { name: "Ada", active: true }),
+  },
+  {
+    name: "json_to_yaml",
+    args: { json: '{"name":"Ada","active":true}' },
+    invalid: { json: "{invalid" },
+    verify: result => { assert.match(result.yaml, /name: Ada/); assert.match(result.yaml, /active: true/); },
+  },
+  {
+    name: "csv_summarize",
+    args: { csv: "Name,Score\nAda,10\nLin,20" },
+    invalid: { csv: "" },
+    verify: result => { assert.equal(result.dataRows, 2); assert.equal(result.columns[1].mean, 15); },
+  },
+  {
+    name: "json_diff",
+    args: { before: '{"name":"Ada","count":1}', after: '{"name":"Ada","count":2}' },
+    invalid: { before: "{}", after: "not-json" },
+    verify: result => assert.deepEqual(result.differences, [{ path: "/count", kind: "changed", before: "1", after: "2" }]),
+  },
 ];
 
 test("utility candidates are completely audited and only distinct tools are registered across routes", () => {
@@ -198,18 +270,20 @@ test("utility candidates are completely audited and only distinct tools are regi
   assert.deepEqual(AI_UTILITY_TOOLS.map(tool => tool.function.name), AI_UTILITY_TOOL_IDS);
   assert.equal(new Set(AI_UTILITY_TOOL_IDS).size, AI_UTILITY_TOOL_IDS.length);
 
-  const excluded = Object.keys(EXISTING_DEVTOOL_COVERAGE);
+  assert.deepEqual(AI_ADDITIONAL_UTILITY_TOOL_IDS, EXPECTED_REGISTERED_IDS.slice(-10));
+  assert.equal(AI_ADDITIONAL_UTILITY_TOOL_IDS.length, 10, "the requested ten server utilities are registered");
+  const coveredButNotRegistered = Object.keys(EXISTING_DEVTOOL_COVERAGE).filter(candidate => !AI_ADDITIONAL_UTILITY_TOOL_IDS.includes(candidate));
   assert.deepEqual(
     [...AI_UTILITY_TOOL_CANDIDATE_IDS].sort(),
-    [...AI_UTILITY_TOOL_IDS, ...excluded].sort(),
-    "every candidate is either registered or explicitly covered by an existing DevTool",
+    [...AI_UTILITY_TOOL_IDS, ...coveredButNotRegistered].sort(),
+    "every candidate is either a registered server tool or covered by an existing DevTool",
   );
   for (const [candidate, configuredSlugs] of Object.entries(EXISTING_DEVTOOL_COVERAGE)) {
     const devtoolSlugs = Array.isArray(configuredSlugs) ? configuredSlugs : [configuredSlugs];
     for (const devtoolSlug of devtoolSlugs) {
       assert.ok(NISH_DEVTOOL_BY_SLUG.has(devtoolSlug), `${candidate} is covered by ${devtoolSlug}`);
     }
-    assert.equal(AI_UTILITY_TOOL_IDS.includes(candidate), false);
+    assert.equal(AI_UTILITY_TOOL_IDS.includes(candidate), AI_ADDITIONAL_UTILITY_TOOL_IDS.includes(candidate), `${candidate} is registered only when selected for server/API/Telegram use`);
   }
 
   const serverNames = AI_TOOLS.map(tool => tool.function.name);
@@ -257,6 +331,16 @@ test("website requests expose only intent-matched utilities and stay within the 
     ["customer_persona_draft", "Create a customer persona draft from this evidence."],
     ["elevator_pitch_draft", "Write an elevator pitch for this product."],
     ["competitive_feature_matrix", "Build a competitive feature matrix from these products."],
+    ["text_case_convert", "Convert this phrase to snake_case."],
+    ["reverse_text", "Reverse the words in this text: one two three."],
+    ["palindrome_check", "Is racecar a palindrome?"],
+    ["text_wrap", "Wrap this text to a fixed line width."],
+    ["json_flatten", "Flatten this JSON object."],
+    ["json_unflatten", "Unflatten this JSON envelope."],
+    ["yaml_to_json", "Convert this YAML to JSON."],
+    ["json_to_yaml", "Convert this JSON to YAML."],
+    ["csv_summarize", "Summarize this CSV data."],
+    ["json_diff", "Diff these JSON documents."],
   ];
   for (const [expectedName, intent] of requests) {
     let body;

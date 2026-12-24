@@ -137,15 +137,18 @@ from older snapshots are upgraded after restore. `/login` is a silent no-op when
 already unlocked. `/logout` and password changes still require reauthentication;
 changing either configured chat/owner password currently invalidates sessions.
 No password values are written into chat history. Login sessions are scoped to the
-Telegram private chat and sender, not shared across accounts/devices with different IDs.
-Sessions survive a restart only when the storage checkpoint succeeded. A nonpersistent
+Telegram chat (private or group) and sender, not shared across chat IDs or accounts.
+Group sessions never unlock private chats or other groups. Sessions survive a restart
+only when the storage checkpoint succeeded. A nonpersistent
 local mount, missing/changed BUSINESS_ID, inaccessible store, schema conflict, or
 memory-only operation cannot provide durable login. Inspect `/storage`; do not delete
 or reorder store configuration to work around uncertainty.
 
-The new logical SQLite `chat_history` table stores full **redacted AI-request text and
-visible replies**, including pending/interrupted request state, not just the earlier
-650/800-character conversation summaries. It is checkpointed automatically into
+For the memory/archive module, the new logical SQLite `chat_history` table stores full
+**redacted AI-request text and visible replies**, including pending/interrupted request
+state, not just the earlier 650/800-character conversation summaries. Separately, the
+AI handler's temporary conversational context is RAM-only and expires; it is not the
+business module's durable archive. Neither store is a complete Telegram message log. It is checkpointed automatically into
 PostgreSQL **`public.ai_memory.body.tables.chat_history`** when a database is the chosen
 write tier, or into the local SQLite checkpoint when local storage wins. Files remain
 in `public.ai_database` as BYTEA rows. This does not force replication to PostgreSQL while local is healthy.

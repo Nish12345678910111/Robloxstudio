@@ -6,6 +6,7 @@ import {
   handlePresenceRequest,
   isAllowedPresenceOrigin,
   presenceOptionsResponse,
+  readPresenceSnapshot,
   recordPresenceWithClient,
 } from "../functions/_lib/presence.js";
 import { onRequest as presenceOnRequest, onRequestOptions } from "../functions/api/presence.js";
@@ -343,6 +344,50 @@ test("direct Pages presence never trusts a caller-supplied Vercel client-IP head
 
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json(), { error: "Client IP unavailable." });
+  assert.equal(connectCalls, 0);
+});
+
+test("read-only presence snapshot uses the trusted database without creating a visitor heartbeat", async () => {
+  const client = new MemoryPresenceClient();
+  const now = Date.UTC(2026, 11, 12, 12, 0, 0);
+  client.now = now;
+  client.totalVisits = 1234;
+  client.sessions.set(fingerprint(10), {
+    ipHash: fingerprint(11),
+    service: "aichat",
+    lastSeen: now - 10_000,
+    isActive: true,
+  });
+  let helperEnvironment;
+  const snapshot = await readPresenceSnapshot({
+    env: {
+      AIVEN_DATABASE_URL: "postgres://presence-test.example/read-only-snapshot",
+      DATABASE_URL: "postgres://presence-test.example/ignored-direct-db",
+    },
+    trustedVercelProxy: true,
+  }, {
+    now: () => now,
+    withClient: async (databaseEnv, operation) => {
+      helperEnvironment = databaseEnv;
+      return operation(client);
+    },
+  });
+  assert.deepEqual(snapshot, {
+    totalVisits: 1234,
+    liveNow: 1,
+    services: { ...BASE_SERVICES, aichat: 1 },
+    observedAt: new Date(now).toISOString(),
+    sessionWindowSeconds: 45,
+  });
+  assert.equal(helperEnvironment.AIVEN_DATABASE_URL, "postgres://presence-test.example/read-only-snapshot");
+  assert.equal(client.totalVisits, 1234);
+  assert.equal(client.sessions.size, 1);
+  assert.ok(!client.queryLog.some(({ sql }) => /^(?:insert|update|delete)\s+(?:into\s+)?(?:live_sessions|site_metrics|presence_visit_keys)/.test(sql)));
+
+  let connectCalls = 0;
+  await assert.rejects(readPresenceSnapshot({ env: { AIVEN_DATABASE_URL: "" }, trustedVercelProxy: true }, {
+    withClient: async () => { connectCalls++; throw new Error("must not connect"); },
+  }), /not configured/i);
   assert.equal(connectCalls, 0);
 });
 

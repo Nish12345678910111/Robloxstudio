@@ -9,6 +9,7 @@ import {parseRichUpload,rasterizeArtifact} from '../src/richFiles.js';
 
 async function fixture(run){const dir=await mkdtemp(join(tmpdir(),'nish-business-test-'));try{await run(join(dir,'data.sqlite'));}finally{await rm(dir,{recursive:true,force:true});}}
 const msg=(id=1)=>({chat:{id,type:'private'},from:{id},message_id:10});
+const groupMsg=(id=1,chatId=-1001,type='supergroup')=>({chat:{id:chatId,type},from:{id},message_id:10});
 test('durable reminders survive restart, remain scoped, deliver then delete; password never reaches model',async()=>fixture(async path=>{
  let now=1000;const sent=[];const telegram={sendMessage:async(...a)=>sent.push(a),deleteMessage:async()=>{}};
  const env={BUSINESS_DB_PATH:path,BOT_OWNER_PASSWORD:'owner-pass',BOT_CHAT_PASSWORD:'independent test password',TEMPAICHAT_API_TOKEN:'provider'};
@@ -88,7 +89,7 @@ test('durable password sessions, owner binding and expiry survive restart withou
  await call('login','employee-pass',3);assert.match(reply,/Login locked/);
  now+=16*60000;reply='';await call('login','employee-pass',3);assert.equal(reply,'');
  now+=365*86400000;await call('memory');assert.match(reply,/persistent secret note/);await call('logout');await call('memory');assert.match(reply,/Please unlock/);assert.ok(deleted>=9);
- let group='';await app.handle({message:{...msg(9),chat:{id:-1,type:'group'}},command:'login',args:'anything',text:'/login anything',send:async s=>{group=s;}});assert.doesNotMatch(group,/password|\/login/);
+ let group='';await app.handle({message:groupMsg(9,-1,'group'),command:'login',args:'sensitive-group-password',text:'',credentialMessageDeleted:false,botUsername:'testbot',send:async s=>{group=s;}});assert.match(group,/not checked/i);assert.doesNotMatch(group,/sensitive-group-password/);assert.equal(app.context(groupMsg(9,-1,'group')),'');
  }finally{await app.close();}
 }));
 test('ten permission-aware workflows, confirmation replay protection and durable daily reporting',async()=>fixture(async path=>{
@@ -177,6 +178,63 @@ test('inbound Telegram update claims suppress replay across restart without stor
  let app=await createBusiness({env,telegram:{}});
  assert.equal(await app.claimUpdate(123,'1:1'),true);assert.equal(await app.claimUpdate(123,'1:1'),false);await app.close();
  app=await createBusiness({env,telegram:{}});try{assert.equal(await app.claimUpdate(123,'1:1'),false);assert.equal(await app.claimUpdate(124,'1:1'),true);}finally{await app.close();}
+}));
+test('group start and login are safe, files remain private, and saved memory is chat/user scoped',async()=>fixture(async path=>{
+ const password='group-only-test-password';const replies=[];
+ const app=await createBusiness({env:{BUSINESS_DB_PATH:path,BOT_CHAT_PASSWORD:password},telegram:{}});
+ const group=groupMsg(77,-1001,'supergroup');
+ const call=(message,command,args='',credentialMessageDeleted=false)=>app.handle({
+  message,command,args,text:command?`/${command} ${args}`:args,rawText:command?'':args,
+  credentialMessageDeleted,botUsername:'nishaichatbot',send:async text=>replies.push(text),
+ });
+ try{
+  await call(group,'start');
+  assert.match(replies.at(-1),/This group is supported/);
+  assert.match(replies.at(-1),/\/login@nishaichatbot/);
+  assert.doesNotMatch(replies.at(-1),/use this bot in a private chat/i);
+  await call(group,'ownerlogin','owner-only-secret',true);
+  assert.match(replies.at(-1),/Owner login is private-chat only/);
+  assert.doesNotMatch(replies.at(-1),/owner-only-secret/);
+  assert.equal(app.context(group),'', 'group owner login does not authenticate or check an owner password');
+
+  await call(group,'login','',false);
+  assert.match(replies.at(-1),/Use \/login@nishaichatbot/);
+  assert.doesNotMatch(replies.at(-1),/not checked/i, 'no password was entered, so message deletion is not required');
+  await call(group,'login',password,false);
+  assert.match(replies.at(-1),/not checked/i);
+  assert.doesNotMatch(replies.at(-1),new RegExp(password));
+  assert.equal(app.context(group),'', 'failed deletion never creates an authenticated group session');
+
+  await call(group,'login',password,true);
+  assert.match(replies.at(-1),/Unlocked for your account in this group/);
+  assert.doesNotMatch(replies.at(-1),new RegExp(password));
+  await call(group,'remember','Group-specific project preference');
+  await app.saveRequest(group,'Use the gold palette','Prefer warm gold and charcoal','completed');
+  assert.match(app.context(group),/Group-specific project preference/);
+  assert.match(app.context(group),/Recent group conversation/);
+  assert.doesNotMatch(app.context(group),new RegExp(password));
+  assert.match(app.recall(group,{query:'gold'}),/Prefer warm gold/);
+  const otherGroup=groupMsg(77,-1002,'supergroup');
+  assert.throws(()=>app.recall(otherGroup,{query:'gold'}),/Unlock required/);
+  await call(otherGroup,'login',password,true);
+  assert.doesNotMatch(app.recall(otherGroup,{query:'gold'}),/Prefer warm gold/);
+
+  const otherMember=groupMsg(78,-1001,'supergroup');
+  const privateChat=msg(77);
+  await call(otherMember,'login',password,true);
+  await call(privateChat,'login',password,false);
+  assert.equal(app.context(privateChat),'', 'private chat memory remains separate');
+  assert.equal(app.context(otherGroup),'', 'another group remains separate');
+  assert.equal(app.context(otherMember),'', 'another group member remains separate');
+
+  const fileReplies=[];
+  await app.handle({message:group,command:null,text:'show files',rawText:'show files',send:async text=>fileReplies.push(text)});
+  assert.match(fileReplies.at(-1),/private-chat only/i);
+  await call(group,'forget');
+  assert.equal(app.context(group),'', 'forget clears this group scope');
+  await call(group,'logout');
+  assert.equal(app.context(group),'', 'logout locks only this group scope');
+ }finally{await app.close();}
 }));
 test('new users get a password entry UI and can unlock with plain password without leaking it to chat',async()=>fixture(async path=>{
  const env={BUSINESS_DB_PATH:path,BOT_CHAT_PASSWORD:'employee-pass',BOT_OWNER_PASSWORD:'owner-pass'};let body,extra,deleted=0;

@@ -1,7 +1,8 @@
 # Nish AI Telegram business assistant
 
-Password-gated private chat, durable reminders and scoped business memory, confirmed
-business workflows, scheduled source checks/reports, and a separate stateless SSE API.
+Password-gated private and mention-addressed group chat, durable reminders and scoped
+business memory, confirmed business workflows, scheduled source checks/reports, and a
+separate stateless SSE API.
 The bot is integrated with Auto Pinger for the combined Suga deployment; the website
 chat application is not modified.
 
@@ -68,6 +69,15 @@ Employees can chat and keep private notes/reminders before approval; approval gr
 scoped workflow access. Only the owner can view financial summaries, source snapshots,
 other employees' records, membership, payment/stock changes, image generation and
 background rest controls. Owner assignment is constrained to approved runtime members.
+
+In groups, the bot replies only to an exact `@botusername` mention or a command
+addressed as `/command@botusername`; unrelated group messages and replies are ignored.
+`/start` explains the group login flow. Group authentication and memory are scoped to
+the actual group and sender, and a private-chat session does not unlock the group.
+For safety, a group `/login@botusername PASSWORD` is checked only when Telegram
+confirms deletion of the credential message; if deletion fails or is not confirmed,
+no group login is attempted. Deletion can race with backups or clients, so private
+login remains the recommended way to enter a password. Owner login is private-only.
 
 ## Ten workflows
 
