@@ -41,19 +41,33 @@ class FakeChild extends EventEmitter {
     this.pid = pid;
     this.exitCode = null;
     this.signalCode = null;
+    this.connected = true;
+    this.disconnectOnNextSend = false;
+    this.sendAttempts = 0;
     this.signals = [];
     this.messages = [];
     this.stdout = new PassThrough();
     this.stderr = new PassThrough();
   }
 
-  send(message) {
+  send(message, callback) {
+    this.sendAttempts++;
+    if (this.disconnectOnNextSend || !this.connected) {
+      this.disconnectOnNextSend = false;
+      this.connected = false;
+      const error = Object.assign(new Error("channel closed"), { code: "ERR_IPC_CHANNEL_CLOSED" });
+      if (typeof callback === "function") queueMicrotask(() => callback(error));
+      else this.emit("error", error);
+      return false;
+    }
     this.messages.push(message);
+    if (typeof callback === "function") queueMicrotask(() => callback(null));
     return true;
   }
 
   kill(signal) {
     this.signals.push(signal);
+    this.connected = false;
     this.stdout.end();
     this.stderr.end();
     setImmediate(() => {
@@ -196,4 +210,36 @@ test("one combined Suga service runs all US workers, shares one health listener,
   await supervisor.shutdown("SIGTERM");
   assert.deepEqual(children.map(child => child.signals), Array.from({ length: 4 }, () => ["SIGTERM"]));
   assert.equal(logs.length, 0, "normal child startup and shutdown add no supervisor log noise");
+});
+
+test("combined Suga tolerates a Telegram IPC channel closing during a health snapshot send", async () => {
+  const children = [];
+  const errors = [];
+  const supervisor = startCombinedSugaService({
+    env: ENV,
+    spawnProcess: () => {
+      const child = new FakeChild(children.length + 1);
+      children.push(child);
+      return child;
+    },
+    logger: { error: (...args) => errors.push(args) },
+  });
+  const telegramChild = children[3];
+  telegramChild.disconnectOnNextSend = true;
+  const sampledAt = Date.now();
+
+  assert.doesNotThrow(() => children[0].emit("message", {
+    type: "auto-pinger-worker-health", region: "us", cpuPercent: 10, memoryPercent: 20, sampledAt,
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(telegramChild.connected, false, "the fake models IPC closing during send() after the liveness check");
+
+  const sendAttemptsAfterDisconnect = telegramChild.sendAttempts;
+  assert.doesNotThrow(() => children[1].emit("message", {
+    type: "auto-pinger-worker-health", region: "us-2", cpuPercent: 15, memoryPercent: 25, sampledAt,
+  }));
+  assert.equal(telegramChild.sendAttempts, sendAttemptsAfterDisconnect, "later snapshots are dropped once the Telegram IPC channel closes");
+  assert.deepEqual(errors, [], "an optional health snapshot cannot fail the combined service");
+
+  await supervisor.shutdown("SIGTERM");
 });
