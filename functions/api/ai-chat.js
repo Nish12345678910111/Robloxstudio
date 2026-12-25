@@ -3,7 +3,7 @@ import pdfFontkit from "@pdf-lib/fontkit";
 import { PDFDocument } from "pdf-lib";
 import "regenerator-runtime/runtime.js";
 import { NOTO_SANS_DEVANAGARI_BOLD, NOTO_SANS_DEVANAGARI_REGULAR } from "../_lib/ai-unicode-fonts.js";
-import { getUser } from "../_lib/auth.js";
+import { getUserOrThrow } from "../_lib/auth.js";
 import {
   AI_CHAT_ARTIFACT_MAX_BYTES,
   consumeDatabaseRateLimits,
@@ -7210,14 +7210,23 @@ export async function onRequestFreePost({ request, env = {}, browserImpl, public
   }
 }
 
-export async function onRequestPost({ request, env, trustedTempAIChat = false, browserImpl, publicJsonImpl, getUserImpl = getUser, ensureSchemaImpl = ensureSchema, listAIMemoryNotesImpl = listAIMemoryNotes, databaseTargetImpl = getAIDatabaseTarget, listAIDatabaseMemoryNotesImpl = listAIDatabaseMemoryNotes, listPinnedAIDatabaseFilesImpl = listPinnedAIDatabaseFiles, registerPdfArtifactImpl = saveAIChatArtifact, deletePdfArtifactImpl = deleteAIChatArtifact, createAIStreamResponseImpl = createAIStreamResponse, consumeAIRateLimitImpl = null, consumeAIConversationSummaryRateLimitImpl = null }) {
+export async function onRequestPost({ request, env, trustedTempAIChat = false, browserImpl, publicJsonImpl, getUserImpl = getUserOrThrow, ensureSchemaImpl = ensureSchema, listAIMemoryNotesImpl = listAIMemoryNotes, databaseTargetImpl = getAIDatabaseTarget, listAIDatabaseMemoryNotesImpl = listAIDatabaseMemoryNotes, listPinnedAIDatabaseFilesImpl = listPinnedAIDatabaseFiles, registerPdfArtifactImpl = saveAIChatArtifact, deletePdfArtifactImpl = deleteAIChatArtifact, createAIStreamResponseImpl = createAIStreamResponse, consumeAIRateLimitImpl = null, consumeAIConversationSummaryRateLimitImpl = null }) {
   try {
     if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
     // The Cloudflare TempAIChat handler has checked its Bearer token. A signed
     // website session, when present, supplies a real account owner; the shared
     // service identity below is deliberately not treated as a user.
     let accountUser = null;
-    try { accountUser = await getUserImpl(request, env); } catch {}
+    try { accountUser = await getUserImpl(request, env); }
+    catch {
+      // A database/session-store outage is not evidence that the user is signed
+      // out. Keep account-backed chat from turning infrastructure failures into
+      // a misleading 401 and a forced login redirect. The trusted bearer API can
+      // still serve its non-account path, matching its optional-session policy.
+      if (!trustedTempAIChat) {
+        return json({ error: "Account verification is temporarily unavailable. Please try again shortly.", code: "AI_ACCOUNT_CHECK_UNAVAILABLE" }, 503);
+      }
+    }
     const user = trustedTempAIChat ? accountUser || { id: "tempaichat-bearer-api" } : accountUser;
     if (!user) return json({ error: "unauthorized" }, 401);
     if (!trustedTempAIChat || accountUser) {

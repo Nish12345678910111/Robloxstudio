@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { onRequestGet } from "../functions/api/me.js";
+import { makeSession } from "../functions/_lib/auth.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -17,6 +18,20 @@ test("unauthenticated /api/me responses do not reveal setup or token state", asy
     assert.equal(response.status, 401);
     assert.deepEqual(await response.json(), { error: "unauthorized" });
   }
+});
+
+test("/api/me distinguishes an unavailable account store from an invalid session", async () => {
+  const env = { SESSION_SECRET: "session-secret-for-me-outage-regression-test-0123456789" };
+  const session = await makeSession({ id: "account-store-outage-user", username: "chat-user", role: "user", name: "Chat User" }, env);
+  const response = await onRequestGet({
+    request: new Request("https://nishcloudphone.test/api/me", { headers: { cookie: `ncp_session=${encodeURIComponent(session)}` } }),
+    env,
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), {
+    error: "Account verification is temporarily unavailable. Please try again shortly.",
+    code: "ACCOUNT_CHECK_UNAVAILABLE",
+  });
 });
 
 test("the authenticated /api/me projection does not query or serialize password or phone credentials", () => {
