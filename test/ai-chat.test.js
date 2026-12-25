@@ -24,6 +24,7 @@ import { onRequest as tempAIChatApiSlash, onRequestOptions as tempAIChatApiOptio
 import { onRequest as nishAIChatApi, onRequestOptions as nishAIChatApiOptions } from "../functions/nishaichat/api.js";
 import { onRequest as nishAIChatApiSlash, onRequestOptions as nishAIChatApiSlashOptions } from "../functions/nishaichat/api/index.js";
 import { readLimitedBody, signClientIpHeaders, verifySignedClientIp } from "../functions/_lib/http.js";
+import { makeSession } from "../functions/_lib/auth.js";
 import { fetchPublicJson } from "../app/api/ai-chat/headless-browser.js";
 import { SAFE_TEXT_FILE_MEDIA_TYPES } from "../functions/_lib/ai-text-files.js";
 import { buildConversationHistory, getTemporarySessionKey, restoreTemporaryConversation, serializeTemporaryConversation } from "../cloudflare-pages/src/shared/tempaichat-history.js";
@@ -7671,4 +7672,30 @@ test("AI, profile updates, and global logout reject cross-origin mutations", asy
   }), env: { BAZAARLINK_API_KEY: "must-not-be-used" } });
   assert.equal(unauthenticated.status, 401);
   assert.equal((await unauthenticated.json()).error, "unauthorized");
+});
+
+test("AI chat returns an account-store outage instead of redirect-triggering unauthorized for a valid session", async () => {
+  const env = { SESSION_SECRET: "session-secret-for-ai-chat-regression-test-0123456789", BAZAARLINK_API_KEY: "must-not-be-used" };
+  const session = await makeSession({ id: "account-store-outage-user", username: "chat-user", role: "user", name: "Chat User" }, env);
+  let providerCalls = 0;
+  const response = await aiChat({
+    request: new Request("https://nishcloudphone.test/api/ai-chat", {
+      method: "POST",
+      headers: {
+        origin: "https://nishcloudphone.test",
+        "content-type": "application/json",
+        cookie: `ncp_session=${encodeURIComponent(session)}`,
+      },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hi" }] }),
+    }),
+    env,
+    createAIStreamResponseImpl: async () => { providerCalls++; return new Response("unexpected provider request"); },
+  });
+
+  assert.equal(response.status, 503, "a session lookup database outage is a temporary service failure, not an expired login");
+  assert.deepEqual(await response.json(), {
+    error: "Account verification is temporarily unavailable. Please try again shortly.",
+    code: "AI_ACCOUNT_CHECK_UNAVAILABLE",
+  });
+  assert.equal(providerCalls, 0, "the request is stopped before AI generation when account ownership cannot be verified");
 });

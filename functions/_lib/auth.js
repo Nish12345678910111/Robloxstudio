@@ -55,15 +55,20 @@ export async function parseSession(raw, env) {
   } catch { return null; }
 }
 
-export async function getUser(request, env) {
+export async function getUserOrThrow(request, env) {
   const session = await parseSession(cookieValue(request, COOKIE), env);
   if (!session) return null;
   // A signed cookie is not enough by itself: deleted accounts and revoked
-  // roles must stop working immediately, including old admin sessions.
-  try {
-    const user = await findUserById(session.id, env);
-    if (!user || Number(user.session_version ?? 1) !== session.sessionVersion) return null;
-    const { session_version: _sessionVersion, ...publicUser } = user;
-    return publicUser;
-  } catch { return null; }
+  // roles must stop working immediately, including old admin sessions. Let
+  // database errors propagate so API handlers can distinguish an unavailable
+  // session store from an invalid or revoked cookie.
+  const user = await findUserById(session.id, env);
+  if (!user || Number(user.session_version ?? 1) !== session.sessionVersion) return null;
+  const { session_version: _sessionVersion, ...publicUser } = user;
+  return publicUser;
+}
+
+export async function getUser(request, env) {
+  try { return await getUserOrThrow(request, env); }
+  catch { return null; }
 }

@@ -1,4 +1,4 @@
-import { getUser, makeSession, tokenConfigured } from "../_lib/auth.js";
+import { getUser, getUserOrThrow, makeSession, tokenConfigured } from "../_lib/auth.js";
 import { deletePhoneRow, deleteUserAccount, ensureSchema, findUser, listOwnerPhoneRows, revokeUserSessions, saveLastIp, setPhoneStatus, updateUserAccount } from "../_lib/db.js";
 import { cancelRun, cloudPhoneWorkflowEnv, deleteRun, findRunsByPhoneIds, getRunStatus } from "../_lib/github.js";
 import { hashPassword, verifyPassword } from "../_lib/passwords.js";
@@ -26,7 +26,11 @@ function publicAccount(user) {
 }
 
 export async function onRequestGet({ request, env }) {
-  const user = await getUser(request, env);
+  let user;
+  try { user = await getUserOrThrow(request, env); }
+  catch {
+    return json({ error: "Account verification is temporarily unavailable. Please try again shortly.", code: "ACCOUNT_CHECK_UNAVAILABLE" }, 503);
+  }
   if (!user) {
     // Keep authentication failures indistinguishable from service configuration.
     return json({ error: "unauthorized" }, 401);
