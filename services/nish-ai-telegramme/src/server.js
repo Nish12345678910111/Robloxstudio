@@ -32,14 +32,15 @@ function readBodyLimited(req, maxBytes = MAX_WEBHOOK_BYTES) {
   });
 }
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, { head = false } = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(Buffer.byteLength(body)),
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
   });
-  res.end(body);
+  res.end(head ? undefined : body);
 }
 
 function hasAutoPingerAuthAccess(req, expectedKey) {
@@ -96,11 +97,12 @@ export function createAppServer({
 
   const server = createServer(async (req, res) => {
     const method = String(req.method || "GET").toUpperCase();
+    const head = method === "HEAD";
     let pathname = "/";
     try {
       pathname = new URL(req.url || "/", "http://localhost").pathname;
     } catch {
-      sendJson(res, 400, { ok: false, error: "Bad request" });
+      sendJson(res, 400, { ok: false, error: "Bad request" }, { head });
       return;
     }
 
@@ -112,37 +114,37 @@ export function createAppServer({
 
     const autoPingerRoute = parseAutoPingerHealthPath(pathname);
     const autoPingerRegion = autoPingerRoute?.region || config.autoPingerRegion;
-    if (method === "GET" && autoPingerRoute) {
+    if ((method === "GET" || head) && autoPingerRoute) {
       if (config.autoPingerSupervisedWorkers) {
         if (!AUTO_PINGER_HEALTH_REGIONS.has(autoPingerRegion)
             || !hasAutoPingerAuthAccess(req, config.autoPingerAuthKey)) {
-          sendJson(res, 404, { ok: false, error: "Not found" });
+          sendJson(res, 404, { ok: false, error: "Not found" }, { head });
           return;
         }
         const snapshot = workerHealthSnapshots.get(autoPingerRegion);
         const snapshotAge = snapshot ? Date.now() - snapshot.sampledAt : Infinity;
         if (!snapshot || snapshotAge < -5_000 || snapshotAge > 30_000) {
-          sendJson(res, 503, { ok: false, error: "Worker unavailable" });
+          sendJson(res, 503, { ok: false, error: "Worker unavailable" }, { head });
           return;
         }
         if (!autoPingerRoute.metrics) {
-          sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion });
+          sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion }, { head });
           return;
         }
         const cpuPercent = usagePercent(snapshot.cpuPercent);
         const memoryPercent = usagePercent(snapshot.memoryPercent);
         if (cpuPercent == null && memoryPercent == null) {
-          sendJson(res, 503, { ok: false, error: "Worker metrics unavailable" });
+          sendJson(res, 503, { ok: false, error: "Worker metrics unavailable" }, { head });
           return;
         }
-        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion, cpuPercent, memoryPercent });
+        sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion, cpuPercent, memoryPercent }, { head });
         return;
       }
 
       if (config.autoPingerRegion && AUTO_PINGER_HEALTH_REGIONS.has(autoPingerRegion)
           && (!autoPingerRoute.region || autoPingerRoute.region === config.autoPingerRegion)) {
         if (!hasAutoPingerAuthAccess(req, config.autoPingerAuthKey)) {
-          sendJson(res, 404, { ok: false, error: "Not found" });
+          sendJson(res, 404, { ok: false, error: "Not found" }, { head });
           return;
         }
         if (!autoPingerRoute.metrics) {
@@ -150,7 +152,7 @@ export function createAppServer({
             ok: true,
             service: "nish-auto-pinger",
             region: autoPingerRegion,
-          });
+          }, { head });
           return;
         }
         try {
@@ -158,19 +160,19 @@ export function createAppServer({
           const cpuPercent = usagePercent(usage?.cpuPercent);
           const memoryPercent = usagePercent(usage?.memoryPercent);
           if (cpuPercent == null && memoryPercent == null) {
-            sendJson(res, 503, { ok: false, error: "Usage data unavailable" });
+            sendJson(res, 503, { ok: false, error: "Usage data unavailable" }, { head });
             return;
           }
-          sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion, cpuPercent, memoryPercent });
+          sendJson(res, 200, { ok: true, service: "nish-auto-pinger", region: autoPingerRegion, cpuPercent, memoryPercent }, { head });
         } catch {
-          sendJson(res, 503, { ok: false, error: "Usage data unavailable" });
+          sendJson(res, 503, { ok: false, error: "Usage data unavailable" }, { head });
         }
         return;
       }
     }
 
-    if (method === "GET" && (pathname === "/" || pathname === "/health" || pathname === "/healthz")) {
-      sendJson(res, 200, { ok: true, service: "nish-ai-telegramme", mode: config.telegramMode, storage: config.storageStatus?config.storageStatus():(config.businessStorage ? "bounded-sqlite-and-memory" : "memory-only") });
+    if ((method === "GET" || head) && (pathname === "/" || pathname === "/health" || pathname === "/healthz")) {
+      sendJson(res, 200, { ok: true, service: "nish-ai-telegramme", mode: config.telegramMode, storage: config.storageStatus?config.storageStatus():(config.businessStorage ? "bounded-sqlite-and-memory" : "memory-only") }, { head });
       return;
     }
 
@@ -208,7 +210,7 @@ export function createAppServer({
       return;
     }
 
-    sendJson(res, 404, { ok: false, error: "Not found" });
+    sendJson(res, 404, { ok: false, error: "Not found" }, { head });
   });
 
   function listen() {

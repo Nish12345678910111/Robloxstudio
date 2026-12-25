@@ -6,14 +6,16 @@ import { createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetr
 
 export { AUTO_PINGER_HEALTH_PATHS } from "./health-paths.js";
 
-function sendJson(response, status, payload) {
+function sendJson(response, status, payload, { head = false } = {}) {
+  const body = JSON.stringify(payload);
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
+    "content-length": String(Buffer.byteLength(body)),
     "cache-control": "no-store, max-age=0",
     pragma: "no-cache",
     "x-content-type-options": "nosniff",
   });
-  response.end(JSON.stringify(payload));
+  response.end(head ? undefined : body);
 }
 
 function hasValidAutoPingerAuthKey(expectedKey) {
@@ -58,20 +60,21 @@ export function createAutoPingerHealthServer({
     catch { /* Keep the health listener available if resource sampling fails. */ }
   }
   const server = createServerImpl((request, response) => {
+    const head = request.method === "HEAD";
     let pathname = "";
     try { pathname = new URL(request.url || "/", "http://localhost").pathname; }
-    catch { sendJson(response, 400, { ok: false, error: "Bad request" }); return; }
+    catch { sendJson(response, 400, { ok: false, error: "Bad request" }, { head }); return; }
     const route = parseAutoPingerHealthPath(pathname);
-    if (request.method !== "GET" || !route || !region || (route.region && route.region !== region)) {
-      sendJson(response, 404, { ok: false, error: "Not found" });
+    if (!(request.method === "GET" || head) || !route || !region || (route.region && route.region !== region)) {
+      sendJson(response, 404, { ok: false, error: "Not found" }, { head });
       return;
     }
     if (!hasAutoPingerAuthAccess(request, env?.AUTO_PINGER_AUTH_KEY)) {
-      sendJson(response, 404, { ok: false, error: "Not found" });
+      sendJson(response, 404, { ok: false, error: "Not found" }, { head });
       return;
     }
     if (!route.metrics) {
-      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region });
+      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region }, { head });
       return;
     }
     Promise.resolve().then(() => sampleResources()).then(usage => {
@@ -82,11 +85,11 @@ export function createAutoPingerHealthServer({
         ? Math.round(usage.memoryPercent * 10) / 10
         : null;
       if (cpuPercent == null && memoryPercent == null) {
-        sendJson(response, 503, { ok: false, error: "Usage data unavailable" });
+        sendJson(response, 503, { ok: false, error: "Usage data unavailable" }, { head });
         return;
       }
-      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region, cpuPercent, memoryPercent });
-    }).catch(() => sendJson(response, 503, { ok: false, error: "Usage data unavailable" }));
+      sendJson(response, 200, { ok: true, service: "nish-auto-pinger", region, cpuPercent, memoryPercent }, { head });
+    }).catch(() => sendJson(response, 503, { ok: false, error: "Usage data unavailable" }, { head }));
   });
   server.requestTimeout = 5_000;
   server.headersTimeout = 5_000;

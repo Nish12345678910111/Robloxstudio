@@ -9,13 +9,17 @@ export function createResourceBudget({env=process.env,readValue=read,memoryUsage
  percent('RESOURCE_MEMORY_PERCENT',85);
  const cpuThreshold=percent('RESOURCE_CPU_PERCENT',95)/100;
  let baseline=null,cpuBlockedUntil=0;
- return {check(){
+ return {check({reserveBytes=0}={}){
   const limit=number(readValue('/sys/fs/cgroup/memory.max'));
   const limits=[limit,number(constrainedMemory()),totalmem()].filter(Boolean);
   const memoryLimit=Math.min(...limits);
-  // Keep ~77 MiB for transient buffers/workers on a 256 MiB host, not just ~38 MiB.
-  const memoryThreshold=percent('RESOURCE_MEMORY_PERCENT',memoryLimit<=256*1024*1024?70:85)/100;
+  // Leave more headroom on small combined deployments; media tasks can reserve
+  // additional bytes before admission so their bounded workers cannot consume it.
+  const defaultMemoryPercent=memoryLimit<=512*1024*1024?70:memoryLimit<=1024*1024*1024?80:85;
+  const memoryThreshold=percent('RESOURCE_MEMORY_PERCENT',defaultMemoryPercent)/100;
   const memoryUsed=limit?(number(readValue('/sys/fs/cgroup/memory.current'))||memoryUsage()):memoryUsage();
+  const requestedReserve=typeof reserveBytes==='number'&&Number.isFinite(reserveBytes)?Math.max(0,reserveBytes):0;
+  const memoryAdmissionLimit=memoryLimit*memoryThreshold-Math.min(memoryLimit,requestedReserve);
   const [quota,period]=readValue('/sys/fs/cgroup/cpu.max').split(/\s+/).map(number);
   const cores=quota&&period?quota/period:availableParallelism();
   const usage=readValue('/sys/fs/cgroup/cpu.stat').match(/^usage_usec\s+(\d+)$/m);
@@ -26,7 +30,7 @@ export function createResourceBudget({env=process.env,readValue=read,memoryUsage
    const fraction=Math.max(0,used-baseline.used)/((time-baseline.time)*1000*cores);
    cpuBlockedUntil=fraction>=cpuThreshold?time+3000:0;baseline={time,used};
   }
-  const reason=memoryUsed>=memoryLimit*memoryThreshold?'memory':time<cpuBlockedUntil?'cpu':null;
+  const reason=memoryUsed>=memoryAdmissionLimit?'memory':time<cpuBlockedUntil?'cpu':null;
   return {allowed:!reason,reason};
  }};
 }

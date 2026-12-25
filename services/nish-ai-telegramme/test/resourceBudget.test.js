@@ -24,11 +24,20 @@ test('fallback works without cgroup files and invalid configured thresholds are 
  assert.throws(()=>createResourceBudget({env:{RESOURCE_MEMORY_PERCENT:'100'}}),/between/);
 });
 
-test('256 MiB hosts reserve 30 percent by default; larger hosts and explicit overrides retain their policy',()=>{
+test('small cgroups use conservative memory thresholds and explicit overrides remain available',()=>{
  const make=(limit,used,env={})=>createResourceBudget({env,constrainedMemory:()=>limit,memoryUsage:()=>used,readValue:()=>'',cpuUsage:()=>({user:0,system:0})});
  const MiB=1024*1024;
  assert.equal(make(256*MiB,180*MiB).check().allowed,false);
  assert.equal(make(256*MiB,170*MiB).check().allowed,true);
- assert.equal(make(512*MiB,400*MiB).check().allowed,true);
+ assert.equal(make(512*MiB,360*MiB).check().allowed,false);
+ assert.equal(make(512*MiB,350*MiB).check().allowed,true);
+ assert.equal(make(1024*MiB,850*MiB).check().allowed,false);
+ assert.equal(make(2048*MiB,1700*MiB).check().allowed,true);
  assert.equal(make(256*MiB,180*MiB,{RESOURCE_MEMORY_PERCENT:'85'}).check().allowed,true);
+});
+test('media admission reserves estimated worker memory before starting the job',()=>{
+ const f=fixture();
+ f.set(40,1000,0);
+ assert.equal(f.budget.check({reserveBytes:29}).allowed,true);
+ assert.deepEqual(f.budget.check({reserveBytes:30}),{allowed:false,reason:'memory'});
 });

@@ -21,18 +21,27 @@ const WORKER_BASE_ENV = new Set([
   "NODE_ENV",
   "NODE_OPTIONS",
   "NODE_EXTRA_CA_CERTS",
+  "RESOURCE_MEMORY_PERCENT",
+  "RESOURCE_CPU_PERCENT",
 ]);
 const WORKER_AUTO_PINGER_ENV = new Set([
   "AUTO_PINGER_REGION",
   "AUTO_PINGER_POLL_INTERVAL_MS",
   "AUTO_PINGER_MAX_CONCURRENT_PINGS",
   "AUTO_PINGER_MAX_BUFFERED_MONITORS",
+  "AUTO_PINGER_CLAIM_REGIONS",
   "AUTO_PINGER_REQUEST_TIMEOUT_MS",
   "AUTO_PINGER_JITTER_PERCENT",
 ]);
 
 function safeToken(value, fallback = "unknown", maximum = 48) {
   return String(value || fallback).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, maximum) || fallback;
+}
+
+function scalePerLaneSetting(raw, perLaneMaximum, combinedMaximum) {
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1 || value > perLaneMaximum) return "";
+  return String(Math.min(combinedMaximum, value * AUTO_PINGER_US_SERVER_IDS.length));
 }
 
 function safeLog(logger, level, service, fields) {
@@ -67,6 +76,15 @@ export function combinedServiceEnvironments(source = process.env) {
   const worker = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));
   worker.AUTO_PINGER_REGION = region;
+  worker.AUTO_PINGER_CLAIM_REGIONS = AUTO_PINGER_US_SERVER_IDS.join(",");
+  // Existing knobs were per queue-worker; scale them once to preserve the
+  // combined scan's former aggregate capacity without multiplying processes.
+  const maxConcurrentPings = scalePerLaneSetting(source?.AUTO_PINGER_MAX_CONCURRENT_PINGS, 4, 6);
+  const maxBufferedMonitors = scalePerLaneSetting(source?.AUTO_PINGER_MAX_BUFFERED_MONITORS, 50, 150);
+  if (maxConcurrentPings) worker.AUTO_PINGER_MAX_CONCURRENT_PINGS = maxConcurrentPings;
+  else delete worker.AUTO_PINGER_MAX_CONCURRENT_PINGS;
+  if (maxBufferedMonitors) worker.AUTO_PINGER_MAX_BUFFERED_MONITORS = maxBufferedMonitors;
+  else delete worker.AUTO_PINGER_MAX_BUFFERED_MONITORS;
   worker.AUTO_PINGER_METRICS_SCOPE = "process";
   return Object.freeze({ telegram: Object.freeze(telegram), worker: Object.freeze(worker) });
 }
@@ -156,13 +174,18 @@ export function startCombinedSugaService({
     }
   };
   const specifications = [
-    ...AUTO_PINGER_US_SERVER_IDS.map(region => ({
-      region,
-      service: `${region}-auto-pinger`,
+    {
+      region: AUTO_PINGER_US_SERVER_IDS[0],
+      healthRegions: AUTO_PINGER_US_SERVER_IDS,
+      service: `${AUTO_PINGER_US_SERVER_IDS[0]}-auto-pinger`,
       args: ["index.mjs"],
       cwd: workerDirectory,
-      env: { ...childEnvs.worker, AUTO_PINGER_REGION: region },
-    })),
+      env: {
+        ...childEnvs.worker,
+        AUTO_PINGER_REGION: AUTO_PINGER_US_SERVER_IDS[0],
+        AUTO_PINGER_CLAIM_REGIONS: AUTO_PINGER_US_SERVER_IDS.join(","),
+      },
+    },
     { service: "telegram-bot", args: ["src/index.js"], cwd: telegramDirectory, env: childEnvs.telegram, role: "telegram" },
   ];
 
@@ -178,14 +201,14 @@ export function startCombinedSugaService({
       if (specification.region) {
         child.on("message", message => {
           if (message?.type !== "auto-pinger-worker-health"
-              || message.region !== specification.region
+              || !specification.healthRegions?.includes(message.region)
               || !Number.isSafeInteger(message.sampledAt)
               || message.sampledAt <= 0
               || message.sampledAt > Date.now() + 5_000) return;
           const boundedPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
             ? Math.round(value * 10) / 10
             : null;
-          workerHealthSnapshots.set(specification.region, {
+          workerHealthSnapshots.set(message.region, {
             cpuPercent: boundedPercent(message.cpuPercent),
             memoryPercent: boundedPercent(message.memoryPercent),
             sampledAt: message.sampledAt,
@@ -208,7 +231,7 @@ export function startCombinedSugaService({
       child.once("error", error => failService(specification.service, { error }));
       child.once("exit", (code, signal) => {
         if (specification.region) {
-          workerHealthSnapshots.delete(specification.region);
+          for (const region of specification.healthRegions || [specification.region]) workerHealthSnapshots.delete(region);
           publishWorkerHealthSnapshots();
         }
         if (!shuttingDown) failService(specification.service, { code, signal });

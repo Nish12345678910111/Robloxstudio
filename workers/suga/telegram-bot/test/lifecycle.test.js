@@ -94,8 +94,9 @@ it('bot-bound session reads the actual Telegram workspace without serializing cr
   assert.equal(payloads[0].workspaceFiles[0].content,'hello from upload');
   assert.equal(payloads[1].clientToolResults[0].content,'hello from upload');
   assert.doesNotMatch(JSON.stringify(payloads),/fake-cli-secret|fake-ai-secret/);
-  assert.match(edited.join('\n'),/Working on the request/);
-  assert.doesNotMatch(edited.join('\n'),/run_virtual_cli|hello from upload/);
+  assert.match(edited.join('\n'),/Tool: run_virtual_cli - running/);
+  assert.match(edited.join('\n'),/Tool: run_virtual_cli - completed/);
+  assert.doesNotMatch(edited.join('\n'),/cat note|hello from upload|fake-cli-secret|fake-ai-secret/);
   bot.close();assert.equal(workspaces.bytes,0);
 });
 it('AI deadlines replace Thinking, release the chat slot and ignore late callbacks',async()=>{

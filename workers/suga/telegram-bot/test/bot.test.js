@@ -163,6 +163,9 @@ it('health works without a database and webhooks require a secret', async () => 
   const url = `http://127.0.0.1:${address.port}`;
   try {
     assert.equal((await (await fetch(`${url}/health`)).json()).storage, 'memory-only');
+    const head = await fetch(`${url}/health`, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '', 'HEAD health checks return status and headers without a response body');
     assert.equal((await fetch(`${url}/health/autopinger`)).status, 404);
     assert.equal((await fetch(`${url}/health/autopingerupstream`)).status, 404);
     assert.equal((await fetch(`${url}/telegram/webhook`, { method: 'POST', body: '{}' })).status, 401);
@@ -182,6 +185,9 @@ it('publishes a per-instance Auto Pinger health identity only to authenticated s
     const response = await fetch(`${url}/health/autopinger`, { headers });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true, service: 'nish-auto-pinger', region: 'us-2' });
+    const head = await fetch(`${url}/health/autopinger`, { method: 'HEAD', headers });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '', 'authenticated HEAD probes preserve the protected health route without a body');
     const upstreamAlias = await fetch(`${url}/health/autopingerupstream`, { headers });
     assert.equal(upstreamAlias.status, 200);
     assert.deepEqual(await upstreamAlias.json(), { ok: true, service: 'nish-auto-pinger', region: 'us-2' });
@@ -355,6 +361,26 @@ it('accepts colloquial PDF requests and redesign follow-ups without an owner exc
   await h.update('Hello');assert.equal(h.documents.length,4);
   assert.ok(h.edits.every(s=>!/unsolicited|withheld|blocked/i.test(s)));
   await h.update('Create an pdf about trees',{from:{id:12}});assert.equal(h.documents.length,5);
+ }finally{h.bot.close();}
+});
+it('shows live tool names and completed/failed states above thinking without arguments or error details',async()=>{
+ const h=harness(async args=>{
+  await args.onToolStatus({tools:[{name:'search_web',status:'running',args:{query:'private query'}}]});
+  await new Promise(resolve=>setTimeout(resolve,500));
+  await args.onToolStatus({tools:[{name:'search_web',status:'completed'},{name:'fetch_url_markdown',status:'running',args:{url:'https://private.example/secret'}}]});
+  await new Promise(resolve=>setTimeout(resolve,500));
+  await args.onToolStatus({tools:[{name:'search_web',status:'completed'},{name:'fetch_url_markdown',status:'failed',error:'private upstream response'}]});
+  return {content:'The search did not complete.'};
+ });
+ try{
+  await h.update('Search the web for trees');
+  const progress=h.edits.filter(text=>text.includes('AI thinking…'));
+  assert.ok(progress.some(text=>text.includes('Tool: search_web - running')));
+  assert.ok(progress.some(text=>text.includes('Tool: search_web - completed')&&text.includes('Tool: fetch_url_markdown - running')));
+  assert.ok(progress.some(text=>text.includes('Tool: fetch_url_markdown - failed')));
+  const latest=progress.at(-1);
+  assert.ok(latest.indexOf('AI thinking…')<latest.indexOf('Tool: fetch_url_markdown - failed'));
+  assert.doesNotMatch(progress.join(' '),/private query|private.example|secret|private upstream response/);
  }finally{h.bot.close();}
 });
 it('streams a safe thinking indicator and replaces it on completion and cancellation',async()=>{
@@ -582,7 +608,8 @@ it('file success is invisible until Telegram delivery resolves, and rejected del
   },{},{telegram});
   try{
    const turn=h.update('Create a PDF');await deliveryStarted;
-   assert.ok(visible.every(text=>!/PDF is ready|attached your PDF|create_pdf_file.*completed|Attached:/i.test(text)));
+   assert.ok(visible.every(text=>!/PDF is ready|attached your PDF|Attached:/i.test(text)));
+   assert.ok(visible.some(text=>/Tool: create_pdf_file - completed/.test(text)), 'tool progress is allowed but does not confirm Telegram delivery');
    assert.ok(visible.some(text=>/Delivery is not confirmed/.test(text)));
    release();await turn;
    if(succeed)assert.match(visible.at(-1),/Attached: proof.pdf/);
@@ -1039,10 +1066,10 @@ it('an actual provider 503 preserves its safe upstream status instead of disguis
  const h=harness(args=>client.streamChat(args));
  try{await h.update('Can you create an image of sunset');assert.equal(h.documents.length,0);assert.match(h.edits.at(-1),/503/);assert.match(h.edits.at(-1),/upstream service failure/i);assert.doesNotMatch(h.edits.at(-1),/File delivery completed|No selected/);assert.ok(calls<=2);}finally{h.bot.close();}
 });
-it('safe connection errors remain specific and no raw tool names or args appear in progress',async()=>{
+it('safe connection errors show sanitized tool progress without exposing tool arguments',async()=>{
  const {NishAiError}=await import('../src/nishAiClient.js');
- const h=harness(async args=>{await args.onToolStatus({tools:[{name:'run_virtual_cli private-arg',status:'running'}]});throw new NishAiError('The connection to Nish AI was interrupted. Please try again.',{code:'STREAM_INTERRUPTED'});});
- try{await h.update('Broo give an sunset image');assert.match(h.edits.at(-1),/connection.*interrupted/);assert.doesNotMatch([...h.sent,...h.edits].join('\n'),/private-arg|run_virtual_cli|reply service is temporarily unavailable/);assert.equal(h.calls.length,1);}finally{h.bot.close();}
+ const h=harness(async args=>{await args.onToolStatus({tools:[{name:'run_virtual_cli',status:'running',args:{command:'private-arg'}}]});throw new NishAiError('The connection to Nish AI was interrupted. Please try again.',{code:'STREAM_INTERRUPTED'});});
+ try{await h.update('Broo give an sunset image');assert.match(h.edits.at(-1),/connection.*interrupted/);const visible=[...h.sent,...h.edits].join('\n');assert.match(visible,/Tool: run_virtual_cli - running/);assert.doesNotMatch(visible,/private-arg|private provider response|reply service is temporarily unavailable/);assert.equal(h.calls.length,1);}finally{h.bot.close();}
 });
 it('specific known AI failure messages survive final Telegram error presentation without raw diagnostics',async()=>{
  const {NishAiError}=await import('../src/nishAiClient.js');

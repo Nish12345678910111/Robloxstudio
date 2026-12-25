@@ -1,6 +1,7 @@
 import { createAutoPingerStore } from "./storage.js";
 import { pingTarget } from "./security.js";
-import { getAutoPingerWorkerRegion, isAutoPingerUsServer } from "./regions.js";
+import { getAutoPingerWorkerRegion, getAutoPingerWorkerRegions, isAutoPingerUsServer } from "./regions.js";
+import { createResourceBudget } from "./telegram-bot/src/resourceBudget.js";
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number(value);
@@ -10,14 +11,15 @@ function boundedInteger(value, fallback, minimum, maximum) {
 export function sugaConfig(env = {}) {
   const jitterPercent = Number(env.AUTO_PINGER_JITTER_PERCENT);
   const region = getAutoPingerWorkerRegion(env);
+  const claimRegions = getAutoPingerWorkerRegions(env);
   return Object.freeze({
     pollIntervalMs: boundedInteger(env.AUTO_PINGER_POLL_INTERVAL_MS, 10_000, 1_000, 60_000),
-    maxConcurrentPings: boundedInteger(env.AUTO_PINGER_MAX_CONCURRENT_PINGS, 2, 1, 4),
-    maxBufferedMonitors: boundedInteger(env.AUTO_PINGER_MAX_BUFFERED_MONITORS, 25, 1, 50),
+    maxConcurrentPings: boundedInteger(env.AUTO_PINGER_MAX_CONCURRENT_PINGS, claimRegions.length * 2, 1, 6),
+    maxBufferedMonitors: boundedInteger(env.AUTO_PINGER_MAX_BUFFERED_MONITORS, claimRegions.length * 25, 1, 150),
     requestTimeoutMs: boundedInteger(env.AUTO_PINGER_REQUEST_TIMEOUT_MS, 30_000, 250, 30_000),
     jitterFraction: Number.isFinite(jitterPercent) && jitterPercent >= 0 && jitterPercent <= 50 ? jitterPercent / 100 : 0.1,
     region,
-    claimRegions: Object.freeze([region]),
+    claimRegions,
   });
 }
 
@@ -72,18 +74,26 @@ export function createSugaScheduler({
   logger = console,
   clock = Date.now,
   random = Math.random,
+  budget,
 } = {}) {
+  budget ??= createResourceBudget({ env });
   const config = sugaConfig(env);
   const log = (level, fields) => safeLog(logger, level, fields, config.region);
   let ticking = false;
   let missingDatabaseLogged = false;
   let databaseConnectedLogged = false;
   let databaseFailureLogged = false;
+  let lastResourcePressureLogged = "";
 
   async function tick() {
     if (ticking) return { skipped: true, scannedDatabases: 0, claimed: 0, completed: 0 };
     ticking = true;
     try {
+      const admission = budget.check();
+      if (!admission.allowed) {
+        const reason = ["memory", "cpu"].includes(admission.reason) ? admission.reason : "resource";
+        return { skipped: true, reason, scannedDatabases: 0, claimed: 0, completed: 0 };
+      }
       const database = store.discoverDatabase(env);
       if (!database) {
         databaseConnectedLogged = false;
@@ -149,16 +159,24 @@ export function createSugaScheduler({
       maxConcurrentPings: config.maxConcurrentPings,
       maxBufferedMonitors: config.maxBufferedMonitors,
       requestTimeoutMs: config.requestTimeoutMs,
+      claimRegions: config.claimRegions,
     });
     while (!signal?.aborted) {
       const startedAt = Number(clock());
       const result = await tick();
-      if (result.scannedDatabases === 0) {
+      if (result.reason) {
+        if (lastResourcePressureLogged !== result.reason) {
+          log("warn", { event: "resource-pressure-pause", reason: result.reason });
+        }
+        lastResourcePressureLogged = result.reason;
+      } else if (!result.skipped && result.scannedDatabases === 0) {
+        lastResourcePressureLogged = "";
         if (!missingDatabaseLogged) {
           log("warn", { event: "database-not-configured", requiredVariable: "AIVEN_DATABASE_URL" });
         }
         missingDatabaseLogged = true;
-      } else {
+      } else if (!result.skipped) {
+        lastResourcePressureLogged = "";
         missingDatabaseLogged = false;
         if (result.claimed) log("info", { event: "batch-complete", ...result });
       }
