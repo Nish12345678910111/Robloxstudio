@@ -15,7 +15,7 @@ import { rasterizeArtifact,assembleSvgPdf,parseRichUpload } from './richFiles.js
 import { createWorkspaces } from "./workspace.js";
 import { createUserRateLimiter } from "./rateLimiter.js";
 import { MAX_TELEGRAM_FILE_BYTES, boundWorkspaceFiles, artifactToTelegramBuffer } from "./fileTools.js";
-import { NishAiError } from "./nishAiClient.js";
+import { formatToolStatusLine, NishAiError } from "./nishAiClient.js";
 import { chunkTelegramMessage } from "./telegramClient.js";
 
 const SAFE_FAILURE_CODES = new Set([
@@ -477,13 +477,38 @@ export function createBotHandler({ config, workspaces = createWorkspaces(), sess
             const artifacts = [];
             ownedArtifacts = artifacts;
             activeArtifacts.add(artifacts);
-            let previewPending=false,previewWork=Promise.resolve();
-            const preview = async () => {
-              if (replyClosed||previewPending||turnController.signal.aborted) return;
-              if (Date.now() - lastEdit < config.streamEditIntervalMs) return;
-              lastEdit = Date.now();
-              previewPending=true;
-              previewWork=telegram.editMessageText(cid, status.message_id, renderStreamingPreview(content, (outputPolicy.pdf||outputPolicy.files)?[]:lines,{elapsedSeconds:(Date.now()-thoughtStarted)/1000}),{}, {signal:turnController.signal}).catch(() => {}).finally(()=>{previewPending=false;});
+            let previewPending=false,previewQueued=false,previewTimer=null,previewWork=Promise.resolve();
+            const previewWaiters=[];
+            const resolvePreviewWaiters = waiters => { for (const resolve of waiters) resolve(); };
+            const preview = ({waitForEdit=false}={}) => {
+              if (replyClosed||turnController.signal.aborted) return waitForEdit?Promise.resolve():undefined;
+              previewQueued=true;
+              const requested=waitForEdit?new Promise(resolve=>previewWaiters.push(resolve)):undefined;
+              const drain = () => {
+                if (replyClosed||turnController.signal.aborted) {
+                  previewQueued=false;
+                  resolvePreviewWaiters(previewWaiters.splice(0));
+                  return;
+                }
+                if (previewPending||!previewQueued) return;
+                const minimumInterval=Math.max(0,Number(config.streamEditIntervalMs||1200));
+                const waitMs=Math.max(0,minimumInterval-(Date.now()-lastEdit));
+                if (waitMs>0) {
+                  if (!previewTimer) previewTimer=setTimeout(()=>{previewTimer=null;drain();},waitMs);
+                  return;
+                }
+                previewQueued=false;
+                previewPending=true;
+                lastEdit=Date.now();
+                const waiters=previewWaiters.splice(0);
+                previewWork=Promise.resolve().then(()=>telegram.editMessageText(cid,status.message_id,renderStreamingPreview(content,lines,{elapsedSeconds:(Date.now()-thoughtStarted)/1000}),{}, {signal:turnController.signal})).catch(()=>{}).finally(()=>{
+                  previewPending=false;
+                  resolvePreviewWaiters(waiters);
+                  if (previewQueued) drain();
+                });
+              };
+              drain();
+              return requested;
             };
             const thinkingPulse=setInterval(()=>{void preview();},Math.max(1000,config.streamEditIntervalMs||1200));
             const sentSavedFiles=new Map();let savedFileSends=0;const savedDeliveryNames=[];let savedPdfDeliveries=0;
@@ -569,7 +594,16 @@ export function createBotHandler({ config, workspaces = createWorkspaces(), sess
                 return Promise.resolve().then(async()=>({ok:true,content:JSON.stringify(await webSearch({...call.args,query:typeof call.args?.query==='string'?redact(call.args.query):call.args?.query},{signal}))})).catch(()=>({ok:false,error:'Public web search unavailable, blocked or returned no usable results. No live facts verified.'}));
               }return call.name==='pin_file'?pinFile(call.args):call.name==='search_database_files'&&business?.searchDatabaseFiles?searchDatabaseFiles(call.args):call.name==='load_database_file'&&business?.loadDatabaseFile?loadDatabaseFile(call.args):call.name==='send_saved_file'&&business?.sendSavedFile?deliverSavedFile(call):call.name==='recall_chat_memory'&&business?.recall?Promise.resolve().then(()=>({ok:true,content:business.recall(message,call.args)})).catch(()=>({ok:false,error:'Memory recall unavailable or invalid query'})):virtualCli && session ? virtualCli.execute(session,call) : { ok:false, error:"CLI disabled or unauthorized; uploaded text is included in workspaceFiles context." };},
               onContent: async value => { if (replyClosed||signal.aborted) return;activity();if(!(outputPolicy.pdf||outputPolicy.files)&&String(value||'').trim())markOutput();content = (outputPolicy.pdf||outputPolicy.files)?'Preparing the requested file. Delivery is not confirmed yet.':presentLive(inlineReplyWithoutPdfClaims(redact(value),requestPrompt)); partialReply=content; await preview(); },
-              onToolStatus: async event => { if (replyClosed||signal.aborted) return; activity();if(event.tools?.length)markOutput(); lines = (event.tools || []).filter(t=>outputPolicy.pdf||!pdfTool(t.name)).slice(-1).map(t => t.status==='failed'?'A step could not be completed.':t.status==='completed'?'Processing the result…':'Working on the request…'); await preview(); },
+              onToolStatus: async event => {
+                if (replyClosed||signal.aborted) return;
+                activity();
+                const toolUpdates = Array.isArray(event.tools) ? event.tools : [];
+                if (!toolUpdates.length) return;
+                markOutput();
+                // Show only bounded, sanitized tool names and normalized states—never arguments or results.
+                lines = toolUpdates.slice(-6).map(tool => formatToolStatusLine(tool?.name, tool?.status));
+                await preview({waitForEdit:true});
+              },
               onPinnedFiles:()=>{if(replyClosed||signal.aborted)return;pinsObserved=true;skippedArtifacts=false;for(const file of artifacts)file.buffer.fill(0);artifacts.length=0;artifactBytes=0;pdfCount=0;},
               onArtifactDeliveryError:()=>{skippedArtifacts=true;},
               onArtifact: (artifact,meta) => {if(replyClosed||signal.aborted||(pinsObserved&&!meta?.pinned))return;activity();markOutput();collectArtifact(artifact,{allowCutoff:meta?.pinned===true,pinned:meta?.pinned===true});},
@@ -587,7 +621,7 @@ export function createBotHandler({ config, workspaces = createWorkspaces(), sess
                 }
                 throw error;
               })
-              .finally(async () => { textFileBuffers.clear();clearInterval(thinkingPulse);replyClosed = true; if (session) sessions.close(session);await previewWork; });
+              .finally(async () => { textFileBuffers.clear();clearInterval(thinkingPulse);replyClosed = true;if(previewTimer){clearTimeout(previewTimer);previewTimer=null;}previewQueued=false;resolvePreviewWaiters(previewWaiters.splice(0));if (session) sessions.close(session);await previewWork; });
             if (stopped||turnController.signal.aborted) return;
             await previewWork;
             if(stopped||turnController.signal.aborted)return;

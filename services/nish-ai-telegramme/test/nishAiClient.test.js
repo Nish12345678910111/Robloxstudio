@@ -82,10 +82,10 @@ describe("Nish AI API Client", () => {
     assert.ok(!result.content.includes("private internal query"));
 
     assert.deepEqual(toolNotifications, [
-      "Tool: search_web — running",
-      "Tool: search_web — completed",
-      "Tool: calculate — running",
-      "Tool: calculate — failed",
+      "Tool: search_web - running",
+      "Tool: search_web - completed",
+      "Tool: calculate - running",
+      "Tool: calculate - failed",
     ]);
 
     assert.equal(result.tools.length, 2);
@@ -232,7 +232,8 @@ describe("Nish AI API Client", () => {
       redactText("Authorization: Bearer secret123", ["secret123"]),
       "Authorization: Bearer [REDACTED]"
     );
-    assert.equal(formatToolStatusLine("search_web", "complete"), "Tool: search_web — completed");
+    assert.equal(formatToolStatusLine("search_web", "complete"), "Tool: search_web - completed");
+    assert.equal(formatToolStatusLine("run_virtual_cli", "error"), "Tool: run_virtual_cli - failed");
   });
 
   it("handles browser-tool handoff gracefully by returning safe fallback continuation", async () => {

@@ -24,12 +24,12 @@ export async function parseRichUpload({filename,buffer,signal}){
     function finish(value){if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);void worker.terminate();if(value?.text)resolve(value);else reject(new Error('Document locked, unsupported, unreadable or over processing limits'));}
     signal?.addEventListener('abort',abort,{once:true});
     worker.once('message',m=>finish(m));worker.once('error',abort);worker.once('exit',abort);
-  }));
+  }),{reserveBytes:pdf?160*1024*1024:128*1024*1024});
   return {files:[{filename:sanitizeWorkspacePath(filename)+'.txt',content:extracted.text}],summaryNote:extracted.summary||(compressed?'Read bounded inert text from compressed content; no execution or nested archive processing.':container?'Read bounded container text/cell values only; no execution, formulas, embedded media or layout interpretation.':office?'Read DOCX main document text only; embedded images and layout are not interpreted.':'Read bounded PDF text/OCR; complex layout, charts, signatures and recognition are not verified.')};
 }
 export async function rasterizeArtifact(file,options={}){
  if(file.mediaType!=='image/svg+xml')return file;
- return withMediaBudget(()=>renderSvgArtifact(file,options));
+ return withMediaBudget(()=>renderSvgArtifact(file,options),{reserveBytes:options.pdf?160*1024*1024:128*1024*1024});
 }
 // Internal: caller must hold the process-wide media admission for the full job.
 async function renderSvgArtifact(file,{pdf=false}={}){
@@ -79,5 +79,5 @@ export async function assembleSvgPdf(files,{filename='document.pdf',signal}={}){
  const buffer=Buffer.from(await document.save({useObjectStreams:true}));
  if(buffer.length>MAX_ASSEMBLED_PDF_BYTES){buffer.fill(0);throw new Error('Assembled PDF output limit');}
  return {filename:sanitizeWorkspacePath(filename).replace(/(?:\.pdf)?$/i,'.pdf'),mediaType:'application/pdf',buffer};
- });
+ },{reserveBytes:160*1024*1024});
 }

@@ -17,5 +17,5 @@ export async function readImageText(buffer,{signal}={}){
    const abort=()=>finish(null),timer=setTimeout(abort,25000);
    signal?.addEventListener('abort',abort,{once:true});worker.on('message',m=>finish(m.text));worker.on('error',abort);worker.on('exit',abort);
   });}finally{png.fill(0);}
- });
+ },{reserveBytes:160*1024*1024});
 }

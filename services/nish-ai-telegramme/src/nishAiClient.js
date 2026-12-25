@@ -48,7 +48,7 @@ export function formatToolStatusLine(name, state) {
   const safeName = sanitizeToolName(name);
   const normalized = normalizeToolState(state);
   const displayState = normalized === "completed" ? "completed" : normalized;
-  return `Tool: ${safeName} — ${displayState}`;
+  return `Tool: ${safeName} - ${displayState}`;
 }
 
 // Buffer JSON objects until complete so streamed tool envelopes cannot expose args.

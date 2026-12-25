@@ -19,7 +19,7 @@ import { createSugaScheduler, sugaConfig } from "../workers/suga/scheduler.js";
 import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
 import { createAutoPingerProcessResourceSampler, createAutoPingerResourceSampler } from "../services/nish-ai-telegramme/src/resourceMetrics.js";
 import { AUTO_PINGER_DATA_TABLE, createAutoPingerStore } from "../workers/suga/storage.js";
-import { AUTO_PINGER_US_SERVER_IDS, getAutoPingerWorkerRegion, isAutoPingerUsServer } from "../workers/suga/regions.js";
+import { AUTO_PINGER_US_SERVER_IDS, getAutoPingerWorkerRegion, getAutoPingerWorkerRegions, isAutoPingerUsServer } from "../workers/suga/regions.js";
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
 
@@ -216,6 +216,9 @@ test("standalone worker authenticates health and metrics routes and fails closed
       const response = await fetch(`${origin}${path}`, { headers: { authorization: `Bearer ${authKey}` } });
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), { ok: true, service: "nish-auto-pinger", region: "us" });
+      const head = await fetch(`${origin}${path}`, { method: "HEAD", headers: { authorization: `Bearer ${authKey}` } });
+      assert.equal(head.status, 200);
+      assert.equal(await head.text(), "", "HEAD probes receive status and representation headers but no body");
     }
     assert.equal((await fetch(`${origin}/us/health/autopinger`, { headers: { authorization: `Bearer ${"b".repeat(64)}` } })).status, 404);
     assert.equal((await fetch(`${origin}/legacy/health/autopinger`, { headers: { authorization: `Bearer ${authKey}` } })).status, 404);
@@ -646,7 +649,7 @@ test("the scheduler routes persisted keyword and ICMP monitor settings to the pr
   assert.deepEqual(saved.map(item => item.result.result), ["keyword_match", "icmp_response"]);
 });
 
-test("separate US Suga workers claim and dispatch only their assigned instance lanes", async () => {
+test("one consolidated Suga worker claims and dispatches all configured US queue lanes", async () => {
   const database = { key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" };
   const instanceIds = [
     ["us", "11111111-1111-4111-8111-111111111111"],
@@ -655,33 +658,33 @@ test("separate US Suga workers claim and dispatch only their assigned instance l
   ];
   const claims = [];
   const dispatches = [];
-
-  for (const [serverRegion, id] of instanceIds) {
-    const scheduler = createSugaScheduler({
-      env: { AUTO_PINGER_REGION: serverRegion },
-      store: {
-        discoverDatabase: () => database,
-        ensureDatabaseSchema: async () => {},
-        claimDueMonitors: async (_database, _limit, options) => {
-          claims.push({ region: serverRegion, regions: options.regions });
-          return [{ id, targetUrl: `https://${serverRegion}.example/health`, method: "GET", serverRegion }];
-        },
-        recordPingResult: async () => true,
+  const scheduler = createSugaScheduler({
+    env: { AUTO_PINGER_REGION: "us", AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3" },
+    store: {
+      discoverDatabase: () => database,
+      ensureDatabaseSchema: async () => {},
+      claimDueMonitors: async (_database, limit, options) => {
+        claims.push({ limit, regions: options.regions });
+        return instanceIds.map(([serverRegion, id]) => ({ id, targetUrl: `https://${serverRegion}.example/health`, method: "GET", serverRegion }));
       },
-      logger: { info() {}, warn() {} },
-      ping: async (monitor, options) => {
-        dispatches.push({
-          monitorRegion: monitor.serverRegion,
-          optionRegion: options.region,
-          optionKeys: Object.keys(options).sort(),
-        });
-        return { result: "http_response", statusCode: 200, latencyMs: 35, checkedAt: "2026-12-12T00:00:00.000Z" };
-      },
-    });
-    assert.deepEqual(await scheduler.tick(), { skipped: false, scannedDatabases: 1, claimed: 1, completed: 1 });
-  }
+      recordPingResult: async () => true,
+    },
+    logger: { info() {}, warn() {} },
+    ping: async (monitor, options) => {
+      dispatches.push({
+        monitorRegion: monitor.serverRegion,
+        optionRegion: options.region,
+        optionKeys: Object.keys(options).sort(),
+      });
+      return { result: "http_response", statusCode: 200, latencyMs: 35, checkedAt: "2026-12-12T00:00:00.000Z" };
+    },
+  });
 
-  assert.deepEqual(claims, instanceIds.map(([region]) => ({ region, regions: [region] })));
+  assert.deepEqual(scheduler.config.claimRegions, instanceIds.map(([region]) => region));
+  assert.equal(scheduler.config.maxConcurrentPings, 6, "one process preserves the former three-by-two ping concurrency");
+  assert.equal(scheduler.config.maxBufferedMonitors, 75, "the combined scan retains the former per-lane buffer capacity");
+  assert.deepEqual(await scheduler.tick(), { skipped: false, scannedDatabases: 1, claimed: 3, completed: 3 });
+  assert.deepEqual(claims, [{ limit: 75, regions: instanceIds.map(([region]) => region) }]);
   assert.deepEqual(dispatches, instanceIds.map(([region]) => ({
     monitorRegion: region,
     optionRegion: region,
@@ -1132,6 +1135,32 @@ test("the worker run loop continues scanning until it receives its stop signal",
   assert.equal(scans, 2);
 });
 
+test("Auto Pinger yields database and network work under shared memory pressure", async () => {
+  const controller = new AbortController();
+  const logs = [];
+  let abortDuringRun = false;
+  let databaseReads = 0;
+  const scheduler = createSugaScheduler({
+    env: { AUTO_PINGER_REGION: "us" },
+    budget: { check: () => {
+      if (abortDuringRun) controller.abort();
+      return { allowed: false, reason: "memory" };
+    } },
+    store: {
+      discoverDatabase: () => { databaseReads++; return null; },
+    },
+    logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
+  });
+
+  assert.deepEqual(await scheduler.tick(), { skipped: true, reason: "memory", scannedDatabases: 0, claimed: 0, completed: 0 });
+  assert.equal(databaseReads, 0, "pressure admission happens before opening or scanning PostgreSQL");
+  abortDuringRun = true;
+  assert.deepEqual(await scheduler.run({ signal: controller.signal }), { stopped: true });
+  assert.equal(databaseReads, 0);
+  assert.match(JSON.stringify(logs), /resource-pressure-pause.*memory/);
+  assert.doesNotMatch(JSON.stringify(logs), /database-not-configured/);
+});
+
 test("worker scheduler configuration is bounded even when environment values are invalid", () => {
   assert.deepEqual(sugaConfig({
     AUTO_PINGER_POLL_INTERVAL_MS: "1",
@@ -1151,10 +1180,14 @@ test("worker scheduler configuration is bounded even when environment values are
   assert.deepEqual(sugaConfig({ AUTO_PINGER_REGION: "us-2" }).claimRegions, ["us-2"]);
   assert.deepEqual(sugaConfig({ AUTO_PINGER_REGION: "us-3" }).claimRegions, ["us-3"]);
   assert.equal(sugaConfig({ AUTO_PINGER_REGION: "legacy" }).region, "us");
-  const maximumAllowed = sugaConfig({ AUTO_PINGER_MAX_CONCURRENT_PINGS: "4", AUTO_PINGER_MAX_BUFFERED_MONITORS: "50" });
-  assert.equal(maximumAllowed.maxConcurrentPings, 4);
-  assert.equal(maximumAllowed.maxBufferedMonitors, 50);
-  const aboveMaximum = sugaConfig({ AUTO_PINGER_MAX_CONCURRENT_PINGS: "5", AUTO_PINGER_MAX_BUFFERED_MONITORS: "51" });
+  assert.deepEqual(getAutoPingerWorkerRegions({ AUTO_PINGER_REGION: "us-2", AUTO_PINGER_CLAIM_REGIONS: "us,us-3,eu" }), ["us", "us-2", "us-3"]);
+  const consolidated = sugaConfig({ AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3" });
+  assert.equal(consolidated.maxConcurrentPings, 6);
+  assert.equal(consolidated.maxBufferedMonitors, 75);
+  const maximumAllowed = sugaConfig({ AUTO_PINGER_MAX_CONCURRENT_PINGS: "6", AUTO_PINGER_MAX_BUFFERED_MONITORS: "150" });
+  assert.equal(maximumAllowed.maxConcurrentPings, 6);
+  assert.equal(maximumAllowed.maxBufferedMonitors, 150);
+  const aboveMaximum = sugaConfig({ AUTO_PINGER_MAX_CONCURRENT_PINGS: "7", AUTO_PINGER_MAX_BUFFERED_MONITORS: "151" });
   assert.equal(aboveMaximum.maxConcurrentPings, 2);
   assert.equal(aboveMaximum.maxBufferedMonitors, 25);
 });
