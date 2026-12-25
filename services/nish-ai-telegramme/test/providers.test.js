@@ -52,7 +52,7 @@ test('DOCX parsing extracts real main document text and rejects non-office ZIP f
  await assert.rejects(()=>parseRichUpload({filename:'danger.docx',buffer:zip([['word/document.xml','<!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><w:t>&x;</w:t>']])}));
 });
 test('configured short credentials and passwords are redacted without artificial provider key minimums',()=>{
- const lines=[];const logger=createLogger({secrets:['abc','owner-private'],sink:{log:x=>lines.push(x)}});logger.info('abc owner-private',{password:'never print',value:'abc'});assert.doesNotMatch(lines.join(''),/abc|owner-private|never print/);
+ const lines=[];const logger=createLogger({secrets:['abc','owner-private','postgres://neon-secret'],sink:{log:x=>lines.push(x)}});logger.info('abc owner-private',{password:'never print',NEON_DATABASE_1:'postgres://neon-secret',value:'abc'});assert.doesNotMatch(lines.join(''),/abc|owner-private|never print|neon-secret/);
 });
 test('bot public page tool handoffs use bounded reader and preserve exact callId',async()=>{
  const {createNishAiClient}=await import('../src/nishAiClient.js');let round=0,last;

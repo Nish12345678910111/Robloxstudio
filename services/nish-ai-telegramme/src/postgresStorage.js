@@ -102,6 +102,10 @@ export async function postgresTier(url,index,PoolType){
   for(const [ordinal,f] of files.entries())await insertFile(client,tenant,f,ordinal);
  }
  return {name:`database-${index+1}`,
+  databaseSize:(tenant='default')=>operation(tenant,async c=>{
+   const r=await c.query('SELECT pg_database_size(current_database())::bigint AS bytes');
+   return String(r.rows[0]?.bytes??'');
+  }),
   read:tenant=>operation(tenant,async c=>{
    const r=await c.query('SELECT revision,body,octet_length(body::text) AS bytes FROM public.telegram_ai_memory WHERE tenant=$1',[tenant]);if(!r.rows.length)return null;
    if(Number(r.rows[0].bytes)>MAX)throw new Error('Snapshot limit');
@@ -116,7 +120,7 @@ export async function postgresTier(url,index,PoolType){
   searchFiles:(tenant,scope,query,ids)=>operation(tenant,async c=>{
    const tokens=query.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.slice(0,8)||[];if(!tokens.length)return [];
    return (await c.query(`SELECT id,filename FROM public.telegram_ai_database WHERE tenant=$1 AND scope=$2 AND id=ANY($4::text[])
-    AND NOT EXISTS(SELECT 1 FROM unnest($3::text[]) AS term WHERE strpos(lower(filename||' '||extracted),term)=0) LIMIT 10`,[tenant,scope,tokens,ids])).rows;
+    AND NOT EXISTS(SELECT 1 FROM unnest($3::text[]) AS term WHERE strpos(lower(filename||' '||extracted),term)=0) ORDER BY lower(filename),id LIMIT 10`,[tenant,scope,tokens,ids])).rows;
   }),
   readFile:(tenant,scope,selector)=>operation(tenant,async c=>{
    const r=await c.query(`SELECT * FROM public.telegram_ai_database WHERE tenant=$1 AND scope=$2

@@ -2,7 +2,7 @@ const BEARER_PATTERN = /\bBearer\s+[^\s"',;)]+/gi;
 const TELEGRAM_TOKEN_PATTERN = /\b\d{6,14}:[A-Za-z0-9_-]{25,64}\b/g;
 const DB_URL_PATTERN = /\bpostgres(?:ql)?:\/\/[^\s"',;)]+/gi;
 const AUTH_HEADER_KEY_PATTERN = /^(authorization|x-telegram-bot-api-secret-token|cookie|set-cookie|x-database-connection-key)$/i;
-const SECRET_KEY_PATTERN = /(token|secret|password|authorization|connection_key|api_key|database_url)/i;
+const SECRET_KEY_PATTERN = /(token|secret|password|authorization|connection_key|api_key|database_url|neon_database_\d+)/i;
 
 export function redactText(input, extraSecrets = []) {
   let text = String(input ?? "");

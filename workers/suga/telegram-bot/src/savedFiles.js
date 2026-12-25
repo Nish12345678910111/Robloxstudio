@@ -21,7 +21,8 @@ export function createSavedFiles({db,auth,now,flush}){
   },
   list(message){return db.prepare('SELECT id,filename,created FROM saved_files WHERE scope=? ORDER BY created DESC,id LIMIT 20').all(scopeOf(message));},
   load(message){return db.prepare('SELECT id,extracted FROM saved_files WHERE scope=? ORDER BY created,id LIMIT 20').all(scopeOf(message)).flatMap(r=>JSON.parse(r.extracted).map(f=>({...f,filename:savedWorkspaceName(r.id,f.filename)})));},
-  get(message,id){if(!/^[a-f0-9]{24}$/.test(id))throw new Error('Invalid file ID');const row=db.prepare('SELECT filename,raw FROM saved_files WHERE scope=? AND id=?').get(scopeOf(message),id);if(!row)throw new Error('File not found');return{filename:row.filename,buffer:Buffer.from(row.raw,'base64')};},
+  get(message,id){if(!/^[a-f0-9]{24}$/.test(id))throw new Error('Invalid file ID');const row=db.prepare('SELECT filename,raw,extracted FROM saved_files WHERE scope=? AND id=?').get(scopeOf(message),id);if(!row)throw new Error('File not found');return{filename:row.filename,buffer:Buffer.from(row.raw,'base64'),extracted:row.extracted};},
+  searchIndex(message,id){if(!/^[a-f0-9]{24}$/.test(id))throw new Error('Invalid file ID');return db.prepare('SELECT filename,extracted FROM saved_files WHERE scope=? AND id=?').get(scopeOf(message),id)||null;},
   remove(message,id){if(!/^[a-f0-9]{24}$/.test(id))throw new Error('Invalid file ID');return db.prepare('DELETE FROM saved_files WHERE scope=? AND id=?').run(scopeOf(message),id).changes;},
   forget(scope){db.prepare('DELETE FROM saved_files WHERE scope=?').run(scope);},
  };

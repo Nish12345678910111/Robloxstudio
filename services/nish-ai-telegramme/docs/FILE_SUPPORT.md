@@ -5,18 +5,25 @@
 In authenticated private Telegram chats, uploads are saved as original bytes plus
 successfully extracted, redacted text in a dedicated `saved_files` SQLite table.
 `user_preferences` stores explicit “call me …” and “reply/speak/talk …” preferences.
-The existing storage checkpoint contains these tables alongside business state:
-**configured local SQLite → configured PostgreSQL URL(s) → labeled temporary memory**.
-One database is enough (`DATABASE_URL`); no second database is required.
+The existing storage checkpoint contains these tables alongside business state. With no
+Neon slot configured, the legacy order is **configured local SQLite → configured PostgreSQL
+URL(s) → labeled temporary memory**; one database is enough (`DATABASE_URL`). When any
+`NEON_DATABASE_1`–`NEON_DATABASE_3` slot is set, Telegram uses only those Neon databases
+for durable state and does not fall back to local SQLite or legacy URL aliases.
 
 Tables are created automatically in the working SQLite database. PostgreSQL stores
 original BYTEA bytes and extracted text in **`public.telegram_ai_database`**, and the remaining
 version3 state (including notes, preferences, auth, reminders and receipts) in
 **`public.telegram_ai_memory`**. This is not unlimited object storage, a per-user database or
-replication to every configured database. Only the first writable tier receives a changed checkpoint; all configured
-tiers are inspected on startup to find the latest revision. Use one writer/replica.
-Do not remove a database URL without migrating the newest state. If a configured store
-cannot be verified at startup, existing durable data is isolated rather than overwritten.
+replication to every configured database. A changed checkpoint is written to one active
+tier; all configured tiers are inspected on startup to find the latest revision. Neon-only
+mode moves that active checkpoint forward at its soft size threshold; legacy mode retains
+its first-writable-tier behavior. Use one writer/replica. Do not remove a database URL
+without migrating the newest state. If a configured store cannot be verified at startup,
+existing durable data is isolated rather than overwritten. Numbered file-source reads remain
+specific; an explicit all-databases search aggregates configured sources and verifies every
+result against current ownership/deletion state before loading, so older slot copies cannot
+revive removed files.
 
 Accepted uploads have a hard2MiB cap, including audio/video originals. Saved-file
 budgets:20 files and4MiB encoded+extracted bytes per user/chat;64 files and4MiB globally.

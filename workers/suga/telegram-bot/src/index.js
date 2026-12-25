@@ -40,7 +40,7 @@ export async function startApplication(env = process.env, { telegramFactory = cr
 
   const logger = createLogger({
     secrets: [
-      ...Object.entries(env).filter(([key])=>/(TOKEN|SECRET|API_KEY|DATABASE_URL(?:_?\d+)?|PASSWORD)$/.test(key)).map(([,value])=>value),
+...Object.entries(env).filter(([key])=>/(TOKEN|SECRET|API_KEY|DATABASE_URL(?:_?\d+)?|NEON_DATABASE_\d+|PASSWORD)$/.test(key)).map(([,value])=>value),
       env.GOOGLE_DOCS_ACCESS_TOKEN,
       env.BOT_CHAT_PASSWORD,
       env.BOT_OWNER_PASSWORD,
@@ -109,7 +109,7 @@ export async function startApplication(env = process.env, { telegramFactory = cr
     config,
     resourceBudget:createResourceBudget({env}),
     workspaces, sessions, virtualCli, business, media,
-    secrets:[...Object.entries(env).filter(([key])=>/(TOKEN|SECRET|API_KEY|DATABASE_URL(?:_?\d+)?|PASSWORD)$/.test(key)).map(([,value])=>value), env.GOOGLE_DOCS_ACCESS_TOKEN, env.BOT_CHAT_PASSWORD, env.BOT_OWNER_PASSWORD, env.OPENAI_API_KEY, env.GOOGLE_OAUTH_CLIENT_SECRET, env.GOOGLE_OAUTH_REFRESH_TOKEN, config.telegramBotToken, config.apiToken, config.virtualCliToken, env.CLOUDFLARE_TUNNEL_TOKEN].filter(Boolean),
+    secrets:[...Object.entries(env).filter(([key])=>/(TOKEN|SECRET|API_KEY|DATABASE_URL(?:_?\d+)?|NEON_DATABASE_\d+|PASSWORD)$/.test(key)).map(([,value])=>value), env.GOOGLE_DOCS_ACCESS_TOKEN, env.BOT_CHAT_PASSWORD, env.BOT_OWNER_PASSWORD, env.OPENAI_API_KEY, env.GOOGLE_OAUTH_CLIENT_SECRET, env.GOOGLE_OAUTH_REFRESH_TOKEN, config.telegramBotToken, config.apiToken, config.virtualCliToken, env.CLOUDFLARE_TUNNEL_TOKEN].filter(Boolean),
     aiClient,
     telegram,
     rateLimiter,

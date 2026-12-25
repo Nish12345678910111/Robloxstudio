@@ -3,7 +3,8 @@
 “AI database” is the display name; the physical SQL table is **public.telegram_ai_database**
 (lowercase, underscore, no quoted space). One file is one row, not one row per byte.
 `content BYTEA` stores the original byte array. There is no bucket client, bucket URL
-or bucket fallback in this bot. No new connection environment variable is required.
+or bucket fallback in this bot. For Telegram-only Neon storage, use `NEON_DATABASE_1` through
+`NEON_DATABASE_3`; legacy PostgreSQL aliases remain available only when Neon slots are absent.
 
 ## Schema and scope
 
@@ -49,13 +50,14 @@ someone else and is left untouched, not used as a migration source. Startup unce
 continues to prohibit durable overwrites across tiers. Failed migrations can be retried
 once the underlying issue is resolved; no destructive bucket migration is necessary.
 
-## Local-first still applies
+## Legacy local-first mode (when Neon slots are absent)
 
-Existing order is persistent Suga/local SQLite first, then configured PostgreSQL targets,
-then labeled temporary RAM—not replication. Automatic target setup/migration runs on
-startup even when local wins, but a new file stored only locally is not automatically
-copied into every database. Preserve every configured source when recovering newest
-state. Do not simply remove a local path or database URL to force migration.
+Without a nonempty `NEON_DATABASE_*` slot, the existing order is persistent Suga/local
+SQLite first, then configured legacy PostgreSQL targets, then labeled temporary RAM—not
+replication. Automatic target setup/migration runs on startup even when local wins, but a
+new file stored only locally is not automatically copied into every database. Preserve
+every configured source when recovering newest state. Do not simply remove a local path
+or database URL to force migration.
 
 SQLite logical saved_files/checkpoints and in-memory snapshots retain base64 for
 compatibility; only PostgreSQL file rows switch to BYTEA. The existing 8 MiB snapshot,
@@ -63,16 +65,25 @@ file counts, per-user/global saved-file quotas, timeouts and numbered URL aliase
 This is not unlimited storage or universal interpretation of proprietary/encrypted files.
 No live Neon/PostgreSQL/Suga/provider deployment verification is implied by local tests.
 
+When any of `NEON_DATABASE_1`–`NEON_DATABASE_3` is set on the Telegram service, Neon is
+the exclusive durable backend: no local SQLite or legacy/Aiven URL fallback is used.
+The bot reads every configured Neon target on startup and writes the latest complete
+checkpoint to the active slot, rolling forward at 90% of the optional
+`NEON_DATABASE_MAX_BYTES` budget (500 MiB default). This app-side threshold is not a
+provider quota. On recovery, the highest complete verified checkpoint is authoritative; stale snapshots are not unioned. Numbered file searches stay source-specific, while an explicit `database:"all"` request aggregates owned-file matches across configured targets and validates reads against current state. See [Telegram Neon setup and failure behavior](TELEGRAM_DATABASE_FILES.md#telegram-only-neon-persistence-and-rollover).
+
 Stop older bot instances before upgrading; do not run old and new adapters together.
 Old code reads public.files and cannot understand the new BYTEA layout. Rolling back
 to that code after migration requires an explicit tested data downgrade or restoration
 from backup, not just redeploying an old commit.
 
-## Save AI memory to PostgreSQL even when local storage works
+## Legacy PostgreSQL mirror when Neon slots are absent
 
-Set `AI_MEMORY_DATABASE_MIRROR=true` in the **Telegram service's Suga environment**
-and redeploy. Keep the existing numbered PostgreSQL URLs; do not paste secrets into
-chat. Default `false` preserves the original local-first/failover-only behavior.
+`AI_MEMORY_DATABASE_MIRROR=true` applies only when no `NEON_DATABASE_*` slot is
+configured on the Telegram service. Neon-exclusive mode disables this old mirror setting.
+For legacy mode, set it in the **Telegram service's Suga environment** and redeploy.
+Keep the existing numbered PostgreSQL URLs; do not paste secrets into chat. Default
+`false` preserves the original local-first/failover-only behavior.
 With mirroring enabled, a successful local checkpoint is also written to each
 configured PostgreSQL tier: memory/business state goes to `public.telegram_ai_memory`, and
 original saved-file bytes go to `public.telegram_ai_database`. This mirrors the bounded

@@ -4,7 +4,8 @@
 
 Each admitted AI turn records the current sanitized request (up to4000characters) in
 `chat_requests`, scoped to the actual authenticated Telegram chat/user. The table is
-included in the existing local-first/PostgreSQL checkpoints. It holds only the latest
+included in the existing storage checkpoint (legacy local-first/PostgreSQL mode or the
+exclusive Telegram Neon mode). It holds only the latest
 request per scope, not unlimited chat history. Caught failures save up to1500characters
 of partial assistant text and mark the request interrupted. A crash can leave pending
 state without partial text, but the original saved request remains available when its

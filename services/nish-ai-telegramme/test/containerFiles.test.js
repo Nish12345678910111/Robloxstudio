@@ -53,8 +53,8 @@ test('unknown and extensionless Unicode text is readable; env secret values stay
  for(const filename of ['README','file.custom-extension','.env.production','source.unlisted'])assert.equal(parseUploadedFileBuffer({filename,buffer:Buffer.from('hello fields')}).files[0].content,'hello fields');
  const utf16=Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('Name\tTotal\nTea\t25','utf16le')]);
  assert.match(parseUploadedFileBuffer({filename:'sheet.tsv',buffer:utf16}).files[0].content,/Tea\t25/);
- const content=parseUploadedFileBuffer({filename:'.env',buffer:Buffer.from('PUBLIC_PORT=3000\nOPENAI_API_KEY=fake-user-secret\nexport BOT_PASSWORD="fake-password"\nDATABASE_URL=postgresql://fake\n')}).files[0].content;
- assert.match(content,/PUBLIC_PORT=3000/);assert.match(content,/OPENAI_API_KEY=\[REDACTED_SECRET\]/);assert.doesNotMatch(content,/fake-user-secret|fake-password|postgresql:\/\/fake/);
+ const content=parseUploadedFileBuffer({filename:'.env',buffer:Buffer.from('PUBLIC_PORT=3000\nOPENAI_API_KEY=fake-user-secret\nexport BOT_PASSWORD="fake-password"\nDATABASE_URL=postgresql://fake\nNEON_DATABASE_1=postgresql://neon-secret\n')}).files[0].content;
+ assert.match(content,/PUBLIC_PORT=3000/);assert.match(content,/OPENAI_API_KEY=\[REDACTED_SECRET\]/);assert.match(content,/NEON_DATABASE_1=\[REDACTED_SECRET\]/);assert.doesNotMatch(content,/fake-user-secret|fake-password|postgresql:\/\/fake|neon-secret/);
  const pem=parseUploadedFileBuffer({filename:'test.pem',buffer:Buffer.from('-----BEGIN PRIVATE KEY-----\nfake-key-data\n-----END PRIVATE KEY-----')}).files[0].content;assert.equal(pem,'[REDACTED_PRIVATE_KEY]');
  assert.throws(()=>parseUploadedFileBuffer({filename:'file.unknown',buffer:Buffer.from([0,0,0,1])}));
  assert.throws(()=>parseUploadedFileBuffer({filename:'file.unknown',buffer:Buffer.from('PK\x03\x04zip')}));

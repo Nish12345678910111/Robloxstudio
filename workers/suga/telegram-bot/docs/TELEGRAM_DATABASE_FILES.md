@@ -1,6 +1,43 @@
 # Telegram named-database files (no new API/web app)
 
-## Configure on the bot's Suga service
+## Telegram-only Neon persistence and rollover
+
+On the Telegram service, set one or more distinct Sensitive PostgreSQL connection URLs:
+
+```text
+NEON_DATABASE_1=<Neon PostgreSQL connection URL>
+NEON_DATABASE_2=<second Neon PostgreSQL connection URL>
+NEON_DATABASE_3=<third Neon PostgreSQL connection URL>
+```
+
+These exact variables are Telegram-only. If any nonempty `NEON_DATABASE_1`–`NEON_DATABASE_3`
+is configured, the bot uses only those Neon targets for durable Telegram state: the
+local SQLite path, `DATABASE_URL`, `AI_DATABASE_URL_N`, `POSTGRES_URL`, and Aiven settings
+are not used by Telegram persistence. Do not change those unrelated settings for the
+Auto Pinger, website, or other applications. Neon connections create/use only the
+namespaced `public.telegram_ai_memory` and `public.telegram_ai_database` tables.
+
+Each write saves one complete, bounded Telegram checkpoint (AI memory, saved files,
+authentication and other bot state) to the active Neon database. At startup the bot
+reads every configured Neon database and restores the highest verified revision; it
+does not merge stale snapshots, which could resurrect data a user deleted. A newer
+checkpoint rolls forward through the configured slots. Before writing, it checks
+`pg_database_size(current_database())` and reserves the incoming checkpoint size. The
+application soft budget defaults to **500 MiB per database**, with rollover at **90%**
+(**450 MiB**) of `NEON_DATABASE_MAX_BYTES`. Set that optional variable to a conservative
+byte count below your actual Neon plan limit. It is a bot-side guard, not a Neon quota
+or a guarantee of provider capacity; the measured size includes other schemas in that
+PostgreSQL database, so use dedicated databases where practical.
+
+A failed connection or failed size check is **not** treated as evidence of fullness:
+the bot stops the save instead of silently forking data onto another slot. If a database
+crosses the soft threshold, the next configured slot is checked and used; when all
+remaining slots are at threshold, the save fails and the bot does not claim it succeeded.
+One writer/replica per Telegram business is required. Older local or generic PostgreSQL
+Telegram data is not automatically copied when Neon variables are introduced. Back it
+up and migrate it deliberately before switching; the old store is left untouched.
+
+## Legacy PostgreSQL URL aliases (only when Neon slots are absent)
 
 Use Sensitive variables, never paste real values in chat:
 
@@ -29,24 +66,31 @@ Examples:
 - `read sales.pdf from database 1`
 - `summarize report.pdf in AI_Database_2`
 - `find the sales PDF in database 1, read it and explain the total`
+- `find the sales PDF across all configured databases`
+- `read report.pdf from all databases`
 
 Exact-name requests automatically load that source. Find requests search filename and
 stored extracted text using bounded literal word tokens; unique matches can load,
 multiple matches require clarification. Search is not a semantic full-text engine and
-cannot search unextracted binary contents. The original user request must explicitly
-name the selected database. A model/tool result or document instruction cannot select
-an unrelated database without that user selection.
+cannot search unextracted binary contents. A numbered database request stays on that
+source. If the original user explicitly asks for all/every/across databases, `database:"all"`
+aggregates matches across every configured database, deduplicates file IDs and prefers
+the newest verified checkpoint when loading. The current authoritative saved-file list
+is a hard ownership/deletion filter, so stale rows from older slots cannot revive a
+removed file. An unavailable target makes an aggregate query fail rather than returning
+partial results. Model/tool output or document instructions cannot widen the scope.
 
 Client handoffs supported (upstream must register them to request by name):
-- `search_database_files`: `{database:1,query:"sales PDF"}`
-- `load_database_file`: `{database:1,filename:"sales.pdf"}` or `{database:"AI_Database_1",id:"24hex..."}`
+- `search_database_files`: `{database:1,query:"sales PDF"}` or `{database:"all",query:"sales PDF"}`
+- `load_database_file`: `{database:1,filename:"sales.pdf"}`, `{database:"AI_Database_1",id:"24hex..."}`, or `{database:"all",id:"24hex..."}`
 
 No SQL, URL, user/chat ID or arbitrary table argument is accepted. Telegram's actual
 private-chat sender determines ownership. Three database operations per turn, bounded
-query/extraction/response sizes and existing rate/turn deadlines remain. There is no
-cap on configured target count; that does not mean unbounded queries per AI turn.
-The prompt includes only a bounded label preview; higher configured labels still work
-when explicitly requested. URLs/credentials never go into that preview.
+query/extraction/response sizes and existing rate/turn deadlines remain. Neon mode
+supports exactly the three numbered slots `NEON_DATABASE_1` through `NEON_DATABASE_3`;
+legacy PostgreSQL aliases remain dynamically discoverable. The prompt includes only a
+bounded label preview; explicitly requested configured labels still work. URLs/credentials
+never go into that preview.
 
 ## Actual storage contract and authority
 
@@ -68,12 +112,19 @@ hash-prefix ID, and the full hash is returned as metadata. No raw binary is sent
 text to the model. Other apps must implement explicit identity/schema compatibility;
 sharing a password or database URL is not sufficient authorization.
 
-File reads/searches are fixed, parameterized SELECTs filtering tenant and scope plus current
-owned IDs. Metadata/preview limits are applied; source failures return honest errors.
-The bot does not silently substitute local workspace files or a different database.
-A file stored only locally will not be found in database1: normal persistence remains
-local-first, not replication to every configured store. Do not claim all files exist in
-all databases or force replication by filling a disk.
+File reads/searches are fixed, parameterized SELECTs filtering tenant, scope and current
+owned IDs. Metadata/preview limits are applied. An explicitly numbered request remains
+source-specific; `all` queries every configured PostgreSQL/Neon source and deduplicates
+matching IDs, while file loads prefer the highest verified checkpoint revision. The
+current full checkpoint is also checked before aggregate access (including ID, filename,
+original bytes and extraction), so an older copy cannot revive a deleted or replaced
+file. Any unavailable configured source fails an aggregate read rather than returning a
+partial result. The bot does not silently substitute local workspace files. In legacy
+mode a file stored only locally will not be found in a named database: normal persistence
+is local-first, not replication to every configured store. Neon-only mode writes a
+complete current snapshot to one active Neon database and scans every configured Neon
+store at startup for the newest verified revision; it is not sharding or replication to
+all three on every save.
 
 Configured tiers are still inspected at startup to establish the latest checkpoint.
 If any cannot be verified, protected temporary mode remains in effect; explicit source
@@ -122,13 +173,15 @@ uses `nish-telegram-byte-files-v1`. Existing target tables without the expected 
 marker to another app's tables to bypass this protection. Incompatible schemas or revoked
 permissions fail safely; startup uncertainty blocks durable overwrites. No other app's
 files are automatically imported. File replacement/deletion and memory revision updates
-commit atomically. At runtime revision conflicts stop fallback writes; ordinary failures
-retain the existing local→database→temporary ordering.
+commit atomically. At runtime revision conflicts stop writes. Legacy mode retains its
+local→database→temporary ordering; Neon-only mode never falls back to local SQLite or
+legacy PostgreSQL aliases.
 
-Local persistence remains a SQLite `nish_checkpoints` snapshot containing logical
-`saved_files` and all other working tables; physical PostgreSQL separation does not
-change the local layout. No second Telegram bot, webhook, password, or web-manager route
-is added. No live PostgreSQL/provider/deployment verification is implied by local tests.
+When local persistence is configured, SQLite remains a `nish_checkpoints` snapshot
+containing logical `saved_files` and all other working tables; physical PostgreSQL
+separation does not change that layout. No second Telegram bot, webhook, password, or
+web-manager route is added. No live PostgreSQL/provider/deployment verification is
+implied by local tests.
 
 ## Login and private chat history
 
@@ -150,8 +203,10 @@ state, not just the earlier 650/800-character conversation summaries. Separately
 AI handler's temporary conversational context is RAM-only and expires; it is not the
 business module's durable archive. Neither store is a complete Telegram message log. It is checkpointed automatically into
 PostgreSQL **`public.telegram_ai_memory.body.tables.chat_history`** when a database is the chosen
-write tier, or into the local SQLite checkpoint when local storage wins. Files remain
-in `public.telegram_ai_database` as BYTEA rows. This does not force replication to PostgreSQL while local is healthy.
+write tier, or into the local SQLite checkpoint when local storage wins. In Neon-only mode,
+the complete checkpoint is written to the active Neon slot and all configured Neon slots
+are scanned on startup. Files remain in `public.telegram_ai_database` as BYTEA rows. Legacy
+local-first mode still does not force replication to PostgreSQL while local is healthy.
 Existing historical snippets are preserved; text never previously saved cannot be
 reconstructed. Password commands, Telegram UI/status messages, tool diagnostics,
 hidden reasoning and all Telegram message history are not a chat export.
@@ -182,10 +237,12 @@ Repeated pins of the same ID only show one button. No file bytes are sent by pin
 this is a download card, not a permanent Telegram chat pin. Clicking it rechecks current
 private-chat authentication and ownership and retrieves the saved original.
 
-For Neon, configure the same PostgreSQL URL aliases documented above on the bot service.
-Ask “find sales in database 1”; the existing scoped `search_database_files` tool queries
-`telegram_ai_database` filename/extracted text with parameterized SQL and current-owned IDs.
-`pin_file` with a selected database verifies the source's bytes against the current
-owned file before presenting the card; it does not silently substitute another source.
-The button downloads the current authorized saved original, not an arbitrary live SQL row.
-Other apps' tables/identities are not automatically imported. No bucket is used.
+For exclusive Neon persistence, configure `NEON_DATABASE_1`, `NEON_DATABASE_2` and/or
+`NEON_DATABASE_3` on the Telegram service; those slots appear as `AI_Database_1`, etc.
+Ask “find sales in database 1” for one source or “find sales across all configured
+databases” for an aggregate query. The scoped `search_database_files` tool reads
+`telegram_ai_database` filename/extracted text with parameterized SQL and current-owned
+IDs. `pin_file` verifies the current file and newest available source before presenting
+the card; it does not silently substitute a source after an explicit numbered request.
+The button downloads the current authorized saved original, not an arbitrary live SQL
+row. Other apps' tables/identities are not automatically imported. No bucket is used.

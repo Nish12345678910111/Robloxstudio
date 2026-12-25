@@ -33,6 +33,9 @@ const ENV = {
   TEMPAICHAT_API_TOKEN: "upstream-secret",
   BOT_CHAT_PASSWORD: "private-password",
   DATABASE_URL: "postgres://bot:secret@bot-db.example/bot",
+  NEON_DATABASE_1: "postgres://telegram:secret@neon-one.example/bot",
+  NEON_DATABASE_2: "postgres://telegram:secret@neon-two.example/bot",
+  NEON_DATABASE_3: "postgres://telegram:secret@neon-three.example/bot",
 };
 
 class FakeChild extends EventEmitter {
@@ -104,6 +107,9 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.TEMPAICHAT_API_TOKEN, "upstream-secret");
   assert.equal(telegram.BOT_CHAT_PASSWORD, "private-password");
   assert.equal(telegram.DATABASE_URL, ENV.DATABASE_URL);
+  assert.equal(telegram.NEON_DATABASE_1, ENV.NEON_DATABASE_1);
+  assert.equal(telegram.NEON_DATABASE_2, ENV.NEON_DATABASE_2);
+  assert.equal(telegram.NEON_DATABASE_3, ENV.NEON_DATABASE_3);
   assert.equal(telegram.PORT, "3000");
   assert.equal(telegram.AIVEN_DATABASE_URL, undefined);
   assert.equal(telegram.AUTO_PINGER_REGION, "us");
@@ -114,6 +120,9 @@ test("combined Suga deployment passes each process only its own service variable
   assert.doesNotMatch(JSON.stringify(telegram), /proxy/i);
 
   assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
+  assert.equal(worker.NEON_DATABASE_1, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
+  assert.equal(worker.NEON_DATABASE_2, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
+  assert.equal(worker.NEON_DATABASE_3, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
   assert.equal(worker.AUTO_PINGER_REGION, "us");
   assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
   assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined, "worker-only processes do not need the dashboard auth key");

@@ -18,7 +18,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
   env={...env,BOT_CHAT_PASSWORD:env.BOT_CHAT_PASSWORD||env.CHAT_KEY,BUSINESS_DB_PATH:env.BUSINESS_DB_PATH||env.SQLITE_PATH};
   if(!env.BOT_CHAT_PASSWORD)return null;
   if(typeof env.BOT_CHAT_PASSWORD!=='string'||!env.BOT_CHAT_PASSWORD.trim()||env.BOT_CHAT_PASSWORD.length>4096)throw new Error('A nonempty chat password is required');
-  const secretValues=Object.entries(env).filter(([key])=>/(TOKEN|SECRET|API_KEY|DATABASE_URL(?:_?\d+)?|PASSWORD)$/.test(key)).map(([,value])=>value);
+  const secretValues=Object.entries(env).filter(([key])=>/(TOKEN|SECRET|API_KEY|DATABASE_URL(?:_?\d+)?|NEON_DATABASE_\d+|PASSWORD)$/.test(key)).map(([,value])=>value);
   const redact=value=>redactText(value,secretValues);
   const docs=createBusinessReader(env);
   reader ||= docs.read;
@@ -106,9 +106,9 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
   }
   let lastStorageAlert=-Infinity,agentBusy=false;
   async function storageAlert(error){
-    if(!['ERR_SQLITE_ERROR','SQLITE_FULL','SQLITE_IOERR'].includes(error?.code)||now()-lastStorageAlert<3600000)return;
+    if(!['ERR_SQLITE_ERROR','SQLITE_FULL','SQLITE_IOERR','NEON_STORAGE_FAILURE'].includes(error?.code)||now()-lastStorageAlert<3600000)return;
     lastStorageAlert=now();
-    try{const owner=auth.list().find(m=>m.role==='owner');if(owner)await telegram.sendMessage(owner.scope.split(':')[0],'Business storage checkpoint failed or reached its quota. Check /storage, mounted storage and database availability; do not assume recent changes are durable.',{}, {signal:AbortSignal.timeout(5000),maxRetries:0});}catch{/* Never expose raw storage errors. */}
+    try{const owner=auth.list().find(m=>m.role==='owner');if(owner)await telegram.sendMessage(owner.scope.split(':')[0],storage.neonOnly?'Telegram Neon checkpoint failed or reached its soft rollover budget. Check /storage, Neon connectivity and NEON_DATABASE_MAX_BYTES; do not assume recent changes are durable.':'Business storage checkpoint failed or reached its quota. Check /storage, mounted storage and database availability; do not assume recent changes are durable.',{}, {signal:AbortSignal.timeout(5000),maxRetries:0});}catch{/* Never expose raw storage errors. */}
   }
   async function dailyReview(signal){
     if(!dailySummarize||storage.mode==='memory'||storage.uncertain)return;
@@ -244,29 +244,36 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
     async searchDatabaseFiles(message,args){
       if(['group','supergroup'].includes(message?.chat?.type))throw new Error('Saved-file access is private-chat only');
       if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!['database','query'].includes(k))||typeof args.query!=='string'||!args.query.trim()||args.query.length>200)throw new Error('Invalid search');
-      const number=String(args.database).match(/^(?:AI_Database_)?([1-9]\d*)$/i)?.[1];if(!number||!Number.isSafeInteger(Number(number)))throw new Error('Invalid database');
-      const own=savedFiles.list(message);if(!own.length)return [];
-      const rows=await storage.searchDatabaseFiles(`AI_Database_${Number(number)}`,`${message.chat.id}:${message.from.id}`,args.query,own.map(f=>f.id));
-      return rows.filter(row=>own.some(f=>f.id===row.id&&f.filename===row.filename)).slice(0,10);
+      const requested=String(args.database??'').trim(),aggregate=requested.toLowerCase()==='all',number=requested.match(/^(?:AI_Database_)?([1-9]\d*)$/i)?.[1];
+      if(!aggregate&&(!number||!Number.isSafeInteger(Number(number))))throw new Error('Invalid database');
+      const label=aggregate?'all':`AI_Database_${Number(number)}`,own=savedFiles.list(message);if(!own.length)return [];
+      const tokens=args.query.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.slice(0,8)||[];if(!tokens.length)return [];
+      const rows=await storage.searchDatabaseFiles(label,`${message.chat.id}:${message.from.id}`,args.query,own.map(f=>f.id)),byId=new Map(own.map(f=>[f.id,f]));
+      return rows.filter(row=>{
+        const current=byId.get(row.id);if(!current||current.filename!==row.filename)return false;
+        const index=savedFiles.searchIndex(message,row.id);if(!index||index.filename!==current.filename)return false;
+        const text=`${index.filename} ${index.extracted}`.toLowerCase();return tokens.every(token=>text.includes(token));
+      }).slice(0,10).map(row=>({id:row.id,filename:row.filename,database:row.database||(aggregate?undefined:label),...(Array.isArray(row.sources)&&row.sources.length>1?{sources:row.sources}: {})}));
     },
     async loadDatabaseFile(message,args){
       if(['group','supergroup'].includes(message?.chat?.type))throw new Error('Saved-file access is private-chat only');
       if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!['database','id','filename'].includes(k))||Boolean(args.id)===Boolean(args.filename))throw new Error('Expected database and one file selector');
-      const number=String(args.database).match(/^(?:AI_Database_)?([1-9]\d*)$/i)?.[1];if(!number||!Number.isSafeInteger(Number(number)))throw new Error('Invalid database label');
-      const label=`AI_Database_${Number(number)}`;
+      const requested=String(args.database??'').trim(),aggregate=requested.toLowerCase()==='all',number=requested.match(/^(?:AI_Database_)?([1-9]\d*)$/i)?.[1];
+      if(!aggregate&&(!number||!Number.isSafeInteger(Number(number))))throw new Error('Invalid database label');
+      const label=aggregate?'all':`AI_Database_${Number(number)}`;
       if(args.id&&!(typeof args.id==='string'&&/^[a-f0-9]{24}$/.test(args.id)))throw new Error('Invalid file ID');
       if(args.filename&&(typeof args.filename!=='string'||args.filename.length>120))throw new Error('Invalid filename');
-      // Current authoritative ownership/deletion wins over old copies in a selected tier.
+      // The current authoritative file list wins over stale copies in any older tier.
       const own=savedFiles.list(message).filter(f=>args.id?f.id===args.id:f.filename.toLowerCase()===args.filename.toLowerCase());
       if(own.length!==1)throw new Error('Current saved file missing or ambiguous');
       const scope=`${message.chat.id}:${message.from.id}`;
       const row=await storage.readDatabaseFile(label,scope,{id:own[0].id});
-      if(!row||row.id!==own[0].id||typeof row.raw!=='string'||row.raw.length>2796204||typeof row.extracted!=='string'||Buffer.byteLength(row.extracted)>90000)throw new Error('File unavailable in selected database');
+      if(!row||row.id!==own[0].id||typeof row.raw!=='string'||row.raw.length>2796204||typeof row.extracted!=='string'||Buffer.byteLength(row.extracted)>90000)throw new Error('File unavailable in selected database scope');
       const buffer=Buffer.from(row.raw,'base64'),current=savedFiles.get(message,row.id);
-      try{if(!buffer.equals(current.buffer)||row.filename!==current.filename)throw new Error('Stale or invalid database file');
+      try{if(!buffer.equals(current.buffer)||row.filename!==current.filename||row.extracted!==current.extracted)throw new Error('Stale or invalid database file');
         const files=JSON.parse(row.extracted);if(!Array.isArray(files)||files.length>8||files.some(f=>!f||typeof f.filename!=='string'||typeof f.content!=='string'))throw new Error('Invalid stored extraction');
         const sha256=createHash('sha256').update(buffer).digest('hex');if(!sha256.startsWith(row.id))throw new Error('File integrity mismatch');
-        return {id:row.id,database:label,filename:current.filename,sha256,buffer,files};
+        return {id:row.id,database:row.database||(aggregate?'all':label),filename:current.filename,sha256,buffer,files};
       }catch(error){buffer.fill(0);throw error;}finally{current.buffer.fill(0);}
     },
     getRequest(message){const scope=`${message.chat.id}:${message.from.id}`;if(!auth.authenticated(scope))return null;return db.prepare('SELECT prompt,partial,state FROM chat_requests WHERE scope=?').get(scope)||null;},
@@ -305,10 +312,19 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
       ]});
     },
     start(){timer=setInterval(tick,1000);timer.unref();},
-    async close(){if(closed)return;closed=true;clearInterval(timer);controller?.abort();while(busy)await new Promise(r=>setTimeout(r,10));await flush();db.close();await storage.close();},
+    async close(){if(closed)return;closed=true;clearInterval(timer);controller?.abort();while(busy)await new Promise(r=>setTimeout(r,10));try{await flush();}finally{db.close();await storage.close();}},
     tick,
     async handle({message,command,args='',text,rawText,send,credentialMessageDeleted=false,botUsername='nishaichatbot'}){
-      const sendRaw=send;send=async(body,extra)=>{await flush();return sendRaw(storageText(body),extra);};
+      const sendRaw=send;send=async(body,extra)=>{
+        try{await flush();}
+        catch(error){
+          if(!storage.neonOnly)throw error;
+          await storageAlert(error);
+          if(command==='storage')return sendRaw(storageText(body),extra);
+          return sendRaw(storage.warning||'Neon persistence failed; the requested change was not confirmed as saved.',extra);
+        }
+        return sendRaw(storageText(body),extra);
+      };
       const chatType=String(message.chat?.type||'');
       const isGroup=chatType==='group'||chatType==='supergroup';
       if(chatType!=='private'&&!isGroup)return false;
@@ -419,7 +435,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
             await workflows.handle(scope,'workflow',`${plan.action} ${JSON.stringify(plan.args)}`,send);return true;
           }finally{agentBusy=false;}
         }
-        if(command==='storage'){await send(`Storage: ${storage.mode}. Database mirror: ${storage.databaseMirrorStatus||'disabled'}. Configured tiers: ${storage.configuredTiers?.join(', ')||'none'}. Unverified tiers: ${storage.unavailableTiers?.join(', ')||'none'}. Owner access: ${baseAuth.ownerAvailable&&!storage.uncertain?'configured':'disabled'}.`);return true;}
+        if(command==='storage'){await send(`Storage: ${storage.mode}. ${storage.neonOnly?`Neon rollover threshold: ${storage.neonRolloverAtBytes} bytes per database. `:''}Database mirror: ${storage.databaseMirrorStatus||'disabled'}. Configured tiers: ${storage.configuredTiers?.join(', ')||'none'}. Unverified tiers: ${storage.unavailableTiers?.join(', ')||'none'}. Owner access: ${baseAuth.ownerAvailable&&!storage.uncertain?'configured':'disabled'}.`);return true;}
         if(command==='providers'){await send(formatProviderStatus(providers?.list()||[]));return true;}
         if(command==='deliveries'){await send(db.prepare('SELECT id,state FROM job_receipts WHERE scope=? ORDER BY created DESC LIMIT 20').all(scope).map(r=>`${r.id}: ${r.state}`).join('\n')||'No deliveries.');return true;}
         if(await workflows.handle(scope,command,args,send))return true;

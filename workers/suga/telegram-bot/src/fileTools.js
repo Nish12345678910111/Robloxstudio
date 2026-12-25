@@ -31,7 +31,7 @@ export function parseUploadedFileBuffer({ filename, buffer }) {
   if (!text.trim()) throw new Error('File is empty');
   // Environment/config files remain data: never execute assignments or use uploaded keys.
   text=redactText(text).replace(/-----BEGIN ([A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g,'[REDACTED_PRIVATE_KEY]');
-  text=text.replace(/^(\s*(?:export\s+)?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|CONNECTION_STRING)[A-Z0-9_]*\s*=)[^\r\n]*/gmi,'$1[REDACTED_SECRET]');
+  text=text.replace(/^(\s*(?:export\s+)?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|DATABASE_URL|NEON_DATABASE_\d+|CONNECTION_STRING)[A-Z0-9_]*\s*=)[^\r\n]*/gmi,'$1[REDACTED_SECRET]');
   return { files:[{ filename:safe,content:text.slice(0,MAX_SINGLE_FILE_CHARS) }], summaryNote:`Read validated ${encoding} text file ${safe} as inert data (extension alone does not establish format). Common secret assignments are redacted from extracted text. Extracted text is limited to 20,000 characters per file and 24,000 characters of initial API context.` };
 }
 export function boundWorkspaceFiles(files) {
