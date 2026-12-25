@@ -4,6 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createBusiness} from '../src/business.js';
+import {createTieredStorage} from '../src/tieredStorage.js';
 import {createBusinessReader} from '../src/businessSources.js';
 import {parseRichUpload,rasterizeArtifact} from '../src/richFiles.js';
 
@@ -361,3 +362,22 @@ test('daily summary uses only the summary API and disabling while in flight prev
   await call('ownerlogin','owner-pass');await call('remember','Scoped fact');await call('dailybrief','on');now+=86400001;const pending=app.tick();await ready;await call('dailybrief','off');release('Late generated summary');await pending;assert.doesNotMatch(app.context(msg()),/Late generated summary/);
  }finally{release?.('');await app?.close();}
 }));
+test('Neon persistence failures are reported to Telegram instead of claiming a note was saved',async()=>{
+ const url='postgresql://fake:fake@neon.example/db';
+ const neon={name:'database-1',async read(){return null;},async databaseSize(){return '1000';},async write(){throw new Error('provider details must not escape');},async close(){}};
+ const env={BOT_CHAT_PASSWORD:'separate-test-password',NEON_DATABASE_1:url,NEON_DATABASE_MAX_BYTES:'1000',DATABASE_URL:'postgresql://old:fake@aiven.example/db'};
+ let app;
+ try{
+  app=await createBusiness({env,telegram:{},storageFactory:options=>createTieredStorage({...options,tiers:[neon]})});
+  const replies=[],send=async text=>replies.push(text),message=msg();
+  await app.handle({message,command:'login',args:'separate-test-password',text:'/login separate-test-password',send});
+  assert.match(replies.at(-1),/Neon persistence is not confirmed/);
+  replies.length=0;
+  await app.handle({message,command:'remember',args:'A note that must persist',text:'/remember A note that must persist',send});
+  assert.match(replies.at(-1),/not confirmed/);assert.doesNotMatch(replies.at(-1),/^Saved\.$/);
+  replies.length=0;
+  await app.handle({message,command:'storage',args:'',text:'/storage',send});
+  assert.match(replies.at(-1),/Storage: memory/);assert.match(replies.at(-1),/Neon persistence is not confirmed/);
+  assert.doesNotMatch(replies.join(' '),/provider details|aiven\.example/);
+ }finally{await app?.close().catch(()=>{});}
+});

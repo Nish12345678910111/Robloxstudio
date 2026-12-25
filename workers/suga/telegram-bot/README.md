@@ -120,10 +120,13 @@ executor and must not be taken as proof that a payment/task was saved.
   also return validated PNG. Unsupported formats fail clearly; scanned PDFs use bounded local English OCR.
 
 No claim of universal file parsing, verified financial website integration, free AI,
-unlimited storage, unrestricted autonomy or always-on operation. Storage order is **Suga/local SQLite → configured PostgreSQL databases → temporary memory**.
-Use `/storage` after login to inspect the mode. Temporary changes are lost on restart.
-Unverifiable startup stores disable durable writes and owner access to protect existing data.
-See the guide for limits, supported URL names and recovery requirements.
+unlimited storage, unrestricted autonomy or always-on operation. With Telegram-only
+`NEON_DATABASE_1`–`NEON_DATABASE_3` configured, Neon is the exclusive durable store and
+rolls forward at a configurable soft size budget; otherwise the legacy order is
+**Suga/local SQLite → configured PostgreSQL databases → temporary memory**. Use `/storage`
+after login to inspect the mode. Temporary changes are not durable. Unverifiable startup
+stores disable durable writes and owner access to protect existing data. See the guide for
+limits, supported URL names and recovery requirements.
 
 ## Scheduling and status
 
@@ -325,22 +328,37 @@ from Telegram, never from a model-supplied user/chat/recipient argument. Up to4 
 tool deliveries are allowed per turn; exact repeated requests reuse the same result.
 No arbitrary filesystem paths, URLs or cross-user sending are supported.
 
-### Select a database from Telegram
+### Configure Telegram-only Neon memory and files
 
-Configure `AI_DATABASE_URL_1`, `AI_DATABASE_URL_2`, etc. as Sensitive variables on the
-**bot's Suga service**, then ask `read sales.pdf from database 1` or
-`find the sales PDF in database 1, read it and explain the total`. Numbered discovery
-has no small target-count cap; query/turn/storage limits still apply. Existing
-`DATABASE_URL` is slot1 and must match `AI_DATABASE_URL_1` if both are set.
+For Neon-exclusive Telegram persistence, set one or more distinct Sensitive connection
+URLs on the **Telegram bot service only**: `NEON_DATABASE_1`, `NEON_DATABASE_2`, and
+`NEON_DATABASE_3`. They map to the bot's existing `AI_Database_1` through
+`AI_Database_3` file-source labels. The bot reads every configured Neon database at
+startup and restores the newest verified complete checkpoint; it writes to the active
+slot and rolls forward when `pg_database_size` plus the incoming checkpoint reaches
+90% of `NEON_DATABASE_MAX_BYTES` (500 MiB default; optional byte-count override).
+This is an application soft budget, not a Neon-enforced limit. On all-full or unverified
+storage, saves fail honestly instead of claiming memory/files were persisted. Memory and
+related bot state are restored from the newest complete verified checkpoint across all
+configured targets, not unioned across stale snapshots. File searches/reads can target a
+numbered source or explicitly aggregate across all configured databases; aggregate
+results are deduplicated and filtered through current ownership/deletion state.
 
-PostgreSQL auto-creates `public.telegram_ai_database` for uploads and `public.telegram_ai_memory` for other
-state, with transactional legacy-checkpoint migration and unowned-table protection.
-Only this bot's schema and currently owned saved files are readable; no
-arbitrary SQL/table browsing or silent other-database fallback. File bytes and ownership
-are checked before supported content enters the workspace. Vercel's env is not copied
-to Suga automatically. See [TELEGRAM_DATABASE_FILES](docs/TELEGRAM_DATABASE_FILES.md)
-for exact configuration, source format, startup-authority and compatibility limits.
-No web/API/file-manager routes or shared API/Web password changes were added here.
+If any Neon slot is set, Telegram ignores `BUSINESS_DB_PATH`, `DATABASE_URL`,
+`AI_DATABASE_URL_N`, `POSTGRES_URL`, and Aiven settings for its own durable state. The
+Auto Pinger, website/API and other apps remain on their existing database configuration;
+do not move or rename their variables. Prior Telegram local/legacy data is not silently
+migrated; back it up and migrate deliberately before switching. With no Neon slot, the
+legacy PostgreSQL aliases and local-first behavior remain available.
+
+PostgreSQL auto-creates only this bot's namespaced
+`public.telegram_ai_database` (uploads) and `public.telegram_ai_memory` (other state),
+with transactional legacy-checkpoint migration and unowned-table protection. Only
+currently owned saved files are readable; no arbitrary SQL/table browsing or silent
+other-database fallback is allowed. Vercel's environment is not copied to Suga. See
+[TELEGRAM_DATABASE_FILES](docs/TELEGRAM_DATABASE_FILES.md) for exact configuration,
+rollover, source format, startup-authority and compatibility limits. No web/API/file-manager
+routes or shared API/Web password changes were added here.
 
 
 ### Database images and spreadsheet cells
@@ -521,9 +539,11 @@ untouched and schema/authority conflicts fail safely. This bot uses no storage b
 See [schema, migration and local-first limits](docs/POSTGRES_BYTE_STORAGE.md).
 
 `pin_file` offers a relevant authorized saved file as a clickable download card without
-automatically sending its bytes. It can be used after selected-source Neon/PostgreSQL
-search; source/ownership are verified by the app, not supplied by the model. It is not
-a permanent Telegram pin, public share, or access to all database tables. The upstream
+automatically sending its bytes. It can be used after a numbered-source search or an
+explicit all-databases Neon/PostgreSQL search; source and ownership are verified by the
+app, not supplied by the model. Aggregate reads deduplicate copies, prefer the newest
+verified checkpoint and cannot revive a file removed from current saved state. This is
+not a permanent Telegram pin, public share or access to all database tables. The upstream
 agent must register this tool for the remote model using the
 [updated handoff](docs/UPSTREAM_WEB_API_FIX_PROMPT.md).
 
@@ -556,9 +576,10 @@ XLSX creation, video-frame interpretation or JavaScript/Lua execution this clien
 Standalone questions (including current-weather questions) do not replay the
 previous task conversation, recent archived chat, saved-file manifest or stale
 workspace uploads. Explicit references/follow-ups, current attachments and
-selected-database reads retain their relevant bounded context. Durable notes are
+numbered-source or explicitly aggregate database reads retain their relevant bounded context. Durable notes are
 not deleted. Cached conversation turns contain plain user/assistant text, not
-previous application instructions or attachment dumps. Unrequested client PDF
+previous application instructions or attachment dumps. Explicitly numbered or
+all-databases file reads retain only their current bounded context. Unrequested client PDF
 conversion calls are denied; stale SVG conversion errors are removed from inline
 answers without discarding useful current-question text. If no useful text
 remains, the bot truthfully reports an unrelated upstream response rather than
@@ -583,8 +604,9 @@ CPU recovery is sampled on subsequent checks; no autonomous AI loop is started.
 Supported uploads are already read on arrival and their original bytes plus
 bounded extraction saved to that authenticated user's file memory, subject to
 storage health and quotas. Failures are reported rather than claimed as saved.
-Database mirroring remains opt-in (`AI_MEMORY_DATABASE_MIRROR=true`). Unrelated
-questions deliberately do not load old files. Explicitly request a saved file to
+Legacy PostgreSQL mirroring remains opt-in (`AI_MEMORY_DATABASE_MIRROR=true`) only
+when Neon slots are absent; Neon-exclusive mode disables mirroring and uses rollover.
+Unrelated questions deliberately do not load old files. Explicitly request a saved file to
 read it again. This is event-driven file processing, not continuous scanning of
 Suga's host filesystem or other users' files. There is no always-running local
 model: AI responses use the configured API, and suspension stops processing.
@@ -721,8 +743,8 @@ bytes; a prose claim remains insufficient. No PPTX/ODT/EPUB encoder is added her
 ### Bounded parallel read tools and progress
 
 Client handoffs may run at most three contiguous allowlisted read operations in
-parallel: public GET/page reads, workspace inspection/reads, scoped chat recall
-and selected-database searches. Returned results remain in call order even when
+parallel: public GET/page reads, workspace inspection/reads, scoped chat recall,
+and numbered-source or explicitly all-databases searches. Returned results remain in call order even when
 responses finish out of order. Mutations, artifact production, saved-file sends,
 workspace loading and unknown tools are sequential barriers. PDF pages therefore
 retain creation order. Cancellation/failure prevents later groups from starting;
@@ -878,11 +900,12 @@ create a catch-up burst. Logout, owner credential changes, sleep/maintenance pau
 uncertain/temporary storage, quota limits and shutdown prevent work. `/forget`
 removes the opt-in/schedule along with saved context. No new secrets are needed.
 
-Existing storage order remains local/configured tiers then labeled temporary
-memory; this feature refuses temporary/uncertain storage. A configured Neon tier
-is required for Neon persistence; `AI_MEMORY_DATABASE_MIRROR=true` can mirror to
-configured database tiers and incurs additional writes. No deployment variables
-were changed. Enable only if AI/database usage and provider charges are acceptable.
+Without Neon slots, existing storage order remains local/configured legacy tiers then
+labeled temporary memory; this feature refuses temporary/uncertain storage. With
+`NEON_DATABASE_1`–`NEON_DATABASE_3`, Neon is the Telegram bot's exclusive durable backend
+and follows the same rollover/authority checks. `AI_MEMORY_DATABASE_MIRROR=true` applies
+only to legacy mode and is ignored by Neon-exclusive mode. No deployment variables were
+changed. AI/database usage and provider charges remain plan-dependent.
 Execution cannot be guaranteed while Suga is suspended or providers are down.
 
 ### Tool-free small talk

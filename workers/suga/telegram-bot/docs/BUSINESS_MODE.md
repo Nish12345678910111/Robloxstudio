@@ -69,7 +69,9 @@ environment (locally, use `node --env-file=.env src/apiIndex.js`).
 | `RECENT_MESSAGE_WINDOW` | Legacy parsed setting16 (4–60); effective history remains hard-bounded to8 turns/16k chars | Compatibility only; not secret |
 | `OWNER_TELEGRAM_IDS`, `VIRTUAL_CLI_ALLOWED_TELEGRAM_IDS` | Deprecated, ignored; **do not set IDs in env** | Runtime membership replaces these |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Ignored legacy setting, no tunnel launched | Remove it; if left configured it is **secret** |
-| `DATABASE_URL`, numbered `DATABASE_URL_N` / `DATABASE_URLN`, `POSTGRES_URL`, `POSTGRESQL_URL`, `AI_DATABASE_URL_N` | Optional PostgreSQL failover and named file source labels; dynamically discovered in numeric order | Operator; **secrets** |
+| `NEON_DATABASE_1`, `NEON_DATABASE_2`, `NEON_DATABASE_3` | Optional Telegram-only exclusive Neon persistence; complete snapshot rollover across at most three distinct URLs | Operator; **secrets** |
+| `NEON_DATABASE_MAX_BYTES` | Optional positive byte-count soft budget per Neon database; default 500 MiB; rollover begins at 90% | Operator; not secret |
+| `DATABASE_URL`, numbered `DATABASE_URL_N` / `DATABASE_URLN`, `POSTGRES_URL`, `POSTGRESQL_URL`, `AI_DATABASE_URL_N` | Legacy PostgreSQL failover and named file source labels; used only when Neon slots are absent | Operator; **secrets** |
 
 No URLs/Docs/OpenAI settings are needed for normal chat, reminders or manual business
 workflows. `/watch` without sources explains that monitoring is not configured;
@@ -232,20 +234,30 @@ before resending. Minimal inbound dedup metadata survives /forgetbusiness until
 expiry so replay cannot recreate deleted data. SQL queries
 are parameterized, business identity is bound to the DB, and sources remain bounded.
 
-Storage order is **Suga/local SQLite → configured PostgreSQL databases → temporary memory**.
-The working database is RAM SQLite; persistence is a bounded whole-state checkpoint,
-not SQL replication/sharding. Use exactly one writer/replica. Checkpoints cap at8MiB,
-10000 rows/table; local SQLite caps at16MiB and requires16MiB free reserve.
-Unchanged state skips writes; saves serialize with a bounded queue. Large snapshots
-still cost CPU/RAM: monitor actual plan limits; no zero-crash/CPU guarantee is possible.
+With no Neon slot set, storage order is **Suga/local SQLite → configured legacy
+PostgreSQL databases → temporary memory**. When any `NEON_DATABASE_1`–`NEON_DATABASE_3`
+is set, Neon is the Telegram service's exclusive durable backend and local SQLite/legacy
+URL aliases are ignored. The working database is RAM SQLite; persistence is a bounded
+whole-state checkpoint, not SQL replication/sharding. Use exactly one writer/replica.
+Checkpoints cap at8MiB, 10000 rows/table; local SQLite caps at16MiB and requires16MiB
+free reserve. Unchanged state skips writes; saves serialize with a bounded queue. Large
+snapshots still cost CPU/RAM: monitor actual plan limits; no zero-crash/CPU guarantee is
+possible.
 
 At startup every configured tier must be readable to establish authority. The highest
-revision wins; conflicting equal revisions or an inaccessible tier cause isolated,
-clearly labeled temporary memory with owner access disabled and no durable overwrites.
-Restore connectivity and restart to recover existing records. Temporary changes are
-not automatically merged with durable records. Runtime failed/full tiers fall through
-in order; if all fail, recent changes remain temporary. Revision conflicts stop durable
-writes. Recovery to an earlier tier happens on a later changed-state save, not busy polling.
+revision wins; complete snapshots are not unioned, so old memory/files cannot reappear
+merely because a stale slot still contains them. Conflicting equal revisions or an
+inaccessible tier cause isolated, clearly labeled temporary memory with owner access
+disabled and no durable overwrites. Numbered database-file reads stay source-specific;
+explicit all-database searches aggregate the configured sources but are filtered by the
+current checkpoint's owned file IDs and exact current file contents. Restore connectivity
+and restart to recover existing records. Temporary changes are
+not automatically merged with durable records. Legacy runtime failed/full tiers fall
+through in order. Neon-only mode checks `pg_database_size` plus incoming checkpoint size
+against 90% of `NEON_DATABASE_MAX_BYTES` (500 MiB default), then moves forward only when
+that soft budget is crossed. A connection/measurement failure is never assumed to mean
+full; if all remaining Neon slots are at threshold or a save is unavailable, the save
+fails and the bot does not claim durability. Revision conflicts stop writes.
 `/storage` reports mode/configured/unverified tiers without credentials.
 
 PostgreSQL automatically creates owned `public.telegram_ai_database` and `public.telegram_ai_memory` tables,

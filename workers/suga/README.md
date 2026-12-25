@@ -117,9 +117,25 @@ Leave Render's assigned `PORT` unchanged. The Dockerfile's default command is
 `node combined.mjs`; `AUTO_PINGER_WORKER_ONLY=false` makes that command run the
 Telegram process and all three workers. `AUTO_PINGER_REGION=us` is the primary
 listener identity; the per-region health routes expose each worker's own snapshot.
-For persistent Telegram business data, attach a Render disk at `/data` and set
-`BUSINESS_DB_PATH=/data/nish-business.sqlite`; without a mounted disk, local data may
-be lost when the instance is replaced.
+Without Neon slots, persistent Telegram business data can use a Render disk mounted
+at `/data` with `BUSINESS_DB_PATH=/data/nish-business.sqlite`; without the disk, local
+data may be lost when the instance is replaced.
+
+To put **Telegram bot memory, saved files and other bot state only** in Neon instead,
+set one or more distinct Sensitive `NEON_DATABASE_1`, `NEON_DATABASE_2`, and
+`NEON_DATABASE_3` PostgreSQL URLs on this combined Telegram + Auto Pinger service.
+Telegram then uses only those Neon targets and ignores its local business path and
+legacy database URL aliases. `NEON_DATABASE_MAX_BYTES` optionally adjusts the bot-side
+per-database soft budget (500 MiB default; rollover at 90%). This setting does not change
+the Auto Pinger: keep `AIVEN_DATABASE_URL` and its existing Vercel/Render configuration
+unchanged, because the pinger continues using that database. The Neon variables are
+consumed by Telegram persistence only, not the website/API or worker-only pinger.
+Older Telegram local/legacy data is not automatically migrated; back it up before
+switching. Startup restores the newest complete verified memory checkpoint (stale copies
+are not merged); explicit all-database file searches aggregate configured sources while
+current ownership/deletion state prevents removed files from resurfacing. See
+`services/nish-ai-telegramme/docs/TELEGRAM_DATABASE_FILES.md` for rollover and failure
+details.
 
 In Vercel Production, `AUTO_PINGER_REGIONS=us` enables the three supported cards. Set
 `AUTO_PINGER_HEALTH_URLS` to this JSON (replace only the host if your Render URL

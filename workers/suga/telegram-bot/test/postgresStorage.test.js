@@ -18,6 +18,7 @@ async function fixture(){
 }
 test('physical PostgreSQL tables: restart, isolation, search, revision rollback and deletion',async()=>{
  const {pg,tier,config,Pool}=await fixture();try{
+  assert.ok(BigInt(await tier.databaseSize())>0n,'capacity measurement uses the PostgreSQL database-size function');
   await tier.write('one',1,state());assert.deepEqual(config().ssl,{rejectUnauthorized:true});
   assert.deepEqual((await tier.read('one')).state,state());
   const memory=(await pg.query('SELECT body FROM telegram_ai_memory')).rows[0].body;assert.equal(memory.tables.saved_files,undefined);
