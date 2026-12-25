@@ -139,13 +139,21 @@ export function startCombinedSugaService({
   const workerHealthSnapshots = new Map();
   let telegramChild = null;
   const publishWorkerHealthSnapshots = () => {
-    if (typeof telegramChild?.send !== "function") return;
+    const child = telegramChild;
+    if (!childIsRunning(child) || child.connected === false || typeof child.send !== "function") return;
     try {
-      telegramChild.send({
+      child.send({
         type: "auto-pinger-worker-health-snapshots",
         snapshots: Object.fromEntries(workerHealthSnapshots),
+      }, error => {
+        // IPC can close between the liveness check and send(). Health snapshots
+        // are best-effort; a closed Telegram child must not crash its supervisor.
+        if (error?.code === "ERR_IPC_CHANNEL_CLOSED" && telegramChild === child) telegramChild = null;
       });
-    } catch { /* Health routes remain unavailable rather than breaking supervision. */ }
+    } catch {
+      // Health routes remain unavailable rather than breaking supervision.
+      if (child.connected === false && telegramChild === child) telegramChild = null;
+    }
   };
   const specifications = [
     ...AUTO_PINGER_US_SERVER_IDS.map(region => ({
@@ -187,6 +195,11 @@ export function startCombinedSugaService({
       }
       if (specification.role === "telegram") {
         telegramChild = child;
+        const clearTelegramChild = () => {
+          if (telegramChild === child) telegramChild = null;
+        };
+        child.once("disconnect", clearTelegramChild);
+        child.once("exit", clearTelegramChild);
         child.on("message", message => {
           if (message?.type === "auto-pinger-worker-health-subscribe") publishWorkerHealthSnapshots();
         });
