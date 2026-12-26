@@ -8,6 +8,9 @@ import ClientIssuePanel from "./ClientIssuePanel.jsx";
 import { reportClientIssue, resolveClientIssue } from "./client-issue-feed.js";
 
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
+const PUBLIC_PRESENCE_SNAPSHOT_ENDPOINT = "/api/public-presence-snapshot";
+const PUBLIC_PRESENCE_POLL_MS = 10_000;
+const PRESENCE_SERVICE_KEYS = Object.freeze(["devtools", "aichat", "chat", "cloudphone", "productions", "nish1"]);
 
 function cloudflareHref(path, deployment) {
   return deployment === "vercel" ? `${CLOUDFLARE_SITE}${path}` : path;
@@ -107,10 +110,34 @@ const TELEMETRY_SERVICES = [
   { key: "nish1", label: "Nish1 productions" },
 ];
 
+function isNonNegativeCount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function normalizePresenceSnapshot(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+      || !isNonNegativeCount(value.totalVisits) || !isNonNegativeCount(value.liveNow)
+      || typeof value.observedAt !== "string") return null;
+  const observedAt = Date.parse(value.observedAt);
+  const ageMs = Date.now() - observedAt;
+  if (!Number.isFinite(observedAt) || ageMs < -30_000 || ageMs > 90_000) return null;
+  const services = {};
+  for (const key of PRESENCE_SERVICE_KEYS) {
+    if (!isNonNegativeCount(value.services?.[key])) return null;
+    services[key] = value.services[key];
+  }
+  return {
+    totalVisits: value.totalVisits,
+    liveNow: value.liveNow,
+    services,
+    observedAt: new Date(observedAt).toISOString(),
+  };
+}
+
 function LiveTelemetry({ presence, deployment }) {
   const available = presence?.available === true;
   const statusLabel = available
-    ? (deployment === "vercel" ? "LATEST SERVER SNAPSHOT" : "UPDATING EVERY 25 SECONDS")
+    ? (deployment === "vercel" ? "LIVE · EVERY 10 SECONDS" : "UPDATING EVERY 25 SECONDS")
     : presence?.status === "unavailable" ? "TELEMETRY UNAVAILABLE" : "WAITING FOR TELEMETRY";
   const metric = value => available && Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString() : "—";
   const dashboardHref = cloudflareHref(LIVE_TELEMETRY_DASHBOARD_PATH, deployment);
@@ -146,15 +173,50 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
   const publishedProjectCount = featuredProjects.filter(project => project.status === "PUBLISHED").length;
   const lockedProjectCount = featuredProjects.filter(project => project.status === "LOCKED").length;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [livePresence, setLivePresence] = useState(presence);
   const menuButtonRef = useRef(null);
   const drawerRef = useRef(null);
 
   usePageMeta(deployment === "cloudflare" ? CLOUDFLARE_HOME_SEO : null);
 
+  useEffect(() => { setLivePresence(presence); }, [presence]);
+
   useEffect(() => {
-    if (presence?.status === "unavailable") reportClientIssue("telemetry", "snapshot_unavailable");
-    else if (presence?.status === "available") resolveClientIssue("telemetry", "snapshot_unavailable");
-  }, [presence?.status]);
+    if (deployment !== "vercel") return undefined;
+    let disposed = false;
+    let inFlight = false;
+
+    async function refreshPresence() {
+      if (disposed || inFlight) return;
+      inFlight = true;
+      try {
+        const response = await fetch(PUBLIC_PRESENCE_SNAPSHOT_ENDPOINT, {
+          method: "GET",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          headers: { accept: "application/json" },
+        });
+        const data = await response.json().catch(() => null);
+        const snapshot = normalizePresenceSnapshot(data);
+        if (!response.ok || !snapshot) throw new Error("Public telemetry snapshot unavailable.");
+        if (!disposed) setLivePresence({ ...snapshot, available: true, status: "available" });
+      } catch {
+        if (!disposed) setLivePresence(current => ({ ...(current || {}), available: false, status: "unavailable" }));
+      } finally { inFlight = false; }
+    }
+
+    if (presence?.available !== true) void refreshPresence();
+    const timer = window.setInterval(() => { void refreshPresence(); }, PUBLIC_PRESENCE_POLL_MS);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [deployment]);
+
+  useEffect(() => {
+    if (livePresence?.status === "unavailable") reportClientIssue("telemetry", "snapshot_unavailable");
+    else if (livePresence?.status === "available") resolveClientIssue("telemetry", "snapshot_unavailable");
+  }, [livePresence?.status]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -254,7 +316,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
           <div className="np-monitoring-grid">
-            <LiveTelemetry presence={presence} deployment={deployment} />
+            <LiveTelemetry presence={livePresence} deployment={deployment} />
             <ClientIssuePanel endpoint={serviceStatusEndpoint} />
           </div>
           <div className="np-projects-heading">

@@ -86,6 +86,8 @@ test("API, chat access, free-data-source, and memory tools give scoped non-secre
   const apiCatalog = await executeNishKnowledgeTool("get_nish_public_api_catalog", {});
   assert.ok(apiCatalog.endpoints.some(item => item.path === "/v1/chat" && item.auth.includes("Bearer")));
   assert.ok(apiCatalog.endpoints.some(item => item.path === "/api/presence/snapshot" && item.auth.includes("trusted Nish Productions Pages proxy")));
+  assert.ok(apiCatalog.endpoints.some(item => item.path === "/api/public-presence-snapshot" && item.auth.includes("Public count-only aggregate")));
+  assert.match(apiCatalog.note, /separate read-only count-only snapshot route/i);
 
   const telegram = await executeNishKnowledgeTool("get_nish_api_quickstart", { mode: "telegram" });
   assert.match(telegram.authentication, /@nishaichatbot/);

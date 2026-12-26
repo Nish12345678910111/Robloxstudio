@@ -64,15 +64,8 @@ test("Vercel API catch-all exposes login, Create account, current-user, and logo
     assert.match((await logout.json()).error, /global sign-out is temporarily unavailable/i);
 
     const telemetry = await dispatch("POST", ["presence"], { service: "home", nonce: "route-test-nonce-12345" });
-    assert.equal(telemetry.status, 200, "the trusted Pages client IP header reaches Vercel's telemetry handler");
-    assert.deepEqual(await telemetry.json(), {
-      totalVisits: null,
-      liveNow: 0,
-      services: { devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 },
-      serviceVisits: { home: 0, devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 },
-      productionCounts: {},
-      productionVisits: {},
-    });
+    assert.equal(telemetry.status, 503, "the trusted Pages client-IP reaches the server-side telemetry handler and missing storage is reported as unavailable");
+    assert.deepEqual(await telemetry.json(), { error: "Live telemetry is temporarily unavailable." });
     const presenceLogs = [];
     const originalConsoleError = console.error;
     let snapshot;

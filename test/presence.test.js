@@ -541,25 +541,32 @@ test("presence fingerprints are keyed, server-derived, and validate the short no
   assert.throws(() => derivePresenceHashes({ ip: TEST_IP, userAgent: TEST_AGENT, nonce: TEST_NONCE, secret: "weak" }));
 });
 
-test("unset or unreachable presence storage fails soft without revealing configuration", async () => {
+test("unset or unreachable presence storage returns an accurate outage signal and sanitized server diagnostics", async () => {
   let connectCalls = 0;
+  const logs = [];
+  const logger = { warn: (...args) => logs.push(args) };
   const noDatabase = await handlePresenceRequest({
     request: makePresenceRequest(),
     env: { SESSION_SECRET: STRONG_TEST_SALT, AIVEN_DATABASE_URL: "postgres://legacy-test.invalid/presence" },
-  }, { withClient: async () => { connectCalls += 1; throw new Error("should not connect"); } });
-  assert.equal(noDatabase.status, 200);
-  assert.deepEqual(await noDatabase.json(), emptyPresenceSnapshot());
+  }, { logger, withClient: async () => { connectCalls += 1; throw new Error("should not connect"); } });
+  assert.equal(noDatabase.status, 503);
+  assert.deepEqual(await noDatabase.json(), { error: "Live telemetry is temporarily unavailable." });
   assert.equal(connectCalls, 0);
 
   const unavailable = await handlePresenceRequest({
     request: makePresenceRequest(),
     env: { DATABASE_URL: "postgres://test.invalid/presence", SESSION_SECRET: STRONG_TEST_SALT },
-  }, { withClient: async () => { connectCalls += 1; throw new Error("connection password=must-not-leak"); } });
-  assert.equal(unavailable.status, 200);
+  }, { logger, withClient: async () => { connectCalls += 1; throw Object.assign(new Error("connection password=must-not-leak"), { code: "ENOTFOUND" }); } });
+  assert.equal(unavailable.status, 503);
   const unavailableText = await unavailable.text();
-  assert.deepEqual(JSON.parse(unavailableText), emptyPresenceSnapshot());
-  assert.doesNotMatch(unavailableText, /must-not-leak|postgres:/);
+  assert.deepEqual(JSON.parse(unavailableText), { error: "Live telemetry is temporarily unavailable." });
+  assert.doesNotMatch(`${unavailableText}${JSON.stringify(logs)}`, /must-not-leak|postgres:|legacy-test|test\.invalid|password=/);
   assert.equal(connectCalls, 1);
+  const diagnosticEvents = logs.map(([line]) => JSON.parse(String(line).replace(/^\[nish telemetry\] /, "")));
+  assert.deepEqual(diagnosticEvents, [
+    { event: "heartbeat-not-configured", name: "Error", code: "PRESENCE_DATABASE_NOT_CONFIGURED" },
+    { event: "heartbeat-write-failed", name: "Error", code: "ENOTFOUND" },
+  ]);
 });
 
 test("presence rejects invalid services, oversized payloads, and missing Cloudflare IPs before database access", async () => {
@@ -704,8 +711,59 @@ test("read-only presence snapshot uses the trusted database without creating a v
   let connectCalls = 0;
   await assert.rejects(readPresenceSnapshot({ env: { AIVEN_DATABASE_URL: "" }, trustedVercelProxy: true }, {
     withClient: async () => { connectCalls++; throw new Error("must not connect"); },
-  }), /not configured/i);
+  }), /temporarily unavailable/i);
   assert.equal(connectCalls, 0);
+});
+
+test("read-only snapshots retry transient DNS failures once and stop after bounded connection-capacity retries", async () => {
+  const logs = [];
+  const delays = [];
+  const client = new MemoryPresenceClient();
+  client.now = Date.UTC(2026, 11, 12, 12, 0, 0);
+  let attempts = 0;
+  const snapshot = await readPresenceSnapshot({
+    env: { AIVEN_DATABASE_URL: "postgres://private-user:private-password@presence-test.example/retry-dns" },
+    trustedVercelProxy: true,
+  }, {
+    logger: { warn: (...args) => logs.push(args) },
+    random: () => 0,
+    waitForRetry: async milliseconds => delays.push(milliseconds),
+    withClient: async (_env, operation) => {
+      attempts++;
+      if (attempts === 1) throw Object.assign(new Error("private host and password must not be logged"), { code: "ENOTFOUND" });
+      return operation(client);
+    },
+  });
+  assert.equal(attempts, 2);
+  assert.deepEqual(delays, [250]);
+  assert.equal(Number.isSafeInteger(snapshot.totalVisits), true);
+  assert.deepEqual(logs.map(([line]) => JSON.parse(line.replace(/^\[nish telemetry\] /, ""))), [
+    { event: "snapshot-read-retry", name: "Error", code: "ENOTFOUND", attempt: 1 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(logs), /private-user|private-password|presence-test\.example|private host/);
+
+  const exhaustedLogs = [];
+  const exhaustedDelays = [];
+  let capacityAttempts = 0;
+  await assert.rejects(() => readPresenceSnapshot({
+    env: { AIVEN_DATABASE_URL: "postgres://private-user:private-password@presence-test.example/retry-capacity" },
+    trustedVercelProxy: true,
+  }, {
+    logger: { warn: (...args) => exhaustedLogs.push(args) },
+    random: () => 0,
+    waitForRetry: async milliseconds => exhaustedDelays.push(milliseconds),
+    withClient: async () => {
+      capacityAttempts++;
+      throw Object.assign(new Error("remaining connection slots are reserved; secret must not appear"), { code: "53300" });
+    },
+  }), error => error.code === "53300");
+  assert.equal(capacityAttempts, 2, "the capacity path stops after one retry");
+  assert.deepEqual(exhaustedDelays, [750]);
+  assert.deepEqual(exhaustedLogs.map(([line]) => JSON.parse(line.replace(/^\[nish telemetry\] /, ""))), [
+    { event: "snapshot-read-retry", name: "Error", code: "53300", attempt: 1 },
+    { event: "snapshot-read-failed", name: "Error", code: "53300" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(exhaustedLogs), /private-user|private-password|presence-test\.example|secret must not appear/);
 });
 
 test("read-only snapshot waits briefly for a concurrent cold-cache refresh without inventing counts", async () => {
@@ -762,11 +820,16 @@ test("read-only snapshot waits briefly for a concurrent cold-cache refresh witho
     }
     return originalColdQuery(sql, params);
   };
+  const coldCacheLogs = [];
   const unavailable = await readPresenceSnapshot(context, {
+    logger: { warn: (...args) => coldCacheLogs.push(args) },
     withClient: async (_env, operation) => operation(stillCold),
     waitForCache: async () => {},
   });
   assert.equal(unavailable.totalVisits, null, "a cache that remains absent stays explicitly unavailable instead of becoming zero");
+  assert.deepEqual(coldCacheLogs.map(([line]) => JSON.parse(line.replace(/^\[nish telemetry\] /, ""))), [
+    { event: "snapshot-unavailable", name: "Error", code: "PRESENCE_SNAPSHOT_CACHE_NOT_READY" },
+  ]);
   assert.equal(stillCold.aggregateRefreshCount, 0);
 });
 

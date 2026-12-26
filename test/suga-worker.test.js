@@ -1090,7 +1090,7 @@ test("Suga claims only the three supported US instance lanes and filters legacy 
   assert.match(claims[1].sql.replace(/\s+/g, " "), /WHERE ping_region=\$1 AND enabled IS TRUE AND next_ping_at IS NOT NULL AND next_ping_at <= \$2/);
   assert.deepEqual(claims[1].params, ["us-2", new Date(now), 7]);
   assert.equal(poolOptionsSeen[0].max, 1);
-  assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 0);
+  assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 30_000);
   assert.equal(poolOptionsSeen[0].maxLifetimeSeconds, 5 * 60 * 60);
   assert.equal(poolOptionsSeen[0].options, undefined);
   assert.ok(statements.some(item => typeof item === "object" && item.sql.includes("ADD COLUMN IF NOT EXISTS ping_region")));

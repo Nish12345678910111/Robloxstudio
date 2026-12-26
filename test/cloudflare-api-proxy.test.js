@@ -152,6 +152,7 @@ test("read-only presence snapshots proxy to Vercel without forwarding client ide
           "cf-connecting-ip": "203.0.113.51",
           "x-forwarded-for": "198.51.100.8",
           "x-ncp-client-ip": "192.0.2.77",
+          cookie: "ncp_session=unneeded-for-aggregate",
         },
       }),
       env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("read-only-presence-key") },
@@ -171,6 +172,41 @@ test("read-only presence snapshots proxy to Vercel without forwarding client ide
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("Vercel homepage telemetry proxy forwards only the read-only aggregate credential", async () => {
+  let upstreamRequest;
+  const snapshot = { totalVisits: 71, liveNow: 3, observedAt: "2026-12-12T12:00:00.000Z" };
+  globalThis.fetch = async request => {
+    upstreamRequest = request;
+    return new Response(JSON.stringify(snapshot), {
+      status: 200,
+      headers: { "content-type": "application/json", "cache-control": "public, max-age=0, s-maxage=10" },
+    });
+  };
+  try {
+    const response = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/public-presence-snapshot", {
+        headers: {
+          "cf-connecting-ip": "203.0.113.51",
+          "x-forwarded-for": "198.51.100.8",
+          "x-ncp-client-ip": "192.0.2.77",
+          cookie: "ncp_session=unneeded-for-aggregate",
+        },
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("public-presence-key") },
+      next: async () => new Response("unexpected Pages route", { status: 404 }),
+    });
+
+    assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/public-presence-snapshot");
+    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), proxyKey("public-presence-key"));
+    for (const header of ["cf-connecting-ip", "x-forwarded-for", "x-ncp-client-ip", "x-ncp-client-ip-timestamp", "x-ncp-client-ip-signature", "cookie"]) {
+      assert.equal(upstreamRequest.headers.get(header), null, `${header} is unnecessary for an aggregate read`);
+    }
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), snapshot);
+  } finally { globalThis.fetch = realFetch; }
 });
 
 test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side provider keys", async () => {

@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { withDatabaseClient } from "./db.js";
+import { isDatabaseConnectionError, withDatabaseClient } from "./db.js";
 import { json, readLimitedBody, verifySignedClientIp } from "./http.js";
 import { PRODUCTION_PRESENCE_SLUGS } from "../../cloudflare-pages/src/shared/production-presence-registry.js";
 
@@ -8,6 +8,8 @@ export const PRESENCE_ORIGIN = "https://nishproductions.pages.dev";
 export const PRESENCE_TTL_SECONDS = 45;
 export const PRESENCE_AGGREGATE_CACHE_TTL_SECONDS = 10;
 const PRESENCE_AGGREGATE_CACHE_CONTENTION_WAIT_MS = 100;
+const PRESENCE_SNAPSHOT_READ_ATTEMPTS = 2;
+const PRESENCE_SNAPSHOT_RETRY_MAX_MS = 2_000;
 export const HEARTBEAT_INTERVAL_SECONDS = 15;
 export const MAX_ACTIVE_SESSIONS_PER_IP = 5;
 export const MAX_PRESENCE_VISITS_PER_IP_PER_DAY = 100;
@@ -31,6 +33,34 @@ const SERVICE_COUNT_ORDER = ["devtools", "aichat", "chat", "cloudphone", "produc
 const SERVICE_VISIT_ORDER = [...PRESENCE_SERVICES];
 
 const schemaRuns = globalThis.__nishPresenceSchemaRuns || (globalThis.__nishPresenceSchemaRuns = new Map());
+
+function presenceError(code, message = "Live telemetry is temporarily unavailable.") {
+  return Object.assign(new Error(message), { code });
+}
+
+function safePresenceToken(value, fallback = "unknown", maximum = 48) {
+  return String(value || fallback).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, maximum) || fallback;
+}
+
+function logPresenceFailure(logger, event, error, attempt = null) {
+  const fields = {
+    event: safePresenceToken(event, "telemetry-failure", 48),
+    name: safePresenceToken(error?.name, "Error"),
+    code: safePresenceToken(error?.code, "unknown", 36),
+    ...(Number.isSafeInteger(attempt) && attempt > 0 ? { attempt } : {}),
+  };
+  try { logger?.warn?.(`[nish telemetry] ${JSON.stringify(fields)}`); } catch { /* Diagnostics cannot affect the service response. */ }
+}
+
+function presenceRetryDelay(error, attempt, random = Math.random) {
+  const baseMs = String(error?.code || "").toUpperCase() === "53300" ? 750 : 250;
+  const backoffMs = Math.min(PRESENCE_SNAPSHOT_RETRY_MAX_MS, baseMs * (2 ** Math.max(0, attempt)));
+  const randomValue = Number(random());
+  const jitterMs = Number.isFinite(randomValue) && randomValue >= 0 && randomValue <= 1
+    ? Math.floor(backoffMs * 0.2 * randomValue)
+    : 0;
+  return Math.min(PRESENCE_SNAPSHOT_RETRY_MAX_MS, backoffMs + jitterMs);
+}
 
 const SCHEMA_SQL = [
   `CREATE TABLE IF NOT EXISTS site_metrics (
@@ -377,22 +407,43 @@ async function readCachedSnapshot(client, { waitForCache } = {}) {
 
 /** Read aggregate telemetry without creating or refreshing a visitor session. */
 export async function readPresenceSnapshot({ env, trustedVercelProxy = false }, dependencies = {}) {
-  const databaseConfig = presenceDatabaseConfig(env, trustedVercelProxy);
-  if (!databaseConfig) throw new Error("Live telemetry is not configured.");
-  const connect = dependencies.withClient || withDatabaseClient;
-  const cached = await connect(databaseConfig.databaseEnv, async client => {
-    await ensurePresenceSchema(client, databaseConfig.databaseUrl);
-    await client.query("BEGIN");
-    try {
-      const result = await readCachedSnapshot(client, { waitForCache: dependencies.waitForCache });
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
+  const logger = dependencies.logger === undefined ? console : dependencies.logger;
+  try {
+    const databaseConfig = presenceDatabaseConfig(env, trustedVercelProxy);
+    if (!databaseConfig) throw presenceError("PRESENCE_DATABASE_NOT_CONFIGURED");
+    const connect = dependencies.withClient || withDatabaseClient;
+    const waitForRetry = dependencies.waitForRetry || (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
+    const random = dependencies.random || Math.random;
+    let cached;
+    for (let attempt = 0; attempt < PRESENCE_SNAPSHOT_READ_ATTEMPTS; attempt++) {
+      try {
+        cached = await connect(databaseConfig.databaseEnv, async client => {
+          await ensurePresenceSchema(client, databaseConfig.databaseUrl);
+          await client.query("BEGIN");
+          try {
+            const result = await readCachedSnapshot(client, { waitForCache: dependencies.waitForCache });
+            await client.query("COMMIT");
+            return result;
+          } catch (error) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw error;
+          }
+        });
+        break;
+      } catch (error) {
+        if (!isDatabaseConnectionError(error) || attempt + 1 >= PRESENCE_SNAPSHOT_READ_ATTEMPTS) throw error;
+        logPresenceFailure(logger, "snapshot-read-retry", error, attempt + 1);
+        await waitForRetry(presenceRetryDelay(error, attempt, random));
+      }
     }
-  });
-  return { ...cached.snapshot, observedAt: cached.observedAt, sessionWindowSeconds: PRESENCE_TTL_SECONDS };
+    if (!Number.isSafeInteger(cached?.snapshot?.totalVisits) || cached.snapshot.totalVisits < 0) {
+      logPresenceFailure(logger, "snapshot-unavailable", presenceError("PRESENCE_SNAPSHOT_CACHE_NOT_READY"));
+    }
+    return { ...cached.snapshot, observedAt: cached.observedAt, sessionWindowSeconds: PRESENCE_TTL_SECONDS };
+  } catch (error) {
+    logPresenceFailure(logger, "snapshot-read-failed", error);
+    throw error;
+  }
 }
 
 async function commitWithSnapshot(client, status = 200, retryAfter = null) {
@@ -688,6 +739,7 @@ function parseBody(text) {
 }
 
 export async function handlePresenceRequest({ request, env, trustedVercelProxy = false }, dependencies = {}) {
+  const logger = dependencies.logger === undefined ? console : dependencies.logger;
   const origin = request.headers.get("origin") || "";
   if (!requestOriginAllowed(origin, trustedVercelProxy, request)) return json({ error: "Request blocked." }, 403, { vary: "Origin" });
   const headers = corsHeaders(origin);
@@ -729,11 +781,17 @@ export async function handlePresenceRequest({ request, env, trustedVercelProxy =
 
   const secret = secretFromEnv(env);
   const databaseConfig = presenceDatabaseConfig(env, trustedVercelProxy);
-  if (!secret || !databaseConfig) return json(emptyPresenceSnapshot(), 200, headers);
+  if (!secret || !databaseConfig) {
+    const code = !secret ? "PRESENCE_SIGNING_KEY_NOT_CONFIGURED" : "PRESENCE_DATABASE_NOT_CONFIGURED";
+    logPresenceFailure(logger, "heartbeat-not-configured", presenceError(code));
+    return json({ error: "Live telemetry is temporarily unavailable." }, 503, headers);
+  }
 
   let hashes;
   try { hashes = derivePresenceHashes({ ip, userAgent, nonce, secret }); }
-  catch { return json(emptyPresenceSnapshot(), 200, headers); }
+  catch {
+    return json({ error: "Invalid session identity." }, 400, headers);
+  }
 
   const connect = dependencies.withClient || withDatabaseClient;
   try {
@@ -743,8 +801,10 @@ export async function handlePresenceRequest({ request, env, trustedVercelProxy =
     });
     const extraHeaders = result.retryAfter ? { ...headers, "retry-after": String(result.retryAfter) } : headers;
     return json(result.snapshot, result.status, extraHeaders);
-  } catch {
-    // Analytics is fail-soft: a missing or unreachable database never breaks a site route.
-    return json(emptyPresenceSnapshot(), 200, headers);
+  } catch (error) {
+    // The UI remains usable, while the endpoint's 503 correctly marks telemetry
+    // unavailable and lets the server-side issue monitor record the outage.
+    logPresenceFailure(logger, "heartbeat-write-failed", error);
+    return json({ error: "Live telemetry is temporarily unavailable." }, 503, headers);
   }
 }

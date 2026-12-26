@@ -77,7 +77,7 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   for (const service of ["cloudphone", "chat", "aichat", "devtools", "productions", "nish1"]) {
     assert.match(home, new RegExp(`key: "${service}"`));
   }
-  assert.match(home, /<LiveTelemetry presence=\{presence\} deployment=\{deployment\} \/>/);
+  assert.match(home, /<LiveTelemetry presence=\{livePresence\} deployment=\{deployment\} \/>/);
   const projectsSection = home.slice(home.indexOf('<section className="np-projects"'), home.indexOf("</section>", home.indexOf('<section className="np-projects"')));
   assert.ok(projectsSection.indexOf("<LiveTelemetry") < projectsSection.indexOf("np-projects-heading"), "the original live telemetry box sits above the deployment directory heading");
   assert.match(home, /TOTAL VISITS/);
@@ -85,7 +85,9 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(home, /LIVE TELEMETRY/);
   assert.match(home, /presence\?\.services\?\.\[key\]/);
   assert.match(home, /cloudflareHref\(LIVE_TELEMETRY_DASHBOARD_PATH, deployment\)/);
-  assert.match(home, /LATEST SERVER SNAPSHOT/);
+  assert.match(home, /LIVE · EVERY 10 SECONDS/);
+  assert.match(home, /PUBLIC_PRESENCE_SNAPSHOT_ENDPOINT = "\/api\/public-presence-snapshot"/);
+  assert.match(home, /window\.setInterval\(\(\) => \{ void refreshPresence\(\); \}, PUBLIC_PRESENCE_POLL_MS\)/);
   assert.match(home, /UPDATING EVERY 25 SECONDS/);
   assert.match(homeStyles, /\.np-live-telemetry/);
   assert.match(homeStyles, /\.np-live-service-pill/);
@@ -152,8 +154,8 @@ test("shared issue panel reads fixed server status on both deployments without b
   assert.match(serviceStatusHandler, /cache-control.*no-store/s);
   assert.match(issueFeedModule, /ALLOWED_CODES = new Set\(\["service_unavailable"\]\)/);
   assert.match(issueFeedModule, /fixed service\/category pair/);
-  assert.match(middleware, /\["\/api\/presence\/snapshot", "\/api\/service-status"\]/);
-  assert.match(middleware, /sourceUrl\.pathname === "\/api\/service-status" && method === "GET"\) headers\.delete\("cookie"\)/);
+  assert.match(middleware, /\["\/api\/presence\/snapshot", "\/api\/public-presence-snapshot", "\/api\/service-status"\]/);
+  assert.match(middleware, /if \(isReadOnlyAggregateRead\) headers\.delete\("cookie"\)/);
 });
 
 test("availability cards and customer copy stay concise and free of internal diagnostics", () => {
