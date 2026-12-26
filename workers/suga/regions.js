@@ -43,15 +43,10 @@ export function getAutoPingerWorkerRegion(env = {}) {
 }
 
 /**
- * A Suga process may own more than one logical US queue lane. This lets the
- * combined deployment share one bounded Node process and database pool while
- * standalone workers continue to claim only their primary lane by default.
+ * One Suga process owns exactly one US queue lane. Each server slot must run in
+ * its own container so queue work, health identity, and resource measurements
+ * cannot be attributed to another slot. Legacy multi-region settings are ignored.
  */
 export function getAutoPingerWorkerRegions(env = {}) {
-  const primary = getAutoPingerWorkerRegion(env);
-  const raw = env.AUTO_PINGER_CLAIM_REGIONS;
-  if (raw == null || !String(raw).trim()) return Object.freeze([primary]);
-  const requested = new Set(String(raw).split(",").map(normalizeAutoPingerRegion).filter(isAutoPingerUsServer));
-  requested.add(primary);
-  return Object.freeze(AUTO_PINGER_US_SERVER_IDS.filter(region => requested.has(region)));
+  return Object.freeze([getAutoPingerWorkerRegion(env)]);
 }

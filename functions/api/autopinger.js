@@ -101,7 +101,7 @@ export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRe
     return targets;
   }
 
-  const serverByUrl = new Map();
+  const serverByHostname = new Map();
   for (const server of servers) {
     if (!Object.hasOwn(configured, server.id)) continue;
     const value = configured[server.id];
@@ -110,13 +110,17 @@ export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRe
       const rawUrl = new URL(value);
       if (rawUrl.protocol !== "https:" || !isAutoPingerHealthPath(rawUrl.pathname, server.id) || rawUrl.search || rawUrl.hash || rawUrl.port) throw new Error();
       const url = parsePublicHttpUrl(value);
-      const duplicateServerId = serverByUrl.get(url.href);
+      // A different path on one Render hostname is still the same service.
+      // Require one hostname per instance so a shared service cannot look like
+      // three independently sampled workers.
+      const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+      const duplicateServerId = serverByHostname.get(hostname);
       if (duplicateServerId) {
         targets.set(duplicateServerId, { status: "misconfigured" });
         targets.set(server.id, { status: "misconfigured" });
         continue;
       }
-      serverByUrl.set(url.href, server.id);
+      serverByHostname.set(hostname, server.id);
       targets.set(server.id, { status: "configured", url: url.href });
     } catch {
       targets.set(server.id, { status: "misconfigured" });
@@ -144,6 +148,7 @@ function safeServerLog(logger, error, operation) {
 }
 
 const HEALTH_PROBE_LOG_INTERVAL_MS = 60_000;
+const HEALTHY_LATENCY_CACHE_TTL_MS = 20_000;
 const HEALTH_PROBE_FAILURES = new Set([
   "invalid_auth_key", "invalid_health_url", "invalid_region", "request_aborted", "body_too_large",
   "http_status", "content_type", "invalid_json", "identity_mismatch", "response_error", "timeout",
@@ -232,6 +237,7 @@ export function createAutoPingerHandlers({
   probeHealthImpl = probeAutoPingerHealth,
   probeMetricsImpl = probeAutoPingerMetrics,
   logger = console,
+  clock = Date.now,
 } = {}) {
   const healthProbeLogState = new Map();
   function logHealthProbeDiagnostic(region, diagnostic) {
@@ -256,11 +262,11 @@ export function createAutoPingerHandlers({
     // health result without retaining the shared key in the cache key.
     const authFingerprint = createHash("sha256").update(authKey, "utf8").digest("hex");
     const key = JSON.stringify([region, target.url, authFingerprint]);
-    const now = Date.now();
+    const now = Number(clock());
     const cached = latencyResultCache.get(key);
     if (cached && cached.expiresAt > now) return cached.promise || cached.value;
 
-    const entry = { expiresAt: now + 60_000, value: null, promise: null };
+    const entry = { expiresAt: now + HEALTHY_LATENCY_CACHE_TTL_MS, value: null, promise: null };
     entry.promise = (async () => {
       let probe = null;
       try {
@@ -298,7 +304,7 @@ export function createAutoPingerHandlers({
     if (latencyResultCache.size > 64) latencyResultCache.delete(latencyResultCache.keys().next().value);
     try {
       entry.value = await entry.promise;
-      entry.expiresAt = Date.now() + (entry.value.status === "healthy" ? 60_000 : 15_000);
+      entry.expiresAt = Number(clock()) + (entry.value.status === "healthy" ? HEALTHY_LATENCY_CACHE_TTL_MS : 15_000);
       return entry.value;
     } finally { entry.promise = null; }
   }

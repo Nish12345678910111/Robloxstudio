@@ -6,51 +6,51 @@ There are three possible US instance identities:
 
 | Instance identity | Dashboard name | Suga role |
 | --- | --- | --- |
-| `us` | NISH SERVER 1 | Existing combined Telegram + Auto Pinger service |
-| `us-2` | NISH SERVER 2 | Additional worker-only service |
-| `us-3` | NISH SERVER 3 | Additional worker-only service |
+| `us` | NISH SERVER 1 | Dedicated worker-only Render Web Service |
+| `us-2` | NISH SERVER 2 | Dedicated worker-only Render Web Service |
+| `us-3` | NISH SERVER 3 | Dedicated worker-only Render Web Service |
 
-Each card must have a distinct URL that reaches its own Suga instance. One health URL
+Each card must use a unique HTTPS hostname for its own Suga instance. One health URL
 returns one container's metrics and cannot provide independent readings for multiple
-cards. Do not copy the existing URL to other keys. When a URL is missing, that card is
-shown as not configured and cannot be selected for new monitors; CPU/RAM values are
+cards. The API rejects a hostname reused across server IDs, even when the paths differ.
+Do not reuse one Render service with three region paths; a Suga process owns exactly one
+region and ignores legacy multi-region claim settings. When a URL is missing, that card
+is shown as not configured and cannot be selected for new monitors; CPU/RAM values are
 never synthesized or shared.
 
 ## Suga deployment
 
-Use repository `Nish12345678910111/Robloxstudio`, build context and working directory
+Create three separate Render **Web Services**, one per `AUTO_PINGER_REGION`. Use
+repository `Nish12345678910111/Robloxstudio`, build context and working directory
 `workers/suga`, the provided `Dockerfile`, Node.js 22, and `npm ci --omit=dev`. The
 image installs `iputils-ping`, grants `CAP_NET_RAW` only to the ping executable, and
 runs the service as the unprivileged `node` user. Do not replace this with a plain
 Node buildpack unless it provides the same ICMP executable/capability.
 
-The primary Suga service remains the combined service and runs `node combined.mjs`:
+Configure each worker-only service with exactly one of the region values below. Use the
+same writable SSL-enabled Aiven URL and high-entropy auth key in each service; mark
+both as Sensitive in Render. Keep Render's assigned `PORT` and use `HOST=0.0.0.0`.
+Do not set `AUTO_PINGER_CLAIM_REGIONS`.
+
+| Service | `AUTO_PINGER_REGION` |
+| --- | --- |
+| Server 1 | `us` |
+| Server 2 | `us-2` |
+| Server 3 | `us-3` |
 
 ```text
-AIVEN_DATABASE_URL=<same writable SSL-enabled Aiven URL as Vercel>
-AUTO_PINGER_REGION=us
-AUTO_PINGER_WORKER_ONLY=false
-AUTO_PINGER_AUTH_KEY=<same high-entropy secret as Vercel>
-HOST=0.0.0.0
-PORT=<port exposed by Suga>
-```
-
-To add a separate US instance, deploy another service from the same image. Give each
-one the same database URL and auth key, a unique instance identity, and its own public
-HTTPS URL:
-
-```text
-AUTO_PINGER_REGION=us-2   # use us-3 for the third instance
 AUTO_PINGER_WORKER_ONLY=true
-AIVEN_DATABASE_URL=<same writable SSL-enabled Aiven URL>
+AUTO_PINGER_REGION=<one of us, us-2, or us-3>
+AIVEN_DATABASE_URL=<same writable SSL-enabled Aiven URL as Vercel>
 AUTO_PINGER_AUTH_KEY=<same high-entropy secret as Vercel>
 HOST=0.0.0.0
-PORT=<port exposed by Suga>
+PORT=<assigned by Render; leave it intact>
 ```
 
-Worker-only mode starts the scheduler and protected metrics listener without starting
-another Telegram bot. Each instance claims only its own queue lane from the shared
-PostgreSQL table. Keep the primary service's Telegram process at one replica.
+Worker-only mode starts just that region's scheduler and protected metrics listener,
+without starting Telegram. Keep the Telegram bot in its own Render service for strict
+per-instance resource isolation. Each Suga instance claims only its own queue lane in
+the shared PostgreSQL table.
 
 ## Vercel environment
 
@@ -65,44 +65,46 @@ AUTO_PINGER_HEALTH_URLS=<JSON map of distinct per-instance health URLs>
 AUTO_PINGER_AUTH_KEY=<same high-entropy secret as every Suga instance>
 ```
 
-`AUTO_PINGER_REGIONS=us` enables the three US server cards; it does not create the
-Suga services. `AUTO_PINGER_HEALTH_URLS` maps the instance IDs to authenticated
-health endpoints, for example:
+`AUTO_PINGER_REGIONS=us` enables the three cards; it does not create Render services.
+`AUTO_PINGER_HEALTH_URLS` must use each service's own Render hostname, for example:
 
 ```json
 {
-  "us": "https://server-1.example/health/autopinger",
-  "us-2": "https://server-2.example/health/autopinger",
-  "us-3": "https://server-3.example/health/autopinger"
+  "us": "https://<render-server-1-host>/health/autopinger",
+  "us-2": "https://<render-server-2-host>/health/autopinger",
+  "us-3": "https://<render-server-3-host>/health/autopinger"
 }
 ```
 
-These hostnames are placeholders only. Keep the currently assigned URL under `us`.
-Add `us-2` and `us-3` only after those services have been deployed and their URLs
-verified. The API validates the public HTTPS URLs, instance identity, and auth key;
-URLs and keys are never returned to the browser. Generate a high-entropy key locally
-(for example, `openssl rand -hex 32`) and store it as a Sensitive secret in Vercel and
-each Suga instance. Do not put the value in source, a URL, an example, or a log.
+These are placeholders, not production URLs. The same URL must not be reused across
+server slots, and each slot must use a different hostname rather than a different path
+on one shared service. Configure the map only with the three verified Render URLs. The
+API validates public HTTPS URLs, unique hostnames, identity, and auth; URLs and keys never
+reach the browser.
+Generate a high-entropy key locally (for example, `openssl rand -hex 32`) and store it
+as a Sensitive secret in Vercel and each Suga instance. Never place it in source, a URL,
+an example, or a log.
 
 ## Health and CPU/RAM readings
 
-Suga exposes authenticated health and metrics paths at `/health/autopinger` and
-`/health/autopinger/metrics`, with optional `/<instance-id>/` prefixes. The Vercel API
-calls them server-to-server with `Authorization: Bearer ...`; the key is not sent to
-the browser. The health payload must identify the expected service and instance.
+Suga exposes authenticated `/health/autopinger` and `/health/autopinger/metrics` paths.
+The Vercel API calls each URL server-to-server using a bearer key; the key is never sent
+to the browser. Each response must identify the exact expected instance. A failed or
+mismatched probe is shown as unavailable rather than borrowing another server's values.
+The browser refreshes every 30 seconds; the healthy server-side result cache is 20 seconds.
 
-CPU is calculated from a cgroup usage delta. RAM is measured against a finite cgroup
-memory limit. If Suga does not expose a reliable counter or limit, the dashboard shows
-the metric as unavailable. Set hard CPU/RAM caps through Suga's service resource
-controls; the scheduler's concurrency and buffer limits are not resource caps. Verify
-that the runtime exposes a finite memory limit before relying on a RAM percentage.
+Worker-only services sample their own cgroup. CPU is calculated from a usage delta and
+RAM is measured against a finite cgroup memory limit; if either counter/limit is
+unreliable, that metric stays unavailable. The scheduler's concurrency and buffer
+limits only bound work—they are not hard resource caps. Render's service plan controls
+the allocated vCPU and RAM; the application cannot promise a hard CPU percentage or
+prevent restarts/throttling at the provider limit. The app's `RESOURCE_CPU_PERCENT` and
+`RESOURCE_MEMORY_PERCENT` settings are soft admission thresholds (50–99) that pause new
+work and cannot stop in-flight tasks or other processes.
 
-The current Vercel production configuration has one assigned US health URL. Its live
-identity and metrics response have not been verified, so do not claim a healthy
-instance or real CPU/RAM readings until the server-to-server probes succeed. NISH
-SERVER 2 and NISH SERVER 3 remain not configured until their separate Suga instances
-and health URLs exist; the same URL must not be reused to imply three independent
-readings.
+The repository does not contain production Render health URLs or resource-plan values.
+Verify all three deployed endpoints and their matching identities before describing the
+live readings as independent. Do not put bearer keys in URLs or chat.
 
 ## ICMP checks
 
