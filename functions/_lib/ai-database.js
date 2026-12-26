@@ -144,6 +144,30 @@ export function listAIDatabaseTargets(env = {}) {
   }));
 }
 
+/** Probe configured private-file targets without schema changes or user data reads. */
+export async function probeAIDatabaseAvailability(env = {}) {
+  const targets = listAIDatabaseTargets(env);
+  if (!targets.length) return Object.freeze({ status: "not_configured" });
+  const checks = await Promise.all(targets.map(async target => {
+    let client;
+    let releaseError;
+    try {
+      client = await poolForUrl(target.url).connect();
+      await client.query("SELECT 1");
+      return true;
+    } catch (error) {
+      if (isRetryableDatabaseConnectionError(error)) releaseError = error;
+      return false;
+    } finally {
+      if (client) client.release(releaseError);
+    }
+  }));
+  const healthy = checks.filter(Boolean).length;
+  return Object.freeze({
+    status: healthy === checks.length ? "available" : healthy > 0 ? "degraded" : "unavailable",
+  });
+}
+
 export function getAIDatabaseTarget(env, value = "AI_Database_1") {
   const raw = typeof value === "number" && Number.isSafeInteger(value)
     ? `AI_Database_${value}`
@@ -721,11 +745,22 @@ function publicFileRow(row) {
   };
 }
 
+function timingClock() { return globalThis.performance?.now?.() ?? Date.now(); }
+function timingDuration(startedAt) { return Math.max(0, Math.round((timingClock() - startedAt) * 10) / 10); }
+function attachAIDatabaseTiming(value, timing) {
+  if (value && typeof value === "object") Object.defineProperty(value, "__serverTiming", { value: Object.freeze(timing), enumerable: false });
+  return value;
+}
+
 export async function listAIDatabaseFiles(targetValue, userId, env) {
+  const requestStartedAt = timingClock();
   const target = resolveTarget(targetValue, env);
   const owner = requireAccountOwner(userId);
+  const schemaStartedAt = timingClock();
   const storageMigration = await ensureAIDatabaseSchema(target, env);
-  return withAIDatabaseClient(target.url, async client => {
+  const schemaMs = timingDuration(schemaStartedAt);
+  const queryStartedAt = timingClock();
+  const result = await withAIDatabaseClient(target.url, async client => {
     // Expired staging rows are safe to remove more than once if a read must be retried.
     await client.query("DELETE FROM public.nish_ai_manager_file_uploads WHERE expires_at<=now()");
     const [filesResult, usageResult] = await Promise.all([
@@ -750,6 +785,11 @@ export async function listAIDatabaseFiles(targetValue, userId, env) {
       storageMigration,
     };
   });
+  const queryMs = timingDuration(queryStartedAt);
+  const totalMs = timingDuration(requestStartedAt);
+  if (schemaMs >= 3_000) console.warn("[ncp private files] slow vault preparation", { durationMs: schemaMs });
+  if (queryMs >= 3_000) console.warn("[ncp private files] slow file listing", { durationMs: queryMs });
+  return attachAIDatabaseTiming(result, { schemaMs, queryMs, totalMs });
 }
 
 function aiDatabaseUploadError(message, code, status = 409) {
@@ -1161,13 +1201,22 @@ function cleanMemoryNote(note, { rejectSecrets = true } = {}) {
 }
 
 export async function listAIDatabaseMemoryNotes(targetValue, userId, env) {
+  const requestStartedAt = timingClock();
   const target = resolveTarget(targetValue, env);
   const owner = requireAccountOwner(userId);
+  const schemaStartedAt = timingClock();
   await ensureAIDatabaseSchema(target, env);
-  return withAIDatabaseClient(target.url, async client => {
-    const { rows } = await client.query("SELECT note,created_at FROM public.ai_memory WHERE user_id=$1 ORDER BY created_at ASC,note ASC LIMIT $2", [owner, AI_DATABASE_MAX_MEMORY_NOTES]);
-    return rows;
+  const schemaMs = timingDuration(schemaStartedAt);
+  const queryStartedAt = timingClock();
+  const rows = await withAIDatabaseClient(target.url, async client => {
+    const { rows: notes } = await client.query("SELECT note,created_at FROM public.ai_memory WHERE user_id=$1 ORDER BY created_at ASC,note ASC LIMIT $2", [owner, AI_DATABASE_MAX_MEMORY_NOTES]);
+    return notes;
   });
+  const queryMs = timingDuration(queryStartedAt);
+  const totalMs = timingDuration(requestStartedAt);
+  if (schemaMs >= 3_000) console.warn("[ncp private files] slow vault preparation", { durationMs: schemaMs });
+  if (queryMs >= 3_000) console.warn("[ncp private files] slow memory listing", { durationMs: queryMs });
+  return attachAIDatabaseTiming(rows, { schemaMs, queryMs, totalMs });
 }
 
 export async function addAIDatabaseMemoryNote(targetValue, userId, noteValue, env, { maxNotes = AI_DATABASE_MAX_MEMORY_NOTES, maxChars = AI_DATABASE_MAX_MEMORY_CHARS } = {}) {

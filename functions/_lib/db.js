@@ -231,6 +231,16 @@ const DDL = [
       attempt_times TIMESTAMPTZ[] NOT NULL DEFAULT ARRAY[]::TIMESTAMPTZ[],
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   `CREATE INDEX IF NOT EXISTS nish_ai_chat_rate_limit_attempts_updated_idx ON nish_ai_chat_rate_limit_attempts(updated_at)`,
+  `CREATE TABLE IF NOT EXISTS nish_server_issue_feed (
+      service TEXT NOT NULL,
+      issue_code TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('active','resolved')),
+      first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+      last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+      resolved_at TIMESTAMPTZ,
+      occurrences INTEGER NOT NULL DEFAULT 1 CHECK (occurrences BETWEEN 1 AND 1000000),
+      PRIMARY KEY (service, issue_code)
+    )`,
 ];
 
 export async function dbHealth(env) {

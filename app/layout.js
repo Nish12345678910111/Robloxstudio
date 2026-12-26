@@ -1,6 +1,5 @@
 import "../cloudflare-pages/src/shared/globals.css";
 import SiteAccessibilityFrame from "../cloudflare-pages/src/shared/SiteAccessibilityFrame.jsx";
-import ClientIssueMonitor from "../cloudflare-pages/src/shared/ClientIssueMonitor.jsx";
 
 export const dynamic = "force-dynamic";
 
@@ -11,5 +10,5 @@ export const metadata = {
 };
 
 export default function RootLayout({ children }) {
-  return <html lang="en"><body><ClientIssueMonitor /><SiteAccessibilityFrame>{children}</SiteAccessibilityFrame></body></html>;
+  return <html lang="en"><body><SiteAccessibilityFrame>{children}</SiteAccessibilityFrame></body></html>;
 }

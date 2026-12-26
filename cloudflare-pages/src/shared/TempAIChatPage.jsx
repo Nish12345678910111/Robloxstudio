@@ -2462,13 +2462,13 @@ export default function TempAIChatPage() {
   retryLastRequestRef.current = retryLastRequest;
   regenerateMessageRef.current = regenerateMessage;
 
-  if (checkingAccount) return <ProductionAvailabilityState mode="loading" product="Nish AI Chat" title="Checking account access" description="Saved chats and account memory stay hidden until the account session is verified." />;
+  if (checkingAccount) return <ProductionAvailabilityState compact mode="loading" product="Nish AI Chat" title="Checking account access" description="Saved chats and account memory stay hidden until the account session is verified." />;
   if (!account) return <ProductionAvailabilityState
     mode={accountStatus === "offline" ? "offline" : "guest"}
     product="Nish AI Chat"
     title={accountStatus === "offline" ? "Account-backed chat is offline" : "Use AI without signing in"}
     description={accountStatus === "offline" ? "The saved chat workspace could not verify its account service. Its saved chats, account memory, and private file actions are not displayed." : "Nish AI Chat is an account-backed workspace. For an accountless conversation, open the separate public Free AI production."}
-    note="This preview does not load or write saved chats, account memory, or file-vault data. No database or Aiven fallback is used."
+    note="Saved chats, account memory, and private file details stay hidden until account access is verified."
     icon="✧"
     links={[{ href: FREE_AI_PAGE_PATH, label: "Open public Free AI" }, { href: getNishAIChatLoginUrl(promptHandoffRef.current), label: "Sign in to Nish AI Chat" }, { href: "/home/productions", label: "Browse public productions" }]}
     onRetry={accountStatus === "offline" ? () => { clearClientIssue("account", "session_unavailable"); location.reload(); } : undefined}

@@ -1,6 +1,6 @@
 import { createHmac, createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { aiFileCapability, aiFileSafeFilename, aiFileStorageBytes, aiFileMediaType, extractAIFileText, normalizeAIFileExtension } from "../_lib/ai-file-extract.js";
-import { getUser } from "../_lib/auth.js";
+import { getUserOrThrow } from "../_lib/auth.js";
 import { hasValidDatabaseConnectionKey } from "../_lib/connection-key.js";
 import { formatByteLimit, AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES } from "../_lib/file-limits.js";
 import { recordAIApiAuthenticationAttempt, appendAIDatabaseFileUploadChunk, deleteAIDatabaseFile, deleteAIDatabaseFileUpload, getAIDatabaseFile, getAIDatabaseFileUpload, getAIDatabaseFileUploadStatus, getAIDatabaseTarget, listAIDatabaseFiles, listAIDatabaseMemoryNotes, listAIDatabaseTargets, saveAIDatabaseFile, startAIDatabaseFileUpload, addAIDatabaseMemoryNote, deleteAIDatabaseMemoryNote, clearAIDatabaseMemoryNotes, AI_DATABASE_DIRECT_UPLOAD_MAX_BYTES, AI_DATABASE_MAX_FILE_BYTES, AI_DATABASE_MAX_MEMORY_NOTE_CHARS, AI_DATABASE_UPLOAD_CHUNK_BYTES, AI_DATABASE_UPLOAD_TTL_SECONDS } from "../_lib/ai-database.js";
@@ -86,6 +86,28 @@ function signedIpHeaders(ip, env, now = Date.now()) {
 
 function sessionError(message, status = 400) {
   return json({ ok: false, error: message }, status);
+}
+
+function defaultTimingNow() { return globalThis.performance?.now?.() ?? Date.now(); }
+function elapsedSince(startedAt, timingNow) {
+  const value = Number(timingNow()) - Number(startedAt);
+  return Number.isFinite(value) && value >= 0 ? Math.round(value * 10) / 10 : 0;
+}
+function withServerTiming(response, stages, route, logger = console) {
+  const safeStages = (Array.isArray(stages) ? stages : []).flatMap(([name, value]) => {
+    const duration = Number(value);
+    return /^[a-z][a-z0-9_-]{0,24}$/.test(String(name || "")) && Number.isFinite(duration) && duration >= 0
+      ? [`${name};dur=${Math.round(duration * 10) / 10}`]
+      : [];
+  });
+  const total = Number(stages?.find?.(([name]) => name === "total")?.[1]);
+  if (Number.isFinite(total) && total >= 5_000) {
+    try { logger?.warn?.("[ncp private files] slow protected load", { route, durationMs: Math.round(total), stages: Object.fromEntries((stages || []).filter(([name]) => name !== "total" && /^[a-z][a-z0-9_-]{0,24}$/.test(String(name || ""))).map(([name, value]) => [name, Math.round(Number(value) || 0)])) }); }
+    catch { /* Timing diagnostics never affect a protected response. */ }
+  }
+  const headers = new Headers(response.headers);
+  if (safeStages.length) headers.set("server-timing", safeStages.join(", "));
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 function isSameSiteMutation(request) {
@@ -213,9 +235,11 @@ async function defaultBrowsePublicPage(args, options) {
 export function createAIDatabaseHandlers({
   fetchImpl = fetch,
   now = () => Date.now(),
+  timingNow = defaultTimingNow,
+  logger = console,
   attemptImpl = recordAIApiAuthenticationAttempt,
   browsePublicPageImpl = defaultBrowsePublicPage,
-  getUserImpl = getUser,
+  getUserImpl = getUserOrThrow,
   listAIDatabaseTargetsImpl = listAIDatabaseTargets,
   getAIDatabaseTargetImpl = getAIDatabaseTarget,
   listAIDatabaseFilesImpl = listAIDatabaseFiles,
@@ -240,7 +264,14 @@ export function createAIDatabaseHandlers({
 
   async function account(request, env) {
     let user = null;
-    try { user = await getUserImpl(request, env); } catch {}
+    try { user = await getUserImpl(request, env); }
+    catch {
+      return { response: json({
+        ok: false,
+        error: "We could not verify your account session. Private file access is paused; please try again shortly.",
+        code: "AI_DATABASE_ACCOUNT_SESSION_UNAVAILABLE",
+      }, 503) };
+    }
     if (!user?.id) return { response: json({ ok: false, error: "Sign in to use the private file manager and memory features.", code: "AI_DATABASE_ACCOUNT_REQUIRED" }, 401) };
     if (user.role !== "admin") return { response: json({ ok: false, error: "The private file manager is not available for this account.", code: "AI_DATABASE_OWNER_REQUIRED" }, 403) };
     return { user };
@@ -320,13 +351,16 @@ export function createAIDatabaseHandlers({
     }
     const accountAuth = await account(request, env);
     if (accountAuth.response) return accountAuth;
-    if (!verifyAIDatabaseWebSession(request, env, now(), accountAuth.user.id)) return { response: sessionError("Sign in with the Nish AI API password to access this file manager.", 401) };
+    if (!verifyAIDatabaseWebSession(request, env, now(), accountAuth.user.id)) return { response: json({ ok: false, error: "Your file-access session has expired. Unlock the file manager again to continue.", code: "AI_DATABASE_WEB_SESSION_EXPIRED" }, 401) };
     return { ok: true, user: accountAuth.user };
   }
 
   async function listDatabases(request, env) {
+    const requestStartedAt = timingNow();
+    const authStartedAt = timingNow();
     const auth = await authenticate(request, env);
-    if (auth.response) return auth.response;
+    const authMs = elapsedSince(authStartedAt, timingNow);
+    if (auth.response) return withServerTiming(auth.response, [["auth", authMs], ["total", elapsedSince(requestStartedAt, timingNow)]], "vault-list", logger);
     const databases = listAIDatabaseTargetsImpl(env).map((target, index) => {
       const vaultIndex = Number.isSafeInteger(Number(target.index)) && Number(target.index) > 0 ? Number(target.index) : index + 1;
       const vaultId = `vault-${String(vaultIndex).padStart(2, "0")}`;
@@ -338,7 +372,7 @@ export function createAIDatabaseHandlers({
         maxStorageBytes: target.maxStorageBytes,
       };
     });
-    return json({
+    const base = {
       ok: true,
       databases,
       fileMaxBytes: AI_DATABASE_MAX_FILE_BYTES,
@@ -346,18 +380,72 @@ export function createAIDatabaseHandlers({
       uploadChunkBytes: AI_DATABASE_UPLOAD_CHUNK_BYTES,
       fileMaxCount: 50,
       ...(!databases.length ? { notice: "No private file vaults are currently available." } : {}),
-    });
+    };
+    const params = new URL(request.url).searchParams;
+    if (params.get("include") !== "manager" || !databases.length) {
+      return withServerTiming(json(base), [["auth", authMs], ["total", elapsedSince(requestStartedAt, timingNow)]], "vault-list", logger);
+    }
+
+    const requestedDatabase = params.get("database") || "";
+    const selected = databases.find(item => item.id === requestedDatabase) || databases[0];
+    const target = targetForVault(env, selected.id);
+    const fileStartedAt = timingNow();
+    const memoryStartedAt = timingNow();
+    const [fileResult, memoryResult] = await Promise.all([
+      Promise.resolve().then(() => listAIDatabaseFilesImpl(target, auth.user.id, env)).then(value => ({ ok: true, value, elapsed: elapsedSince(fileStartedAt, timingNow) })).catch(() => ({ ok: false, elapsed: elapsedSince(fileStartedAt, timingNow) })),
+      Promise.resolve().then(() => listAIDatabaseMemoryNotesImpl(target, auth.user.id, env)).then(value => ({ ok: true, value, elapsed: elapsedSince(memoryStartedAt, timingNow) })).catch(() => ({ ok: false, elapsed: elapsedSince(memoryStartedAt, timingNow) })),
+    ]);
+    const fileTiming = fileResult.value?.__serverTiming || {};
+    const memoryTiming = memoryResult.value?.__serverTiming || {};
+    const schemaMs = Math.max(Number(fileTiming.schemaMs) || 0, Number(memoryTiming.schemaMs) || 0);
+    const filesMs = Number(fileTiming.queryMs) || fileResult.elapsed;
+    const memoryMs = Number(memoryTiming.queryMs) || memoryResult.elapsed;
+    const fileListing = fileResult.ok ? safeFileListing(fileResult.value) : null;
+    const memoryNotes = memoryResult.ok && Array.isArray(memoryResult.value)
+      ? memoryResult.value.map(row => String(row?.note ?? ""))
+      : null;
+    const complete = fileResult.ok && memoryResult.ok;
+    const response = json({
+      ...base,
+      ok: complete,
+      selectedDatabase: selected.id,
+      fileListing,
+      fileError: fileResult.ok ? "" : "Could not load files from this file vault. Try again shortly.",
+      memoryNotes,
+      memoryError: memoryResult.ok ? "" : "Could not load saved memory. Try again shortly.",
+    }, complete ? 200 : 503);
+    return withServerTiming(response, [
+      ["auth", authMs],
+      ["schema", schemaMs],
+      ["files", filesMs],
+      ["memory", memoryMs],
+      ["total", elapsedSince(requestStartedAt, timingNow)],
+    ], "manager-bootstrap", logger);
   }
 
   async function listFiles(request, env) {
+    const requestStartedAt = timingNow();
+    const authStartedAt = timingNow();
     const auth = await authenticate(request, env);
-    if (auth.response) return auth.response;
+    const authMs = elapsedSince(authStartedAt, timingNow);
+    if (auth.response) return withServerTiming(auth.response, [["auth", authMs], ["total", elapsedSince(requestStartedAt, timingNow)]], "file-list", logger);
+    const queryStartedAt = timingNow();
     try {
       const database = new URL(request.url).searchParams.get("database") || "vault-01";
       const target = targetForVault(env, database);
       const listing = await listAIDatabaseFilesImpl(target, auth.user.id, env);
-      return json(safeFileListing(listing));
-    } catch (error) { return privateError(error, "Could not list files in the selected vault."); }
+      const details = listing?.__serverTiming || {};
+      return withServerTiming(json(safeFileListing(listing)), [
+        ["auth", authMs],
+        ["schema", Number(details.schemaMs) || 0],
+        ["files", Number(details.queryMs) || elapsedSince(queryStartedAt, timingNow)],
+        ["total", elapsedSince(requestStartedAt, timingNow)],
+      ], "file-list", logger);
+    } catch (error) {
+      return withServerTiming(privateError(error, "Could not load files from the selected file vault."), [
+        ["auth", authMs], ["files", elapsedSince(queryStartedAt, timingNow)], ["total", elapsedSince(requestStartedAt, timingNow)],
+      ], "file-list", logger);
+    }
   }
 
   async function uploadFile(request, env) {
@@ -624,14 +712,28 @@ export function createAIDatabaseHandlers({
   }
 
   async function listMemory(request, env) {
+    const requestStartedAt = timingNow();
+    const authStartedAt = timingNow();
     const auth = await authenticate(request, env);
-    if (auth.response) return auth.response;
+    const authMs = elapsedSince(authStartedAt, timingNow);
+    if (auth.response) return withServerTiming(auth.response, [["auth", authMs], ["total", elapsedSince(requestStartedAt, timingNow)]], "memory-list", logger);
+    const queryStartedAt = timingNow();
     try {
       const database = new URL(request.url).searchParams.get("database") || "vault-01";
       const target = targetForVault(env, database);
       const rows = await listAIDatabaseMemoryNotesImpl(target, auth.user.id, env);
-      return json({ ok: true, notes: rows.map(row => String(row.note)), maxNotes: 20, maxCharacters: 10_000 });
-    } catch (error) { return privateError(error, "Could not load memory for the selected vault."); }
+      const details = rows?.__serverTiming || {};
+      return withServerTiming(json({ ok: true, notes: rows.map(row => String(row.note)), maxNotes: 20, maxCharacters: 10_000 }), [
+        ["auth", authMs],
+        ["schema", Number(details.schemaMs) || 0],
+        ["memory", Number(details.queryMs) || elapsedSince(queryStartedAt, timingNow)],
+        ["total", elapsedSince(requestStartedAt, timingNow)],
+      ], "memory-list", logger);
+    } catch (error) {
+      return withServerTiming(privateError(error, "Could not load saved memory from this file vault."), [
+        ["auth", authMs], ["memory", elapsedSince(queryStartedAt, timingNow)], ["total", elapsedSince(requestStartedAt, timingNow)],
+      ], "memory-list", logger);
+    }
   }
 
   async function addMemory(request, env) {

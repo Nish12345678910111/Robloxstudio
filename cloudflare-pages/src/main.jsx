@@ -16,7 +16,6 @@ import ProductionAccessDenied from "./shared/ProductionAccessDenied.jsx";
 import GlobalToolNavigator from "./shared/GlobalToolNavigator.jsx";
 import { configureMotionPreference } from "./shared/motion-preferences.js";
 import { clearClientIssue, reportClientIssue, resolveClientIssue } from "./shared/client-issue-feed.js";
-import ClientIssueMonitor from "./shared/ClientIssueMonitor.jsx";
 import ProductionAvailabilityState from "./shared/ProductionAvailabilityState.jsx";
 import ClientIssuePanel from "./shared/ClientIssuePanel.jsx";
 const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
@@ -248,7 +247,7 @@ function RouteContent() {
 }
 
 function App() {
-  return <><ClientIssueMonitor /><SiteAccessibilityFrame><RouteContent /></SiteAccessibilityFrame><GlobalToolNavigator /></>;
+  return <><SiteAccessibilityFrame><RouteContent /></SiteAccessibilityFrame><GlobalToolNavigator /></>;
 }
 
 createRoot(document.getElementById("root")).render(<App />);

@@ -36,6 +36,9 @@ const freeAIVercelRoute = read("../app/api/free-ai/route.js");
 const clientIssuePanel = read("../cloudflare-pages/src/shared/ClientIssuePanel.jsx");
 const clientIssueFeed = read("../cloudflare-pages/src/shared/client-issue-feed.js");
 const clientIssueMonitor = read("../cloudflare-pages/src/shared/ClientIssueMonitor.jsx");
+const publicServiceStatusRoute = read("../app/api/public-service-status/route.js");
+const serviceStatusRoute = read("../app/api/[[...path]]/route.js");
+const serviceStatusHandler = read("../functions/api/service-status.js");
 
 test("Vercel public home sends apps to their canonical deployments while Cloudflare stays same-origin", () => {
   assert.match(home, /id="np-hero-title"/);
@@ -108,25 +111,39 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.doesNotMatch(legalPage, /GitHub|Cloudflare|Vercel|pages\.dev/i);
 });
 
-test("privacy-safe issue feed is visible on home and monitored across Cloudflare and Vercel", () => {
+test("shared issue panel reads fixed server status on both deployments without browser error collection", () => {
   const serviceStatusStyles = read("../cloudflare-pages/src/shared/service-status.css");
-  assert.match(home, /<ClientIssuePanel \/>/);
-  assert.match(clientIssuePanel, /role="log"/);
-  assert.match(clientIssuePanel, /client-issue-scroll/);
-  assert.match(clientIssuePanel, /Clear recovered/);
-  assert.match(clientIssuePanel, /Browser checks may miss backend issues this tab cannot observe/);
-  assert.match(serviceStatusStyles, /\.client-issue-scroll[^{]*\{[^}]*overflow:auto/s);
+  const issueFeedModule = read("../functions/_lib/server-issue-feed.js");
+  const middleware = read("../functions/_middleware.js");
+  assert.match(home, /<ClientIssuePanel endpoint=\{serviceStatusEndpoint\} \/>/);
+  assert.match(home, /deployment === "vercel" \? "\/api\/public-service-status" : "\/api\/service-status"/);
+  assert.match(clientIssuePanel, /fetch\(endpoint/);
+  assert.match(clientIssuePanel, /credentials: "omit"/);
+  assert.match(clientIssuePanel, /SHARED SERVER STATUS/);
+  assert.match(clientIssuePanel, /This shared status is not limited to this browser/);
+  assert.match(clientIssuePanel, /Some services remain unverified until a server-side check runs/);
+  assert.match(clientIssuePanel, /Object\.hasOwn\(SERVICE_COPY, service\.id\)/);
+  assert.doesNotMatch(clientIssuePanel, /useSyncExternalStore|Browser checks may miss|Listening in this tab|issue\.message/);
+  assert.match(serviceStatusStyles, /\.client-issue-scroll[^\{]*\{[^}]*overflow:auto/s);
   assert.match(serviceStatusStyles, /client-issue-pulse/);
-  assert.match(clientIssueFeed, /FREE_AI_API_PATH/);
-  assert.match(clientIssueFeed, /error\?\.name !== "AbortError"/);
-  assert.match(clientIssueMonitor, /installClientApiIssueMonitor\(window\)/);
-  assert.match(clientIssueMonitor, /installGlobalClientErrorMonitor\(window\)/);
-  assert.match(clientIssueMonitor, /Symbol\.for\("nish\.clientIssuePruneTimer"\)/);
-  assert.match(clientIssueMonitor, /setInterval\(pruneExpiredClientIssues, 60_000\)/);
-  assert.match(cloudflareRoutes, /import \{[^}]*resolveClientIssue[^}]*\} from "\.\/shared\/client-issue-feed\.js"/);
-  assert.match(cloudflareRoutes, /resolveClientIssue\("account", "session_unavailable"\)/);
-  assert.match(cloudflareRoutes, /<ClientIssueMonitor \/>/);
-  assert.match(rootLayout, /<ClientIssueMonitor \/>/);
+  assert.match(serviceStatusStyles, /\.np-monitoring-grid\{display:grid/);
+  assert.match(serviceStatusStyles, /@media\(max-width:760px\)\{\.np-monitoring-grid\{grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(clientIssueFeed, /function installClientApiIssueMonitor\(\) \{ return \(\) => \{\}; \}/);
+  assert.match(clientIssueFeed, /function installGlobalClientErrorMonitor\(\) \{ return \(\) => \{\}; \}/);
+  assert.doesNotMatch(clientIssueFeed, /sessionStorage|localStorage|window\.fetch|addEventListener\("error"/);
+  assert.doesNotMatch(clientIssueMonitor, /installClientApiIssueMonitor\(window\)|installGlobalClientErrorMonitor\(window\)/);
+  assert.doesNotMatch(cloudflareRoutes, /<ClientIssueMonitor \/>/);
+  assert.doesNotMatch(rootLayout, /ClientIssueMonitor/);
+  assert.match(publicServiceStatusRoute, /onRequestGet as serviceStatusGet/);
+  assert.match(publicServiceStatusRoute, /x-ncp-api-proxy/);
+  assert.match(publicServiceStatusRoute, /x-database-connection-key/);
+  assert.match(publicServiceStatusRoute, /after\(task\)/);
+  assert.match(serviceStatusRoute, /parts\[0\] === "service-status"/);
+  assert.match(serviceStatusHandler, /cache-control.*no-store/s);
+  assert.match(issueFeedModule, /ALLOWED_CODES = new Set\(\["service_unavailable"\]\)/);
+  assert.match(issueFeedModule, /fixed service\/category pair/);
+  assert.match(middleware, /\["\/api\/presence\/snapshot", "\/api\/service-status"\]/);
+  assert.match(middleware, /sourceUrl\.pathname === "\/api\/service-status" && method === "GET"\) headers\.delete\("cookie"\)/);
 });
 
 test("public home and All Productions do not show an unrelated guided-tour widget", () => {
@@ -414,7 +431,7 @@ test("Vercel root opens Cloud Phone while the public directory stays at /home", 
   assert.match(rootPage, /robots: \{ index: false, follow: false \}/);
   assert.match(rootCloudPhone, /fetch\("\/api\/me"/);
   assert.match(rootCloudPhone, /state\.status === "guest"[\s\S]*View Cloud Phone without signing in/);
-  assert.match(rootCloudPhone, /state\.status === "offline"[\s\S]*phone records or use a database fallback/);
+  assert.match(rootCloudPhone, /state\.status === "offline"[\s\S]*No private phone information is shown or changed/);
   assert.match(rootCloudPhone, /data\.user\.role !== "admin"[\s\S]*status: "denied"/);
   assert.doesNotMatch(rootCloudPhone, /findUserById|parseSession|cookies\(\)|from ["'].*functions\/_lib\/db/);
 });

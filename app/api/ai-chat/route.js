@@ -1,6 +1,8 @@
 import { getTrustedAIProviderHealth, onRequestPost as aiChatPost } from "../../../functions/api/ai-chat.js";
+import { after } from "next/server.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 import { json } from "../../../functions/_lib/http.js";
+import { observeAIServiceResponse } from "../service-issue-monitor.js";
 
 async function browsePublicPage(...args) {
   const { browsePublicPage: renderPublicPage } = await import("./headless-browser.js");
@@ -36,7 +38,7 @@ export async function POST(request) {
   if (!trustedPages) return json({ error: "unauthorized" }, 401);
   if (tempAIChatMarker !== null && !trustedTempAIChat) return json({ error: "unauthorized" }, 401);
 
-  return aiChatPost({
+  const response = await aiChatPost({
     request,
     // The AI provider pool and credentials belong to the Vercel runtime. A
     // trusted Pages relay authenticates this request but never supplies keys.
@@ -45,4 +47,5 @@ export async function POST(request) {
     browserImpl: browsePublicPage,
     publicJsonImpl: fetchPublicJson,
   });
+  return observeAIServiceResponse(response, "ai_chat", env, { scheduleImpl: task => after(task) });
 }
