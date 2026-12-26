@@ -22,5 +22,5 @@ export default async function CloudPhoneLoginPage({ searchParams }) {
   const session = await parseSession((await cookies()).get(COOKIE)?.value, env);
   const user = session && await findUserById(session.id, env).catch(() => null);
   if (session && user && Number(user.session_version ?? 1) === session.sessionVersion) redirect(next);
-  return <Login configured={dbConfigured(env)} initialMode="login" next={next} />;
+  return <Login configured={dbConfigured(env)} initialMode="login" next={next} authBase="/cloudphone" />;
 }

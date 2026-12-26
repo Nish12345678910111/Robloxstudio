@@ -1,3 +1,5 @@
+import { reportClientIssue, resolveClientIssue } from "./client-issue-feed.js";
+
 const MAX_LOCAL_FILE_BYTES = 40 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 32_000_000;
 const MAX_TOTAL_IMAGE_PIXELS = 48_000_000;
@@ -5,6 +7,12 @@ const MAX_GIF_PIXELS = 1_000_000;
 const MAX_WAV_EXPORT_BYTES = 128 * 1024 * 1024;
 const MAX_API_RESPONSE_BYTES = 1_000_000;
 const textEncoder = new TextEncoder();
+const EXPECTED_NISH1_INPUT_ERROR_RE = /^(?:Enter\b|Choose\b|Use\b|Select\b|Add\b|Start with\b|No .+\b(?:found|provided|entered|available)\b|The (?:CSV|end time|WAV export|output image|PDF export|PDF would|roll length|combined item volume|door\/window area|clearance|opening widths)\b|A PDF page\b|That spacing\b|Supply voltage\b|Every .+\b(?:must|needs)\b)|\b(?:must be between|must be (?:a|an|one of)|must contain|must not be|cannot exceed|can't exceed|would exceed|does not fit|cannot be greater|cannot be less)\b/i;
+
+export function isExpectedNish1InputError(error) {
+  const message = typeof error?.message === "string" ? error.message.trim() : "";
+  return Boolean(message && EXPECTED_NISH1_INPUT_ERROR_RE.test(message));
+}
 
 function textResult(text, filename = "result.txt", mimeType = "text/plain;charset=utf-8", extra = {}) {
   return { text: String(text ?? ""), filename, mimeType, ...extra };
@@ -682,6 +690,7 @@ export async function runNish1ProductionTool(experience, values = {}, file = nul
     }
     case "api-tester": case "api-response-viewer": {
       const url = safeDirectApiUrl(v.url); const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 10_000);
+      let requestStarted = false;
       try {
         let options = { method: "GET", mode: "cors", credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", cache: "no-store", signal: controller.signal };
         if (experience === "api-tester") {
@@ -691,7 +700,11 @@ export async function runNish1ProductionTool(experience, values = {}, file = nul
           options = { ...options, method, headers };
           if (["POST", "PUT", "PATCH"].includes(method) && String(v.body || "")) options.body = String(v.body).slice(0, 200_000);
         }
-        const response = await fetch(url, options); const { text: body, truncated } = await readResponsePreview(response);
+        requestStarted = true;
+        const response = await fetch(url, options);
+        if (response.status >= 500) reportClientIssue("production", "api_request_failed");
+        else resolveClientIssue("production", "api_request_failed");
+        const { text: body, truncated } = await readResponsePreview(response);
         let formatted = body;
         if (/json/i.test(response.headers.get("content-type") || "")) { try { formatted = JSON.stringify(JSON.parse(body), null, 2); } catch {} }
         if (experience === "api-response-viewer") {
@@ -701,6 +714,7 @@ export async function runNish1ProductionTool(experience, values = {}, file = nul
         }
         return textResult(JSON.stringify({ url: url.href, status: response.status, statusText: response.statusText, ok: response.ok, contentType: response.headers.get("content-type"), responseHeaders: Object.fromEntries([...response.headers.entries()].slice(0, 25)), body: formatted, truncated, note: "This request was sent directly from the browser to the target HTTPS server. CORS and that server's policy apply." }, null, 2), "api-response.json", "application/json;charset=utf-8");
       } catch (error) {
+        if (requestStarted) reportClientIssue("production", "api_request_failed");
         if (error.name === "AbortError") throw new Error("The endpoint did not respond within 10 seconds.");
         if (error instanceof TypeError) throw new Error("The request failed or was blocked by CORS. It was sent directly from this browser; no proxy was used.");
         throw error;

@@ -62,8 +62,11 @@ test("/chat renders the same Nish Chat component as Cloud Phone Users, with the 
   assert.doesNotMatch(cloudflareRoutes, /RealtimeChat/);
   assert.match(dashboard, /<UsersChat user=\{user\} initialUserId=\{initialUserId\}/);
   assert.match(page, /fetch\("\/api\/me"/);
-  assert.match(page, /location\.replace\("\/home\/account\/login\?next=/);
-  assert.match(page, /<UsersChat user=\{account\} initialUserId=\{initialUserId\} routeBase="\/chat"/);
+  assert.match(page, /accountStatus === "guest"[\s\S]*\/home\/account\/login\?next=%2Fchat/);
+  assert.match(page, /No member names, conversations, or account details are loaded in this preview/);
+  assert.match(page, /const handleSessionExpired = useCallback/);
+  assert.ok(page.indexOf("const handleSessionExpired = useCallback") < page.indexOf("if (loading) return"), "all hooks must be declared before account-state early returns");
+  assert.match(page, /<UsersChat user=\{account\} initialUserId=\{initialUserId\} routeBase="\/chat" onToast=\{pushToast\} onSessionExpired=\{handleSessionExpired\}/);
   assert.doesNotMatch(page, /\/api\/(?:phones|keys)/);
   assert.match(chatPage, /UsersChatPage/);
   assert.match(profilePage, /UsersChatPage initialUserId=\{numericId\}/);
@@ -75,6 +78,7 @@ test("/chat renders the same Nish Chat component as Cloud Phone Users, with the 
     assert.match(authPage, /function safeNextPath/);
     assert.match(authPage, /redirect\(next\)/);
     assert.match(authPage, /next=\{next\}/);
+    assert.match(authPage, /authBase="\/cloudphone"/);
   }
   assert.match(loginComponent, /const nextQuery = next && next !== "\/home" \? `\?next=/);
   assert.match(loginComponent, /location\.replace\(next \|\| "\/home"\)/);
@@ -82,8 +86,13 @@ test("/chat renders the same Nish Chat component as Cloud Phone Users, with the 
   assert.match(usersChat, /Incoming friend requests/);
   assert.match(usersChat, /async function friendAction/);
   assert.match(usersChat, /async function respondMessageRequest/);
+  assert.match(usersChat, /if\(response\.status===401\)\{handleSessionExpired\(\);return;\}/, "expired sessions hide cached private messages before actions complete");
+  assert.match(usersChat, /if\(keyResponse\.status===401\)\{handleSessionExpired\(\);return;\}/);
+  assert.match(usersChat, /if\(response\.status===401\)handleSessionExpired\(\);/);
   assert.match(usersChat, /routeBase === "\/chat"/);
   assert.match(usersChat, /\/api\/users\//);
+  assert.match(usersChat, /!isPersonList\(userData\.users\)/);
+  assert.match(usersChat, /!data\.messages\.every\(message => isRecord\(message\) && typeof message\.id === "string" && typeof message\.content === "string"\)/);
   assert.match(legacyApi, /messageRequestStatus/);
   assert.match(friendsApi, /createFriendRequest/);
   assert.match(friendsApi, /respondFriendRequest/);

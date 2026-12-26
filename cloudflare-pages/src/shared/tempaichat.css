@@ -572,3 +572,4 @@
   .temp-ai-composer-actions .temp-ai-send-button{min-width:78px;padding-right:7px;padding-left:7px;font-size:9px}
 }
 @media(prefers-reduced-motion:reduce){.temp-ai-progress-indicator{animation:none}}
+.temp-ai-database-file-card>.temp-ai-database-file-unavailable{flex:none;padding:7px 9px;border:1px solid rgba(125,180,201,.14);border-radius:8px;background:rgba(19,41,54,.55);color:#78929c;font-size:9px}

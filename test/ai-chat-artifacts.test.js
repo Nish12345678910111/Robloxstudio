@@ -343,6 +343,10 @@ test("browser-side PDF downloads verify server response headers and payload hash
   assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), pdf.bytes);
 
   await assert.rejects(() => fetchVerifiedServerPdf(artifact, {
+    fetchImpl: async () => new Response(null, { status: 401 }),
+  }), error => error?.code === "AUTH_REQUIRED");
+
+  await assert.rejects(() => fetchVerifiedServerPdf(artifact, {
     fetchImpl: async () => new Response(pdf.bytes, { status: 200, headers: {
       "content-type": "text/plain", "content-disposition": 'attachment; filename="trees-field-guide.pdf"',
       "content-length": String(pdf.bytes.byteLength), "x-artifact-sha256": pdf.sha256, "x-pdf-page-count": "5",

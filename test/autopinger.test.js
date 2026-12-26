@@ -189,6 +189,7 @@ test("Auto Pinger restores live per-slot CPU, RAM, health latency, and shared-ho
   assert.match(page, /check\.cpuPercent/);
   assert.match(page, /check\.memoryPercent/);
   assert.match(page, /check\.latencyMs/);
+  assert.match(page, /check\.status === "unavailable" \|\| check\.status === "misconfigured"/);
   assert.doesNotMatch(page, /SearchableServerPicker|filterPingServers|role="combobox"/);
   assert.ok(list.includes("const listLabel = `${label}${servers.length === 1 ? \"\" : \"s\"} (${servers.length})`"));
   assert.ok(list.includes("aria-pressed={selected}"));
@@ -230,7 +231,8 @@ test("the canonical dashboard has route-specific SEO, JSON-LD, sitemap, director
   assert.match(page, /LAST PINGED/);
   assert.match(page, /NISH SERVER/);
   assert.match(page, /serverConfigStatus === "loading"/);
-  assert.match(page, /Loading your saved monitors and Nish Servers/);
+  assert.match(page, /data\.monitors\.some\(monitor => !monitor \|\| typeof monitor !== "object" \|\| Array\.isArray\(monitor\) \|\| typeof monitor\.id !== "string" \|\| typeof monitor\.targetUrl !== "string"\)/);
+  assert.match(page, /Checking saved monitors and public server settings before enabling account-backed controls/);
   assert.match(page, /serverConfigStatus === "ready" && !servers\.length/);
   assert.match(page, /No Nish Servers are available right now/);
 });
@@ -263,7 +265,7 @@ test("unauthenticated monitor reads return a clean account gate without querying
   const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
   assert.match(page, /access === "guest"/);
   assert.match(page, /access === "signed-in"/);
-  assert.match(page, /No monitor URLs are shown before your session is verified/);
+  assert.match(page, /No monitor URLs, results, or server configuration are loaded or changed in this public preview/);
 });
 
 test("an unavailable account database is not misreported as an invalid Auto Pinger session", async () => {

@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AI_DATABASE_MAX_FILE_BYTES, aiDatabaseFileDownloadUrl, aiDatabaseRequest, formatAIDatabaseBytes, formatAIDatabaseError, getSelectedAIDatabase, setSelectedAIDatabase, uploadAIDatabaseFile } from "./nish-ai-database-client.js";
 import "./ai-database.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
+import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 
 const API = "/api/ai-database";
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"]);
@@ -45,6 +47,7 @@ function FileIcon({ file }) {
 }
 
 export default function AIDatabaseManagerPage() {
+  const clientIssues = useSyncExternalStore(subscribeToClientIssues, getClientIssuesSnapshot, getClientIssuesServerSnapshot);
   const [phase, setPhase] = useState("loading");
   const [databases, setDatabases] = useState([]);
   const [database, setDatabase] = useState("");
@@ -80,7 +83,11 @@ export default function AIDatabaseManagerPage() {
       const result = await aiDatabaseRequest(API);
       if (!result.response.ok || result.data?.ok !== true) {
         if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") {
-          location.replace("/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb");
+          setPhase("preview");
+          setDatabases([]);
+          setDatabase("");
+          setListing(null);
+          reportClientIssue("file_vault", "account_required");
           return false;
         }
         if (result.response.status === 401) {
@@ -100,19 +107,29 @@ export default function AIDatabaseManagerPage() {
         }
         throw new Error(formatAIDatabaseError(result, "Could not load file vaults."));
       }
-      const entries = Array.isArray(result.data.databases) ? result.data.databases : [];
+      if (!Array.isArray(result.data.databases)) throw new Error("File vault data was unavailable.");
+      const entries = result.data.databases;
       const saved = getSelectedAIDatabase();
       const selected = entries.some(item => item.id === saved) ? saved : entries[0]?.id || "";
       setDatabases(entries);
       setDatabase(selected);
       if (selected) setSelectedAIDatabase(selected);
       setPhase("ready");
+      clearClientIssue("file_vault", "account_required");
+      resolveClientIssue("file_vault", "service_unavailable");
       if (!entries.length) setNotice("No file vaults are available yet. Please try again later or contact support.", "warning");
       else if (!silent) setNotice("File storage details stay protected; this page only receives the information needed to manage your files.", "success");
       return true;
-    } catch (error) {
+    } catch {
       setPhase("error");
-      setNotice(safeManagerMessage(error, "Could not reach the file manager."), "error");
+      setDatabases([]);
+      setDatabase("");
+      setListing(null);
+      setFilesError("");
+      setPassword("");
+      setMemoryNotes([]);
+      reportClientIssue("file_vault", "service_unavailable");
+      setNotice("The private file service is unavailable. No database fallback was attempted.", "error");
       return false;
     }
   }, [setNotice]);
@@ -151,8 +168,10 @@ export default function AIDatabaseManagerPage() {
       const result = await aiDatabaseRequest(`${API}/memory?database=${encodeURIComponent(target)}`);
       if (requestId !== memoryLoadRef.current) return false;
       if (!result.response.ok || result.data?.ok !== true) {
-        if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") location.replace("/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb");
-        else if (result.response.status === 401) setPhase("login");
+        if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") {
+          setPhase("preview");
+          reportClientIssue("file_vault", "account_required");
+        } else if (result.response.status === 401) setPhase("login");
         throw new Error(formatAIDatabaseError(result, "Could not load memory for the selected vault."));
       }
       setMemoryNotes(Array.isArray(result.data.notes) ? result.data.notes.filter(note => typeof note === "string") : []);
@@ -170,6 +189,25 @@ export default function AIDatabaseManagerPage() {
       if (requestId === memoryLoadRef.current) setMemoryLoading(false);
     }
   }, [database, databases, setNotice]);
+
+  useEffect(() => {
+    if (!clientIssues.some(issue => issue.id === "file_vault:service_unavailable" && issue.status === "active")) return;
+    memoryLoadRef.current++;
+    setPhase("error");
+    setDatabases([]);
+    setDatabase("");
+    setListing(null);
+    setFilesError("");
+    setPassword("");
+    setSearch("");
+    setPreview(null);
+    setMemoryNotes([]);
+    setMemoryDraft("");
+    setMemoryError("");
+    setMemoryLoading(false);
+    setMemoryBusy(false);
+    setNotice("", "info");
+  }, [clientIssues]);
 
   useEffect(() => { void loadDatabases(); }, [loadDatabases]);
   useEffect(() => {
@@ -214,7 +252,8 @@ export default function AIDatabaseManagerPage() {
       });
       setPassword("");
       if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") {
-        location.replace("/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb");
+        setPhase("preview");
+        reportClientIssue("file_vault", "account_required");
         return;
       }
       if (!result.response.ok || result.data?.ok !== true) {
@@ -417,7 +456,17 @@ export default function AIDatabaseManagerPage() {
 
     {message && <div className={`aidb-notice is-${messageKind}`} role={messageKind === "error" ? "alert" : "status"}><span>{message}</span><button type="button" aria-label="Dismiss notice" onClick={() => setMessage("")}>×</button></div>}
 
-    {phase === "loading" && <section className="aidb-panel aidb-loading"><span className="aidb-spinner" />Checking the protected file manager…</section>}
+    {phase === "loading" && <ProductionAvailabilityState mode="loading" product="Private File Vault" title="Checking protected access" description="No vault listings are shown before account and service access are verified." />}
+
+    {phase === "preview" && <ProductionAvailabilityState
+      mode="guest"
+      product="Private File Vault"
+      title="View the file manager without signing in"
+      description="This is a private, administrator-only file and memory workspace. Public visitors can safely view the production, but cannot browse or change vault contents."
+      note="No vault names, file counts, filenames, or memory notes are displayed in this preview."
+      icon="⌑"
+      links={[{ href: "/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb", label: "Sign in to continue" }, { href: "/home/productions", label: "Browse public productions" }]}
+    />}
 
     {phase === "login" && <section className="aidb-login aidb-panel">
       <div className="aidb-lock-icon" aria-hidden="true">⌑</div><div><div className="aidb-eyebrow">PRIVATE FILE ACCESS</div><h2>Unlock your file vaults</h2><p>The server first verifies the authorized account. Then enter the access password; the password is verified securely and is never saved in browser storage.</p></div>
@@ -427,7 +476,16 @@ export default function AIDatabaseManagerPage() {
 
     {phase === "forbidden" && <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon" aria-hidden="true">⌑</span><h2>Private file area</h2><p>This manager is restricted to an authorized account. No private file information was loaded.</p><a href="/nishaichat/">Return to Nish AI Chat</a></section>}
 
-    {phase === "error" && <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon">!</span><h2>File manager unavailable</h2><p>{message || "Could not load this private file manager."}</p><button type="button" onClick={() => void loadDatabases()}>Try again</button></section>}
+    {phase === "error" && <ProductionAvailabilityState
+      mode="offline"
+      product="Private File Vault"
+      title="Private file service is offline"
+      description="Vault listing, upload, download, preview, website snapshot, and memory actions are paused. You can still navigate to public productions."
+      note="No saved vault data is shown, and the offline view does not read or write a database or use an Aiven fallback."
+      icon="!"
+      links={[{ href: "/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb", label: "Account sign-in" }, { href: "/home/productions", label: "Browse public productions" }]}
+      onRetry={() => void loadDatabases()}
+    />}
 
     {phase === "ready" && <>
       {!databases.length ? <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon">⌘</span><h2>No file vaults are available</h2><p>Private file storage is temporarily unavailable. Please try again later or contact support.</p><a href="/nishaichat/">Return to Nish AI Chat</a></section> : <>

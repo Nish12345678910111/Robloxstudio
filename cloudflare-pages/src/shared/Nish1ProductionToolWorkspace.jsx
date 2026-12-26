@@ -4,7 +4,8 @@ import { ProductionsExpansionToolContent } from "./ProductionsExpansionTool.jsx"
 import { getProductionPath } from "./productionsRegistry.ts";
 import { PRODUCTION_PRESENCE_DISCLOSURE } from "./production-presence-disclosure.js";
 import { getProductionNetworkDisclosure } from "./production-network-disclosures.js";
-import { runNish1ProductionTool } from "./nish1-production-processors.js";
+import { isExpectedNish1InputError, runNish1ProductionTool } from "./nish1-production-processors.js";
+import { reportClientIssue, resolveClientIssue } from "./client-issue-feed.js";
 import { makeNish1SampleFiles, NISH1_TOOL_SAMPLES } from "./nish1-production-samples.js";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import "./nish1-production.css";
@@ -188,7 +189,9 @@ export default function Nish1ProductionToolWorkspace({ suite, tool }) {
     try {
       const output = await runNish1ProductionTool(experience, form, inputFile, fileList);
       setResult(output);
+      resolveClientIssue("production", "operation_failed");
     } catch (caught) {
+      if (experience !== "api-tester" && experience !== "api-response-viewer" && !isExpectedNish1InputError(caught)) reportClientIssue("production", "operation_failed");
       setError(caught instanceof Error ? caught.message : "This tool could not complete the operation.");
     } finally { setBusy(false); }
   }

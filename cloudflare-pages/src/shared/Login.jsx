@@ -1,5 +1,7 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { clearClientIssue, reportClientIssue } from "./client-issue-feed.js";
+import ClientIssuePanel from "./ClientIssuePanel.jsx";
 import "./account-portal.css";
 
 export default function Login({ configured, adSlot = null, initialMode = "login", next = "/home", productTitle = "Nish Productions", authBase = "/home/account" }) {
@@ -11,11 +13,19 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
   const isAccountPortal = productTitle === "Nish Productions";
   const logo = isAccountPortal ? "n" : productTitle === "Nish AI Chat" ? "✧" : productTitle === "Nish Chat" ? "✦" : "☁️📱";
 
+  useEffect(() => {
+    if (!configured) reportClientIssue("account", mode === "register" ? "signup_unavailable" : "login_unavailable");
+  }, [configured, mode]);
+
   async function go(event) {
     event.preventDefault();
     if (!configured || busy) return;
     setBusy(true);
     setErr("");
+    const isRegistering = mode === "register";
+    const pendingIssue = isRegistering ? "signup_pending" : "login_pending";
+    clearClientIssue("account", pendingIssue);
+    reportClientIssue("account", pendingIssue);
     try {
       const response = await fetch("/api/auth", {
         method: "POST",
@@ -25,11 +35,21 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
       });
       const data = await response.json().catch(() => ({}));
       if (response.ok) {
+        clearClientIssue("account", pendingIssue);
+        clearClientIssue("account", "session_unavailable");
+        clearClientIssue("account", isRegistering ? "signup_rejected" : "login_rejected");
+        clearClientIssue("account", isRegistering ? "signup_unavailable" : "login_unavailable");
         location.replace(next || "/home");
         return;
       }
+      clearClientIssue("account", pendingIssue);
+      reportClientIssue("account", response.status >= 500
+        ? (isRegistering ? "signup_unavailable" : "login_unavailable")
+        : (isRegistering ? "signup_rejected" : "login_rejected"));
       setErr(data.error || "The service is temporarily unavailable. Please try again.");
     } catch {
+      clearClientIssue("account", pendingIssue);
+      reportClientIssue("account", isRegistering ? "signup_unavailable" : "login_unavailable");
       setErr("Could not reach the account service. Please try again.");
     }
     setBusy(false);
@@ -67,7 +87,7 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
     <p className="tiny"><a href="/home">← Nish Productions home</a></p>
   </form>;
 
-  if (!isAccountPortal) return <main className="loginWrap">{adSlot ? <div className="loginStack">{form}{adSlot}</div> : form}</main>;
+  if (!isAccountPortal) return <main className="loginWrap">{adSlot ? <div className="loginStack">{form}{adSlot}</div> : form}<ClientIssuePanel /></main>;
 
   return <main className="loginWrap account-portal-shell">
     <div className="account-portal-layout">
@@ -87,6 +107,7 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
       </aside>
       <section className="account-portal-form-wrap" aria-label={mode === "register" ? "Create account" : "Sign in"}>
         {adSlot ? <div className="loginStack">{form}{adSlot}</div> : form}
+        <ClientIssuePanel />
       </section>
     </div>
   </main>;

@@ -5,6 +5,8 @@ import { AUTO_PINGER_DEFAULT_REGION, getAutoPingerRegionLabel, isAutoPingerUsSer
 import { usePageMeta } from "./usePageMeta.js";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import ServerSelectionList from "./ServerSelectionList.jsx";
+import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
+import { clearClientIssue, reportClientIssue, resolveClientIssue } from "./client-issue-feed.js";
 import "./auto-pinger.css";
 
 const MONITORS_API = "/api/autopinger/monitors";
@@ -114,18 +116,37 @@ export default function AutoPingerPage() {
   const pingPollVersions = useRef(new Map());
   const serverIds = servers.map(server => server.id).join(",");
 
+  function pausePrivateMonitorActions(nextAccess) {
+    setAccess(nextAccess);
+    setMonitors([]);
+    setServers([]);
+    setServerHealthChecks({});
+    setServerRegion("");
+    setServerConfigStatus("failed");
+    setPendingPings(new Set());
+    setBusyKey("");
+    setEditingId("");
+    setTargetUrl("");
+    setKeyword("");
+    setEditDraft({ targetUrl: "", monitorType: "http", keyword: "", method: "GET", intervalSeconds: 60, serverRegion: "" });
+    setPageError("");
+    setNotice("");
+    for (const timer of timers.current.values()) clearTimeout(timer);
+    timers.current.clear();
+    pingPollVersions.current.clear();
+  }
+
   async function fetchMonitorList({ quiet = false } = {}) {
     try {
       const response = await fetch(MONITORS_API, { cache: "no-store", credentials: "same-origin" });
       const data = await readJson(response);
       if (response.status === 401) {
-        setAccess("guest");
-        setMonitors([]);
-        setServerConfigStatus("failed");
+        pausePrivateMonitorActions("guest");
+        reportClientIssue("autopinger", "account_required");
         return false;
       }
-      if (!response.ok) throw new Error(data.error || "Could not load saved monitors.");
-      const nextMonitors = Array.isArray(data.monitors) ? data.monitors : [];
+      if (!response.ok || !Array.isArray(data.monitors) || data.monitors.some(monitor => !monitor || typeof monitor !== "object" || Array.isArray(monitor) || typeof monitor.id !== "string" || typeof monitor.targetUrl !== "string")) throw new Error("Saved monitors are unavailable.");
+      const nextMonitors = data.monitors;
       setMonitors(nextMonitors);
       setLimit(Number(data.limit) > 0 ? Number(data.limit) : 25);
       const configuredServers = Array.isArray(data.servers)
@@ -138,10 +159,13 @@ export default function AutoPingerPage() {
         ? current
         : (nextServers.some(server => server.id === data.defaultServerRegion) ? data.defaultServerRegion : nextServers[0]?.id || ""));
       if (!quiet) setPageError("");
+      clearClientIssue("autopinger", "account_required");
+      resolveClientIssue("autopinger", "service_unavailable");
       return nextMonitors;
-    } catch (error) {
-      setServerConfigStatus(current => current === "ready" ? current : "failed");
-      if (!quiet) setPageError(userFacingError(error));
+    } catch {
+      pausePrivateMonitorActions("offline");
+      reportClientIssue("autopinger", "service_unavailable");
+      setPageError("Saved monitors are temporarily unavailable. No monitor data was changed.");
       return false;
     }
   }
@@ -202,19 +226,34 @@ export default function AutoPingerPage() {
   }
 
   async function sendApi(path, methodName, body) {
-    const response = await fetch(path, {
-      method: methodName,
-      cache: "no-store",
-      credentials: "same-origin",
-      ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-    });
+    let response;
+    try {
+      response = await fetch(path, {
+        method: methodName,
+        cache: "no-store",
+        credentials: "same-origin",
+        ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      });
+    } catch {
+      pausePrivateMonitorActions("offline");
+      reportClientIssue("autopinger", "service_unavailable");
+      throw new Error(SERVER_ERROR_MESSAGE);
+    }
     const data = await readJson(response);
     if (response.status === 401) {
-      setAccess("guest");
-      setMonitors([]);
-      throw new Error("Your session has ended. Sign in again to manage saved targets.");
+      pausePrivateMonitorActions("guest");
+      reportClientIssue("autopinger", "account_required");
+      throw new Error("Sign in to manage saved targets. No monitor data is shown in the public preview.");
     }
-    if (!response.ok) throw new Error(data.error || SERVER_ERROR_MESSAGE);
+    if (!response.ok) {
+      if (response.status >= 500) {
+        pausePrivateMonitorActions("offline");
+        reportClientIssue("autopinger", "service_unavailable");
+        throw new Error(SERVER_ERROR_MESSAGE);
+      }
+      throw new Error(data.error || SERVER_ERROR_MESSAGE);
+    }
+    resolveClientIssue("autopinger", "service_unavailable");
     return data;
   }
 
@@ -226,25 +265,30 @@ export default function AutoPingerPage() {
         const data = await readJson(response);
         if (!live) return;
         if (response.status === 401) {
-          setAccess("guest");
+          pausePrivateMonitorActions("guest");
+          reportClientIssue("autopinger", "account_required");
           return;
         }
         if (!response.ok) {
-          setAccess("failed");
-          setPageError("We could not verify your account session. Try again shortly.");
+          pausePrivateMonitorActions("offline");
+          reportClientIssue("account", "session_unavailable");
+          setPageError("Account access could not be verified. Saved monitor actions are paused.");
           return;
         }
         if (!data.user) {
-          setAccess("guest");
+          pausePrivateMonitorActions("guest");
+          reportClientIssue("autopinger", "account_required");
           return;
         }
+        clearClientIssue("autopinger", "account_required");
+        resolveClientIssue("account", "session_unavailable");
         setAccess("signed-in");
-        const loaded = await fetchMonitorList({ quiet: true });
-        if (live && !loaded) setPageError("Saved monitors are temporarily unavailable. Your targets have not been changed.");
+        await fetchMonitorList({ quiet: true });
       } catch {
         if (live) {
-          setAccess("failed");
-          setPageError(SERVER_ERROR_MESSAGE);
+          pausePrivateMonitorActions("offline");
+          reportClientIssue("account", "session_unavailable");
+          setPageError("Account access could not be verified. Saved monitor actions are paused.");
         }
       }
     }
@@ -272,9 +316,8 @@ export default function AutoPingerPage() {
         const data = await readJson(response);
         if (!live) return;
         if (response.status === 401) {
-          setAccess("guest");
-          setMonitors([]);
-          setServerConfigStatus("failed");
+          pausePrivateMonitorActions("guest");
+          reportClientIssue("autopinger", "account_required");
           return;
         }
         if (!response.ok) throw new Error(data.error || SERVER_ERROR_MESSAGE);
@@ -305,8 +348,14 @@ export default function AutoPingerPage() {
           };
         }
         setServerHealthChecks(next);
+        if (Object.values(next).some(check => check.status === "unavailable" || check.status === "misconfigured")) {
+          reportClientIssue("servers", "health_unavailable");
+        } else {
+          resolveClientIssue("servers", "health_unavailable");
+        }
       } catch {
         if (live && !controller?.signal.aborted) {
+          reportClientIssue("servers", "health_unavailable");
           setServerHealthChecks(Object.fromEntries(ids.map(id => [id, {
             status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false,
           }])));
@@ -464,23 +513,30 @@ export default function AutoPingerPage() {
 
       <FixedAdSlot position="top" />
 
-      {access === "checking" && <section className="auto-pinger-state" role="status"><span className="auto-pinger-spinner" /><p>Checking your account session…</p></section>}
+      {access === "checking" && <ProductionAvailabilityState mode="loading" product="Auto Pinger" title="Checking account access" description="Saved monitor data is not requested until account access has been verified." />}
 
-      {access === "guest" && <section className="auto-pinger-gate" aria-labelledby="auto-pinger-gate-title">
-        <div className="auto-pinger-gate-icon" aria-hidden="true">⌑</div>
-        <p className="auto-pinger-eyebrow">ACCOUNT REQUIRED</p>
-        <h2 id="auto-pinger-gate-title">Sign in to manage monitors</h2>
-        <p>Saved targets are private to the signed-in account that created them. Sign in or create a Nish account to continue. No monitor URLs are shown before your session is verified.</p>
-        <div className="auto-pinger-actions"><a className="auto-pinger-primary" href={loginUrl}>Sign in</a><a className="auto-pinger-secondary" href={signupUrl}>Create an account</a></div>
-      </section>}
+      {access === "guest" && <ProductionAvailabilityState
+        mode="guest"
+        product="Auto Pinger"
+        title="View Auto Pinger without signing in"
+        description="Explore how public HTTP, keyword, and ICMP checks work. Saved targets, server selection, and monitor actions are account-scoped."
+        note="No monitor URLs, results, or server configuration are loaded or changed in this public preview."
+        icon="⌁"
+        links={[{ href: loginUrl, label: "Sign in for saved monitors" }, { href: signupUrl, label: "Create an account" }, { href: "/home/productions", label: "Browse public productions" }]}
+      />}
 
-      {access === "failed" && <section className="auto-pinger-state auto-pinger-error-state" role="alert">
-        <h2>Could not verify your session</h2><p>{pageError || "Auto Pinger is temporarily unavailable."}</p>
-        <button type="button" className="auto-pinger-secondary" onClick={() => window.location.reload()}>Try again</button>
-        <p><a href={loginUrl}>Open account sign-in</a></p>
-      </section>}
+      {access === "offline" && <ProductionAvailabilityState
+        mode="offline"
+        product="Auto Pinger"
+        title="Saved monitor service is offline"
+        description="The production remains visible, but monitor list, save, edit, delete, and check actions are paused until the account service is available."
+        note="This view does not use a local database copy or an Aiven fallback, and it does not read or write monitor data."
+        icon="!"
+        links={[{ href: loginUrl, label: "Account sign-in" }, { href: "/home/productions", label: "Browse public productions" }]}
+        onRetry={() => { clearClientIssue("autopinger", "service_unavailable"); clearClientIssue("account", "session_unavailable"); window.location.reload(); }}
+      />}
 
-      {access === "signed-in" && serverConfigStatus === "loading" && <section className="auto-pinger-state" role="status" aria-live="polite"><span className="auto-pinger-spinner" /><h2>Loading Auto Pinger</h2><p>Loading your saved monitors and Nish Servers…</p></section>}
+      {access === "signed-in" && serverConfigStatus === "loading" && <ProductionAvailabilityState mode="loading" product="Auto Pinger" title="Loading saved monitor workspace" description="Checking saved monitors and public server settings before enabling account-backed controls." />}
 
       {access === "signed-in" && serverConfigStatus !== "loading" && <>
         <section className="auto-pinger-dashboard-head">

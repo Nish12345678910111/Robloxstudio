@@ -33,6 +33,9 @@ const freeAIModelsPage = read("../cloudflare-pages/src/shared/FreeAIModelsPage.j
 const freeAIStyles = read("../cloudflare-pages/src/shared/free-ai.css");
 const freeAIPagesRelay = read("../functions/free_ai/web/api.js");
 const freeAIVercelRoute = read("../app/api/free-ai/route.js");
+const clientIssuePanel = read("../cloudflare-pages/src/shared/ClientIssuePanel.jsx");
+const clientIssueFeed = read("../cloudflare-pages/src/shared/client-issue-feed.js");
+const clientIssueMonitor = read("../cloudflare-pages/src/shared/ClientIssueMonitor.jsx");
 
 test("Vercel public home sends apps to their canonical deployments while Cloudflare stays same-origin", () => {
   assert.match(home, /id="np-hero-title"/);
@@ -103,6 +106,27 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.match(readmeLead, /project directory lives at `\/home`/);
   assert.match(readmeLead, /Cloud Phone opens from the Vercel site root/);
   assert.doesNotMatch(legalPage, /GitHub|Cloudflare|Vercel|pages\.dev/i);
+});
+
+test("privacy-safe issue feed is visible on home and monitored across Cloudflare and Vercel", () => {
+  const serviceStatusStyles = read("../cloudflare-pages/src/shared/service-status.css");
+  assert.match(home, /<ClientIssuePanel \/>/);
+  assert.match(clientIssuePanel, /role="log"/);
+  assert.match(clientIssuePanel, /client-issue-scroll/);
+  assert.match(clientIssuePanel, /Clear recovered/);
+  assert.match(clientIssuePanel, /Browser checks may miss backend issues this tab cannot observe/);
+  assert.match(serviceStatusStyles, /\.client-issue-scroll[^{]*\{[^}]*overflow:auto/s);
+  assert.match(serviceStatusStyles, /client-issue-pulse/);
+  assert.match(clientIssueFeed, /FREE_AI_API_PATH/);
+  assert.match(clientIssueFeed, /error\?\.name !== "AbortError"/);
+  assert.match(clientIssueMonitor, /installClientApiIssueMonitor\(window\)/);
+  assert.match(clientIssueMonitor, /installGlobalClientErrorMonitor\(window\)/);
+  assert.match(clientIssueMonitor, /Symbol\.for\("nish\.clientIssuePruneTimer"\)/);
+  assert.match(clientIssueMonitor, /setInterval\(pruneExpiredClientIssues, 60_000\)/);
+  assert.match(cloudflareRoutes, /import \{[^}]*resolveClientIssue[^}]*\} from "\.\/shared\/client-issue-feed\.js"/);
+  assert.match(cloudflareRoutes, /resolveClientIssue\("account", "session_unavailable"\)/);
+  assert.match(cloudflareRoutes, /<ClientIssueMonitor \/>/);
+  assert.match(rootLayout, /<ClientIssueMonitor \/>/);
 });
 
 test("public home and All Productions do not show an unrelated guided-tour widget", () => {
@@ -388,8 +412,11 @@ test("Vercel root opens Cloud Phone while the public directory stays at /home", 
   assert.match(cloudflareRoutes, /path === "\/"\) return <RouteRedirect to="\/home"/);
   assert.match(rootPage, /<CloudPhoneDashboard returnTo="\/" \/>/);
   assert.match(rootPage, /robots: \{ index: false, follow: false \}/);
-  assert.match(rootCloudPhone, /redirect\(`\/cloudphone\/login\?next=\$\{encodeURIComponent\(returnTo\)\}`\)/);
-  assert.match(rootCloudPhone, /account\.role !== "admin"[\s\S]*ProductionAccessDenied product="Cloud Phone"/);
+  assert.match(rootCloudPhone, /fetch\("\/api\/me"/);
+  assert.match(rootCloudPhone, /state\.status === "guest"[\s\S]*View Cloud Phone without signing in/);
+  assert.match(rootCloudPhone, /state\.status === "offline"[\s\S]*phone records or use a database fallback/);
+  assert.match(rootCloudPhone, /data\.user\.role !== "admin"[\s\S]*status: "denied"/);
+  assert.doesNotMatch(rootCloudPhone, /findUserById|parseSession|cookies\(\)|from ["'].*functions\/_lib\/db/);
 });
 
 test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone area", () => {
@@ -401,10 +428,17 @@ test("Cloud Phone dashboard, authentication, and phone IDs use the /cloudphone a
   assert.match(login, /productTitle === "Nish Chat" \? "✦"/);
   assert.match(login, /href=\{`\$\{authBase\}\/signup\$\{nextQuery\}`\}/);
   assert.match(login, /href=\{`\$\{authBase\}\/login\$\{nextQuery\}`\}/);
-  assert.match(dashboard, /location\.replace\("\/home\/account\/login\?next=%2Fcloudphone"\)/);
-  assert.match(dashboard, /location\.href = "\/home\/account\/login\?next=%2Fcloudphone"/);
-  assert.match(phoneRoute, /location\.replace\("\/home\/account\/login\?next=/);
-  assert.match(phoneRoute, /href="\/home\/account\/login\?next=%2Fcloudphone">Back to shared account portal/);
+  assert.match(dashboard, /serviceState === "guest"/);
+  assert.match(dashboard, /No phone identifiers, statuses, passwords, or viewer URLs are shown in this preview/);
+  assert.match(dashboard, /data\.phones\.some\(phone => !phone \|\| typeof phone !== "object" \|\| Array\.isArray\(phone\)\)/);
+  assert.match(dashboard, /href: loginHref/);
+  assert.match(dashboard, /location\.href = loginHref/);
+  assert.match(rootCloudPhone, /<Dashboard user=\{state\.user\} tokenReady=\{state\.tokenReady\} loginHref=\{loginHref\} \/>/);
+  assert.match(phoneRoute, /mode="guest" product="Cloud Phone"/);
+  assert.match(phoneRoute, /No phone record, password, or viewer URL is loaded or displayed/);
+  assert.match(phoneRoute, /typeof phoneData\.phone !== "object"/);
+  assert.match(phoneRoute, /href: loginHref/);
+  assert.match(read("../app/cloudphone/[id]/page.js"), /loginHref="\/cloudphone\/login\?next=%2Fcloudphone"/);
 });
 
 test("canonical public pages are indexable while private app areas stay out of search results", () => {
@@ -445,7 +479,8 @@ test("home lists only three productions, labels the admin-only apps locked, and 
   assert.match(directory, /administrator access required/);
   assert.match(accessDenied, /is locked to the administrator account/);
   assert.match(cloudflareRoutes, /if \(state\.denied\) return <ProductionAccessDenied product="Cloud Phone" \/>/);
-  assert.match(chatPage, /if \(account && account\.role !== "admin"\) return <ProductionAccessDenied product="Nish Chat" \/>/);
+  assert.match(chatPage, /accountStatus === "denied" \|\| \(account && account\.role !== "admin"\)[\s\S]*ProductionAccessDenied product="Nish Chat"/);
+  assert.match(chatPage, /title="View Nish Chat without signing in"/);
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
   assert.ok(home.includes(`cloudflareHref("${HOME_PRODUCTIONS_PATH}", deployment)`));
 });

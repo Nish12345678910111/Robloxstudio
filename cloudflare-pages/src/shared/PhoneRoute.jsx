@@ -2,38 +2,38 @@
 import { useEffect, useState } from "react";
 import AccountMenu from "./AccountMenu.jsx";
 import ProductionAccessDenied from "./ProductionAccessDenied.jsx";
+import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
+import { clearClientIssue, reportClientIssue, resolveClientIssue } from "./client-issue-feed.js";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import { CLOUD_PHONE_DATA_FLOW_DISCLOSURE } from "./phone-data-disclosure.js";
 
-const BUSY = "The cloud phone service is temporarily unavailable. Please try again.";
-
-function Loading({ text = "Loading your cloud phone…" }) {
-  return <main className="wrap"><div className="notFound"><div className="spin" /><p className="muted">{text}</p></div></main>;
-}
-
-function Problem({ text = BUSY, action = "Try again", onAction = () => location.reload() }) {
-  return <main className="wrap"><div className="notFound"><div className="nfIcon">📱</div><h1>Cloud phone</h1>
-    <p className="muted">{text}</p><button className="primary" onClick={onAction}>{action}</button>
-    <p><a href="/home/account/login?next=%2Fcloudphone">Back to shared account portal</a></p></div></main>;
-}
-
-export default function PhoneRoute({ phoneId }) {
+export default function PhoneRoute({ phoneId, loginHref = "/home/account/login?next=%2Fcloudphone" }) {
   const [state, setState] = useState({ loading: true });
   const [hash, setHash] = useState("");
   useEffect(() => {
     let live = true;
-    fetch("/api/me", { cache: "no-store" }).then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }))
-      .then(async ({ status, data }) => {
+    setState({ loading: true });
+    setHash("");
+    fetch("/api/me", { cache: "no-store" }).then(async response => ({ response, status: response.status, data: await response.json().catch(() => ({})) }))
+      .then(async ({ response, status, data }) => {
         if (!live) return;
-        if (status === 401) { location.replace("/home/account/login?next=" + encodeURIComponent(location.pathname + location.search)); return; }
-        if (!data.user) { setState({ error: true }); return; }
+        if (status === 401) { reportClientIssue("cloud_phone", "account_required"); setState({ guest: true }); return; }
+        if (response.status === 403) { setState({ denied: true }); return; }
+        if (!response.ok) { reportClientIssue("cloud_phone", "service_unavailable"); setState({ offline: true }); return; }
+        if (!data.user) { reportClientIssue("cloud_phone", "account_required"); setState({ guest: true }); return; }
         if (data.user.role !== "admin") { setState({ user: data.user, denied: true }); return; }
+        clearClientIssue("cloud_phone", "account_required");
+        resolveClientIssue("account", "session_unavailable");
         const r = await fetch("/api/phones/" + encodeURIComponent(phoneId), { cache: "no-store" });
-        const phoneData = await r.json().catch(() => ({}));
+        const phoneData = await r.json().catch(() => null);
         if (!live) return;
-        if (r.status === 404 || !r.ok || !phoneData.phone) { setState({ user: data.user, missing: true }); return; }
+        if (r.status === 401) { reportClientIssue("cloud_phone", "account_required"); setState({ guest: true }); return; }
+        if (r.status === 403) { setState({ denied: true }); return; }
+        if (r.status === 404) { resolveClientIssue("cloud_phone", "service_unavailable"); setState({ user: data.user, missing: true }); return; }
+        if (!r.ok || !phoneData || typeof phoneData !== "object" || Array.isArray(phoneData) || !phoneData.phone || typeof phoneData.phone !== "object" || Array.isArray(phoneData.phone)) { reportClientIssue("cloud_phone", "service_unavailable"); setState({ offline: true }); return; }
+        resolveClientIssue("cloud_phone", "service_unavailable");
         setState({ user: data.user, phone: phoneData.phone });
-      }).catch(() => { if (live) setState({ error: true }); });
+      }).catch(() => { if (live) { reportClientIssue("cloud_phone", "service_unavailable"); setState({ offline: true }); } });
     return () => { live = false; };
   }, [phoneId]);
   useEffect(() => {
@@ -45,9 +45,10 @@ export default function PhoneRoute({ phoneId }) {
     }).catch(() => { if (live) setHash(""); });
     return () => { live = false; };
   }, [state.phone?.phone_password]);
-  if (state.loading) return <Loading />;
+  if (state.loading) return <ProductionAvailabilityState mode="loading" product="Cloud Phone" title="Checking administrator access" description="Phone identifiers and credentials stay hidden until an administrator session is verified." />;
   if (state.denied) return <ProductionAccessDenied product="Cloud Phone" />;
-  if (state.error) return <Problem />;
+  if (state.guest) return <ProductionAvailabilityState mode="guest" product="Cloud Phone" title="View Cloud Phone without signing in" description="Cloud Phone sessions are private and administrator-only. This public preview does not reveal whether a particular phone identifier exists." note="No phone record, password, or viewer URL is loaded or displayed." icon="☁" links={[{ href: loginHref, label: "Administrator sign-in" }, { href: "/home/productions", label: "Browse public productions" }]} />;
+  if (state.offline || state.error) return <ProductionAvailabilityState mode="offline" product="Cloud Phone" title="Cloud Phone is temporarily unavailable" description="The account or phone service could not be verified. The requested phone details remain hidden." note="No phone data is read or written by this offline view, and no database fallback is used." icon="☁" links={[{ href: "/home/productions", label: "Browse public productions" }, { href: loginHref, label: "Account sign-in" }]} onRetry={() => { clearClientIssue("cloud_phone", "service_unavailable"); clearClientIssue("account", "session_unavailable"); location.reload(); }} />;
   if (state.missing) return <main className="wrap"><div className="notFound"><div className="nfIcon">📱🔍</div><h1>Cloud phone not found</h1>
     <p className="muted">This phone is not in your account. It may have been deleted, or it belongs to someone else.</p><a className="btnLink" href="/cloudphone">← My cloud phones</a></div></main>;
 
