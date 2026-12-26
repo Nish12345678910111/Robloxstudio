@@ -104,7 +104,7 @@ test('NEON_DATABASE_1-3 override all legacy store variables and rollover carries
  assert.equal(storage.neonOnly,true);assert.equal(storage.neonRolloverAtBytes,9000);
  assert.deepEqual(databaseUrls(env),[url1,url2,url3]);assert.deepEqual(storage.databases,['AI_Database_1','AI_Database_2','AI_Database_3']);
  assert.equal(db1.reads,1);assert.equal(db2.reads,1);assert.equal(db3.reads,1,'startup checks every configured Neon database');
- assert.doesNotMatch(storage.configuredTiers.join(','),/suga/);assert.match(storage.databaseMirrorStatus,/exclusive Neon rollover/);
+ assert.doesNotMatch(storage.configuredTiers.join(','),/suga/);assert.match(storage.databaseMirrorStatus,/exclusive database rollover/);
  await storage.save(state('first snapshot'));assert.equal(db1.writes,0);assert.equal(db2.writes,1);assert.equal(storage.mode,'database-2');
  db2.usedBytes=8900;await storage.save(state('second snapshot'));assert.equal(db2.writes,1);assert.equal(db3.writes,1);assert.equal(storage.mode,'database-3');
  await storage.close();storage=await createTieredStorage({env,tiers:[db1,db2,db3]});

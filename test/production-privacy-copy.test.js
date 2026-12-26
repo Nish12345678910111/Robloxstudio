@@ -71,6 +71,9 @@ test("production directories explain mixed product data flows instead of blanket
   assert.doesNotMatch(presenceHook, /sendBeacon/);
   assert.match(privacyPage, /PRESENCE_DATA_FLOW_DISCLOSURE/);
   assert.match(telemetryPage, /PRESENCE_DATA_FLOW_DISCLOSURE/);
+  assert.match(telemetryPage, /SNAPSHOT AVAILABLE/);
+  assert.match(telemetryPage, /Shared snapshot cache · refreshes every 10 seconds/);
+  assert.doesNotMatch(telemetryPage, /SNAPSHOT ONLINE|Shared Aiven cache/i);
   assert.match(networkDisclosures, /The destination can see your network address and standard request metadata/);
   assert.match(networkDisclosures, /optional custom request headers/);
   assert.match(networkDisclosures, /Browser-managed cookies and the referrer are omitted/);

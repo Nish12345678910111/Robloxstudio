@@ -42,7 +42,6 @@ const DIRECT_API_TEMPORARY_TOOL_NAMES = [
   ...DIRECT_API_PROVIDER_TOOLS.map(tool => tool.function.name).filter(name =>
     !AI_UTILITY_TOOL_IDS.includes(name)
     && !["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image"].includes(name)),
-  ...AI_UTILITY_TOOL_IDS,
 ];
 const REALTIME_DATA_TOOL_NAMES = ["get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location"];
 

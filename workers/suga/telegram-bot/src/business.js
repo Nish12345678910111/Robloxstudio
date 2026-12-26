@@ -129,7 +129,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
   async function storageAlert(error){
     if(!['ERR_SQLITE_ERROR','SQLITE_FULL','SQLITE_IOERR','NEON_STORAGE_FAILURE'].includes(error?.code)||now()-lastStorageAlert<3600000)return;
     lastStorageAlert=now();
-    try{const owner=auth.list().find(m=>m.role==='owner');if(owner)await telegram.sendMessage(owner.scope.split(':')[0],storage.neonOnly?'Telegram Neon checkpoint failed or reached its soft rollover budget. Check /storage, Neon connectivity and NEON_DATABASE_MAX_BYTES; do not assume recent changes are durable.':'Business storage checkpoint failed or reached its quota. Check /storage, mounted storage and database availability; do not assume recent changes are durable.',{}, {signal:AbortSignal.timeout(5000),maxRetries:0});}catch{/* Never expose raw storage errors. */}
+    try{const owner=auth.list().find(m=>m.role==='owner');if(owner)await telegram.sendMessage(owner.scope.split(':')[0],storage.neonOnly?'Telegram database checkpoint failed or reached its configured rollover budget. Check /storage, database connectivity and NEON_DATABASE_MAX_BYTES; do not assume recent changes are durable.':'Business storage checkpoint failed or reached its quota. Check /storage, mounted storage and database availability; do not assume recent changes are durable.',{}, {signal:AbortSignal.timeout(5000),maxRetries:0});}catch{/* Never expose raw storage errors. */}
   }
   async function dailyReview(signal){
     if(!dailySummarize||storage.mode==='memory'||storage.uncertain)return;
@@ -343,7 +343,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
           if(!storage.neonOnly)throw error;
           await storageAlert(error);
           if(command==='storage')return sendRaw(storageText(body),extra);
-          return sendRaw(storage.warning||'Neon persistence failed; the requested change was not confirmed as saved.',extra);
+          return sendRaw(storage.warning||'Database persistence failed; the requested change was not confirmed as saved.',extra);
         }
         return sendRaw(storageText(body),extra);
       };
@@ -407,7 +407,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
           if(!dailySummarize||storage.mode==='memory'||storage.uncertain){await send('Daily summaries need an available AI summary client and verified durable storage. Nothing enabled.');return true;}
           set(`dailyEnabled:${scope}`,'true');
           if(!get(`dailyNext:${scope}`))set(`dailyNext:${scope}`,now()+86400000);
-          await send('Daily summary enabled: one attempt every 24 hours while the service runs and your owner session remains unlocked. Reads only your saved chat/notes and saves a short unverified summary; no database-wide scan, client tools or Telegram broadcast. Existing storage tiers apply; Neon saving needs a configured database tier/mirroring. AI/database usage may incur costs.');return true;
+          await send('Daily summary enabled: one attempt every 24 hours while the service runs and your owner session remains unlocked. Reads only your saved chat/notes and saves a short unverified summary; no database-wide scan, client tools or Telegram broadcast. Existing storage tiers apply; durable saving needs a configured database tier or mirroring. AI/database usage may incur costs.');return true;
         }
         if(args.trim()==='off'){set(`dailyEnabled:${scope}`,'false');await send('Daily summaries disabled.');return true;}
         await send(`Daily summary: ${get(`dailyEnabled:${scope}`)==='true'?'enabled':'disabled'}. ${get(`dailyStatus:${scope}`)||'No attempt yet.'} Next eligible: ${get(`dailyNext:${scope}`)?new Date(Number(get(`dailyNext:${scope}`))).toISOString():'not scheduled'}.`);return true;
@@ -465,7 +465,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
             await workflows.handle(scope,'workflow',`${plan.action} ${JSON.stringify(plan.args)}`,send);return true;
           }finally{agentBusy=false;}
         }
-        if(command==='storage'){await send(`Storage: ${storage.mode}. ${storage.neonOnly?`Neon rollover threshold: ${storage.neonRolloverAtBytes} bytes per database. `:''}Database mirror: ${storage.databaseMirrorStatus||'disabled'}. Configured tiers: ${storage.configuredTiers?.join(', ')||'none'}. Unverified tiers: ${storage.unavailableTiers?.join(', ')||'none'}. Owner access: ${baseAuth.ownerAvailable&&!storage.uncertain?'configured':'disabled'}.`);return true;}
+        if(command==='storage'){await send(`Storage: ${storage.mode}. ${storage.neonOnly?`Database rollover threshold: ${storage.neonRolloverAtBytes} bytes per database. `:''}Database mirror: ${storage.databaseMirrorStatus||'disabled'}. Configured tiers: ${storage.configuredTiers?.join(', ')||'none'}. Unverified tiers: ${storage.unavailableTiers?.join(', ')||'none'}. Owner access: ${baseAuth.ownerAvailable&&!storage.uncertain?'configured':'disabled'}.`);return true;}
         if(command==='providers'){await send(formatProviderStatus(providers?.list()||[]));return true;}
         if(command==='deliveries'){await send(db.prepare('SELECT id,state FROM job_receipts WHERE scope=? ORDER BY created DESC LIMIT 20').all(scope).map(r=>`${r.id}: ${r.state}`).join('\n')||'No deliveries.');return true;}
         if(await workflows.handle(scope,command,args,send))return true;

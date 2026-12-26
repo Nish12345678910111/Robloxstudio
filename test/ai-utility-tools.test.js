@@ -7,6 +7,7 @@ import {
   AI_UTILITY_TOOLS,
   executeAIUtilityTool,
 } from "../functions/_lib/ai-utility-tools.js";
+import { AI_PRODUCTIVITY_TOOL_IDS } from "../functions/_lib/ai-productivity-tools.js";
 import {
   AI_CLIENT_TOOL_DEFINITIONS,
   AI_PROVIDER_TOOLS,
@@ -47,6 +48,56 @@ const EXPECTED_REGISTERED_IDS = Object.freeze([
   "json_to_yaml",
   "csv_summarize",
   "json_diff",
+  "text_slugify",
+  "text_normalize_whitespace",
+  "text_sort_lines",
+  "text_dedupe_lines",
+  "text_extract_unique_terms",
+  "text_character_frequency",
+  "text_word_count",
+  "text_sentence_count",
+  "text_truncate",
+  "text_replace_literal",
+  "text_line_diff",
+  "text_regex_escape",
+  "markdown_toc_generate",
+  "markdown_table_format",
+  "markdown_task_list_generate",
+  "csv_to_json",
+  "json_to_csv",
+  "csv_select_columns",
+  "csv_filter_rows",
+  "csv_transpose",
+  "json_pretty_print",
+  "json_minify",
+  "json_schema_infer",
+  "json_pointer_get",
+  "json_merge_patch",
+  "json_array_sort",
+  "json_rename_key",
+  "json_key_case_convert",
+  "json_array_group_by",
+  "json_array_filter",
+  "url_component_convert",
+  "html_entity_convert",
+  "base64_text_convert",
+  "uuid_validate",
+  "email_address_validate",
+  "url_parse_safe",
+  "query_string_parse",
+  "query_string_build",
+  "mime_type_guess",
+  "byte_size_format",
+  "percentage_calculate",
+  "number_round",
+  "ratio_simplify",
+  "date_difference",
+  "unix_timestamp_convert",
+  "business_days_count",
+  "rgb_hex_convert",
+  "color_contrast_ratio",
+  "number_base_convert",
+  "list_to_markdown",
 ]);
 
 // These candidates also have browser DevTool counterparts. Ten are explicitly
@@ -264,14 +315,16 @@ const EXERCISES = [
 ];
 
 test("utility candidates are completely audited and only distinct tools are registered across routes", () => {
-  assert.equal(AI_UTILITY_TOOL_CANDIDATE_IDS.length, 42);
+  assert.equal(AI_UTILITY_TOOL_CANDIDATE_IDS.length, 92);
   assert.equal(new Set(AI_UTILITY_TOOL_CANDIDATE_IDS).size, AI_UTILITY_TOOL_CANDIDATE_IDS.length, "candidate IDs are unique");
   assert.deepEqual(AI_UTILITY_TOOL_IDS, EXPECTED_REGISTERED_IDS);
   assert.deepEqual(AI_UTILITY_TOOLS.map(tool => tool.function.name), AI_UTILITY_TOOL_IDS);
   assert.equal(new Set(AI_UTILITY_TOOL_IDS).size, AI_UTILITY_TOOL_IDS.length);
 
-  assert.deepEqual(AI_ADDITIONAL_UTILITY_TOOL_IDS, EXPECTED_REGISTERED_IDS.slice(-10));
-  assert.equal(AI_ADDITIONAL_UTILITY_TOOL_IDS.length, 10, "the requested ten server utilities are registered");
+  assert.deepEqual(AI_ADDITIONAL_UTILITY_TOOL_IDS, EXPECTED_REGISTERED_IDS.slice(18, 28));
+  assert.equal(AI_ADDITIONAL_UTILITY_TOOL_IDS.length, 10, "the original ten server utilities remain registered");
+  assert.deepEqual(AI_PRODUCTIVITY_TOOL_IDS, EXPECTED_REGISTERED_IDS.slice(28));
+  assert.equal(AI_PRODUCTIVITY_TOOL_IDS.length, 50, "the requested 50 productivity utilities are registered");
   const coveredButNotRegistered = Object.keys(EXISTING_DEVTOOL_COVERAGE).filter(candidate => !AI_ADDITIONAL_UTILITY_TOOL_IDS.includes(candidate));
   assert.deepEqual(
     [...AI_UTILITY_TOOL_CANDIDATE_IDS].sort(),
@@ -383,8 +436,9 @@ test("website requests expose only intent-matched utilities and stay within the 
   assert.ok(combinedBody.tools.length <= 100);
 });
 
-test("every registered stateless utility returns a bounded result and rejects malformed inputs", async () => {
-  assert.deepEqual(EXERCISES.map(exercise => exercise.name).sort(), [...AI_UTILITY_TOOL_IDS].sort());
+test("original stateless utilities return bounded results and reject malformed inputs", async () => {
+  const originalUtilityIds = AI_UTILITY_TOOL_IDS.filter(name => !AI_PRODUCTIVITY_TOOL_IDS.includes(name));
+  assert.deepEqual(EXERCISES.map(exercise => exercise.name).sort(), [...originalUtilityIds].sort());
   for (const exercise of EXERCISES) {
     const result = await executeAIUtilityTool(exercise.name, exercise.args);
     assert.equal(result?.ok, true, `${exercise.name} returns a success envelope`);
