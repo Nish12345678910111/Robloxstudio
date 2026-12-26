@@ -34,7 +34,8 @@ test("the home page keeps its productions directory without a More Productions b
   assert.match(home, /className="np-view-all-productions" href=\{cloudflareHref\("\/home\/productions", deployment\)\}/);
   assert.doesNotMatch(home, /np-more-productions-link|More Productions/);
   assert.match(productionsDirectory, /className="production-home-link production-more-link" href="\/home\/productions\/more\/all" aria-label="Explore More Productions">More Productions/);
-  assert.match(home, /<footer className="np-site-footer">[\s\S]*<nav aria-label="Footer links"><a href="\/nishshed\/live_telementary">Live dashboard<\/a><a href="\/terms">Terms of Service<\/a><a href="\/privacy">Privacy Policy<\/a><\/nav>/);
+  assert.match(home, /<footer className="np-site-footer">[\s\S]*<nav aria-label="Footer links">/);
+  assert.match(home, /<a href=\{cloudflareHref\(LIVE_TELEMETRY_DASHBOARD_PATH, deployment\)\}>Live dashboard<\/a><a href="\/terms">Terms of Service<\/a><a href="\/privacy">Privacy Policy<\/a>/);
 });
 
 test("all production and tool workspaces link to both shared policies", () => {
