@@ -17,7 +17,7 @@ function getFeaturedProjects(deployment) {
       name: "Nish Cloud Phone",
       category: "Cloud Android · Administrator-only",
       description: "Cloud Phone is locked to administrator accounts. Sign in with an administrator account to open a private cloud Android session.",
-      href: cloudflareHref("/cloudphone/", deployment), action: "Locked · administrator access", mark: "☁", tone: "blue", status: "LOCKED", featured: true, footLabel: "LOCKED · ADMINISTRATORS ONLY", presenceService: "cloudphone",
+      href: cloudflareHref("/cloudphone/", deployment), action: "Locked · administrator access", mark: "☁", tone: "blue", status: "LOCKED", featured: true, footLabel: "LOCKED · ADMINISTRATORS ONLY",
     },
     {
       name: "Nish Chat",
@@ -96,97 +96,45 @@ function ProjectCard({ project, index }) {
   );
 }
 
-function safeTelemetryCount(value) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
+const TELEMETRY_SERVICES = [
+  { key: "cloudphone", label: "Cloud Phone" },
+  { key: "chat", label: "Nish Chat" },
+  { key: "aichat", label: "Nish AI Chat" },
+  { key: "devtools", label: "Nish DevTools" },
+  { key: "productions", label: "Other productions" },
+  { key: "nish1", label: "Nish1 productions" },
+];
 
-function displayTelemetryCount(value, available) {
-  const count = safeTelemetryCount(value);
-  return available && count !== null ? count.toLocaleString() : "—";
-}
-
-function sumTelemetryCounts(values, available) {
-  if (!available) return null;
-  const counts = values.map(safeTelemetryCount);
-  if (counts.some(count => count === null)) return null;
-  const total = counts.reduce((sum, count) => sum + count, 0);
-  return Number.isSafeInteger(total) ? total : null;
-}
-
-function formatTelemetryObservedAt(value) {
-  if (!value || !Number.isFinite(Date.parse(value))) return "Waiting for a shared snapshot";
-  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" }).format(new Date(value));
-}
-
-function HomeProductionMetric({ project, presence, index }) {
+function LiveTelemetry({ presence, deployment }) {
   const available = presence?.available === true;
-  const liveNow = presence?.services?.[project.presenceService];
-  const visits = presence?.serviceVisits?.[project.presenceService];
-  return (
-    <article className={`np-home-telemetry-card is-${project.presenceService}`} style={{ "--card-index": index }} aria-label={`${project.name} telemetry`}>
-      <div className="np-home-telemetry-card-heading">
-        <span className="np-home-telemetry-icon" aria-hidden="true">{project.mark}</span>
-        <div className="np-home-telemetry-card-copy">
-          <small>{project.category}</small>
-          <h3>{project.name}</h3>
-        </div>
-        <a href={project.href} aria-label={`Open ${project.name}`}><ArrowIcon diagonal /></a>
-      </div>
-      <div className="np-home-telemetry-card-stats">
-        <div className="np-home-telemetry-card-stat is-live">
-          <span><i /> LIVE NOW</span>
-          <b>{displayTelemetryCount(liveNow, available)}</b>
-        </div>
-        <div className="np-home-telemetry-card-stat">
-          <span>TOTAL VISITS</span>
-          <b>{displayTelemetryCount(visits, available)}</b>
-        </div>
-      </div>
-    </article>
-  );
-}
-
-function HomeTelemetryPanel({ projects, presence, deployment }) {
-  const available = presence?.available === true;
-  const activeTotal = sumTelemetryCounts(projects.map(project => presence?.services?.[project.presenceService]), available);
-  const visitTotal = sumTelemetryCounts(projects.map(project => presence?.serviceVisits?.[project.presenceService]), available);
-  const statusText = available ? "LIVE SNAPSHOT" : presence?.status === "unavailable" ? "SNAPSHOT UNAVAILABLE" : "CONNECTING";
+  const statusLabel = available
+    ? (deployment === "vercel" ? "LATEST SERVER SNAPSHOT" : "UPDATING EVERY 25 SECONDS")
+    : presence?.status === "unavailable" ? "TELEMETRY UNAVAILABLE" : "WAITING FOR TELEMETRY";
+  const metric = value => available && Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString() : "—";
   const dashboardHref = cloudflareHref(LIVE_TELEMETRY_DASHBOARD_PATH, deployment);
 
   return (
-    <section className="np-home-telemetry" aria-labelledby="np-home-telemetry-title">
-      <div className="np-home-telemetry-shell">
-        <div className="np-home-telemetry-glow" aria-hidden="true" />
-        <header className="np-home-telemetry-header">
-          <div>
-            <p className="np-home-telemetry-kicker"><i /> LIVE TELEMETRY <span>/</span> HOME PRODUCTIONS</p>
-            <h2 id="np-home-telemetry-title">The production <em>pulse.</em></h2>
-            <p className="np-home-telemetry-lede">Live browser activity and visit totals for the three productions featured below.</p>
-          </div>
-          <div className={`np-home-telemetry-status${available ? " is-live" : ""}`} role="status">
-            <i />
-            <span><b>{statusText}</b><small>{available ? `Observed ${formatTelemetryObservedAt(presence.observedAt)}` : "Waiting for the shared aggregate"}</small></span>
-          </div>
-        </header>
-        <div className="np-home-telemetry-overview" aria-label="Home production overview">
-          <article className="np-home-telemetry-overview-stat is-highlight">
-            <span><i /> LIVE NOW · ALL THREE</span>
-            <b>{displayTelemetryCount(activeTotal, available)}</b>
-            <small>active browser sessions across home productions</small>
-          </article>
-          <article className="np-home-telemetry-overview-stat">
-            <span>TOTAL PRODUCTION VISITS</span>
-            <b>{displayTelemetryCount(visitTotal, available)}</b>
-            <small>sum of the three per-production visit counters</small>
-          </article>
-          <a className="np-home-telemetry-dashboard-link" href={dashboardHref}>Full telemetry dashboard <ArrowIcon diagonal /></a>
-        </div>
-        <div className="np-home-telemetry-cards">
-          {projects.map((project, index) => <HomeProductionMetric key={project.presenceService} project={project} presence={presence} index={index} />)}
-        </div>
-        <p className="np-home-telemetry-note">Counts are aggregated; active sessions expire after 45 seconds. Per-production visit totals start with this rollout, deduplicate each browser tab for 24 hours, and are not a unique-person count.</p>
+    <div className="np-live-telemetry" role="region" aria-label="Live site telemetry">
+      <div className="np-live-telemetry-heading">
+        <span className="np-live-telemetry-kicker"><i /> CONTROL ROOM <b>/</b> LIVE TELEMETRY</span>
+        <span className={`np-live-telemetry-state${available ? " is-active" : ""}`}>{statusLabel}</span>
       </div>
-    </section>
+      <div className="np-live-telemetry-body">
+        <div className="np-live-telemetry-metrics" aria-live="polite">
+          <div className="np-live-telemetry-metric"><span>TOTAL VISITS</span><b>{metric(presence?.totalVisits)}</b></div>
+          <div className="np-live-telemetry-divider" aria-hidden="true" />
+          <div className="np-live-telemetry-metric is-live"><span>LIVE NOW</span><b>{metric(presence?.liveNow)}</b></div>
+        </div>
+        <div className="np-live-telemetry-services" aria-label="Live sessions by project">
+          {TELEMETRY_SERVICES.map(({ key, label }) => (
+            <span className={`np-live-service-pill service-${key}`} key={key}>
+              <i aria-hidden="true" /><span>{label}</span><b>{metric(presence?.services?.[key])}</b>
+            </span>
+          ))}
+        </div>
+      </div>
+      <a className="np-live-telemetry-link" href={dashboardHref}>Open the live dashboard <ArrowIcon diagonal /></a>
+    </div>
   );
 }
 
@@ -296,9 +244,8 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
           <div><span className="np-proof-number">AI</span><span><b>Nish AI Chat</b><small>Available browser-first workspace</small></span></div>
         </section>
 
-        <HomeTelemetryPanel projects={featuredProjects} presence={presence} deployment={deployment} />
-
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
+          <LiveTelemetry presence={presence} deployment={deployment} />
           <div className="np-projects-heading">
             <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">Three productions.<br /><em>Access clearly shown.</em></h2><p>Cloud Phone and Nish Chat require administrator access; Nish AI Chat remains available.</p></div>
             <a className="np-projects-jump" href={cloudflareHref("/chat/", deployment)}>Nish Chat · Admin only <span aria-hidden="true">↗</span></a>
@@ -312,7 +259,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
       <footer className="np-site-footer">
         <a className="np-brand np-footer-brand" href="/home"><span className="np-brand-mark" aria-hidden="true">n</span><span className="np-brand-copy">Nish <b>Productions</b><small>CLOUD PHONE · NISH CHAT · AI CHAT</small></span></a>
         <p>Projects and tools for the community.</p>
-        <nav aria-label="Footer links"><a href="/nishshed/live_telementary">Live dashboard</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a></nav>
+        <nav aria-label="Footer links"><a href={cloudflareHref(LIVE_TELEMETRY_DASHBOARD_PATH, deployment)}>Live dashboard</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a></nav>
         <span className="np-copyright">© {new Date().getFullYear()} Nish Productions</span>
       </footer>
     </div>
