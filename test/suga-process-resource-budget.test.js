@@ -6,26 +6,44 @@ import { createAutoPingerProcessResourceSampler } from "../services/nish-ai-tele
 
 const MB = 1_000_000;
 
-test("each Auto Pinger process applies independent 10% CPU and 50 MB soft admission thresholds", async () => {
+test("each Auto Pinger process applies independent CPU and incremental RSS soft thresholds", async () => {
   const snapshots = [
-    { cpuPercent: 9.9, processRssBytes: 49 * MB },
-    { cpuPercent: 10, processRssBytes: 20 * MB },
-    { cpuPercent: 3, processRssBytes: 50 * MB },
+    [
+      { cpuPercent: 9.9, processRssBytes: 80 * MB },
+      { cpuPercent: 9.9, processRssBytes: 130 * MB },
+    ],
+    [
+      { cpuPercent: 10, processRssBytes: 60 * MB },
+      { cpuPercent: 1, processRssBytes: 60 * MB },
+    ],
+    [
+      { cpuPercent: 3, processRssBytes: 100 * MB },
+      { cpuPercent: 3, processRssBytes: 150 * MB },
+      { cpuPercent: 3, processRssBytes: 149 * MB },
+    ],
   ];
-  const budgets = snapshots.map((_, index) => createAutoPingerProcessResourceBudget({
+  const positions = [0, 0, 0];
+  const budgets = snapshots.map((sequence, index) => createAutoPingerProcessResourceBudget({
     env: {},
-    sampleResources: async () => snapshots[index],
+    sampleResources: async () => sequence[Math.min(positions[index]++, sequence.length - 1)],
   }));
 
-  assert.deepEqual(await budgets[0].check(), { allowed: true, reason: null });
+  assert.deepEqual(await budgets[0].check(), { allowed: true, reason: null }, "an initial Node RSS baseline above 50 MB does not block startup");
   assert.deepEqual(await budgets[1].check(), { allowed: false, reason: "cpu" });
-  assert.deepEqual(await budgets[2].check(), { allowed: false, reason: "memory" });
+  assert.deepEqual(await budgets[2].check(), { allowed: true, reason: null });
 
-  snapshots[1] = { cpuPercent: 1, processRssBytes: 20 * MB };
-  snapshots[2] = { cpuPercent: 3, processRssBytes: 49 * MB };
-  assert.deepEqual(await budgets[0].check(), { allowed: true, reason: null }, "another worker crossing a threshold does not block this process");
+  assert.deepEqual(await budgets[0].check(), {
+    allowed: false,
+    reason: "memory",
+    resourceMetrics: { processRssMb: 130, baselineRssMb: 80, rssGrowthMb: 50, rssThresholdMb: 50 },
+  }, "50 MB of growth pauses only that worker and reports its measured RSS delta");
   assert.deepEqual(await budgets[1].check(), { allowed: true, reason: null }, "the CPU threshold recovers for the process whose own usage fell");
-  assert.deepEqual(await budgets[2].check(), { allowed: true, reason: null }, "the RAM threshold recovers for the process whose own RSS fell");
+  assert.deepEqual(await budgets[2].check(), {
+    allowed: false,
+    reason: "memory",
+    resourceMetrics: { processRssMb: 150, baselineRssMb: 100, rssGrowthMb: 50, rssThresholdMb: 50 },
+  });
+  assert.deepEqual(await budgets[2].check(), { allowed: true, reason: null }, "a process below its RSS growth allowance resumes");
 });
 
 test("the process sampler reports each child's CPU delta and RSS without using cgroup-wide usage as a worker value", async () => {
@@ -58,7 +76,7 @@ test("the process sampler reports each child's CPU delta and RSS without using c
 });
 
 test("the scheduler awaits its own worker admission check before touching the queue", async () => {
-  let usage = { cpuPercent: 10.1, processRssBytes: 20 * MB };
+  let usage = { cpuPercent: 10.1, processRssBytes: 80 * MB };
   let databaseReads = 0;
   let claims = 0;
   const budget = createAutoPingerProcessResourceBudget({ env: {}, sampleResources: async () => usage });
@@ -73,22 +91,39 @@ test("the scheduler awaits its own worker admission check before touching the qu
   });
 
   assert.deepEqual(await scheduler.tick(), { skipped: true, reason: "cpu", scannedDatabases: 0, claimed: 0, completed: 0 });
-  usage = { cpuPercent: 2, processRssBytes: 50 * MB };
-  assert.deepEqual(await scheduler.tick(), { skipped: true, reason: "memory", scannedDatabases: 0, claimed: 0, completed: 0 });
+  usage = { cpuPercent: 2, processRssBytes: 130 * MB };
+  assert.deepEqual(await scheduler.tick(), {
+    skipped: true,
+    reason: "memory",
+    resourceMetrics: { processRssMb: 130, baselineRssMb: 80, rssGrowthMb: 50, rssThresholdMb: 50 },
+    scannedDatabases: 0,
+    claimed: 0,
+    completed: 0,
+  });
   assert.equal(databaseReads, 0, "soft admission pause happens before queue/database work");
   assert.equal(claims, 0);
+  usage = { cpuPercent: 2, processRssBytes: 129 * MB };
+  assert.deepEqual(await scheduler.tick(), { skipped: false, scannedDatabases: 0, claimed: 0, completed: 0 });
+  assert.equal(databaseReads, 1, "a worker whose RSS growth is below its 50 MB allowance resumes queue discovery");
 });
 
 test("process admission thresholds are configurable and sensor failures do not invent host usage", async () => {
   const sampled = [];
+  let processRssBytes = 59_999_999;
   const budget = createAutoPingerProcessResourceBudget({
     env: {
       AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT: "15",
       AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: "60",
     },
-    sampleResources: async () => ({ cpuPercent: 14.9, processRssBytes: 59_999_999 }),
+    sampleResources: async () => ({ cpuPercent: 14.9, processRssBytes }),
   });
   assert.deepEqual(await budget.check(), { allowed: true, reason: null });
+  processRssBytes += 60 * MB;
+  assert.deepEqual(await budget.check(), {
+    allowed: false,
+    reason: "memory",
+    resourceMetrics: { processRssMb: 120, baselineRssMb: 60, rssGrowthMb: 60, rssThresholdMb: 60 },
+  }, "the configured incremental allowance is honored and logged with its effective threshold");
 
   const unavailable = createAutoPingerProcessResourceBudget({
     env: {},

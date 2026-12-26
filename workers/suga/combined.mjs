@@ -75,6 +75,7 @@ export function combinedServiceEnvironments(source = process.env) {
     ...workerBase,
     AUTO_PINGER_REGION: region,
     // Every worker process samples itself; thresholds are soft admission checks only.
+    // Its memory allowance is RSS growth above its own first valid process sample.
     AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT: processCpuThreshold,
     AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: processMemoryThreshold,
     // All three processes still share the one Render service cgroup and hostname.

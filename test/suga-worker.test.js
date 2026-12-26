@@ -1228,7 +1228,11 @@ test("Auto Pinger yields database and network work under shared memory pressure"
     env: { AUTO_PINGER_REGION: "us" },
     budget: { check: () => {
       if (abortDuringRun) controller.abort();
-      return { allowed: false, reason: "memory" };
+      return {
+        allowed: false,
+        reason: "memory",
+        resourceMetrics: { processRssMb: 130, baselineRssMb: 80, rssGrowthMb: 50, rssThresholdMb: 50 },
+      };
     } },
     store: {
       discoverDatabase: () => { databaseReads++; return null; },
@@ -1236,13 +1240,22 @@ test("Auto Pinger yields database and network work under shared memory pressure"
     logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
   });
 
-  assert.deepEqual(await scheduler.tick(), { skipped: true, reason: "memory", scannedDatabases: 0, claimed: 0, completed: 0 });
+  assert.deepEqual(await scheduler.tick(), {
+    skipped: true,
+    reason: "memory",
+    resourceMetrics: { processRssMb: 130, baselineRssMb: 80, rssGrowthMb: 50, rssThresholdMb: 50 },
+    scannedDatabases: 0,
+    claimed: 0,
+    completed: 0,
+  });
   assert.equal(databaseReads, 0, "pressure admission happens before opening or scanning PostgreSQL");
   abortDuringRun = true;
   assert.deepEqual(await scheduler.run({ signal: controller.signal }), { stopped: true });
   assert.equal(databaseReads, 0);
-  assert.match(JSON.stringify(logs), /resource-pressure-pause.*memory/);
-  assert.doesNotMatch(JSON.stringify(logs), /database-not-configured/);
+  const loggedLines = logs.flat().join("\n");
+  assert.match(loggedLines, /resource-pressure-pause.*memory/);
+  assert.match(loggedLines, /"processRssMb":130.*"baselineRssMb":80.*"rssGrowthMb":50.*"rssThresholdMb":50/);
+  assert.doesNotMatch(loggedLines, /database-not-configured/);
 });
 
 test("worker scheduler configuration is bounded even when environment values are invalid", () => {

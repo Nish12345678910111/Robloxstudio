@@ -73,7 +73,9 @@ test("US-only Auto Pinger deployment documents one shared Render service, proces
   assert.match(deployment, /one Render Web Service/i);
   assert.match(deployment, /exactly three Auto Pinger workers\s+and one Telegram process/i);
   assert.match(deployment, /https:\/\/auto-ping-and-telegrame\.onrender\.com\/health\/autopinger/);
-  assert.match(deployment, /same\*\* shared\s+health URL/i);
+  assert.match(deployment, /one shared root health URL/i);
+  assert.match(deployment, /AUTO_PINGER_HEALTH_URL=/);
+  assert.match(deployment, /initial process-RSS baseline/i);
   assert.match(deployment, /AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT=10/);
   assert.match(deployment, /AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=50/);
   assert.match(deployment, /soft admission thresholds/i);
@@ -99,7 +101,7 @@ test("US-only Auto Pinger deployment documents one shared Render service, proces
   }
   assert.match(page, /ICMP checks require the selected Nish Server/);
   assert.doesNotMatch(page, /AUTO_PINGER_AUTH_KEY/);
-  assert.match(serverSelection, /CPU and RAM for that Auto Pinger worker process/);
+  assert.match(serverSelection, /One shared health URL checks all three worker processes/);
   assert.match(serverSelection, /share one Render service and host/);
   assert.match(serverSelection, /health latency/);
   assert.doesNotMatch(serverSelection, /unique health URL|separate health URL/);
@@ -316,7 +318,7 @@ test("the API allowlists monitor fields and never persists submitted username, p
   assert.doesNotMatch(read("../db/schema.sql"), /nish_auto_pinger_account_shards/);
 });
 
-test("monitor choices expose three US slots and require each slot in the shared health URL map", async () => {
+test("monitor choices expose three US slots and one shared root health URL enables each slot", async () => {
   let saved = null;
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
@@ -347,12 +349,12 @@ test("monitor choices expose three US slots and require each slot in the shared 
   }), { AUTO_PINGER_REGIONS: "" }, ["monitors"], "POST");
   assert.equal(unconfigured.status, 400);
 
-  const serverTwoPending = await handlers.dispatch(request("/api/autopinger/monitors", {
+  const serverTwoAccepted = await handlers.dispatch(request("/api/autopinger/monitors", {
     method: "POST",
     body: { targetUrl: "https://status.example/health", method: "GET", intervalSeconds: 60, serverRegion: "us-2" },
   }), env, ["monitors"], "POST");
-  assert.equal(serverTwoPending.status, 400);
-  assert.match(await serverTwoPending.text(), /shared Auto Pinger health URL map/);
+  assert.equal(serverTwoAccepted.status, 201, "the root URL mapped once to us is inherited by the other shared-service slots");
+  assert.equal(saved.serverRegion, "us-2");
 
   const twoUrlEnv = {
     ...env,
@@ -481,13 +483,13 @@ test("ICMP is available on each configured US instance and rejects unknown insta
   assert.equal(updated.length, 2);
 });
 
-test("Vercel accepts one shared health URL and parses only each region's combined worker result", async () => {
+test("Vercel accepts a single shared health URL and parses only each region's combined worker result", async () => {
   const authKey = "f".repeat(64);
   const sharedUrl = "https://auto-ping-and-telegrame.onrender.com/health/autopinger";
   const urls = { us: sharedUrl, "us-2": sharedUrl, "us-3": sharedUrl };
   const env = {
     AUTO_PINGER_REGIONS: "us",
-    AUTO_PINGER_HEALTH_URLS: JSON.stringify(urls),
+    AUTO_PINGER_HEALTH_URL: sharedUrl,
     AUTO_PINGER_AUTH_KEY: authKey,
   };
   const targets = parseAutoPingerHealthTargets(env);
@@ -495,7 +497,13 @@ test("Vercel accepts one shared health URL and parses only each region's combine
     ["us", "configured", sharedUrl],
     ["us-2", "configured", sharedUrl],
     ["us-3", "configured", sharedUrl],
-  ], "all Vercel slots may point at the exact same shared root health URL");
+  ], "one shared root health URL configures every Vercel worker slot");
+  const singleEntryLegacyMap = parseAutoPingerHealthTargets({
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: sharedUrl }),
+  });
+  assert.deepEqual([...singleEntryLegacyMap].map(([, target]) => target.status), ["configured", "configured", "configured"],
+    "the existing us-only URL map is upgraded compatibly to the combined endpoint");
 
   const differentPaths = parseAutoPingerHealthTargets({
     AUTO_PINGER_REGIONS: "us",
@@ -579,20 +587,19 @@ test("server health checks fail closed when AUTO_PINGER_AUTH_KEY is missing or i
     const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
     assert.deepEqual(await response.json(), { servers: [
       { id: "us", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
-      { id: "us-2", status: "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
-      { id: "us-3", status: "not_configured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
+      { id: "us-2", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
+      { id: "us-3", status: "misconfigured", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt: null },
     ] });
   }
   assert.equal(healthCalls.length, 0, "no health request occurs without a valid shared key");
 });
 
-test("health cache is region-specific even when all three slots use the same host URL", async () => {
+test("health cache is region-specific when one shared URL serves all three slots", async () => {
   const token = "d".repeat(64);
   const sharedUrl = "https://auto-ping-and-telegrame.onrender.com/health/autopinger";
-  const urls = { us: sharedUrl, "us-2": sharedUrl, "us-3": sharedUrl };
   const env = {
     AUTO_PINGER_REGIONS: "us",
-    AUTO_PINGER_HEALTH_URLS: JSON.stringify(urls),
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: sharedUrl }),
     AUTO_PINGER_AUTH_KEY: token,
   };
   const healthCalls = [];
@@ -640,18 +647,20 @@ test("health cache is region-specific even when all three slots use the same hos
   assert.equal(healthCalls.length, 9, "key rotation cannot reuse a probe from the previous credential");
 });
 
-test("one configured health URL reports data only for its configured region", async () => {
+test("a legacy us-only root URL map serves each worker from the shared combined response", async () => {
   const token = "a".repeat(64);
   const checkedRegions = [];
+  const sharedUrl = "https://server-one.example/health/autopinger";
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
-    probeHealthImpl: async (_url, region) => {
-      checkedRegions.push(region);
+    probeHealthImpl: async (url, region) => {
+      checkedRegions.push({ url, region });
+      const index = ["us", "us-2", "us-3"].indexOf(region);
       return {
         status: "healthy",
-        latencyMs: 20,
-        cpuPercent: 12.5,
-        memoryPercent: 33.3,
+        latencyMs: 20 + index,
+        cpuPercent: 12.5 + index,
+        memoryPercent: 33.3 + index,
         metricsAvailable: true,
         checkedAt: "2026-12-12T00:00:00.000Z",
       };
@@ -659,16 +668,16 @@ test("one configured health URL reports data only for its configured region", as
   });
   const response = await handlers.dispatch(request("/api/autopinger/servers/latency"), {
     AUTO_PINGER_REGIONS: "us",
-    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: "https://server-one.example/health/autopinger" }),
+    AUTO_PINGER_HEALTH_URLS: JSON.stringify({ us: sharedUrl }),
     AUTO_PINGER_AUTH_KEY: token,
   }, ["servers", "latency"], "GET");
   const data = await response.json();
   assert.equal(response.status, 200);
-  assert.deepEqual(checkedRegions, ["us"]);
+  assert.deepEqual(checkedRegions, ["us", "us-2", "us-3"].map(region => ({ url: sharedUrl, region })));
   assert.deepEqual(data.servers.map(server => [server.id, server.status, server.cpuPercent, server.memoryPercent]), [
     ["us", "healthy", 12.5, 33.3],
-    ["us-2", "not_configured", null, null],
-    ["us-3", "not_configured", null, null],
+    ["us-2", "healthy", 13.5, 34.3],
+    ["us-3", "healthy", 14.5, 35.3],
   ]);
   assert.equal(JSON.stringify(data).includes(token), false);
   assert.doesNotMatch(JSON.stringify(data), /server-one\.example/);

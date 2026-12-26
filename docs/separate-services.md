@@ -58,12 +58,15 @@ AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=50
 ```
 
 These are **per-Auto-Pinger-process soft admission thresholds only**. Each worker samples
-its own Node process CPU usage and RSS; when its own usage reaches a threshold, that
-worker pauses admitting new queue work. These are not hard CPU/RAM limits: in-flight pings
-continue, and the setting does not cap Telegram or impose an OS/provider limit. A hard per-process
-limit would require process-level cgroups or separate containers, which is outside this
-single-service setup. Render's service plan controls the hard CPU/RAM allocation and may
-throttle or restart the whole service if it is exhausted.
+its own Node process CPU usage and RSS. The 50 MB memory value is additional RSS growth
+above that worker's initial process-RSS baseline, so a normal Node runtime starting above
+50 MB does not immediately pause its queue. If its own growth reaches the allowance, that
+worker pauses admitting new work. Its pause log reports current RSS, startup baseline,
+measured growth, and the configured RSS threshold in MB. These are not hard CPU/RAM limits:
+in-flight pings continue, and the setting does not cap Telegram or impose an OS/provider
+limit. A hard per-process limit would require process-level cgroups or separate containers,
+which is outside this single-service setup. Render's service plan controls the hard CPU/RAM
+allocation and may throttle or restart the whole service if it is exhausted.
 
 Do not create three Render services or require three hostnames for these worker slots.
 Keep the existing shared Aiven database configuration and preserve the monitor rows,
@@ -78,21 +81,19 @@ and set:
 
 ```text
 AUTO_PINGER_REGIONS=us
-AUTO_PINGER_HEALTH_URLS={"us":"https://auto-ping-and-telegrame.onrender.com/health/autopinger","us-2":"https://auto-ping-and-telegrame.onrender.com/health/autopinger","us-3":"https://auto-ping-and-telegrame.onrender.com/health/autopinger"}
+AUTO_PINGER_HEALTH_URL=https://auto-ping-and-telegrame.onrender.com/health/autopinger
 AUTO_PINGER_AUTH_KEY=<same high-entropy secret as the Render service>
 ```
 
-The three values in `AUTO_PINGER_HEALTH_URLS` intentionally use the **same** shared
-health URL:
-
-`https://auto-ping-and-telegrame.onrender.com/health/autopinger`
-
-The API makes an authenticated request for each region slot and reads only that region's
-entry from the combined response. Shared-host URLs with different region-prefixed paths
-are not an alternate configuration. The API validates the URL, verifies each nested
-worker identity, caches results per region and credential, and never returns the URL or
-auth key to the browser. `AUTO_PINGER_REGIONS=us` exposes the three named US slots; it
-does not create Render services.
+One shared root health URL configures all three slots. For backward compatibility, a
+legacy `AUTO_PINGER_HEALTH_URLS` JSON map with only a root `us` entry is also expanded
+to `us`, `us-2`, and `us-3`; you do not need to create separate slot URLs. The API makes
+an authenticated request for each region slot and reads only that region's entry from
+the combined response. Region-prefixed paths on the same hostname are not an alternate
+shared-payload configuration. The API verifies each nested worker identity, caches
+results per region and credential, and never returns the URL or auth key to the browser.
+`AUTO_PINGER_REGIONS=us` exposes the three named US slots; it does not create Render
+services.
 
 ## Combined health and per-process telemetry
 
