@@ -80,25 +80,64 @@ function allowedServerRegion(value, env = {}) {
 
 const MAX_HEALTH_URLS_CONFIG_CHARS = 8_192;
 
-/** Parse operator-owned Vercel health URLs without returning any URL to the browser. */
+function markSharedHealthUrl(targets, servers, value) {
+  if (typeof value !== "string" || value.length > 2_048) throw new Error("Invalid shared health URL.");
+  const rawUrl = new URL(value);
+  if (rawUrl.protocol !== "https:"
+      || !["/health/autopinger", "/health/autopingerupstream"].includes(rawUrl.pathname)
+      || rawUrl.search || rawUrl.hash || rawUrl.port) throw new Error("Invalid shared health URL.");
+  const url = parsePublicHttpUrl(value);
+  for (const server of servers) targets.set(server.id, { status: "configured", url: url.href });
+}
+
+function markAllHealthTargets(targets, servers, status) {
+  for (const server of servers) targets.set(server.id, { status });
+}
+
+/** Parse operator-owned health targets. One root URL is shared by all worker slots. */
 export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRegions(env)) {
   const targets = new Map(servers.map(server => [server.id, { status: "not_configured" }]));
+  const oneSharedUrl = String(env.AUTO_PINGER_HEALTH_URL || "").trim();
+  if (oneSharedUrl) {
+    try { markSharedHealthUrl(targets, servers, oneSharedUrl); }
+    catch { markAllHealthTargets(targets, servers, "misconfigured"); }
+    return targets;
+  }
+
   const raw = String(env.AUTO_PINGER_HEALTH_URLS || "").trim();
   if (!raw) return targets;
   if (raw.length > MAX_HEALTH_URLS_CONFIG_CHARS) {
-    for (const server of servers) targets.set(server.id, { status: "misconfigured" });
+    markAllHealthTargets(targets, servers, "misconfigured");
+    return targets;
+  }
+
+  // Accept a single URL in the legacy plural setting during migration to the
+  // simpler AUTO_PINGER_HEALTH_URL variable.
+  if (!raw.startsWith("{")) {
+    try { markSharedHealthUrl(targets, servers, raw); }
+    catch { markAllHealthTargets(targets, servers, "misconfigured"); }
     return targets;
   }
 
   let configured;
   try { configured = JSON.parse(raw); }
   catch {
-    for (const server of servers) targets.set(server.id, { status: "misconfigured" });
+    markAllHealthTargets(targets, servers, "misconfigured");
     return targets;
   }
   if (!plainObject(configured)) {
-    for (const server of servers) targets.set(server.id, { status: "misconfigured" });
+    markAllHealthTargets(targets, servers, "misconfigured");
     return targets;
+  }
+
+  const configuredSlots = servers.filter(server => Object.hasOwn(configured, server.id));
+  if (configuredSlots.length === 1) {
+    try {
+      // Backward-compatible single-entry maps such as {"us":"https://.../health/autopinger"}
+      // describe the combined root endpoint, so apply it to all worker slots.
+      markSharedHealthUrl(targets, servers, configured[configuredSlots[0].id]);
+      return targets;
+    } catch { /* A region-prefixed URL remains scoped to its named worker below. */ }
   }
 
   const serversByHostname = new Map();

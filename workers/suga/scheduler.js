@@ -92,7 +92,14 @@ export function createSugaScheduler({
       const admission = await budget.check();
       if (!admission.allowed) {
         const reason = ["memory", "cpu"].includes(admission.reason) ? admission.reason : "resource";
-        return { skipped: true, reason, scannedDatabases: 0, claimed: 0, completed: 0 };
+        return {
+          skipped: true,
+          reason,
+          ...(admission.resourceMetrics ? { resourceMetrics: admission.resourceMetrics } : {}),
+          scannedDatabases: 0,
+          claimed: 0,
+          completed: 0,
+        };
       }
       const database = store.discoverDatabase(env);
       if (!database) {
@@ -166,7 +173,11 @@ export function createSugaScheduler({
       const result = await tick();
       if (result.reason) {
         if (lastResourcePressureLogged !== result.reason) {
-          log("warn", { event: "resource-pressure-pause", reason: result.reason });
+          log("warn", {
+            event: "resource-pressure-pause",
+            reason: result.reason,
+            ...(result.resourceMetrics || {}),
+          });
         }
         lastResourcePressureLogged = result.reason;
       } else if (!result.skipped && result.scannedDatabases === 0) {

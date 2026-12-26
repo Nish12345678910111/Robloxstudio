@@ -61,18 +61,14 @@ health listener is the Telegram child; no extra Render service or hostname is ne
 ## Vercel: shared health URL
 
 Keep Vercel Production's existing `AIVEN_DATABASE_URL` and
-`AUTO_PINGER_AUTH_KEY`. Set `AUTO_PINGER_REGIONS=us` and map all three slots to the same
-root URL:
+`AUTO_PINGER_AUTH_KEY`. Set `AUTO_PINGER_REGIONS=us` and one shared root URL:
 
-```json
-{
-  "us": "https://auto-ping-and-telegrame.onrender.com/health/autopinger",
-  "us-2": "https://auto-ping-and-telegrame.onrender.com/health/autopinger",
-  "us-3": "https://auto-ping-and-telegrame.onrender.com/health/autopinger"
-}
+```text
+AUTO_PINGER_HEALTH_URL=https://auto-ping-and-telegrame.onrender.com/health/autopinger
 ```
 
-That URL is the expected shared endpoint. The authenticated
+That single URL configures all three slots. A legacy `AUTO_PINGER_HEALTH_URLS` map with
+only `us` set to the root URL is also expanded automatically. The authenticated
 `/health/autopinger` route returns a combined `workers` object keyed by `us`, `us-2`,
 and `us-3`. Vercel validates the selected entry's `ok`, service, and region identity,
 then associates only that entry's CPU/RAM values with its matching slot. If one child is
@@ -98,15 +94,18 @@ RAM with its own process RSS. CPU percent is normalized against the shared Rende
 quota; RAM percent is the process RSS relative to the shared service memory limit. Thus
 the three measurements are distinct process readings against one common host allocation.
 
-When one worker reaches 10% CPU or 50 MB RSS, only that worker pauses admitting new
-queue work. An already-running ping is not stopped; these values do not cap or stop the
-Telegram process or other workers. Hard per-process caps would require process-level
-cgroups or separate containers and are out of scope. Render's plan supplies the hard
-service-level vCPU/RAM limit. If the runtime does not expose a trustworthy process counter
-or finite memory/CPU denominator, that metric is shown unavailable instead of guessed
-from host-wide readings. The Auto Pinger UI labels CPU/RAM as process-level values within
-one shared Render host. Its latency is a health probe to the shared host, so individual
-slot latency values may be similar.
+When one worker reaches 10% CPU or grows 50 MB RSS above its initial process-RSS baseline,
+only that worker pauses admitting new queue work. The baseline prevents a normal Node.js
+runtime footprint above 50 MB from pausing the worker at startup. A memory-pause log
+includes current RSS, its baseline, measured growth, and the configured threshold in MB.
+An already-running ping is not stopped; these values do not cap or stop the Telegram
+process or other workers. Hard per-process caps would require process-level cgroups or
+separate containers and are out of scope. Render's plan supplies the hard service-level
+vCPU/RAM limit. If the runtime does not expose a trustworthy process counter or finite
+memory/CPU denominator, that metric is shown unavailable instead of guessed from host-wide
+readings. The Auto Pinger UI labels CPU/RAM as process-level values within one shared
+Render host. Its latency is a health probe to the shared host, so individual slot latency
+values may be similar.
 
 The authenticated `/health/autopinger` response is no-store. Region-prefixed health and
 metrics routes remain available for diagnosis, but production Vercel slots use the one
