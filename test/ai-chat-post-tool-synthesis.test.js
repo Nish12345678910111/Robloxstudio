@@ -75,7 +75,8 @@ function makeProviderFetch({ attempts, userRequest }) {
     });
     const hasSearchResult = toolResults.some(result => Array.isArray(result.results));
     const hasSavedTextFile = toolResults.some(result => result.filename === "latest-delhi-news.txt");
-    if (body.tool_choice === "auto" && hasSearchResult && wantsTextFile && !hasSavedTextFile) {
+    if ((body.tool_choice === "auto" || body.tool_choice?.type === "function" && body.tool_choice.function?.name === "create_text_file")
+      && hasSearchResult && wantsTextFile && !hasSavedTextFile) {
       return jsonResponse({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
         id: "write-latest-delhi-news", type: "function", function: { name: "create_text_file", arguments: JSON.stringify({
           filename: "latest-delhi-news.txt",
@@ -187,7 +188,7 @@ for (const surface of SURFACES) {
     assert.equal(result.attempts.length, 3, "forced search, automatic file creation, and automatic final synthesis each succeed once");
     assert.deepEqual(result.attempts.map(attempt => attempt.body.tool_choice), [
       { type: "function", function: { name: "search_web" } },
-      "auto",
+      { type: "function", function: { name: "create_text_file" } },
       "auto",
     ]);
     assert.ok(result.attempts.every(attempt => !attempt.containsRawMarkup), "provider messages must contain no raw or truncated tags");

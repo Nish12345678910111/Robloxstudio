@@ -155,7 +155,7 @@ test('full local storage falls back to clearly labelled memory when no database 
  assert.match(reply,/Temporary memory only/);assert.equal(app.storageMode,'memory');
  }finally{filler?.close();await app.close();}
 }));
-test('production bot works without business URLs, Docs, planner or vision; ordinary chat stays gated and usable',async()=>fixture(async path=>{
+test('production bot keeps ordinary AI chat available without unlock and protects saved business features',async()=>fixture(async path=>{
  const {startApplication}=await import('../src/index.js');let handler,reply='',calls=0;
  const env={TELEGRAM_BOT_TOKEN:'fake-bot',TEMPAICHAT_API_TOKEN:'fake-provider',BOT_CHAT_PASSWORD:'employee-pass',BOT_OWNER_PASSWORD:'owner-pass',BUSINESS_DB_PATH:path,BUSINESS_SOURCE_URLS:'[]',GOOGLE_DOCS_IDS:'[]',TELEGRAM_MODE:'webhook',TELEGRAM_WEBHOOK_URL:'https://example.test/webhook',TELEGRAM_WEBHOOK_SECRET:'fake_webhook',USER_RATE_LIMIT_PER_MINUTE:'120',GLOBAL_RATE_LIMIT_PER_MINUTE:'60'};
  const app=await startApplication(env,{
@@ -165,9 +165,11 @@ test('production bot works without business URLs, Docs, planner or vision; ordin
  });
  const update=async text=>handler.handleUpdate({message:{...msg(),text}});
  try{
- await update('hello');assert.equal(calls,0);assert.match(reply,/unlock/);
- await update('/login employee-pass');await update('Explain trees');assert.equal(calls,1);assert.match(reply,/Hello/);
- await update('/agent help me');assert.equal(calls,2);assert.match(reply,/Hello/);assert.doesNotMatch(reply,/failed/);
+ await update('/start');assert.equal(calls,0);assert.match(reply,/Ordinary AI chat works without unlocking/);assert.doesNotMatch(reply,/Please unlock/);
+ await update('Explain trees');assert.equal(calls,1);assert.match(reply,/Hello/);assert.doesNotMatch(reply,/unlock/);
+ await update('/remember my business note');assert.equal(calls,1);assert.match(reply,/Please unlock/);
+ await update('/login employee-pass');await update('Explain trees');assert.equal(calls,2);assert.match(reply,/Hello/);
+ await update('/agent help me');assert.equal(calls,3);assert.match(reply,/Hello/);assert.doesNotMatch(reply,/failed/);
  await update('/remember my business note');assert.match(reply,/Saved/);await update('/memory');assert.match(reply,/my business note/);
  await update('/remind 2m call customer');assert.match(reply,/Reminder saved/);
  await update('/ownerlogin owner-pass');await update('/watch');assert.match(reply,/No business sources configured/);assert.doesNotMatch(reply,/failed/);
@@ -237,14 +239,40 @@ test('group start and login are safe, files remain private, and saved memory is 
   assert.equal(app.context(group),'', 'logout locks only this group scope');
  }finally{await app.close();}
 }));
-test('new users get a password entry UI and can unlock with plain password without leaking it to chat',async()=>fixture(async path=>{
+test('new users can chat without unlocking and get a password entry UI only for protected business features',async()=>fixture(async path=>{
  const env={BUSINESS_DB_PATH:path,BOT_CHAT_PASSWORD:'employee-pass',BOT_OWNER_PASSWORD:'owner-pass'};let body,extra,deleted=0;
  const app=await createBusiness({env,telegram:{deleteMessage:async()=>{deleted++;}}});
  const call=(text,command,args='')=>app.handle({message:msg(),text:command?text:'[REDACTED]',rawText:text,command,args,send:async(b,o)=>{body=b;extra=o;}});
  try{
- await call('hello');assert.match(body,/enter the bot password/);assert.equal(extra.reply_markup.force_reply,true);
+ assert.equal(await call('hello'),false);assert.equal(body,undefined);
+ await call('/login','login');assert.match(body,/enter the bot password/);assert.equal(extra.reply_markup.force_reply,true);
  body=undefined;await call('employee-pass');assert.equal(body,undefined);assert.equal(deleted,1);
  assert.equal(await call('How can you help?'),false);
+ }finally{await app.close();}
+}));
+test('plain-language requests for private notes, reminders, files, databases and chat history require unlock',async()=>fixture(async path=>{
+ const app=await createBusiness({env:{BUSINESS_DB_PATH:path,BOT_CHAT_PASSWORD:'employee-pass'},telegram:{}});const replies=[];
+ const requests=[
+  'Can you show my saved notes?',
+  'Could you remind me to call Mira at six?',
+  'Please list my reminders',
+  'Read the file from AI_Database_1',
+  'What do you remember about me?',
+  'Show chat history page 2',
+  'Open my private documents',
+ ];
+ try{
+  for(const [index,text] of requests.entries()){
+   const handled=await app.handle({message:msg(20+index),text,rawText:text,send:async body=>replies.push(body)});
+   assert.equal(handled,true,text);assert.match(replies.at(-1),/Please unlock/,text);
+  }
+  assert.equal(await app.handle({message:msg(50),text:'Explain what a business reminder is',rawText:'Explain what a business reminder is',send:async body=>replies.push(body)}),false,'ordinary discussion of business features stays ordinary AI chat');
+  const message=msg(60);
+  await app.handle({message,command:'login',args:'employee-pass',text:'/login employee-pass',send:async body=>replies.push(body)});
+  await app.handle({message,command:'remember',args:'very private launch code',text:'/remember very private launch code',send:async body=>replies.push(body)});
+  await app.handle({message,command:'logout',text:'/logout',send:async body=>replies.push(body)});
+  await app.handle({message,text:'What do you remember about me?',rawText:'What do you remember about me?',send:async body=>replies.push(body)});
+  assert.match(replies.at(-1),/Please unlock/);assert.doesNotMatch(replies.at(-1),/very private launch code/);
  }finally{await app.close();}
 }));
 test('chat-only production startup accepts a short chat key without owner or disk and shows elapsed thinking',async()=>{
@@ -255,7 +283,8 @@ test('chat-only production startup accepts a short chat key without owner or dis
  aiFactory:()=>({streamChat:async()=>{calls++;return{content:'Working answer'};}}),serverFactory:({botHandler})=>{handler=botHandler;return{listen:async()=>{},close:async()=>{}};},
  });
  const update=text=>handler.handleUpdate({message:{...msg(),text}});
- try{await update('/login x');assert.equal(last,'');await update('Explain trees');assert.equal(calls,1);const answer=replies.find(s=>s.includes('Thought for'));assert.match(answer,/Thought for \d+ second/);assert.match(answer,/Working answer/);assert.doesNotMatch(answer,/Thinking…/);assert.match(last,/durable memory could not be saved/);
+ try{await update('Explain trees');assert.equal(calls,1);let answer=replies.filter(s=>s.includes('Thought for')).at(-1);assert.match(answer,/Working answer/);assert.doesNotMatch(replies.join('\n'),/unlock|Temporary memory only|durable memory could not be saved/i);
+ await update('/login x');await update('Explain roots');assert.equal(calls,2);answer=replies.filter(s=>s.includes('Thought for')).at(-1);assert.match(answer,/Thought for \d+ second/);assert.match(answer,/Working answer/);assert.doesNotMatch(answer,/Thinking…/);assert.match(replies.at(-1),/Chat history is currently held in temporary memory and may be lost if the service restarts/);assert.doesNotMatch(replies.join('\n'),/durable memory could not be saved/);
  await update('/ownerlogin');assert.match(last,/Owner access is disabled/);
  }finally{await app.shutdown();}
 });

@@ -7,6 +7,8 @@ const conditions={current_units:{temperature_2m:'°C',apparent_temperature:'°C'
 test('narrow weather routing handles Delhi typo and recent place followups, never files or compound tasks',()=>{
  assert.equal(weatherPlace('Tell dehli temp'),'Delhi');assert.equal(weatherPlace('Broo tell tempp','Delhi'),'Delhi');assert.equal(weatherPlace('Almora weather'),'Almora');assert.equal(weatherPlace('What is the current temperature in Delhi?'),'Delhi');
  assert.deepEqual(weatherPlaces('Tell temperatureewwwwe of dehli and laos weather'),['Delhi','laos']);
+ assert.equal(weatherPlace('Can u tell current weather and time and remp'),null,'time/remp are not misparsed as city names');
+ assert.equal(weatherPlace('Can u tell current weather and time and remp','Delhi'),'Delhi','a short follow-up uses only the previously verified city');
  for(const text of ['Create a PDF about trees 5 pages','Create a PDF about weather','Delhi weather and save it','Convert temperature to celsius','tomorrow Delhi weather','Broo tell tempp'])assert.equal(weatherPlace(text),null,text);
 });
 test('weather retrieves bounded fixed-host geocoding and fresh current conditions with evidence',async()=>{

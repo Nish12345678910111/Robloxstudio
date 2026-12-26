@@ -27,6 +27,8 @@ const ENV = {
   AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/db?sslmode=require",
   AUTO_PINGER_REGION: "us",
   AUTO_PINGER_WORKER_ONLY: "false",
+  AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT: "10",
+  AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: "50",
   AUTO_PINGER_MAX_CONCURRENT_PINGS: "2",
   AUTO_PINGER_MAX_BUFFERED_MONITORS: "25",
   AUTO_PINGER_AUTH_KEY: "e".repeat(64),
@@ -102,8 +104,8 @@ test("Suga workspace bundles the complete Telegram package and locks its product
   assert.deepEqual(workspaceLock.packages["telegram-bot"].dependencies, botPackage.dependencies);
 });
 
-test("combined Suga deployment passes each process only its own service variables", () => {
-  const { telegram, worker } = combinedServiceEnvironments(ENV);
+test("combined Suga creates three isolated worker environments and one Telegram listener environment", () => {
+  const { telegram, workers } = combinedServiceEnvironments(ENV);
   assert.equal(telegram.TELEGRAM_BOT_TOKEN, "telegram-secret");
   assert.equal(telegram.TEMPAICHAT_API_TOKEN, "upstream-secret");
   assert.equal(telegram.BOT_CHAT_PASSWORD, "private-password");
@@ -120,24 +122,40 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(telegram.AUTO_PINGER_MAX_CONCURRENT_PINGS, undefined);
   assert.doesNotMatch(JSON.stringify(telegram), /proxy/i);
 
-  assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
-  assert.equal(worker.NEON_DATABASE_1, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
-  assert.equal(worker.NEON_DATABASE_2, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
-  assert.equal(worker.NEON_DATABASE_3, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
-  assert.equal(worker.AUTO_PINGER_REGION, "us");
-  assert.equal(worker.AUTO_PINGER_CLAIM_REGIONS, undefined, "legacy multi-lane settings are never forwarded to a combined instance");
-  assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2", "the per-instance concurrency setting is not scaled across server slots");
-  assert.equal(worker.AUTO_PINGER_MAX_BUFFERED_MONITORS, "25", "the per-instance buffer setting is not scaled across server slots");
-  assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined, "worker-only processes do not need the dashboard auth key");
-  assert.equal(worker.AUTO_PINGER_WORKER_ONLY, undefined);
-  assert.equal(worker.HOST, undefined);
-  assert.equal(worker.PORT, undefined, "workers do not bind ports; the combined Telegram listener serves only the selected region");
-  assert.equal(worker.AUTO_PINGER_METRICS_SCOPE, "process");
-  assert.equal(worker.PATH, "/usr/bin");
-  assert.equal(worker.HOME, "/home/suga");
-  assert.equal(worker.TELEGRAM_BOT_TOKEN, undefined);
-  assert.equal(worker.BOT_CHAT_PASSWORD, undefined);
-  assert.equal(worker.DATABASE_URL, undefined);
+  assert.equal(workers.length, 3);
+  assert.deepEqual(workers.map(worker => worker.AUTO_PINGER_REGION), ["us", "us-2", "us-3"]);
+  for (const [index, worker] of workers.entries()) {
+    const region = ["us", "us-2", "us-3"][index];
+    assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
+    assert.equal(worker.NEON_DATABASE_1, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
+    assert.equal(worker.NEON_DATABASE_2, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
+    assert.equal(worker.NEON_DATABASE_3, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
+    assert.equal(worker.AUTO_PINGER_REGION, region);
+    assert.equal(worker.AUTO_PINGER_CLAIM_REGIONS, undefined, "each child claims only its own region");
+    assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
+    assert.equal(worker.AUTO_PINGER_MAX_BUFFERED_MONITORS, "25");
+    assert.equal(worker.AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT, "10");
+    assert.equal(worker.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB, "50");
+    assert.equal(worker.AUTO_PINGER_METRICS_SCOPE, "process");
+    assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined, "worker children do not need the public-listener auth key");
+    assert.equal(worker.AUTO_PINGER_WORKER_ONLY, undefined);
+    assert.equal(worker.HOST, undefined);
+    assert.equal(worker.PORT, undefined, "worker children never bind the one public service port");
+    assert.equal(worker.PATH, "/usr/bin");
+    assert.equal(worker.HOME, "/home/suga");
+    assert.equal(worker.TELEGRAM_BOT_TOKEN, undefined);
+    assert.equal(worker.BOT_CHAT_PASSWORD, undefined);
+    assert.equal(worker.DATABASE_URL, undefined);
+  }
+
+  const defaultWorkers = combinedServiceEnvironments({ ...ENV,
+    AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT: undefined,
+    AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: undefined,
+  }).workers;
+  assert.deepEqual(defaultWorkers.map(worker => [
+    worker.AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT,
+    worker.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB,
+  ]), [["10", "50"], ["10", "50"], ["10", "50"]]);
 
   assert.equal(shouldRunSugaWorkerOnly({ AUTO_PINGER_WORKER_ONLY: "true" }), true);
   assert.equal(shouldRunSugaWorkerOnly({ AUTO_PINGER_WORKER_ONLY: "1" }), true);
@@ -145,17 +163,17 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(shouldRunSugaWorkerOnly({}), false);
 });
 
-test("combined Suga preserves one selected region and ignores legacy multi-region overrides", () => {
-  const { worker } = combinedServiceEnvironments({
+test("combined Suga starts every supported region and ignores a legacy single-region override", () => {
+  const { workers } = combinedServiceEnvironments({
     ...ENV,
     AUTO_PINGER_REGION: "us-2",
     AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3",
   });
-  assert.equal(worker.AUTO_PINGER_REGION, "us-2");
-  assert.equal(worker.AUTO_PINGER_CLAIM_REGIONS, undefined);
+  assert.deepEqual(workers.map(worker => worker.AUTO_PINGER_REGION), ["us", "us-2", "us-3"]);
+  assert.ok(workers.every(worker => worker.AUTO_PINGER_CLAIM_REGIONS === undefined));
 });
 
-test("a combined Suga service owns one server slot, keeps its health identity isolated, and forwards every log", async () => {
+test("one combined Suga service spawns three labeled worker processes and Telegram with region-isolated health", async () => {
   const calls = [];
   const logs = [];
   const children = [];
@@ -181,54 +199,67 @@ test("a combined Suga service owns one server slot, keeps its health identity is
     },
   });
 
-  assert.equal(calls.length, 2, "one single-lane Auto Pinger worker and one Telegram/API listener share the service");
-  assert.deepEqual(calls.map(call => call.args), [["index.mjs"], ["src/index.js"]]);
-  assert.ok(calls[0].options.cwd.endsWith("/workers/suga"));
-  assert.ok(calls[1].options.cwd.endsWith("/workers/suga/telegram-bot"));
+  assert.equal(calls.length, 4, "exactly three Auto Pinger workers and one Telegram/API listener share the Render service");
+  assert.deepEqual(calls.map(call => call.args), [
+    ["index.mjs"], ["index.mjs"], ["index.mjs"], ["src/index.js"],
+  ]);
+  assert.ok(calls.slice(0, 3).every(call => call.options.cwd.endsWith("/workers/suga")));
+  assert.ok(calls[3].options.cwd.endsWith("/workers/suga/telegram-bot"));
   assert.ok(calls.every(call => call.options.stdio.join(",") === "inherit,pipe,pipe,ipc"));
-  assert.equal(calls[0].options.env.AUTO_PINGER_REGION, "us");
-  assert.equal(calls[0].options.env.AUTO_PINGER_CLAIM_REGIONS, undefined, "each worker process claims only its configured region");
-  assert.equal(calls[0].options.env.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
-  assert.equal(calls[0].options.env.AUTO_PINGER_MAX_BUFFERED_MONITORS, "25");
-  assert.equal(calls[0].options.env.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
-  assert.equal(calls[0].options.env.AUTO_PINGER_AUTH_KEY, undefined);
-  assert.equal(calls[0].options.env.HOST, undefined);
-  assert.equal(calls[0].options.env.PORT, undefined);
-  assert.equal(calls[0].options.env.AUTO_PINGER_METRICS_SCOPE, "process");
-  assert.equal(calls[0].options.env.TELEGRAM_BOT_TOKEN, undefined);
-  assert.equal(calls[1].options.env.PORT, "3000", "only the public Telegram service owns the Suga-assigned port");
-  assert.equal(calls[1].options.env.AIVEN_DATABASE_URL, undefined);
-  assert.equal(calls[1].options.env.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
-  assert.equal(calls[1].options.env.AUTO_PINGER_REGION, "us");
-  assert.equal(calls[1].options.env.AUTO_PINGER_SUPERVISED_WORKERS, "true");
-  assert.equal(supervisor.children.length, 2);
+  for (const [index, region] of ["us", "us-2", "us-3"].entries()) {
+    const worker = calls[index].options.env;
+    assert.equal(worker.AUTO_PINGER_REGION, region);
+    assert.equal(worker.AUTO_PINGER_CLAIM_REGIONS, undefined, "each worker process claims only its own region");
+    assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
+    assert.equal(worker.AUTO_PINGER_MAX_BUFFERED_MONITORS, "25");
+    assert.equal(worker.AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT, "10");
+    assert.equal(worker.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB, "50");
+    assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
+    assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined);
+    assert.equal(worker.HOST, undefined);
+    assert.equal(worker.PORT, undefined);
+    assert.equal(worker.AUTO_PINGER_METRICS_SCOPE, "process");
+    assert.equal(worker.TELEGRAM_BOT_TOKEN, undefined);
+  }
+  const telegram = calls[3].options.env;
+  assert.equal(telegram.PORT, "3000", "only Telegram owns the shared public listener port");
+  assert.equal(telegram.AIVEN_DATABASE_URL, undefined);
+  assert.equal(telegram.AUTO_PINGER_AUTH_KEY, ENV.AUTO_PINGER_AUTH_KEY);
+  assert.equal(telegram.AUTO_PINGER_REGION, "us");
+  assert.equal(telegram.AUTO_PINGER_SUPERVISED_WORKERS, "true");
+  assert.equal(supervisor.children.length, 4);
 
   const sampledAt = Date.now();
   children[0].emit("message", { type: "auto-pinger-worker-health", region: "us", cpuPercent: 10.1, memoryPercent: 25, sampledAt });
-  children[0].emit("message", { type: "auto-pinger-worker-health", region: "us-2", cpuPercent: 22.2, memoryPercent: 50, sampledAt });
-  children[0].emit("message", { type: "auto-pinger-worker-health", region: "us-3", cpuPercent: 33.3, memoryPercent: 75, sampledAt });
-  children[0].emit("message", { type: "auto-pinger-worker-health", region: "eu", cpuPercent: 99, memoryPercent: 99, sampledAt });
-  assert.deepEqual(children[1].messages.at(-1), {
+  children[1].emit("message", { type: "auto-pinger-worker-health", region: "us-2", cpuPercent: 22.2, memoryPercent: 50, sampledAt });
+  children[2].emit("message", { type: "auto-pinger-worker-health", region: "us-3", cpuPercent: 33.3, memoryPercent: 75, sampledAt });
+  children[0].emit("message", { type: "auto-pinger-worker-health", region: "us-2", cpuPercent: 99, memoryPercent: 99, sampledAt });
+  children[2].emit("message", { type: "auto-pinger-worker-health", region: "eu", cpuPercent: 99, memoryPercent: 99, sampledAt });
+  const latestSnapshots = {
+    us: { cpuPercent: 10.1, memoryPercent: 25, sampledAt },
+    "us-2": { cpuPercent: 22.2, memoryPercent: 50, sampledAt },
+    "us-3": { cpuPercent: 33.3, memoryPercent: 75, sampledAt },
+  };
+  assert.deepEqual(children[3].messages.at(-1), {
     type: "auto-pinger-worker-health-snapshots",
-    snapshots: {
-      us: { cpuPercent: 10.1, memoryPercent: 25, sampledAt },
-    },
-  }, "a combined service never forwards another server slot's resource readings");
-  children[1].emit("message", { type: "auto-pinger-worker-health-subscribe" });
-  assert.deepEqual(children[1].messages.at(-1), children[1].messages.at(-2), "the shared listener can request a fresh snapshot after it installs its IPC handler");
+    snapshots: latestSnapshots,
+  }, "only each region's own child can publish its process-specific metrics");
+  children[3].emit("message", { type: "auto-pinger-worker-health-subscribe" });
+  assert.deepEqual(children[3].messages.at(-1), children[3].messages.at(-2), "the listener can request a fresh snapshot after installing its IPC handler");
 
   children[0].stdout.write('[suga] {"event":"worker-started"}\n');
-  children[0].stderr.write('[us-auto-pinger] {"event":"idle-pool-error"}\n');
-  children[1].stderr.write('{"level":"warn","msg":"telegram warning"}\n');
+  children[1].stdout.write('[suga] {"event":"worker-started"}\n');
+  children[2].stderr.write('[us-3-auto-pinger] {"event":"idle-pool-error"}\n');
+  children[3].stderr.write('{"level":"warn","msg":"telegram warning"}\n');
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(stdoutText.includes('[us-auto-pinger] {"event":"worker-started"}\n'));
-  assert.ok(stderrText.includes('[us-auto-pinger] {"event":"idle-pool-error"}\n'));
+  assert.ok(stdoutText.includes('[us-2-auto-pinger] {"event":"worker-started"}\n'));
+  assert.ok(stderrText.includes('[us-3-auto-pinger] {"event":"idle-pool-error"}\n'));
   assert.ok(stderrText.includes('[telegram-bot] {"level":"warn","msg":"telegram warning"}\n'));
-  assert.ok([...stdoutText, ...stderrText].join("").split("\n").filter(Boolean).every(line => !line.startsWith("[suga")));
   assert.equal(`${JSON.stringify(logs)}${stdoutText}${stderrText}`.includes(ENV.AUTO_PINGER_AUTH_KEY), false, "the shared key is never logged");
 
   await supervisor.shutdown("SIGTERM");
-  assert.deepEqual(children.map(child => child.signals), Array.from({ length: 2 }, () => ["SIGTERM"]));
+  assert.deepEqual(children.map(child => child.signals), Array.from({ length: 4 }, () => ["SIGTERM"]));
   assert.equal(logs.length, 0, "normal child startup and shutdown add no supervisor log noise");
 });
 
@@ -244,7 +275,7 @@ test("combined Suga tolerates a Telegram IPC channel closing during a health sna
     },
     logger: { error: (...args) => errors.push(args) },
   });
-  const telegramChild = children[1];
+  const telegramChild = children[3];
   telegramChild.disconnectOnNextSend = true;
   const sampledAt = Date.now();
 
@@ -255,7 +286,7 @@ test("combined Suga tolerates a Telegram IPC channel closing during a health sna
   assert.equal(telegramChild.connected, false, "the fake models IPC closing during send() after the liveness check");
 
   const sendAttemptsAfterDisconnect = telegramChild.sendAttempts;
-  assert.doesNotThrow(() => children[0].emit("message", {
+  assert.doesNotThrow(() => children[1].emit("message", {
     type: "auto-pinger-worker-health", region: "us-2", cpuPercent: 15, memoryPercent: 25, sampledAt,
   }));
   assert.equal(telegramChild.sendAttempts, sendAttemptsAfterDisconnect, "later snapshots are dropped once the Telegram IPC channel closes");

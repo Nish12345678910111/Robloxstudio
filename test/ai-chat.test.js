@@ -4657,6 +4657,183 @@ test("a forced PDF selection that returns text falls through to a backup model i
   assert.equal(events.at(-1).type, "done");
 });
 
+test("explicit gear-image and TXT requests force their matching artifact tools and require an emitted artifact", async () => {
+  const cases = [
+    {
+      request: "Create a gear icon for settings.",
+      tool: "create_svg_image",
+      args: { filename: "settings-gear.svg", svg: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><path fill="#334455" d="M60 20h80v30h40v100h-40v30H60v-30H20V50h40Z"/><circle cx="100" cy="100" r="30" fill="#ffffff"/></svg>' },
+      filename: "settings-gear.svg",
+    },
+    {
+      request: "Create a TXT file about tree planting.",
+      tool: "create_text_file",
+      args: { filename: "tree-planting.txt", content: "Plant at the right season, water young trees deeply, and protect roots with mulch." },
+      filename: "tree-planting.txt",
+    },
+  ];
+  for (const scenario of cases) {
+    const attempts = [];
+    const response = await createAIStreamResponse({
+      messages: [{ role: "user", content: scenario.request }],
+      env: { GROQ_API_KEY: "required-artifact-test-key" },
+      fetchImpl: async (_url, options) => {
+        const body = JSON.parse(options.body);
+        attempts.push(body);
+        if (attempts.length === 1) {
+          assert.deepEqual(body.tool_choice, { type: "function", function: { name: scenario.tool } });
+          assert.ok(body.tools.some(tool => tool.function.name === scenario.tool));
+          return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+            role: "assistant", tool_calls: [{ id: `required-${scenario.tool}`, type: "function", function: {
+              name: scenario.tool, arguments: JSON.stringify(scenario.args),
+            } }],
+          } }] }), { headers: { "content-type": "application/json" } });
+        }
+        assert.equal(body.tool_choice, "auto");
+        assert.equal(body.tools.some(tool => tool.function.name === scenario.tool), false, "a successful artifact must not be generated twice");
+        return upstreamSse([
+          { choices: [{ delta: { content: "The requested file was created." }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ]);
+      },
+    });
+    const events = serverEvents(await response.text());
+    assert.equal(attempts.length, 2, scenario.request);
+    const artifact = events.find(event => event.type === "artifact" && event.artifact?.filename === scenario.filename)?.artifact;
+    assert.ok(artifact, `${scenario.request} emits a matching artifact`);
+    assert.ok(events.some(event => event.type === "tool" && event.name === scenario.tool && event.state === "complete"));
+    assert.equal(events.some(event => event.type === "incomplete" && event.reason === "required_artifact"), false);
+    if (scenario.tool === "create_text_file") assert.match(artifact.content, /Plant at the right season/);
+  }
+});
+
+test("required-artifact completion accepts normalized browser file metadata, but not success text or mismatched files alone", async () => {
+  const request = "Create a TXT file about tree planting.";
+  const toolCall = { role: "assistant", tool_calls: [{ id: "browser-text-file", type: "function", function: {
+    name: "create_text_file", arguments: JSON.stringify({ filename: "tree-planting.txt", content: "Plant carefully." }),
+  } }] };
+  const normalizeResult = artifacts => validateClientToolContinuation(
+    [toolCall],
+    [{ id: "browser-text-file", name: "create_text_file", ok: true, content: "The browser tool completed.", artifacts }],
+    new Set(["create_text_file"]),
+  );
+  const normalized = normalizeResult([{ filename: "tree-planting.txt", mediaType: "text/plain", size: 64 }]);
+  const handoffResult = JSON.parse(normalized.find(message => message.role === "tool")?.content || "{}");
+  assert.deepEqual(handoffResult.files, [{ filename: "tree-planting.txt", mediaType: "text/plain", size: 64 }]);
+
+  const completedResponse = await createAIStreamResponse({
+    messages: [{ role: "user", content: request }],
+    currentUserRequest: request,
+    continuationMessages: normalized,
+    env: { GROQ_API_KEY: "browser-artifact-metadata-test-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.tool_choice, "auto", "validated matching file metadata completes the pending artifact request");
+      return upstreamSse([
+        { choices: [{ delta: { content: "The requested text file was created." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const completedEvents = serverEvents(await completedResponse.text());
+  assert.equal(completedEvents.some(event => event.type === "incomplete" && event.reason === "required_artifact"), false);
+
+  const mismatched = normalizeResult([{ filename: "tree-planting.pdf", mediaType: "application/pdf", size: 64 }]);
+  const missing = normalizeResult([]);
+  for (const continuationMessages of [mismatched, missing]) {
+    const response = await createAIStreamResponse({
+      messages: [{ role: "user", content: request }],
+      currentUserRequest: request,
+      continuationMessages,
+      env: { GROQ_API_KEY: "missing-browser-artifact-metadata-test-key" },
+      fetchImpl: async (_url, options) => {
+        const body = JSON.parse(options.body);
+        assert.deepEqual(body.tool_choice, { type: "function", function: { name: "create_text_file" } }, "a success message or wrong-format file is not artifact evidence");
+        return upstreamSse([
+          { choices: [{ delta: { content: "It was created." }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ]);
+      },
+    });
+    const events = serverEvents(await response.text());
+    assert.ok(events.some(event => event.type === "incomplete" && event.reason === "required_artifact"));
+  }
+});
+
+test("web research requested as a TXT file searches first and creates no file when the search is empty", async () => {
+  const attempts = [];
+  let searches = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Research online about tree planting and save it as a TXT file." }],
+    env: { GROQ_API_KEY: "research-artifact-test-key" },
+    searchImpl: async query => {
+      searches++;
+      assert.match(query, /tree planting/i);
+      return [{ title: "Tree planting guide", url: "https://example.org/tree-planting", snippet: "Choose a suitable species and season." }];
+    },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      attempts.push(body);
+      if (attempts.length === 1) {
+        assert.deepEqual(body.tool_choice, { type: "function", function: { name: "search_web" } });
+        assert.equal(body.tools.some(tool => tool.function.name === "create_text_file"), false, "file creation waits for web evidence");
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", tool_calls: [{ id: "research-search", type: "function", function: {
+            name: "search_web", arguments: JSON.stringify({ query: "tree planting guidance" }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      if (attempts.length === 2) {
+        assert.deepEqual(body.tool_choice, { type: "function", function: { name: "create_text_file" } });
+        const searchResult = body.messages.find(message => message.role === "tool" && message.tool_call_id === "research-search");
+        assert.match(searchResult?.content || "", /https:\/\/example\.org\/tree-planting/);
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", tool_calls: [{ id: "research-text-file", type: "function", function: {
+            name: "create_text_file", arguments: JSON.stringify({
+              filename: "tree-planting-research.txt",
+              content: "Tree planting guidance: choose a suitable species and season. Source: https://example.org/tree-planting",
+            }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      assert.equal(body.tool_choice, "auto");
+      return upstreamSse([
+        { choices: [{ delta: { content: "The research was saved to the requested text file." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(searches, 1);
+  assert.deepEqual(attempts.slice(0, 2).map(body => body.tool_choice.function.name), ["search_web", "create_text_file"]);
+  assert.ok(events.some(event => event.type === "artifact" && event.artifact?.filename === "tree-planting-research.txt"));
+
+  const emptyAttempts = [];
+  const emptyResponse = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Research online about tree planting and save it as a TXT file." }],
+    env: { GROQ_API_KEY: "empty-research-artifact-test-key" },
+    searchImpl: async () => [],
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      emptyAttempts.push(body);
+      if (emptyAttempts.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant", tool_calls: [{ id: "empty-research-search", type: "function", function: {
+          name: "search_web", arguments: JSON.stringify({ query: "tree planting guidance" }),
+        } }],
+      } }] }), { headers: { "content-type": "application/json" } });
+      assert.equal(body.tools.some(tool => tool.function.name === "create_text_file"), false);
+      return upstreamSse([
+        { choices: [{ delta: { content: "No results were returned, so no researched file was created." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const emptyEvents = serverEvents(await emptyResponse.text());
+  assert.equal(emptyAttempts.length, 2);
+  assert.equal(emptyEvents.some(event => event.type === "artifact"), false);
+  assert.ok(emptyEvents.some(event => event.type === "incomplete" && event.reason === "required_artifact"));
+});
+
 test("a 422 payload rejection retries minimally before a 400 silently advances to the next model", async () => {
   const attempts = [];
   const response = await createAIStreamResponse({
@@ -7570,7 +7747,8 @@ test("AI API POST accepts extracted file text and streams generated file artifac
     assert.equal(response.status, 200);
     const events = serverEvents(await response.text());
     assert.equal(providerCalls, 2);
-    assert.deepEqual(firstProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_TEMPORARY_TOOL_NAMES);
+    const alternateArtifactTools = new Set(["create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image"]);
+    assert.deepEqual(firstProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_TEMPORARY_TOOL_NAMES.filter(name => !alternateArtifactTools.has(name)));
     assert.ok(!firstProviderRequest.tools.some(tool => ["search_ai_database_files", "read_ai_database_file"].includes(tool.function.name)));
     assert.ok(firstProviderRequest.tools.some(tool => tool.function.name === "run_virtual_cli"));
     assert.ok(!firstProviderRequest.tools.some(tool => tool.function.name === "run_js_sandbox"));

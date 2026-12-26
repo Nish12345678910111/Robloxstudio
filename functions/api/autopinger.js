@@ -7,7 +7,7 @@ import {
   AUTO_PINGER_MIN_INTERVAL_SECONDS,
   createAutoPingerStore,
 } from "../../workers/suga/storage.js";
-import { parsePublicHttpUrl, probeAutoPingerHealth, probeAutoPingerMetrics, validateIcmpTarget, validateTargetUrl } from "../../workers/suga/security.js";
+import { parsePublicHttpUrl, probeAutoPingerHealth, validateIcmpTarget, validateTargetUrl } from "../../workers/suga/security.js";
 import { getAutoPingerRegions, isAutoPingerUsServer, normalizeAutoPingerRegion } from "../../workers/suga/regions.js";
 import { isAutoPingerHealthPath } from "../../workers/suga/health-paths.js";
 
@@ -101,7 +101,7 @@ export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRe
     return targets;
   }
 
-  const serverByHostname = new Map();
+  const serversByHostname = new Map();
   for (const server of servers) {
     if (!Object.hasOwn(configured, server.id)) continue;
     const value = configured[server.id];
@@ -110,17 +110,22 @@ export function parseAutoPingerHealthTargets(env = {}, servers = getAutoPingerRe
       const rawUrl = new URL(value);
       if (rawUrl.protocol !== "https:" || !isAutoPingerHealthPath(rawUrl.pathname, server.id) || rawUrl.search || rawUrl.hash || rawUrl.port) throw new Error();
       const url = parsePublicHttpUrl(value);
-      // A different path on one Render hostname is still the same service.
-      // Require one hostname per instance so a shared service cannot look like
-      // three independently sampled workers.
       const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
-      const duplicateServerId = serverByHostname.get(hostname);
-      if (duplicateServerId) {
-        targets.set(duplicateServerId, { status: "misconfigured" });
-        targets.set(server.id, { status: "misconfigured" });
-        continue;
+      const sharedHost = serversByHostname.get(hostname);
+      if (sharedHost) {
+        // One shared service is valid only when every slot uses the exact same
+        // root URL. Distinct paths on one host do not prove distinct region data.
+        if (sharedHost.url !== url.href || sharedHost.conflicted) {
+          for (const id of sharedHost.ids) targets.set(id, { status: "misconfigured" });
+          targets.set(server.id, { status: "misconfigured" });
+          sharedHost.ids.add(server.id);
+          sharedHost.conflicted = true;
+          continue;
+        }
+        sharedHost.ids.add(server.id);
+      } else {
+        serversByHostname.set(hostname, { url: url.href, ids: new Set([server.id]), conflicted: false });
       }
-      serverByHostname.set(hostname, server.id);
       targets.set(server.id, { status: "configured", url: url.href });
     } catch {
       targets.set(server.id, { status: "misconfigured" });
@@ -151,17 +156,17 @@ const HEALTH_PROBE_LOG_INTERVAL_MS = 60_000;
 const HEALTHY_LATENCY_CACHE_TTL_MS = 20_000;
 const HEALTH_PROBE_FAILURES = new Set([
   "invalid_auth_key", "invalid_health_url", "invalid_region", "request_aborted", "body_too_large",
-  "http_status", "content_type", "invalid_json", "identity_mismatch", "response_error", "timeout",
+  "http_status", "content_type", "invalid_json", "identity_mismatch", "worker_unavailable", "response_error", "timeout",
   "blocked_target", "dns_error", "tls_error", "connect_error", "request_error", "probe_error",
 ]);
 const HEALTH_PROBE_SHAPE_TYPES = new Set([
   "no_response", "empty", "invalid_json", "truncated", "null", "array", "object", "string", "number", "boolean",
 ]);
-const HEALTH_PROBE_FIELD_NAMES = new Set(["ok", "service", "region", "error"]);
+const HEALTH_PROBE_FIELD_NAMES = new Set(["ok", "service", "region", "workers", "error"]);
 const HEALTH_PROBE_FIELD_TYPES = new Set(["string", "number", "boolean", "object", "array", "null", "undefined"]);
 
 function boundedCount(value) {
-  return Number.isInteger(value) && value >= 0 ? Math.min(value, 512) : 0;
+  return Number.isInteger(value) && value >= 0 ? Math.min(value, 2_049) : 0;
 }
 
 function healthProbeLogFields(region, diagnostic = {}) {
@@ -235,7 +240,6 @@ export function createAutoPingerHandlers({
   validateTargetImpl = validateTargetUrl,
   validateIcmpTargetImpl = validateIcmpTarget,
   probeHealthImpl = probeAutoPingerHealth,
-  probeMetricsImpl = probeAutoPingerMetrics,
   logger = console,
   clock = Date.now,
 } = {}) {
@@ -285,14 +289,12 @@ export function createAutoPingerHandlers({
         ? probe.checkedAt : new Date().toISOString();
       if (!healthy) return { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false, metricsApplicable: true, checkedAt };
 
-      let metrics = null;
-      try { metrics = await probeMetricsImpl(target.url, authKey, region, { timeoutMs: 1_800 }); }
-      catch { metrics = null; }
       const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
         ? Math.round(value * 10) / 10 : null;
-      const cpuPercent = validPercent(metrics?.cpuPercent);
-      const memoryPercent = validPercent(metrics?.memoryPercent);
-      const metricsAvailable = metrics?.ok === true && (cpuPercent != null || memoryPercent != null);
+      const cpuPercent = validPercent(probe.cpuPercent);
+      const memoryPercent = validPercent(probe.memoryPercent);
+      const metricsAvailable = (probe.metricsAvailable === true || probe.metricsAvailable == null)
+        && (cpuPercent != null || memoryPercent != null);
       return {
         status: "healthy", latencyMs: Math.round(probe.latencyMs),
         cpuPercent: metricsAvailable ? cpuPercent : null,
@@ -377,7 +379,7 @@ export function createAutoPingerHandlers({
       if (monitorType !== "keyword" && body.keyword != null && String(body.keyword).trim()) return badRequest("Only keyword monitors accept expected response text.");
       if (intervalSeconds == null) return badRequest(`Choose an interval from ${AUTO_PINGER_MIN_INTERVAL_SECONDS} seconds to ${AUTO_PINGER_MAX_INTERVAL_SECONDS} seconds.`);
       if (!serverRegion) return badRequest("Choose one of the available Nish Servers.");
-      if (!hasConfiguredHealthTarget(serverRegion, env)) return badRequest("This Nish Server needs its own health URL before it can be selected.");
+      if (!hasConfiguredHealthTarget(serverRegion, env)) return badRequest("Configure this Nish Server slot in the shared Auto Pinger health URL map before selecting it.");
       if (monitorType === "icmp" && !isAutoPingerUsServer(serverRegion)) return badRequest(ICMP_SERVER_UNAVAILABLE_MESSAGE);
       let targetUrl;
       try { targetUrl = monitorType === "icmp" ? await validateIcmpTargetImpl(target) : await validateTargetImpl(target); }
@@ -447,7 +449,7 @@ export function createAutoPingerHandlers({
       if (Object.hasOwn(body, "serverRegion")) {
         update.serverRegion = allowedServerRegion(body.serverRegion, env);
         if (!update.serverRegion) return badRequest("Choose one of the available Nish Servers.");
-        if (!hasConfiguredHealthTarget(update.serverRegion, env)) return badRequest("This Nish Server needs its own health URL before it can be selected.");
+        if (!hasConfiguredHealthTarget(update.serverRegion, env)) return badRequest("Configure this Nish Server slot in the shared Auto Pinger health URL map before selecting it.");
       }
       if (hasType || Object.hasOwn(body, "serverRegion") || Object.hasOwn(body, "targetUrl")) {
         let existing = null;

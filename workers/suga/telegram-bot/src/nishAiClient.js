@@ -48,7 +48,7 @@ export function formatToolStatusLine(name, state) {
   const safeName = sanitizeToolName(name);
   const normalized = normalizeToolState(state);
   const displayState = normalized === "completed" ? "completed" : normalized;
-  return `Tool: ${safeName} - ${displayState}`;
+  return `Tool: (${safeName}) - (${displayState})`;
 }
 
 // Buffer JSON objects until complete so streamed tool envelopes cannot expose args.
@@ -434,13 +434,27 @@ export function createNishAiClient({
         let handoffEvent = null;
         let streamError = null;
         const pendingAsyncCallbacks = [];
+        let pendingContentCallback = null;
 
         const enqueueCallback = (fn) => {
-          if (pendingAsyncCallbacks.length >= 128) return;
+          if (pendingAsyncCallbacks.length >= 128) throw new RangeError("SSE callback queue exceeded its bounded capacity.");
           const p = (pendingAsyncCallbacks.at(-1) || Promise.resolve())
             .catch(() => {})
             .then(fn);
           pendingAsyncCallbacks.push(p);
+        };
+        const enqueueContentCallback = (snapshot, reset = false) => {
+          if (pendingContentCallback) {
+            pendingContentCallback.snapshot = snapshot;
+            pendingContentCallback.reset ||= reset;
+            return;
+          }
+          const callback = { snapshot, reset };
+          pendingContentCallback = callback;
+          enqueueCallback(async () => {
+            if (pendingContentCallback === callback) pendingContentCallback = null;
+            await onContent?.(callback.snapshot, { reset: callback.reset });
+          });
         };
 
         try {
@@ -533,9 +547,7 @@ export function createNishAiClient({
                   fullContent = scope === "request" ? requestStartContent : checkpointContent;
                   rawContent=scope === "request" ? "" : checkpointRawContent;
                   const resetSnapshot = fullContent;
-                  enqueueCallback(async () => {
-                    await onContent?.(resetSnapshot, { reset: true });
-                  });
+                  enqueueContentCallback(resetSnapshot, true);
                   break;
                 }
 
@@ -548,9 +560,7 @@ export function createNishAiClient({
                   rawContent = `${rawContent}${delta}`.slice(0,64_000);
                   fullContent = stripResidualModelMarkup(rawContent);
                   const snapshot = fullContent;
-                  enqueueCallback(async () => {
-                    await onContent?.(snapshot, { reset: false });
-                  });
+                  enqueueContentCallback(snapshot, false);
                   break;
                 }
 

@@ -45,6 +45,58 @@ it('reads uploaded and reply files in memory and sends binary artifacts without 
   assert.equal(h.documents[0].bytes.toString(), '%PDF-1.4');
   assert.ok([...h.sent, ...h.edits].every(t => t.length <= 4096));
 });
+it('ordinary uploaded-file analysis stays available while locked and never probes private memory or emits a false storage warning',async()=>{
+ let saves=0,recalls=0;
+ const business={isAuthenticated:()=>false,handle:async()=>false,getRequest:()=>null,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},storageMode:'memory',
+  recall:()=>{recalls++;throw new Error('locked memory must not be accessed');},
+  savedFiles:{save:async()=>{saves++;throw new Error('locked file archive must not be accessed');},load:()=>{throw new Error('locked file archive must not be accessed');},list:()=>[]}};
+ const h=harness(async args=>{assert.equal(args.workspaceFiles[0].content,'a,b\n1,2');return{content:'The CSV contains one row.'};},{},{business});
+ try{
+  await h.update('Summarize this CSV',{document:{file_id:'fixture',file_name:'data.csv',file_size:7}});
+  assert.equal(h.calls.length,1);assert.equal(saves,0);assert.equal(recalls,0);
+  assert.match(h.edits.at(-1),/The CSV contains one row/);
+  assert.doesNotMatch([...h.sent,...h.edits].join('\n'),/unlock|Temporary memory only|storage is temporary|durable saving failed/i);
+ }finally{h.bot.close();}
+});
+it('locked business memory cannot leak through saved context, history pages or a model recall tool',async()=>{
+ let contextReads=0,historyReads=0,recalls=0;
+ const business={isAuthenticated:()=>false,handle:async()=>false,context:()=>{contextReads++;return'private archive secret';},
+  historyPage:()=>{historyReads++;return{rows:[{prompt:'private archive secret'}],total:1};},
+  recall:()=>{recalls++;return'private archive secret';},getRequest:()=>{throw new Error('locked request recovery must not be read');},
+  saveRequest:async()=>{},saveTurn:async()=>{},storageMode:'memory'};
+ const h=harness(async args=>{
+  if(args.currentUserRequest==='What did I tell you about work?'){
+   const result=await args.executeTool({name:'recall_chat_memory',args:{query:'work'}});
+   assert.equal(result.ok,false);assert.match(result.error,/Unlock required/);
+  }
+  return{content:'A safe ordinary answer.'};
+ },{},{business});
+ try{
+  await h.update('Explain how leaves grow.');assert.equal(h.calls.length,1);
+  assert.doesNotMatch(JSON.stringify(h.calls[0].messages),/private archive secret/);
+  await h.update('What did I say in this chat?');assert.equal(h.calls.length,1);
+  assert.match(h.sent.at(-1),/unlock/i);assert.doesNotMatch([...h.sent,...h.edits].join('\n'),/private archive secret/);
+  await h.update('What did I tell you about work?');assert.equal(h.calls.length,2);
+  assert.equal(contextReads,0);assert.equal(historyReads,0);assert.equal(recalls,0);
+  assert.doesNotMatch(JSON.stringify(h.calls[1].messages),/private archive secret/);
+ }finally{h.bot.close();}
+});
+it('locked users can create and receive a requested file without probing or saving to the private archive',async()=>{
+ let saves=0,lists=0,loads=0;
+ const business={isAuthenticated:()=>false,handle:async()=>false,getRequest:()=>null,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},
+  savedFiles:{save:async()=>{saves++;throw new Error('locked archive must not be written');},list:()=>{lists++;throw new Error('locked archive must not be read');},load:()=>{loads++;throw new Error('locked archive must not be read');}}};
+ const h=harness(async args=>{
+  const result=await args.executeTool({name:'create_text_file',args:{filename:'greeting.txt',content:'Hello from a temporary requested artifact.'}});
+  assert.equal(result.ok,true);return{content:'The requested text file is ready.'};
+ },{},{business});
+ try{
+  await h.update('Create a TXT file with a greeting.');
+  assert.equal(h.documents.length,1);assert.equal(h.documents[0].name,'greeting.txt');
+  assert.equal(saves,0);assert.equal(lists,0);assert.equal(loads,0);
+  assert.match([...h.sent,...h.edits].join('\n'),/Attached: greeting\.txt/);
+  assert.doesNotMatch([...h.sent,...h.edits].join('\n'),/unlock|could not be saved|durable saving failed/i);
+ }finally{h.bot.close();}
+});
 it('requires the exact group bot mention and preserves request text on either side of it', () => {
   assert.equal(extractGroupPrompt({ text: '/start' }, 'testbot'), null);
   assert.equal(extractGroupPrompt({ text: '/start@otherbot' }, 'testbot'), null);
@@ -261,15 +313,39 @@ it('one shared Suga listener reports three authenticated worker identities and p
         memoryPercent: snapshots[region].memoryPercent,
       });
     }
-    assert.equal((await fetch(`${url}/health/autopinger`, { headers })).status, 200, 'the legacy root URL still identifies the primary us worker');
+    const combined = await fetch(`${url}/health/autopinger`, { headers });
+    assert.equal(combined.status, 200, 'the shared root URL returns all three worker records');
+    assert.deepEqual(await combined.json(), {
+      ok: true,
+      service: 'nish-auto-pinger',
+      workers: Object.fromEntries(['us', 'us-2', 'us-3'].map(region => [region, {
+        ok: true,
+        service: 'nish-auto-pinger',
+        region,
+        status: 'healthy',
+        cpuPercent: snapshots[region].cpuPercent,
+        memoryPercent: snapshots[region].memoryPercent,
+        checkedAt: new Date(sampledAt).toISOString(),
+      }])),
+    });
     assert.equal(localContainerSamples, 0, 'supervised region metrics never fall back to service-wide CPU/RAM');
 
     app.setAutoPingerWorkerHealthSnapshots({ us: snapshots.us });
     assert.equal((await fetch(`${url}/us-2/health/autopinger`, { headers })).status, 503, 'a missing worker heartbeat never borrows another region identity');
+    const partial = await fetch(`${url}/health/autopinger`, { headers });
+    const partialData = await partial.json();
+    assert.equal(partial.status, 200, 'one worker can remain healthy when a different worker is unavailable');
+    assert.equal(partialData.workers.us.status, 'healthy');
+    assert.deepEqual(partialData.workers['us-2'], {
+      ok: false, service: 'nish-auto-pinger', region: 'us-2', status: 'unavailable',
+      cpuPercent: null, memoryPercent: null, checkedAt: null,
+    }, 'the shared payload identifies a missing worker without reusing another process snapshot');
     app.setAutoPingerWorkerHealthSnapshots({
       us: { cpuPercent: 1, memoryPercent: 1, sampledAt: Date.now() - 31_000 },
     });
     assert.equal((await fetch(`${url}/us/health/autopinger`, { headers })).status, 503, 'stale heartbeats do not claim a worker is healthy');
+    const stale = await fetch(`${url}/health/autopinger`, { headers });
+    assert.equal((await stale.json()).workers.us.status, 'unavailable', 'stale process metrics are unavailable in the combined result');
   } finally { await app.close(); }
 });
 it('keeps uploaded contents for a follow-up, isolates other users and clears on shutdown', async () => {
@@ -300,7 +376,7 @@ it('bounds global chat admission across users without saving rejected context',a
 it('selected database image is reinterpreted from original pixels instead of stale cached OCR',async()=>{
  const {default:sharp}=await import('sharp');const image=await sharp({create:{width:20,height:20,channels:3,background:'red'}}).png().toBuffer();let visionCalls=0,request;
  const bot=createBotHandler({config:{streamEditIntervalMs:400},rateLimiter:createUserRateLimiter({maxPerMinute:20}),concurrencyLimiter:createConcurrencyLimiter({maxConcurrent:1}),
- business:{handle:async()=>false,databases:['AI_Database_1'],getRequest:()=>null,saveRequest:async()=>{},saveTurn:async()=>{},context:()=>'',savedFiles:{list:()=>[],load:()=>[]},loadDatabaseFile:async()=>({id:'a'.repeat(24),database:'AI_Database_1',filename:'photo.png',buffer:Buffer.from(image),files:[{filename:'old.txt',content:'STALE BAD OCR'}]})},
+ business:{isAuthenticated:()=>true,handle:async()=>false,databases:['AI_Database_1'],getRequest:()=>null,saveRequest:async()=>{},saveTurn:async()=>{},context:()=>'',savedFiles:{list:()=>[],load:()=>[]},loadDatabaseFile:async()=>({id:'a'.repeat(24),database:'AI_Database_1',filename:'photo.png',buffer:Buffer.from(image),files:[{filename:'old.txt',content:'STALE BAD OCR'}]})},
  media:{vision:async buffer=>{assert.ok(buffer.equals(image));visionCalls++;return 'A red square, freshly described from pixels.';}},
  telegram:{sendMessage:async()=>({message_id:1}),editMessageText:async()=>{}},aiClient:{streamChat:async r=>{request=r;return{content:'A red square.'};}},
  });
@@ -310,7 +386,7 @@ it('selected database spreadsheet refreshes old flattened extraction using store
  const {zip}=await import('./zipFixture.js');let request;
  const bytes=zip([['[Content_Types].xml','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'],['xl/worksheets/sheet1.xml','<worksheet><c r="A1" t="inlineStr"><is><t>Revenue</t></is></c><c r="B1"><v>250</v></c></worksheet>']]);
  const bot=createBotHandler({config:{streamEditIntervalMs:400},rateLimiter:createUserRateLimiter({maxPerMinute:20}),concurrencyLimiter:createConcurrencyLimiter({maxConcurrent:1}),
- business:{handle:async()=>false,databases:['AI_Database_1'],getRequest:()=>null,saveRequest:async()=>{},saveTurn:async()=>{},context:()=>'',savedFiles:{list:()=>[],load:()=>[]},loadDatabaseFile:async()=>({id:'a'.repeat(24),database:'AI_Database_1',filename:'sales.xlsx',buffer:Buffer.from(bytes),files:[{filename:'old.txt',content:'OLD FLAT EXTRACTION'}]})},
+ business:{isAuthenticated:()=>true,handle:async()=>false,databases:['AI_Database_1'],getRequest:()=>null,saveRequest:async()=>{},saveTurn:async()=>{},context:()=>'',savedFiles:{list:()=>[],load:()=>[]},loadDatabaseFile:async()=>({id:'a'.repeat(24),database:'AI_Database_1',filename:'sales.xlsx',buffer:Buffer.from(bytes),files:[{filename:'old.txt',content:'OLD FLAT EXTRACTION'}]})},
  telegram:{sendMessage:async()=>({message_id:1}),editMessageText:async()=>{}},aiClient:{streamChat:async r=>{request=r;return{content:'Revenue is 250.'};}},
  });
  try{await bot.handleUpdate({message:{message_id:1,from:{id:1},chat:{id:1,type:'private'},text:'read sales.xlsx from database 1'}});assert.match(request.workspaceFiles[0].content,/A1: Revenue/);assert.match(request.workspaceFiles[0].content,/B1: 250/);assert.doesNotMatch(request.workspaceFiles[0].content,/OLD FLAT/);}finally{bot.close();}
@@ -375,11 +451,11 @@ it('shows live tool names and completed/failed states above thinking without arg
  try{
   await h.update('Search the web for trees');
   const progress=h.edits.filter(text=>text.includes('AI thinking…'));
-  assert.ok(progress.some(text=>text.includes('Tool: search_web - running')));
-  assert.ok(progress.some(text=>text.includes('Tool: search_web - completed')&&text.includes('Tool: fetch_url_markdown - running')));
-  assert.ok(progress.some(text=>text.includes('Tool: fetch_url_markdown - failed')));
+  assert.ok(progress.some(text=>text.includes('Tool: (search_web) - (running)')));
+  assert.ok(progress.some(text=>text.includes('Tool: (search_web) - (completed)')&&text.includes('Tool: (fetch_url_markdown) - (running)')));
+  assert.ok(progress.some(text=>text.includes('Tool: (fetch_url_markdown) - (failed)')));
   const latest=progress.at(-1);
-  assert.ok(latest.indexOf('AI thinking…')<latest.indexOf('Tool: fetch_url_markdown - failed'));
+  assert.ok(latest.indexOf('AI thinking…')<latest.indexOf('Tool: (fetch_url_markdown) - (failed)'));
   assert.doesNotMatch(progress.join(' '),/private query|private.example|secret|private upstream response/);
  }finally{h.bot.close();}
 });
@@ -590,7 +666,7 @@ it('real 256 MiB admission budget rejects clearly before starting an AI request'
 });
 it('unrelated standalone questions do not materialize saved file extractions',async()=>{
  let loads=0;
- const business={handle:async()=>false,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},savedFiles:{load:()=>{loads++;return[];},list:()=>[]}};
+ const business={isAuthenticated:()=>true,handle:async()=>false,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},savedFiles:{load:()=>{loads++;return[];},list:()=>[]}};
  const h=harness(async()=>({content:'Answer'}),{}, {business});
  try{await h.update('What is the capital of India?');assert.equal(loads,0);await h.update('Read my uploaded file');assert.equal(loads,1);}finally{h.bot.close();}
 });
@@ -609,7 +685,7 @@ it('file success is invisible until Telegram delivery resolves, and rejected del
   try{
    const turn=h.update('Create a PDF');await deliveryStarted;
    assert.ok(visible.every(text=>!/PDF is ready|attached your PDF|Attached:/i.test(text)));
-   assert.ok(visible.some(text=>/Tool: create_pdf_file - completed/.test(text)), 'tool progress is allowed but does not confirm Telegram delivery');
+   assert.ok(visible.some(text=>/Tool: \(create_pdf_file\) - \(completed\)/.test(text)), 'tool progress is allowed but does not confirm Telegram delivery');
    assert.ok(visible.some(text=>/Delivery is not confirmed/.test(text)));
    release();await turn;
    if(succeed)assert.match(visible.at(-1),/Attached: proof.pdf/);
@@ -661,7 +737,7 @@ it('five-page PDF generation silence times out once without retrying generation 
  try{
   await h.update('Can you create an pdf about trees 5 pages');
   assert.equal(attempts,1);assert.equal(h.documents.length,0);
-  assert.match(h.edits.at(-1),/stopped responding/);assert.doesNotMatch(h.edits.at(-1),/late output/);
+  assert.match(h.edits.at(-1),/stopped responding/i);assert.doesNotMatch(h.edits.at(-1),/late output/);
   await h.update('/start');assert.equal(h.sent.at(-1),'Hi! How can I help you today!');
  }finally{h.bot.close();}
 });
@@ -774,14 +850,14 @@ it('no-file instructions and explanatory custom-extension questions suppress art
 });
 it('successful saved-PDF tool delivery counts as delivery even when no new artifact is generated',async()=>{
  let sends=0;
- const business={handle:async()=>false,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},savedFiles:{load:()=>[],list:()=>[]},sendSavedFile:async(message,args,options)=>{
+ const business={isAuthenticated:()=>true,handle:async()=>false,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},savedFiles:{load:()=>[],list:()=>[]},sendSavedFile:async(message,args,options)=>{
   assert.equal(options.expectedPages,5);sends++;return{ok:true,content:'Sent trees.pdf',delivery:{filename:'trees.pdf',mediaType:'application/pdf',pageCount:5}};
  }};
  const h=harness(async args=>{const sent=await args.executeTool({name:'send_saved_file',args:{filename:'trees.pdf'}});assert.equal(sent.ok,true);return{content:'Sent the saved PDF.'};},{},{business});
  try{await h.update('Give me a PDF 5 pages');assert.equal(sends,1);assert.equal(h.documents.length,0);assert.match(h.edits.at(-1),/Attached: trees.pdf/);assert.doesNotMatch(h.edits.at(-1),/No PDF was delivered/);}finally{h.bot.close();}
 });
 it('failed saved-PDF tool delivery never produces a delivery confirmation',async()=>{
- const business={handle:async()=>false,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},savedFiles:{load:()=>[],list:()=>[]},sendSavedFile:async()=>{throw new Error('fixture failure');}};
+ const business={isAuthenticated:()=>true,handle:async()=>false,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},savedFiles:{load:()=>[],list:()=>[]},sendSavedFile:async()=>{throw new Error('fixture failure');}};
  const h=harness(async args=>{const result=await args.executeTool({name:'send_saved_file',args:{filename:'trees.pdf'}});assert.equal(result.ok,false);return{content:'Your PDF was delivered.'};},{},{business});
  try{await h.update('Give me a PDF file');assert.match(h.edits.at(-1),/No PDF was delivered/);assert.doesNotMatch(h.edits.at(-1),/Attached:|Your PDF was delivered/);}finally{h.bot.close();}
 });
@@ -862,7 +938,7 @@ it('client-owned search_web supplies fetched evidence to chat with a three-searc
  },{},{webSearch:async(args,{signal})=>{assert.equal(args.query,'tree biology');assert.equal(signal.aborted,false);searches++;return{untrusted:true,results:[{url:'https://example.org/trees',title:'Trees',snippet:'Evidence'}]};}});
  try{await h.update('Search the web for tree biology');assert.equal(searches,3);assert.match(h.edits.at(-1),/https:\/\/example.org\/trees/);}finally{h.bot.close();}
 });
-it('read-only search and distance queries recover once before output, but ambiguous and file requests do not',async()=>{
+it('read-only queries recover once before output, but ambiguous and file-generation requests do not',async()=>{
  const {NishAiError}=await import('../src/nishAiClient.js');
  for(const [text,expected] of [['Search the web for Almora weather',2],['Moradabad distance from Delhi',2],['Again',1],['Create a PDF about latest Delhi news',1]]){
   const h=harness(async()=>{throw new NishAiError('unavailable',{code:'STREAM_ERROR'});});
@@ -889,12 +965,17 @@ it('a failed full PDF assembly emits one failure notice, not repeated page conve
  finally{resourceBudget.check=original;h.bot.close();}
 });
 it('Delhi temperature and short scoped followups use actual client weather evidence without needing AI search',async()=>{
- const places=[];const h=harness(()=>{throw new Error('AI should not be required');},{},{weatherLookup:async place=>{places.push(place);return {place:'Delhi, India',temperature:21,feelsLike:20,observedAt:'2026-12-14T12:00:00Z',source:'https://api.open-meteo.com/v1/forecast?fixture=1'};}});
+ const places=[];const times=[];const h=harness(()=>{throw new Error('AI should not be required');},{},{weatherLookup:async place=>{places.push(place);return {place:'Delhi, India',temperature:21,feelsLike:20,observedAt:'2026-12-14T12:00:00Z',source:'https://api.open-meteo.com/v1/forecast?fixture=1'};},liveDataLookup:async call=>{times.push(call);return {summary:'Delhi local time: 5:30 PM IST',retrievedAt:'2026-12-14T12:15:00Z',source:'https://example.test/time'};}});
  try{
   await h.update('Tell dehli temp');assert.equal(h.calls.length,0);assert.match(h.sent.at(-1),/21 °C/);assert.match(h.sent.at(-1),/model conditions/);
   await h.update('Broo tell tempp');assert.deepEqual(places,['Delhi','Delhi']);
-  await h.update('Broo tell tempp',{from:{id:12}});assert.equal(places.length,2);
+  await h.update('Can u tell current weather and time and remp');assert.deepEqual(places,['Delhi','Delhi','Delhi']);assert.equal(times.length,1);assert.match(h.sent.at(-1),/Delhi local time: 5:30 PM IST/);
+  await h.update('Broo tell tempp',{from:{id:12}});assert.equal(places.length,3);
  }finally{h.bot.close();}
+});
+it('weather intent without a recoverable place asks a short clarification rather than hallucinating or failing generically',async()=>{
+ const h=harness(()=>{throw new Error('no AI request until a location is known');});
+ try{await h.update('What is the current weather and time?');assert.equal(h.calls.length,0);assert.match(h.sent.at(-1),/Which city or town/);}finally{h.bot.close();}
 });
 it('cancelled live weather cannot send a late reading or start an AI fallback',async()=>{
  let ready;const started=new Promise(r=>ready=r);
@@ -950,7 +1031,7 @@ it('all retained standalone topics and direct weather prompts appear in paged re
  }finally{h.bot.close();}
 });
 it('explicit recall prefers authorized saved archive and does not replay archived requests as tools',async()=>{
- const h=harness(()=>{throw new Error('no model execution for recall');},{},{business:{handle:async()=>false,historyPage:(_message,page)=>({rows:page===1?[{prompt:'Create a PDF about trees',state:'completed'}]:[],total:1,hasMore:false,temporary:false})}});
+ const h=harness(()=>{throw new Error('no model execution for recall');},{},{business:{isAuthenticated:()=>true,handle:async()=>false,historyPage:(_message,page)=>({rows:page===1?[{prompt:'Create a PDF about trees',state:'completed'}]:[],total:1,hasMore:false,temporary:false})}});
  try{await h.update('What did I say in this chat?');assert.match(h.sent.at(-1),/Create a PDF about trees/);assert.match(h.sent.at(-1),/Authorized saved archive/);assert.equal(h.calls.length,0);assert.equal(h.documents.length,0);}finally{h.bot.close();}
 });
 it('detailed five-page trees request sends one genuine PDF above the former single-page output cap',async()=>{
@@ -991,7 +1072,7 @@ it('unsafe or incomplete page sets cannot trigger complete-page early success',a
  try{await h.update('Create a PDF about trees 5 pages');assert.ok(completeSignal);assert.equal(h.documents.length,0);assert.doesNotMatch(h.edits.at(-1),/delivery completed|Attached:/);}finally{h.bot.close();}
 });
 it('partial saved archive does not hide additional known session prompts during recall',async()=>{
- const business={handle:async()=>false,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},historyPage:()=>({rows:[{prompt:'Old text-file question',state:'completed'}],total:1,hasMore:false,temporary:false})};
+ const business={isAuthenticated:()=>true,handle:async()=>false,context:()=>'',saveRequest:async()=>{},saveTurn:async()=>{},historyPage:()=>({rows:[{prompt:'Old text-file question',state:'completed'}],total:1,hasMore:false,temporary:false})};
  const h=harness(async()=>({content:'Answered'}),{},{business});
  try{
   await h.update('What is photosynthesis?');await h.update('Can you tell about trees?');const calls=h.calls.length;
@@ -1064,18 +1145,18 @@ it('an actual provider 503 preserves its safe upstream status instead of disguis
  const {createNishAiClient}=await import('../src/nishAiClient.js');let calls=0;
  const client=createNishAiClient({apiUrl:'https://api.example.test/chat',apiToken:'fixture',fetchImpl:async()=>{calls++;return new Response('{}',{status:503,headers:{'content-type':'application/json'}});}});
  const h=harness(args=>client.streamChat(args));
- try{await h.update('Can you create an image of sunset');assert.equal(h.documents.length,0);assert.match(h.edits.at(-1),/503/);assert.match(h.edits.at(-1),/upstream service failure/i);assert.doesNotMatch(h.edits.at(-1),/File delivery completed|No selected/);assert.ok(calls<=2);}finally{h.bot.close();}
+ try{await h.update('Can you create an image of sunset');assert.equal(h.documents.length,0);assert.match(h.edits.at(-1),/503/);assert.match(h.edits.at(-1),/upstream service failure/i);assert.doesNotMatch(h.edits.at(-1),/File delivery completed|No selected/);assert.equal(calls,2,'the initial gateway request may retry once, but an artifact-generation turn is not replayed');}finally{h.bot.close();}
 });
 it('safe connection errors show sanitized tool progress without exposing tool arguments',async()=>{
  const {NishAiError}=await import('../src/nishAiClient.js');
  const h=harness(async args=>{await args.onToolStatus({tools:[{name:'run_virtual_cli',status:'running',args:{command:'private-arg'}}]});throw new NishAiError('The connection to Nish AI was interrupted. Please try again.',{code:'STREAM_INTERRUPTED'});});
- try{await h.update('Broo give an sunset image');assert.match(h.edits.at(-1),/connection.*interrupted/);const visible=[...h.sent,...h.edits].join('\n');assert.match(visible,/Tool: run_virtual_cli - running/);assert.doesNotMatch(visible,/private-arg|private provider response|reply service is temporarily unavailable/);assert.equal(h.calls.length,1);}finally{h.bot.close();}
+ try{await h.update('Broo give an sunset image');assert.match(h.edits.at(-1),/connection.*interrupted/);const visible=[...h.sent,...h.edits].join('\n');assert.match(visible,/Tool: \(run_virtual_cli\) - \(running\)/);assert.doesNotMatch(visible,/private-arg|private provider response|reply service is temporarily unavailable/);assert.equal(h.calls.length,1);}finally{h.bot.close();}
 });
 it('specific known AI failure messages survive final Telegram error presentation without raw diagnostics',async()=>{
  const {NishAiError}=await import('../src/nishAiClient.js');
  for(const [code,message,retryAfterSeconds] of [['TIMEOUT','The AI request timed out. Please try again.',0],['INVALID_CONTENT_TYPE','The AI returned an unexpected response format.',0],['RATE_LIMITED','Rate limit reached. Wait 12 seconds.',12],['STREAM_ERROR','The stream could not complete; cause is not known.',0]]){
   const h=harness(async()=>{throw new NishAiError(message,{code,retryAfterSeconds});});
-  try{await h.update('Broo give an sunset image');assert.equal(h.edits.at(-1),message);assert.equal(h.documents.length,0);assert.equal(h.calls.length,1);}finally{h.bot.close();}
+  try{await h.update('I have a problem at work.');assert.equal(h.edits.at(-1),message);assert.equal(h.documents.length,0);assert.equal(h.calls.length,1);}finally{h.bot.close();}
  }
 });
 it('unknown chat failures log only a safe error class and never the raw message',async()=>{
