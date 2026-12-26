@@ -7,11 +7,13 @@ export const PRESENCE_HEARTBEAT_MS = 25_000;
 const PRESENCE_ENDPOINT = "/api/presence";
 const SESSION_NONCE_KEY = "nish-presence-nonce-v1";
 const SERVICE_KEYS = Object.freeze(["devtools", "aichat", "chat", "cloudphone", "productions", "nish1"]);
+const SERVICE_VISIT_KEYS = Object.freeze(["home", ...SERVICE_KEYS]);
 const PRODUCTION_SLUG_SET = new Set(PRODUCTION_PRESENCE_SLUGS);
 const EMPTY_SNAPSHOT = Object.freeze({
   totalVisits: null,
   liveNow: 0,
   services: Object.freeze({ devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 }),
+  serviceVisits: Object.freeze({ home: 0, devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 }),
   productionCounts: Object.freeze({}),
   productionVisits: Object.freeze({}),
 });
@@ -67,6 +69,12 @@ function sanitizeProductionCounts(value) {
   return counts;
 }
 
+function sanitizeServiceVisits(value) {
+  const visits = {};
+  for (const key of SERVICE_VISIT_KEYS) visits[key] = sanitizeCount(value?.[key]) ?? 0;
+  return visits;
+}
+
 function sanitizeSnapshot(value) {
   const totalVisits = sanitizeCount(value?.totalVisits);
   const liveNow = sanitizeCount(value?.liveNow);
@@ -76,6 +84,7 @@ function sanitizeSnapshot(value) {
     totalVisits,
     liveNow: liveNow ?? 0,
     services,
+    serviceVisits: sanitizeServiceVisits(value?.serviceVisits),
     productionCounts: sanitizeProductionCounts(value?.productionCounts),
     productionVisits: sanitizeProductionCounts(value?.productionVisits),
     observedAt: typeof value?.observedAt === "string" && Number.isFinite(Date.parse(value.observedAt)) ? value.observedAt : null,

@@ -134,7 +134,7 @@ function RouteContent() {
   const lowerPath = path.toLowerCase();
   if (path === "/") return <RouteRedirect to="/home" text="Taking you to Nish Productions…" />;
   if (path === "/login") return <AccountPortalRedirect mode="login" defaultNext="/home" />;
-  if (path === "/home") return <PublicHome />;
+  if (path === "/home") return <PublicHome presence={presence} />;
   if (path === LIVE_TELEMETRY_DASHBOARD_PATH) return <Suspense fallback={<Loading text="Loading live telemetry…" />}><LiveTelemetryDashboard presence={presence} /></Suspense>;
   if (lowerPath === PRODUCTIONS_MORE_BASE_PATH.toLowerCase()) {
     return <RouteRedirect to={`${PRODUCTIONS_MORE_HUB_PATH}${window.location.search}${window.location.hash}`} text="Opening More Productions…" />;
