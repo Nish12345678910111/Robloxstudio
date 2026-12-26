@@ -69,6 +69,7 @@ test("Vercel API catch-all exposes login, Create account, current-user, and logo
       totalVisits: null,
       liveNow: 0,
       services: { devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 },
+      serviceVisits: { home: 0, devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 },
       productionCounts: {},
       productionVisits: {},
     });

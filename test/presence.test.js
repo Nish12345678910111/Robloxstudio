@@ -33,6 +33,7 @@ const TEST_IP = "203.0.113.29";
 const TEST_AGENT = "Presence unit test browser";
 const TEST_NONCE = "01ab23cd45ef678901ab23cd";
 const BASE_SERVICES = { devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 };
+const BASE_SERVICE_VISITS = Object.fromEntries(PRESENCE_SERVICES.map(service => [service, 0]));
 const BASE_PRODUCTION_COUNTS = Object.fromEntries(PRODUCTION_PRESENCE_SLUGS.map(slug => [slug, 0]));
 const BASE_PRODUCTION_VISITS = Object.fromEntries(PRODUCTION_PRESENCE_SLUGS.map(slug => [slug, 0]));
 const VISIT_KEY_TTL_MS = PRESENCE_VISIT_KEY_TTL_HOURS * 60 * 60_000;
@@ -66,10 +67,13 @@ class MemoryPresenceClient {
     this.now = 0;
     this.sessions = new Map();
     this.visitKeys = new Map();
+    this.serviceVisitKeys = new Map();
+    this.serviceVisitTotals = new Map();
     this.productionVisitKeys = new Map();
     this.productionVisitTotals = new Map();
     this.visitCountOverrides = {
       site: { perIp: null, global: null },
+      service: { perIp: null, global: null },
       production: { perIp: null, global: null },
     };
     this.totalVisits = 0;
@@ -89,6 +93,8 @@ class MemoryPresenceClient {
       this.transaction = {
         sessions: new Map([...this.sessions].map(([key, value]) => [key, { ...value }])),
         visitKeys: new Map([...this.visitKeys].map(([key, value]) => [key, { ...value }])),
+        serviceVisitKeys: new Map([...this.serviceVisitKeys].map(([key, value]) => [key, { ...value }])),
+        serviceVisitTotals: new Map(this.serviceVisitTotals),
         productionVisitKeys: new Map([...this.productionVisitKeys].map(([key, value]) => [key, { ...value }])),
         productionVisitTotals: new Map(this.productionVisitTotals),
         totalVisits: this.totalVisits,
@@ -102,6 +108,8 @@ class MemoryPresenceClient {
       if (this.transaction) {
         this.sessions = this.transaction.sessions;
         this.visitKeys = this.transaction.visitKeys;
+        this.serviceVisitKeys = this.transaction.serviceVisitKeys;
+        this.serviceVisitTotals = this.transaction.serviceVisitTotals;
         this.productionVisitKeys = this.transaction.productionVisitKeys;
         this.productionVisitTotals = this.transaction.productionVisitTotals;
         this.totalVisits = this.transaction.totalVisits;
@@ -182,6 +190,19 @@ class MemoryPresenceClient {
       }
       return { rows: [] };
     }
+    if (normalized.startsWith("delete from presence_service_visit_keys")) {
+      if (normalized.includes("ctid in")) {
+        let removed = 0;
+        for (const [key, value] of this.serviceVisitKeys) {
+          if (value.firstSeen <= this.now - VISIT_KEY_TTL_MS && removed < 500) { this.serviceVisitKeys.delete(key); removed++; }
+        }
+      } else {
+        const [sessionHash, service] = params;
+        const value = this.serviceVisitKeys.get(`${sessionHash}:${service}`);
+        if (value?.firstSeen <= this.now - VISIT_KEY_TTL_MS) this.serviceVisitKeys.delete(`${sessionHash}:${service}`);
+      }
+      return { rows: [] };
+    }
     if (normalized.startsWith("delete from presence_production_visit_keys")) {
       if (normalized.includes("ctid in")) {
         let removed = 0;
@@ -200,6 +221,10 @@ class MemoryPresenceClient {
       const value = this.visitKeys.get(params[0]);
       return { rows: value?.firstSeen > this.now - VISIT_KEY_TTL_MS ? [{ present: 1 }] : [] };
     }
+    if (normalized.startsWith("select 1 from presence_service_visit_keys")) {
+      const value = this.serviceVisitKeys.get(`${params[0]}:${params[1]}`);
+      return { rows: value?.firstSeen > this.now - VISIT_KEY_TTL_MS ? [{ present: 1 }] : [] };
+    }
     if (normalized.startsWith("select 1 from presence_production_visit_keys")) {
       const value = this.productionVisitKeys.get(`${params[0]}:${params[1]}`);
       return { rows: value?.firstSeen > this.now - VISIT_KEY_TTL_MS ? [{ present: 1 }] : [] };
@@ -209,6 +234,13 @@ class MemoryPresenceClient {
       const matching = [...this.visitKeys.values()].filter(value => value.firstSeen > this.now - VISIT_KEY_TTL_MS);
       const count = perIp ? matching.filter(value => value.ipHash === params[0]).length : matching.length;
       const override = perIp ? this.visitCountOverrides.site.perIp : this.visitCountOverrides.site.global;
+      return { rows: [{ visit_count: override ?? count }] };
+    }
+    if (normalized.startsWith("select count(*)::integer as visit_count from presence_service_visit_keys")) {
+      const perIp = normalized.includes("where ip_hash=$1");
+      const matching = [...this.serviceVisitKeys.values()].filter(value => value.firstSeen > this.now - VISIT_KEY_TTL_MS);
+      const count = perIp ? matching.filter(value => value.ipHash === params[0]).length : matching.length;
+      const override = perIp ? this.visitCountOverrides.service.perIp : this.visitCountOverrides.service.global;
       return { rows: [{ visit_count: override ?? count }] };
     }
     if (normalized.startsWith("select count(*)::integer as visit_count from presence_production_visit_keys")) {
@@ -224,6 +256,13 @@ class MemoryPresenceClient {
       this.visitKeys.set(sessionHash, { ipHash, firstSeen: this.now });
       return { rows: [{ session_hash: sessionHash }] };
     }
+    if (normalized.startsWith("insert into presence_service_visit_keys")) {
+      const [sessionHash, service, ipHash] = params;
+      const key = `${sessionHash}:${service}`;
+      if (this.serviceVisitKeys.has(key)) return { rows: [] };
+      this.serviceVisitKeys.set(key, { ipHash, firstSeen: this.now });
+      return { rows: [{ session_hash: sessionHash, service }] };
+    }
     if (normalized.startsWith("insert into presence_production_visit_keys")) {
       const [sessionHash, productionSlug, ipHash] = params;
       const key = `${sessionHash}:${productionSlug}`;
@@ -235,6 +274,12 @@ class MemoryPresenceClient {
       this.totalVisits += Number(params[1] ?? 1);
       return { rows: [] };
     }
+    if (normalized.startsWith("insert into presence_service_metrics") && normalized.includes("select service, count(*)")) return { rows: [] };
+    if (normalized.startsWith("insert into presence_service_metrics")) {
+      const [service] = params;
+      this.serviceVisitTotals.set(service, (this.serviceVisitTotals.get(service) || 0) + 1);
+      return { rows: [] };
+    }
     if (normalized.startsWith("insert into presence_production_metrics") && normalized.includes("select production_slug, count(*)")) return { rows: [] };
     if (normalized.startsWith("insert into presence_production_metrics")) {
       const [productionSlug] = params;
@@ -243,6 +288,9 @@ class MemoryPresenceClient {
     }
     if (normalized.startsWith("select total_count from site_metrics")) {
       return { rows: this.totalVisits ? [{ total_count: this.totalVisits }] : [] };
+    }
+    if (normalized.startsWith("select service, total_visits from presence_service_metrics")) {
+      return { rows: [...this.serviceVisitTotals].map(([service, total_visits]) => ({ service, total_visits })) };
     }
     if (normalized.startsWith("select production_slug, total_visits from presence_production_metrics")) {
       return { rows: [...this.productionVisitTotals].map(([production_slug, total_visits]) => ({ production_slug, total_visits })) };
@@ -515,6 +563,7 @@ test("trusted Vercel presence uses the Pages-owned client IP header after Cloudf
     totalVisits: 1,
     liveNow: 1,
     services: { ...BASE_SERVICES, aichat: 1 },
+    serviceVisits: { ...BASE_SERVICE_VISITS, aichat: 1 },
     productionCounts: BASE_PRODUCTION_COUNTS,
     productionVisits: BASE_PRODUCTION_VISITS,
   });
@@ -572,6 +621,7 @@ test("read-only presence snapshot uses the trusted database without creating a v
     totalVisits: 1234,
     liveNow: 1,
     services: { ...BASE_SERVICES, aichat: 1 },
+    serviceVisits: BASE_SERVICE_VISITS,
     productionCounts: BASE_PRODUCTION_COUNTS,
     productionVisits: BASE_PRODUCTION_VISITS,
     observedAt: new Date(now).toISOString(),
@@ -580,7 +630,7 @@ test("read-only presence snapshot uses the trusted database without creating a v
   assert.equal(helperEnvironment.AIVEN_DATABASE_URL, "postgres://presence-test.example/read-only-snapshot");
   assert.equal(client.totalVisits, 1234);
   assert.equal(client.sessions.size, 1);
-  assert.ok(!client.queryLog.some(({ sql }) => /^(?:insert|update|delete)\s+(?:into\s+)?(?:live_sessions|site_metrics|presence_visit_keys|presence_production_visit_keys)/.test(sql)));
+  assert.ok(!client.queryLog.some(({ sql }) => /^(?:insert|update|delete)\s+(?:into\s+)?(?:live_sessions|site_metrics|presence_visit_keys|presence_service_visit_keys|presence_service_metrics|presence_production_visit_keys)/.test(sql)));
 
   let connectCalls = 0;
   await assert.rejects(readPresenceSnapshot({ env: { AIVEN_DATABASE_URL: "" }, trustedVercelProxy: true }, {
@@ -634,7 +684,8 @@ test("presence returns per-production aggregates without exposing visitor or net
   assert.equal(result.snapshot.services.productions, 0);
   assert.deepEqual(result.snapshot.productionCounts, { ...BASE_PRODUCTION_COUNTS, "nish1/circuit-studio": 1 });
   assert.deepEqual(result.snapshot.productionVisits, { ...BASE_PRODUCTION_VISITS, "nish1/circuit-studio": 1 });
-  assert.deepEqual(Object.keys(result.snapshot).sort(), ["liveNow", "productionCounts", "productionVisits", "services", "totalVisits"].sort());
+  assert.equal(result.snapshot.serviceVisits.nish1, 1);
+  assert.deepEqual(Object.keys(result.snapshot).sort(), ["liveNow", "productionCounts", "productionVisits", "serviceVisits", "services", "totalVisits"].sort());
   assert.doesNotMatch(JSON.stringify(result.snapshot), new RegExp(`${fingerprint(901)}|${fingerprint(902)}`));
   assert.equal(client.sessions.get(fingerprint(901)).productionSlug, "nish1/circuit-studio");
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("group by production_slug")));
@@ -662,6 +713,7 @@ test("presence handler only uses DATABASE_URL, persists keyed visit data, and pa
     totalVisits: 1,
     liveNow: 1,
     services: { ...BASE_SERVICES, chat: 1 },
+    serviceVisits: { ...BASE_SERVICE_VISITS, chat: 1 },
     productionCounts: BASE_PRODUCTION_COUNTS,
     productionVisits: BASE_PRODUCTION_VISITS,
   });
@@ -670,6 +722,8 @@ test("presence handler only uses DATABASE_URL, persists keyed visit data, and pa
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists site_metrics")));
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists live_sessions")));
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists presence_visit_keys")));
+  assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists presence_service_visit_keys")));
+  assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists presence_service_metrics")));
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("create table if not exists presence_production_visit_keys")));
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("pg_advisory_xact_lock")));
   const statements = JSON.stringify(client.queryLog);
@@ -689,6 +743,7 @@ test("presence heartbeats enforce the 15-second interval and dedupe visits for t
   assert.equal(first.snapshot.totalVisits, 1);
   assert.equal(first.snapshot.liveNow, 1);
   assert.equal(first.snapshot.services.cloudphone, 1);
+  assert.equal(first.snapshot.serviceVisits.cloudphone, 1);
 
   const tooSoon = await recordPresenceWithClient(client, session);
   assert.equal(tooSoon.status, 429);
@@ -701,6 +756,8 @@ test("presence heartbeats enforce the 15-second interval and dedupe visits for t
   assert.equal(nextHeartbeat.snapshot.totalVisits, 1);
   assert.equal(nextHeartbeat.snapshot.services.cloudphone, 0);
   assert.equal(nextHeartbeat.snapshot.services.chat, 1);
+  assert.equal(nextHeartbeat.snapshot.serviceVisits.cloudphone, 1);
+  assert.equal(nextHeartbeat.snapshot.serviceVisits.chat, 1, "a tab has its own visit counter for each service it opens");
 
   const left = await recordPresenceWithClient(client, { ...session, service: "chat", action: "leave" });
   assert.equal(left.snapshot.liveNow, 1, "the shared aggregate may remain fresh for up to ten seconds after a leave");
@@ -722,6 +779,7 @@ test("presence heartbeats enforce the 15-second interval and dedupe visits for t
   const afterVisitTtl = await recordPresenceWithClient(client, session);
   assert.equal(afterVisitTtl.status, 200);
   assert.equal(afterVisitTtl.snapshot.totalVisits, 2, "the same tab can count again only after its 24-hour visit key expires");
+  assert.equal(afterVisitTtl.snapshot.serviceVisits.cloudphone, 2, "per-service visits follow the same daily dedupe window");
   assert.equal(client.visitKeys.size, 1, "the expired row is replaced rather than accumulated");
 });
 

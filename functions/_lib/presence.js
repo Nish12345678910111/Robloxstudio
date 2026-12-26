@@ -27,6 +27,7 @@ const PRODUCTION_PRESENCE_SLUG_SET = new Set(PRODUCTION_PRESENCE_SLUGS);
 const PRODUCTION_PRESENCE_SERVICE_SET = new Set(["productions", "nish1"]);
 const ALLOWED_BODY_KEYS = new Set(["service", "nonce", "action", "productionSlug"]);
 const SERVICE_COUNT_ORDER = ["devtools", "aichat", "chat", "cloudphone", "productions", "nish1"];
+const SERVICE_VISIT_ORDER = [...PRESENCE_SERVICES];
 
 const schemaRuns = globalThis.__nishPresenceSchemaRuns || (globalThis.__nishPresenceSchemaRuns = new Map());
 
@@ -58,6 +59,21 @@ const SCHEMA_SQL = [
   `ALTER TABLE presence_visit_keys ADD COLUMN IF NOT EXISTS ip_hash TEXT`,
   `CREATE INDEX IF NOT EXISTS presence_visit_keys_first_seen_idx ON presence_visit_keys (first_seen)`,
   `CREATE INDEX IF NOT EXISTS presence_visit_keys_ip_first_seen_idx ON presence_visit_keys (ip_hash, first_seen)`,
+  `CREATE TABLE IF NOT EXISTS presence_service_visit_keys (
+    session_hash TEXT NOT NULL,
+    service TEXT NOT NULL CHECK (service IN ('home','cloudphone','chat','aichat','devtools','productions','nish1')),
+    ip_hash TEXT,
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (session_hash, service)
+  )`,
+  `ALTER TABLE presence_service_visit_keys ADD COLUMN IF NOT EXISTS ip_hash TEXT`,
+  `CREATE INDEX IF NOT EXISTS presence_service_visit_keys_service_first_seen_idx ON presence_service_visit_keys (service, first_seen)`,
+  `CREATE INDEX IF NOT EXISTS presence_service_visit_keys_first_seen_idx ON presence_service_visit_keys (first_seen)`,
+  `CREATE INDEX IF NOT EXISTS presence_service_visit_keys_ip_first_seen_idx ON presence_service_visit_keys (ip_hash, first_seen)`,
+  `CREATE TABLE IF NOT EXISTS presence_service_metrics (
+    service TEXT PRIMARY KEY CHECK (service IN ('home','cloudphone','chat','aichat','devtools','productions','nish1')),
+    total_visits BIGINT NOT NULL DEFAULT 0 CHECK (total_visits >= 0)
+  )`,
   `CREATE TABLE IF NOT EXISTS presence_production_visit_keys (
     session_hash TEXT NOT NULL,
     production_slug TEXT NOT NULL,
@@ -94,6 +110,7 @@ export function emptyPresenceSnapshot() {
     totalVisits: null,
     liveNow: 0,
     services: { devtools: 0, aichat: 0, chat: 0, cloudphone: 0, productions: 0, nish1: 0 },
+    serviceVisits: Object.fromEntries(SERVICE_VISIT_ORDER.map(service => [service, 0])),
     productionCounts: {},
     productionVisits: {},
   };
@@ -200,7 +217,7 @@ function countAsNumber(value) {
 }
 
 async function readSnapshot(client) {
-  const [metricResult, countsResult, productionRowsResult, productionVisitRowsResult] = await Promise.all([
+  const [metricResult, countsResult, productionRowsResult, productionVisitRowsResult, serviceVisitRowsResult] = await Promise.all([
     client.query("SELECT total_count FROM site_metrics WHERE metric_key = $1", [VISIT_METRIC_KEY]),
     client.query(
       `SELECT COUNT(*)::bigint AS live_now,
@@ -226,6 +243,10 @@ async function readSnapshot(client) {
       `SELECT production_slug, total_visits
        FROM presence_production_metrics`,
     ),
+    client.query(
+      `SELECT service, total_visits
+       FROM presence_service_metrics`,
+    ),
   ]);
   const counts = countsResult.rows?.[0] || {};
   const productionCounts = Object.fromEntries(PRODUCTION_PRESENCE_SLUGS.map(slug => [slug, 0]));
@@ -238,6 +259,11 @@ async function readSnapshot(client) {
     const slug = String(row.production_slug || "");
     if (PRODUCTION_PRESENCE_SLUG_SET.has(slug)) productionVisits[slug] = countAsNumber(row.total_visits);
   }
+  const serviceVisits = Object.fromEntries(SERVICE_VISIT_ORDER.map(service => [service, 0]));
+  for (const row of serviceVisitRowsResult.rows || []) {
+    const service = String(row.service || "");
+    if (Object.hasOwn(serviceVisits, service)) serviceVisits[service] = countAsNumber(row.total_visits);
+  }
   return {
     totalVisits: countAsNumber(metricResult.rows?.[0]?.total_count ?? 0),
     liveNow: countAsNumber(counts.live_now),
@@ -249,6 +275,7 @@ async function readSnapshot(client) {
       productions: countAsNumber(counts.productions),
       nish1: countAsNumber(counts.nish1),
     },
+    serviceVisits,
     productionCounts,
     productionVisits,
   };
@@ -268,10 +295,12 @@ function cacheSnapshot(value) {
   for (const [slug, count] of Object.entries(snapshot.productionVisits || {}).slice(0, PRODUCTION_PRESENCE_SLUGS.length)) {
     if (PRODUCTION_PRESENCE_SLUG_SET.has(slug)) productionVisits[slug] = countAsNumber(count);
   }
+  const serviceVisits = Object.fromEntries(SERVICE_VISIT_ORDER.map(service => [service, countAsNumber(snapshot.serviceVisits?.[service])]));
   return {
     totalVisits: countAsNumber(snapshot.totalVisits),
     liveNow: countAsNumber(snapshot.liveNow),
     services: Object.fromEntries(SERVICE_COUNT_ORDER.map(key => [key, countAsNumber(snapshot.services?.[key])])),
+    serviceVisits,
     productionCounts,
     productionVisits,
   };
@@ -447,6 +476,49 @@ async function recordSiteVisit(client, sessionHash, ipHash) {
   return true;
 }
 
+async function recordServiceVisit(client, sessionHash, ipHash, service) {
+  if (!SERVICE_VISIT_ORDER.includes(service)) return false;
+  const existing = await client.query(
+    `SELECT 1 FROM presence_service_visit_keys
+     WHERE session_hash=$1 AND service=$2
+       AND first_seen > NOW() - ${visitKeyRetentionInterval()}
+     LIMIT 1`,
+    [sessionHash, service],
+  );
+  if (existing.rows?.length) return false;
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [PRESENCE_VISIT_BUDGET_LOCK]);
+  await client.query(
+    `DELETE FROM presence_service_visit_keys
+     WHERE session_hash=$1 AND service=$2
+       AND first_seen <= NOW() - ${visitKeyRetentionInterval()}`,
+    [sessionHash, service],
+  );
+  await pruneExpiredVisitKeys(client, "presence_service_visit_keys");
+  if (!await visitKeyBudgetAvailable(
+    client,
+    "presence_service_visit_keys",
+    ipHash,
+    MAX_PRESENCE_VISITS_PER_IP_PER_DAY,
+    MAX_PRESENCE_VISITS_PER_DAY,
+  )) return false;
+  const inserted = await client.query(
+    `INSERT INTO presence_service_visit_keys (session_hash, service, ip_hash, first_seen)
+     VALUES ($1, $2, $3, NOW())
+     ON CONFLICT (session_hash, service) DO NOTHING
+     RETURNING session_hash`,
+    [sessionHash, service, ipHash],
+  );
+  if (!inserted.rows?.length) return false;
+  await client.query(
+    `INSERT INTO presence_service_metrics (service, total_visits)
+     VALUES ($1, 1)
+     ON CONFLICT (service)
+     DO UPDATE SET total_visits = presence_service_metrics.total_visits + 1`,
+    [service],
+  );
+  return true;
+}
+
 async function recordProductionVisit(client, sessionHash, ipHash, productionSlug) {
   if (!productionSlug || !PRODUCTION_PRESENCE_SLUG_SET.has(productionSlug)) return false;
   if (await visitKeyExists(client, "presence_production_visit_keys", sessionHash, productionSlug)) return false;
@@ -537,6 +609,7 @@ export async function recordPresenceWithClient(client, { sessionHash, ipHash, se
         transactionOpen = false;
         return result;
       }
+      await recordServiceVisit(client, sessionHash, ipHash, service);
       await recordProductionVisit(client, sessionHash, ipHash, production.productionSlug);
       if (retryAfter > 0) {
         // A tab can navigate immediately after sending its leave beacon. Allow
@@ -583,6 +656,7 @@ export async function recordPresenceWithClient(client, { sessionHash, ipHash, se
         [sessionHash, ipHash, service, production.productionSlug],
       );
     }
+    await recordServiceVisit(client, sessionHash, ipHash, service);
     await recordProductionVisit(client, sessionHash, ipHash, production.productionSlug);
 
     const result = await commitWithSnapshot(client);
