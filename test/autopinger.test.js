@@ -72,6 +72,7 @@ test("US-only Auto Pinger deployment documents distinct instance metrics and aut
   assert.match(deployment, /NISH SERVER 3/);
   assert.match(deployment, /AUTO_PINGER_WORKER_ONLY=true/);
   assert.match(deployment, /distinct per-instance health URLs/);
+  assert.match(deployment, /unique HTTPS hostname/);
   assert.match(deployment, /same\s+URL must not be reused/);
   assert.match(deployment, /not configured/);
   assert.match(deployment, /AUTO_PINGER_AUTH_KEY/);
@@ -485,7 +486,7 @@ test("authenticated server health route probes only individually configured US i
   assert.equal(targets.get("us-2").status, "misconfigured");
   assert.equal(targets.get("us-3").status, "not_configured");
   assert.doesNotMatch(JSON.stringify([...targets]), /must-not-leak/);
-  const combinedServiceTargets = parseAutoPingerHealthTargets({
+  const sharedHostnameTargets = parseAutoPingerHealthTargets({
     AUTO_PINGER_REGIONS: "us",
     AUTO_PINGER_HEALTH_URLS: JSON.stringify({
       us: "https://shared-suga.example/health/autopinger",
@@ -493,15 +494,15 @@ test("authenticated server health route probes only individually configured US i
       "us-3": "https://shared-suga.example/us-3/health/autopinger",
     }),
   });
-  assert.deepEqual([...combinedServiceTargets].map(([region, target]) => [region, target.status]), [
-    ["us", "configured"], ["us-2", "configured"], ["us-3", "configured"],
-  ], "distinct region paths let the dashboard probe all three workers on one Suga service");
+  assert.deepEqual([...sharedHostnameTargets].map(([region, target]) => [region, target.status]), [
+    ["us", "misconfigured"], ["us-2", "misconfigured"], ["us-3", "misconfigured"],
+  ], "different paths on one hostname cannot stand in for three isolated Render services");
   const bomPrefixedTargets = parseAutoPingerHealthTargets({
     AUTO_PINGER_REGIONS: "us",
     AUTO_PINGER_HEALTH_URLS: `\uFEFF${JSON.stringify({
-      us: "https://shared-suga.example/health/autopinger",
-      "us-2": "https://shared-suga.example/us-2/health/autopinger",
-      "us-3": "https://shared-suga.example/us-3/health/autopinger",
+      us: "https://server-one.example/health/autopinger",
+      "us-2": "https://server-two.example/health/autopinger",
+      "us-3": "https://server-three.example/health/autopinger",
     })}`,
   });
   assert.deepEqual([...bomPrefixedTargets].map(([region, target]) => [region, target.status]), [
@@ -576,8 +577,10 @@ test("each configured US instance gets an independent authenticated health and m
     AUTO_PINGER_AUTH_KEY: token,
   };
   const healthCalls = [];
+  let now = Date.parse("2026-12-12T00:00:00.000Z");
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
+    clock: () => now,
     probeHealthImpl: async (url, region, options) => {
       healthCalls.push({ url, authKey: options.authKey, region, timeoutMs: options.timeoutMs });
       return { status: "healthy", latencyMs: 20 + Number(region.endsWith("2") ? 1 : region.endsWith("3") ? 2 : 0), checkedAt: "2026-12-12T00:00:00.000Z" };
@@ -607,16 +610,22 @@ test("each configured US instance gets an independent authenticated health and m
 
   const cachedResponse = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
   assert.deepEqual((await cachedResponse.json()).servers, data.servers);
-  assert.equal(healthCalls.length, 3, "a recent health result is reused for the configured 60-second cache window");
+  assert.equal(healthCalls.length, 3, "a recent health result is reused inside the 20-second cache window");
   assert.equal(metricsCalls.length, 3, "the cached result includes its matching resource metrics");
+
+  now += 20_001;
+  const refreshedResponse = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
+  assert.equal(refreshedResponse.status, 200);
+  assert.equal(healthCalls.length, 6, "each server is reprobed after the cache expires, so 30-second UI polls show fresh metrics");
+  assert.equal(metricsCalls.length, 6, "the refreshed measurements come from the matching instance URLs");
 
   const rotatedKeyResponse = await handlers.dispatch(request("/api/autopinger/servers/latency"), {
     ...env,
     AUTO_PINGER_AUTH_KEY: "c".repeat(64),
   }, ["servers", "latency"], "GET");
   assert.equal(rotatedKeyResponse.status, 200);
-  assert.equal(healthCalls.length, 6, "rotating the worker credential cannot reuse a probe authenticated with the previous key");
-  assert.equal(metricsCalls.length, 6, "metrics cache entries are also isolated across worker credentials");
+  assert.equal(healthCalls.length, 9, "rotating the worker credential cannot reuse a probe authenticated with the previous key");
+  assert.equal(metricsCalls.length, 9, "metrics cache entries are also isolated across worker credentials");
 });
 
 test("a single health URL supplies metrics to only its own card", async () => {

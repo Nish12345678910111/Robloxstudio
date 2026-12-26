@@ -125,13 +125,13 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(worker.NEON_DATABASE_2, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
   assert.equal(worker.NEON_DATABASE_3, undefined, "Telegram Neon URLs never reach Auto Pinger workers");
   assert.equal(worker.AUTO_PINGER_REGION, "us");
-  assert.equal(worker.AUTO_PINGER_CLAIM_REGIONS, "us,us-2,us-3", "one pinger process owns all logical US queue lanes");
-  assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "6", "the old per-lane concurrency setting is scaled to preserve aggregate throughput");
-  assert.equal(worker.AUTO_PINGER_MAX_BUFFERED_MONITORS, "75", "the old per-lane buffer is scaled to preserve aggregate capacity");
+  assert.equal(worker.AUTO_PINGER_CLAIM_REGIONS, undefined, "legacy multi-lane settings are never forwarded to a combined instance");
+  assert.equal(worker.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2", "the per-instance concurrency setting is not scaled across server slots");
+  assert.equal(worker.AUTO_PINGER_MAX_BUFFERED_MONITORS, "25", "the per-instance buffer setting is not scaled across server slots");
   assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined, "worker-only processes do not need the dashboard auth key");
   assert.equal(worker.AUTO_PINGER_WORKER_ONLY, undefined);
   assert.equal(worker.HOST, undefined);
-  assert.equal(worker.PORT, undefined, "workers do not bind health ports; the combined Telegram listener serves all regions");
+  assert.equal(worker.PORT, undefined, "workers do not bind ports; the combined Telegram listener serves only the selected region");
   assert.equal(worker.AUTO_PINGER_METRICS_SCOPE, "process");
   assert.equal(worker.PATH, "/usr/bin");
   assert.equal(worker.HOME, "/home/suga");
@@ -145,7 +145,17 @@ test("combined Suga deployment passes each process only its own service variable
   assert.equal(shouldRunSugaWorkerOnly({}), false);
 });
 
-test("one combined Suga service runs all US workers, shares one health listener, and forwards every log", async () => {
+test("combined Suga preserves one selected region and ignores legacy multi-region overrides", () => {
+  const { worker } = combinedServiceEnvironments({
+    ...ENV,
+    AUTO_PINGER_REGION: "us-2",
+    AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3",
+  });
+  assert.equal(worker.AUTO_PINGER_REGION, "us-2");
+  assert.equal(worker.AUTO_PINGER_CLAIM_REGIONS, undefined);
+});
+
+test("a combined Suga service owns one server slot, keeps its health identity isolated, and forwards every log", async () => {
   const calls = [];
   const logs = [];
   const children = [];
@@ -171,13 +181,15 @@ test("one combined Suga service runs all US workers, shares one health listener,
     },
   });
 
-  assert.equal(calls.length, 2, "one multi-lane Auto Pinger worker and one Telegram/API listener share the service");
+  assert.equal(calls.length, 2, "one single-lane Auto Pinger worker and one Telegram/API listener share the service");
   assert.deepEqual(calls.map(call => call.args), [["index.mjs"], ["src/index.js"]]);
   assert.ok(calls[0].options.cwd.endsWith("/workers/suga"));
   assert.ok(calls[1].options.cwd.endsWith("/workers/suga/telegram-bot"));
   assert.ok(calls.every(call => call.options.stdio.join(",") === "inherit,pipe,pipe,ipc"));
   assert.equal(calls[0].options.env.AUTO_PINGER_REGION, "us");
-  assert.equal(calls[0].options.env.AUTO_PINGER_CLAIM_REGIONS, "us,us-2,us-3");
+  assert.equal(calls[0].options.env.AUTO_PINGER_CLAIM_REGIONS, undefined, "each worker process claims only its configured region");
+  assert.equal(calls[0].options.env.AUTO_PINGER_MAX_CONCURRENT_PINGS, "2");
+  assert.equal(calls[0].options.env.AUTO_PINGER_MAX_BUFFERED_MONITORS, "25");
   assert.equal(calls[0].options.env.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
   assert.equal(calls[0].options.env.AUTO_PINGER_AUTH_KEY, undefined);
   assert.equal(calls[0].options.env.HOST, undefined);
@@ -200,10 +212,8 @@ test("one combined Suga service runs all US workers, shares one health listener,
     type: "auto-pinger-worker-health-snapshots",
     snapshots: {
       us: { cpuPercent: 10.1, memoryPercent: 25, sampledAt },
-      "us-2": { cpuPercent: 22.2, memoryPercent: 50, sampledAt },
-      "us-3": { cpuPercent: 33.3, memoryPercent: 75, sampledAt },
     },
-  }, "the single public listener receives each worker's validated health and process metrics");
+  }, "a combined service never forwards another server slot's resource readings");
   children[1].emit("message", { type: "auto-pinger-worker-health-subscribe" });
   assert.deepEqual(children[1].messages.at(-1), children[1].messages.at(-2), "the shared listener can request a fresh snapshot after it installs its IPC handler");
 

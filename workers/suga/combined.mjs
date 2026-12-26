@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AUTO_PINGER_US_SERVER_IDS, getAutoPingerWorkerRegion } from "./regions.js";
+import { getAutoPingerWorkerRegion } from "./regions.js";
 import { runSugaWorker } from "./index.mjs";
 
 const WORKER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -29,19 +29,12 @@ const WORKER_AUTO_PINGER_ENV = new Set([
   "AUTO_PINGER_POLL_INTERVAL_MS",
   "AUTO_PINGER_MAX_CONCURRENT_PINGS",
   "AUTO_PINGER_MAX_BUFFERED_MONITORS",
-  "AUTO_PINGER_CLAIM_REGIONS",
   "AUTO_PINGER_REQUEST_TIMEOUT_MS",
   "AUTO_PINGER_JITTER_PERCENT",
 ]);
 
 function safeToken(value, fallback = "unknown", maximum = 48) {
   return String(value || fallback).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, maximum) || fallback;
-}
-
-function scalePerLaneSetting(raw, perLaneMaximum, combinedMaximum) {
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < 1 || value > perLaneMaximum) return "";
-  return String(Math.min(combinedMaximum, value * AUTO_PINGER_US_SERVER_IDS.length));
 }
 
 function safeLog(logger, level, service, fields) {
@@ -76,15 +69,9 @@ export function combinedServiceEnvironments(source = process.env) {
   const worker = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));
   worker.AUTO_PINGER_REGION = region;
-  worker.AUTO_PINGER_CLAIM_REGIONS = AUTO_PINGER_US_SERVER_IDS.join(",");
-  // Existing knobs were per queue-worker; scale them once to preserve the
-  // combined scan's former aggregate capacity without multiplying processes.
-  const maxConcurrentPings = scalePerLaneSetting(source?.AUTO_PINGER_MAX_CONCURRENT_PINGS, 4, 6);
-  const maxBufferedMonitors = scalePerLaneSetting(source?.AUTO_PINGER_MAX_BUFFERED_MONITORS, 50, 150);
-  if (maxConcurrentPings) worker.AUTO_PINGER_MAX_CONCURRENT_PINGS = maxConcurrentPings;
-  else delete worker.AUTO_PINGER_MAX_CONCURRENT_PINGS;
-  if (maxBufferedMonitors) worker.AUTO_PINGER_MAX_BUFFERED_MONITORS = maxBufferedMonitors;
-  else delete worker.AUTO_PINGER_MAX_BUFFERED_MONITORS;
+  // One process reports one server's metrics and claims only that slot's queue.
+  // Keep per-instance workload settings unscaled; multi-slot deployments use
+  // multiple dedicated services instead of multiplexing regions here.
   worker.AUTO_PINGER_METRICS_SCOPE = "process";
   return Object.freeze({ telegram: Object.freeze(telegram), worker: Object.freeze(worker) });
 }
@@ -155,6 +142,7 @@ export function startCombinedSugaService({
   }
 
   const workerHealthSnapshots = new Map();
+  const workerRegion = childEnvs.worker.AUTO_PINGER_REGION;
   let telegramChild = null;
   const publishWorkerHealthSnapshots = () => {
     const child = telegramChild;
@@ -175,15 +163,14 @@ export function startCombinedSugaService({
   };
   const specifications = [
     {
-      region: AUTO_PINGER_US_SERVER_IDS[0],
-      healthRegions: AUTO_PINGER_US_SERVER_IDS,
-      service: `${AUTO_PINGER_US_SERVER_IDS[0]}-auto-pinger`,
+      region: workerRegion,
+      healthRegions: [workerRegion],
+      service: `${workerRegion}-auto-pinger`,
       args: ["index.mjs"],
       cwd: workerDirectory,
       env: {
         ...childEnvs.worker,
-        AUTO_PINGER_REGION: AUTO_PINGER_US_SERVER_IDS[0],
-        AUTO_PINGER_CLAIM_REGIONS: AUTO_PINGER_US_SERVER_IDS.join(","),
+        AUTO_PINGER_REGION: workerRegion,
       },
     },
     { service: "telegram-bot", args: ["src/index.js"], cwd: telegramDirectory, env: childEnvs.telegram, role: "telegram" },

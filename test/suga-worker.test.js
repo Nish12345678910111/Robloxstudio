@@ -649,23 +649,25 @@ test("the scheduler routes persisted keyword and ICMP monitor settings to the pr
   assert.deepEqual(saved.map(item => item.result.result), ["keyword_match", "icmp_response"]);
 });
 
-test("one consolidated Suga worker claims and dispatches all configured US queue lanes", async () => {
+test("a Suga worker claims and dispatches only its assigned US queue lane", async () => {
   const database = { key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" };
   const instanceIds = [
     ["us", "11111111-1111-4111-8111-111111111111"],
     ["us-2", "22222222-2222-4222-8222-222222222222"],
     ["us-3", "33333333-3333-4333-8333-333333333333"],
   ];
+  const assignedRegion = "us-2";
   const claims = [];
   const dispatches = [];
   const scheduler = createSugaScheduler({
-    env: { AUTO_PINGER_REGION: "us", AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3" },
+    env: { AUTO_PINGER_REGION: assignedRegion, AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3" },
     store: {
       discoverDatabase: () => database,
       ensureDatabaseSchema: async () => {},
       claimDueMonitors: async (_database, limit, options) => {
         claims.push({ limit, regions: options.regions });
-        return instanceIds.map(([serverRegion, id]) => ({ id, targetUrl: `https://${serverRegion}.example/health`, method: "GET", serverRegion }));
+        return instanceIds.filter(([serverRegion]) => options.regions.includes(serverRegion))
+          .map(([serverRegion, id]) => ({ id, targetUrl: `https://${serverRegion}.example/health`, method: "GET", serverRegion }));
       },
       recordPingResult: async () => true,
     },
@@ -680,16 +682,16 @@ test("one consolidated Suga worker claims and dispatches all configured US queue
     },
   });
 
-  assert.deepEqual(scheduler.config.claimRegions, instanceIds.map(([region]) => region));
-  assert.equal(scheduler.config.maxConcurrentPings, 6, "one process preserves the former three-by-two ping concurrency");
-  assert.equal(scheduler.config.maxBufferedMonitors, 75, "the combined scan retains the former per-lane buffer capacity");
-  assert.deepEqual(await scheduler.tick(), { skipped: false, scannedDatabases: 1, claimed: 3, completed: 3 });
-  assert.deepEqual(claims, [{ limit: 75, regions: instanceIds.map(([region]) => region) }]);
-  assert.deepEqual(dispatches, instanceIds.map(([region]) => ({
-    monitorRegion: region,
-    optionRegion: region,
+  assert.deepEqual(scheduler.config.claimRegions, [assignedRegion], "legacy multi-lane settings cannot change a worker's identity");
+  assert.equal(scheduler.config.maxConcurrentPings, 2, "ping concurrency remains bounded per instance");
+  assert.equal(scheduler.config.maxBufferedMonitors, 25, "the monitor buffer remains bounded per instance");
+  assert.deepEqual(await scheduler.tick(), { skipped: false, scannedDatabases: 1, claimed: 1, completed: 1 });
+  assert.deepEqual(claims, [{ limit: 25, regions: [assignedRegion] }]);
+  assert.deepEqual(dispatches, [{
+    monitorRegion: assignedRegion,
+    optionRegion: assignedRegion,
     optionKeys: ["clock", "region", "timeoutMs"],
-  })));
+  }]);
 });
 
 test("US Suga normalizes unsupported stored lanes to its assigned instance", async () => {
@@ -1180,10 +1182,11 @@ test("worker scheduler configuration is bounded even when environment values are
   assert.deepEqual(sugaConfig({ AUTO_PINGER_REGION: "us-2" }).claimRegions, ["us-2"]);
   assert.deepEqual(sugaConfig({ AUTO_PINGER_REGION: "us-3" }).claimRegions, ["us-3"]);
   assert.equal(sugaConfig({ AUTO_PINGER_REGION: "legacy" }).region, "us");
-  assert.deepEqual(getAutoPingerWorkerRegions({ AUTO_PINGER_REGION: "us-2", AUTO_PINGER_CLAIM_REGIONS: "us,us-3,eu" }), ["us", "us-2", "us-3"]);
-  const consolidated = sugaConfig({ AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3" });
-  assert.equal(consolidated.maxConcurrentPings, 6);
-  assert.equal(consolidated.maxBufferedMonitors, 75);
+  assert.deepEqual(getAutoPingerWorkerRegions({ AUTO_PINGER_REGION: "us-2", AUTO_PINGER_CLAIM_REGIONS: "us,us-3,eu" }), ["us-2"], "legacy claim lists cannot attach sibling regions to this instance");
+  const isolated = sugaConfig({ AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3" });
+  assert.deepEqual(isolated.claimRegions, ["us"]);
+  assert.equal(isolated.maxConcurrentPings, 2);
+  assert.equal(isolated.maxBufferedMonitors, 25);
   const maximumAllowed = sugaConfig({ AUTO_PINGER_MAX_CONCURRENT_PINGS: "6", AUTO_PINGER_MAX_BUFFERED_MONITORS: "150" });
   assert.equal(maximumAllowed.maxConcurrentPings, 6);
   assert.equal(maximumAllowed.maxBufferedMonitors, 150);
