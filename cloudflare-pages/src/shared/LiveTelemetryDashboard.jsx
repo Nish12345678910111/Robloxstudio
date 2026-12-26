@@ -88,7 +88,7 @@ export default function LiveTelemetryDashboard({ presence = null }) {
           </div>
           <div className={`telemetry-live-status${available ? " is-active" : ""}`} role="status">
             <span className="telemetry-live-orb"><i /></span>
-            <span><b>{available ? "SNAPSHOT ONLINE" : presence?.status === "unavailable" ? "SNAPSHOT UNAVAILABLE" : "CONNECTING"}</b><small>Shared Aiven cache · refreshes every 10 seconds</small></span>
+            <span><b>{available ? "SNAPSHOT AVAILABLE" : presence?.status === "unavailable" ? "SNAPSHOT UNAVAILABLE" : "CONNECTING"}</b><small>Shared snapshot cache · refreshes every 10 seconds</small></span>
           </div>
         </section>
 

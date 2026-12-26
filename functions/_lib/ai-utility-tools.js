@@ -1,3 +1,10 @@
+import {
+  AI_PRODUCTIVITY_TOOLS,
+  AI_PRODUCTIVITY_TOOL_IDS,
+  AI_PRODUCTIVITY_TOOL_NAMES,
+  executeAIProductivityTool,
+} from "./ai-productivity-tools.js";
+
 const MAX_TEXT_CHARS = 24_000;
 const MAX_JSON_CHARS = 50_000;
 const MAX_RESULT_CHARS = 80_000;
@@ -231,12 +238,11 @@ export const AI_UTILITY_TOOL_CANDIDATES = [
       required: ["name", "features"],
     }, 2, 10),
   }, ["products"]),
+  ...AI_PRODUCTIVITY_TOOLS,
 ];
 
-// Register distinct, deterministic server helpers for the stateless API and
-// Telegram runtime. Most browser-DevTool overlaps remain unregistered; the
-// explicit additional set below is enabled here because those runtimes cannot
-// invoke the browser DevTool executor.
+// These original ten server helpers share implementations with browser DevTools
+// but are explicitly registered for the stateless API and Telegram runtimes.
 export const AI_ADDITIONAL_UTILITY_TOOL_IDS = Object.freeze([
   "text_case_convert",
   "reverse_text",
@@ -270,6 +276,8 @@ export const AI_UTILITY_TOOL_IDS = Object.freeze([
   "elevator_pitch_draft",
   "competitive_feature_matrix",
   ...AI_ADDITIONAL_UTILITY_TOOL_IDS,
+  // Fifty new bounded productivity tools use the shared stateless executor.
+  ...AI_PRODUCTIVITY_TOOL_IDS,
 ]);
 const utilityCandidatesByName = new Map(AI_UTILITY_TOOL_CANDIDATES.map(tool => [tool.function.name, tool]));
 export const AI_UTILITY_TOOLS = Object.freeze(AI_UTILITY_TOOL_IDS.map(name => utilityCandidatesByName.get(name)).filter(Boolean));
@@ -1459,6 +1467,7 @@ const handlers = {
 
 export async function executeAIUtilityTool(name, args) {
   requireArgs(name, args);
+  if (AI_PRODUCTIVITY_TOOL_NAMES.has(name)) return await executeAIProductivityTool(name, args);
   const handler = handlers[name];
   if (typeof handler !== "function") throw new Error("This stateless utility has no executor.");
   const result = await handler(args);

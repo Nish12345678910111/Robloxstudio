@@ -25,6 +25,7 @@ import { redactCredentialContext } from "../_lib/ai-context-redaction.js";
 import { analyzeAttachedImage, analyzeVideoFrames, configuredVisionProviders, consumeVisionRateLimit } from "./vision.js";
 import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOLS, AI_CLIENT_TOOL_NAMES as BASE_AI_CLIENT_TOOL_NAMES, normalizeAIClientToolArguments } from "../_lib/ai-client-tools.js";
 import { AI_UTILITY_TOOLS, AI_UTILITY_TOOL_NAMES, executeAIUtilityTool } from "../_lib/ai-utility-tools.js";
+import { AI_PRODUCTIVITY_TOOL_INTENT_PATTERNS } from "../_lib/ai-productivity-tools.js";
 import { NISH_KNOWLEDGE_TOOLS, NISH_KNOWLEDGE_TOOL_NAMES, executeNishKnowledgeTool } from "../_lib/nish-knowledge-tools.js";
 import { AUTONOMOUS_AGENT_TOOL_IDS, EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { createToolMarkupStreamParser } from "../../cloudflare-pages/src/shared/nish-ai-tool-markup.js";
@@ -1138,6 +1139,7 @@ const AI_UTILITY_INTENT_PATTERNS = Object.freeze([
   ["json_to_yaml", /\b(?:convert|translate|parse)?\s*(?:this\s+)?json\b.{0,50}\b(?:to|into)\s+(?:yaml|yml)\b|\bjson\s+to\s+(?:yaml|yml)\b/i],
   ["csv_summarize", /\b(?:summari[sz]e|analy[sz]e|describe|profile|statistics|stats?)\b.{0,60}\bCSV\b|\bCSV\b.{0,60}\b(?:summary|statistics|stats|profile)\b/i],
   ["json_diff", /\b(?:diff|compare(?:\s+(?:the\s+)?(?:two|both))?|show\s+differences?)\b.{0,60}\bJSON\b|\bJSON\b.{0,60}\b(?:diff|differences?)\b/i],
+  ...AI_PRODUCTIVITY_TOOL_INTENT_PATTERNS,
 ]);
 function requestedAIUtilityToolNames(currentUserRequest, messages) {
   const history = Array.isArray(messages)
@@ -6577,9 +6579,9 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
               || requiresExplicitWebResearch && !requiredExplicitWebSearchSucceeded)) return false;
           return !PDF_ARTIFACT_TOOL_NAMES.has(name) || (requiredPdfToolPending && !requiredPdfToolRetriesExhausted && name === requiredPdfToolName);
         });
-        const requestUtilityNames = directApiClient || Array.isArray(providerToolsOverride)
-          ? new Set(AI_UTILITY_TOOL_NAMES)
-          : requestedAIUtilityToolNames(currentUserRequest, messages);
+        // The API registries contain every utility, but provider requests expose only tools matched to this turn.
+        // This keeps Direct and Free AI requests useful without crowding the 100-tool provider cap with unrelated helpers.
+        const requestUtilityNames = requestedAIUtilityToolNames(currentUserRequest, messages);
         const tools = selectProviderToolsWithinLimit(requestTools, requestUtilityNames);
         const selectedToolName = toolChoice?.type === "function" ? String(toolChoice.function?.name || "") : "";
         const requireSelectedTool = Boolean(

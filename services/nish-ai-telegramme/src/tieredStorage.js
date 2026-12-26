@@ -181,13 +181,13 @@ export async function createTieredStorage({env,DatabaseSync,tiers:injected,now=D
    return {...best.row,database:best.target.labels[0],sources};
   },
 
-  get databaseMirrorStatus(){return neonOnly?'disabled: exclusive Neon rollover':!mirrorEnabled?'disabled':unsafe?'paused: storage authority unverified':!mirrorTiers.length?'no database configured':mirrorPending.size?'pending: '+[...mirrorPending].join(', '):'saved';},
+  get databaseMirrorStatus(){return neonOnly?'disabled: exclusive database rollover':!mirrorEnabled?'disabled':unsafe?'paused: storage authority unverified':!mirrorTiers.length?'no database configured':mirrorPending.size?'pending: '+[...mirrorPending].join(', '):'saved';},
   get unavailableTiers(){return [...new Set(unavailable)];},
   get configuredTiers(){return [...new Set([...tiers.map(t=>t.name),...unavailable])];},
   get mode(){return unsafe?'memory':mode;},
   get uncertain(){return unsafe;},
   get warning(){
-   if(neonOnly&&result.mode==='memory')return `Neon persistence is not confirmed${unsafe?' because one or more configured databases could not be verified':''}. Current changes are temporary and may be lost on restart; do not assume they were saved.${durabilityFailure?' Check Neon connectivity and the configured per-database rollover budget.':''}`;
+   if(neonOnly&&result.mode==='memory')return `Database persistence is not confirmed${unsafe?' because one or more configured databases could not be verified':''}. Current changes are temporary and may be lost on restart; do not assume they were saved.${durabilityFailure?' Check the configured database connection and per-database rollover budget.':''}`;
    return result.mode==='memory'?'Temporary memory only: changes will be lost on restart.'+(unsafe?' Some configured stores could not be verified; durable state will not be overwritten.':''):deletionPending?'Some older storage copies could not be erased; cleanup is pending.':'';
   },
   async save(snapshot,{eraseOlder=false}={}){

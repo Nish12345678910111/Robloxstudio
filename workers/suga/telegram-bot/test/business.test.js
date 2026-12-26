@@ -400,13 +400,16 @@ test('Neon persistence failures are reported to Telegram instead of claiming a n
   app=await createBusiness({env,telegram:{},storageFactory:options=>createTieredStorage({...options,tiers:[neon]})});
   const replies=[],send=async text=>replies.push(text),message=msg();
   await app.handle({message,command:'login',args:'separate-test-password',text:'/login separate-test-password',send});
-  assert.match(replies.at(-1),/Neon persistence is not confirmed/);
+  assert.match(replies.at(-1),/Database persistence is not confirmed/);
+  assert.doesNotMatch(replies.at(-1),/\b(?:Neon|Aiven)\b/i);
   replies.length=0;
   await app.handle({message,command:'remember',args:'A note that must persist',text:'/remember A note that must persist',send});
   assert.match(replies.at(-1),/not confirmed/);assert.doesNotMatch(replies.at(-1),/^Saved\.$/);
+  assert.doesNotMatch(replies.at(-1),/\b(?:Neon|Aiven)\b/i);
   replies.length=0;
   await app.handle({message,command:'storage',args:'',text:'/storage',send});
-  assert.match(replies.at(-1),/Storage: memory/);assert.match(replies.at(-1),/Neon persistence is not confirmed/);
+  assert.match(replies.at(-1),/Storage: memory/);assert.match(replies.at(-1),/Database persistence is not confirmed/);
+  assert.doesNotMatch(replies.at(-1),/\b(?:Neon|Aiven)\b/i);
   assert.doesNotMatch(replies.join(' '),/provider details|aiven\.example/);
  }finally{await app?.close().catch(()=>{});}
 });
