@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { hashPassword } from "./passwords.js";
 import { safeDatabaseErrorDetails } from "./db-diagnostics.js";
+import { getPostgresPoolRegistry } from "./postgres-pools.js";
 
+const pools = getPostgresPoolRegistry("server");
 const root = globalThis;
-const pools = root.__ncpPagesPools || (root.__ncpPagesPools = new Map());
 const schemaRuns = root.__ncpPagesSchemaRuns || (root.__ncpPagesSchemaRuns = new Map());
 export const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
 export const MAX_USER_ACCOUNT_COUNT = 25_000;
@@ -67,6 +68,11 @@ function isConnectionError(error) {
     "cannot connect to the specified address",
   ].some(part => message.includes(part));
 }
+function connectionRetryDelay(error, attempt = 0) {
+  return error?.code === "53300"
+    ? Math.min(2_000, 750 * (attempt + 1))
+    : 250 * (attempt + 1);
+}
 async function resetPool(env) {
   const cs = dbUrl(env), old = pools.get(cs);
   pools.delete(cs);
@@ -81,7 +87,7 @@ export async function retryConnectionOnce(operation, onRetry) {
     if (!isConnectionError(error)) throw error;
     console.warn("[nishcloudphone db]", "retrying idempotent operation after connection failure", safeDatabaseErrorDetails(error));
     await onRetry?.(error);
-    await new Promise(resolve => setTimeout(resolve, 250));
+    await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error)));
     return operation();
   }
 }
@@ -100,7 +106,7 @@ async function query(env, sql, params = []) {
       if (!isConnectionError(error)) throw error;
       console.warn("[nishcloudphone db]", "query connection failed; resetting pool", safeDatabaseErrorDetails(error));
       await resetPool(env);
-      if (attempt + 1 < attempts) await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+      if (attempt + 1 < attempts) await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
     }
   }
   throw last;

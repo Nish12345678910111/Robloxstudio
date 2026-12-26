@@ -1023,6 +1023,36 @@ test("PostgreSQL connection exhaustion is not storage-full and failed claim clie
   await store.close();
 });
 
+test("Suga replaces a pool after connection-limit rejection and retries schema setup once", async () => {
+  const database = {
+    key: "AIVEN_DATABASE_URL",
+    connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
+  };
+  let poolCreations = 0;
+  let connectAttempts = 0;
+  let endedPools = 0;
+  const poolFactory = () => {
+    const generation = ++poolCreations;
+    return {
+      on() {},
+      async query() { return { rows: [] }; },
+      async connect() {
+        connectAttempts++;
+        if (generation === 1) throw Object.assign(new Error("too many PostgreSQL connections"), { code: "53300" });
+        return { async query() { return { rows: [] }; }, release() {} };
+      },
+      async end() { endedPools++; },
+    };
+  };
+  const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+  await store.ensureDatabaseSchema(database, true);
+  assert.equal(poolCreations, 2);
+  assert.equal(connectAttempts, 2);
+  assert.equal(endedPools, 1, "the unusable pool is ended before a fresh connection is opened");
+  await store.close();
+  assert.equal(endedPools, 2, "the replacement process-scoped pool closes with the worker store");
+});
+
 test("Suga claims only the three supported US instance lanes and filters legacy locations", async () => {
   const statements = [];
   const poolOptionsSeen = [];

@@ -85,27 +85,27 @@ Set these values on Render:
 
 ```text
 AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT=10
-AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=50
+AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT=90
+AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=128
 ```
 
-They are **soft admission-control thresholds per Auto Pinger worker process**, not hard
-OS/container limits. Each child measures CPU with its own `process.cpuUsage()` delta and
-RAM with its own process RSS. CPU percent is normalized against the shared Render CPU
-quota; RAM percent is the process RSS relative to the shared service memory limit. Thus
-the three measurements are distinct process readings against one common host allocation.
+They are **soft scheduler admission thresholds**, not hard OS/container limits. Each
+child measures CPU with its own `process.cpuUsage()` delta. For admission, the workers
+read the shared Render cgroup's actual memory usage: all three Auto Pinger processes and
+the Telegram process count toward the same 90% threshold. A pressured worker pauses new
+queue claims, while existing pings continue. This replaces treating one process's RSS
+growth as if it represented whole-service memory pressure.
 
-When one worker reaches 10% CPU or grows 50 MB RSS above its initial process-RSS baseline,
-only that worker pauses admitting new queue work. The baseline prevents a normal Node.js
-runtime footprint above 50 MB from pausing the worker at startup. A memory-pause log
-includes current RSS, its baseline, measured growth, and the configured threshold in MB.
-An already-running ping is not stopped; these values do not cap or stop the Telegram
-process or other workers. Hard per-process caps would require process-level cgroups or
-separate containers and are out of scope. Render's plan supplies the hard service-level
-vCPU/RAM limit. If the runtime does not expose a trustworthy process counter or finite
-memory/CPU denominator, that metric is shown unavailable instead of guessed from host-wide
-readings. The Auto Pinger UI labels CPU/RAM as process-level values within one shared
-Render host. Its latency is a health probe to the shared host, so individual slot latency
-values may be similar.
+Process-specific RSS remains available for health metrics. If cgroup memory usage or its
+limit is not exposed, the memory admission fallback measures each worker's RSS growth
+above its initial sample; the configured fallback is clamped to at least 128 MB so normal
+Node warm-up does not pause the queue. Pause logs state the source/values used and the
+threshold. These settings do not stop Telegram, cap a worker, or enforce an OS limit;
+Render's plan supplies the hard service-level vCPU/RAM limit. If the runtime does not
+expose a trustworthy process counter or finite denominator, that metric is shown
+unavailable instead of guessed from host-wide readings. The Auto Pinger UI labels CPU/RAM
+as process-level values within one shared Render host. Its latency is a health probe to
+the shared host, so individual slot latency values may be similar.
 
 The authenticated `/health/autopinger` response is no-store. Region-prefixed health and
 metrics routes remain available for diagnosis, but production Vercel slots use the one

@@ -1,5 +1,8 @@
 import { Pool } from "pg";
+import { getPostgresPoolRegistry } from "../../functions/_lib/postgres-pools.js";
 import { AUTO_PINGER_DEFAULT_REGION, isAutoPingerUsServer, normalizeAutoPingerRegion } from "./regions.js";
+
+const defaultPoolFactory = options => new Pool(options);
 
 export const AUTO_PINGER_DATA_TABLE = '"AUTO_PINGER_DATA"';
 // Kept as an alias for callers that describe these rows as monitors.
@@ -202,8 +205,9 @@ function poolOptions(connectionString, applicationName, worker = false) {
       // than necessary; the Suga worker uses a separate long-lived pool below.
       idleTimeoutMillis: 5_000,
     }),
-    connectionTimeoutMillis: 5_000,
-    query_timeout: 8_000,
+    connectionTimeoutMillis: worker ? 5_000 : 10_000,
+    query_timeout: worker ? 8_000 : 12_000,
+    ...(!worker ? { options: "-c idle_session_timeout=30s" } : {}),
     application_name: applicationName,
     allowExitOnIdle: true,
   };
@@ -255,25 +259,56 @@ export function publicMonitorRecord(row) {
 }
 
 /** Build the same PostgreSQL repository for Cloudflare Pages Functions and Suga. */
-export function createAutoPingerStore({ poolFactory = options => new Pool(options), logger = console } = {}) {
-  const pools = new Map();
+export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger = console } = {}) {
+  const localPools = new Map();
+  const ownedPools = new Set();
   const schemaRuns = new Map();
+
+  function poolRegistry(worker = false) {
+    // API pools share the serverless isolate registry with account/auth queries.
+    // Each scheduler process owns its own worker pool; its process itself is the
+    // isolation boundary for the one long-lived Suga client.
+    if (worker || poolFactory !== defaultPoolFactory) return localPools;
+    return getPostgresPoolRegistry("server");
+  }
 
   function poolFor(database, worker = false) {
     const target = databaseTarget(database);
-    if (pools.has(target.connectionString)) return pools.get(target.connectionString);
+    const registry = poolRegistry(worker);
+    if (registry.has(target.connectionString)) return registry.get(target.connectionString);
     const instance = poolFactory(poolOptions(target.connectionString, worker ? "nish-suga-autopinger" : "nish-autopinger-api", worker));
     instance?.on?.("error", error => safeLogError(logger, "idle-pool-error", error));
-    pools.set(target.connectionString, instance);
+    registry.set(target.connectionString, instance);
+    if (worker || poolFactory !== defaultPoolFactory) ownedPools.add({ registry, key: target.connectionString, pool: instance });
     return instance;
   }
 
-  async function resetPool(database) {
+  async function resetPool(database, worker = false) {
     const key = databaseTarget(database).connectionString;
-    const previous = pools.get(key);
+    const registry = poolRegistry(worker);
+    const previous = registry.get(key);
     if (!previous) return;
-    pools.delete(key);
+    registry.delete(key);
+    for (const owned of ownedPools) if (owned.registry === registry && owned.key === key) ownedPools.delete(owned);
     try { await previous.end?.(); } catch { /* A failed connection is already unusable. */ }
+  }
+
+  function connectionRetryDelay(error, attempt = 0) {
+    return error?.code === "53300" ? Math.min(2_000, 750 * (attempt + 1)) : API_READ_RETRY_DELAY_MS * (attempt + 1);
+  }
+
+  async function connectClient(database, worker = false, retryConnect = true) {
+    const attempts = retryConnect ? 2 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try { return await poolFor(database, worker).connect(); }
+      catch (error) {
+        if (!isConnectionError(error) || attempt + 1 >= attempts) throw error;
+        safeLogError(logger, worker ? "database-worker-connect-retry" : "database-connect-retry", error);
+        await resetPool(database, worker);
+        await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
+      }
+    }
+    throw autoPingerError("AUTOPINGER_DATABASE_UNAVAILABLE");
   }
 
   // Only idempotent reads and schema bootstrap use this recovery path. Mutations
@@ -285,36 +320,44 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
         if (!isConnectionError(error) || attempt + 1 >= API_READ_ATTEMPTS) throw error;
         safeLogError(logger, retryEvent, error);
         await resetPool(database);
-        await new Promise(resolve => setTimeout(resolve, API_READ_RETRY_DELAY_MS));
+        await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
       }
     }
   }
 
   async function prepareSchema(database, worker = false) {
     const target = databaseTarget(database);
-    const key = target.connectionString;
+    const key = `${worker ? "worker" : "api"}:${target.connectionString}`;
     if (schemaRuns.has(key)) return schemaRuns.get(key);
     const task = (async () => {
-      const pool = poolFor(target, worker);
-      const client = await pool.connect();
-      let inTransaction = false;
-      let releaseError;
-      try {
-        // Every Suga region and each cold Vercel instance can bootstrap the same
-        // shared Aiven schema at once. Keep the lock and DDL on one transaction so
-        // catalog migrations cannot race across those processes.
-        await client.query("BEGIN");
-        inTransaction = true;
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [AUTO_PINGER_SCHEMA_ADVISORY_LOCK_KEY]);
-        for (const statement of AUTO_PINGER_MONITOR_SCHEMA_DDL) await client.query(statement);
-        await client.query("COMMIT");
-        inTransaction = false;
-      } catch (error) {
-        if (isConnectionError(error)) releaseError = error;
-        if (inTransaction) await client.query("ROLLBACK").catch(() => {});
-        throw error;
-      } finally {
-        client.release(releaseError);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let client;
+        let inTransaction = false;
+        let releaseError;
+        try {
+          client = await connectClient(target, worker, false);
+          // Every Suga region and each cold Vercel instance can bootstrap the same
+          // shared Aiven schema at once. Keep the lock and DDL on one transaction so
+          // catalog migrations cannot race across those processes.
+          await client.query("BEGIN");
+          inTransaction = true;
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [AUTO_PINGER_SCHEMA_ADVISORY_LOCK_KEY]);
+          for (const statement of AUTO_PINGER_MONITOR_SCHEMA_DDL) await client.query(statement);
+          await client.query("COMMIT");
+          inTransaction = false;
+          return;
+        } catch (error) {
+          if (isConnectionError(error)) releaseError = error;
+          if (inTransaction) await client.query("ROLLBACK").catch(() => {});
+          if (!isConnectionError(error) || attempt > 0) throw error;
+          safeLogError(logger, worker ? "database-worker-schema-retry" : "database-schema-retry", error);
+          client?.release(releaseError);
+          client = null;
+          await resetPool(target, worker);
+          await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
+        } finally {
+          client?.release(releaseError);
+        }
       }
     })();
     schemaRuns.set(key, task);
@@ -531,8 +574,7 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     const jitter = Math.min(0.5, Math.max(0, Number(options.jitterFraction) || 0));
     const random = typeof options.random === "function" ? options.random : Math.random;
     await prepareSchema(database, true);
-    const pool = poolFor(database, true);
-    const client = await pool.connect();
+    const client = await connectClient(database, true);
     let transaction = false;
     let releaseError;
     try {
@@ -614,6 +656,13 @@ export function createAutoPingerStore({ poolFactory = options => new Pool(option
     claimDueMonitors,
     recordPingResult,
     scanDatabase,
-    close: async () => { await Promise.allSettled([...pools.values()].map(pool => pool.end?.())); pools.clear(); },
+    close: async () => {
+      const closing = [...ownedPools];
+      ownedPools.clear();
+      await Promise.allSettled(closing.map(async ({ registry, key, pool }) => {
+        if (registry.get(key) === pool) registry.delete(key);
+        await pool.end?.();
+      }));
+    },
   });
 }

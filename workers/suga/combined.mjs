@@ -31,6 +31,7 @@ const WORKER_AUTO_PINGER_ENV = new Set([
   "AUTO_PINGER_JITTER_PERCENT",
   "AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT",
   "AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB",
+  "AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT",
 ]);
 
 function safeToken(value, fallback = "unknown", maximum = 48) {
@@ -70,14 +71,16 @@ export function combinedServiceEnvironments(source = process.env) {
   const workerBase = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));
   const processCpuThreshold = String(source?.AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT || "10").trim();
-  const processMemoryThreshold = String(source?.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB || "50").trim();
+  const processMemoryThreshold = String(source?.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB || "128").trim();
+  const containerMemoryThreshold = String(source?.AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT || "90").trim();
   const workers = AUTO_PINGER_US_SERVER_IDS.map(region => Object.freeze({
     ...workerBase,
     AUTO_PINGER_REGION: region,
     // Every worker process samples itself; thresholds are soft admission checks only.
-    // Its memory allowance is RSS growth above its own first valid process sample.
+    // CPU is process-scoped; memory admission uses shared cgroup pressure when available.
     AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT: processCpuThreshold,
     AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: processMemoryThreshold,
+    AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT: containerMemoryThreshold,
     // All three processes still share the one Render service cgroup and hostname.
     AUTO_PINGER_METRICS_SCOPE: "process",
   }));

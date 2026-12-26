@@ -35,6 +35,38 @@ test('physical PostgreSQL tables: restart, isolation, search, revision rollback 
   await tier.write('two',1,state());await tier.erase('one');assert.equal(await tier.read('one'),null);assert.deepEqual((await tier.read('two')).state,state());
  }finally{await pg.close();}
 });
+test('Telegram PostgreSQL tier serializes operations and retries a connection-limit error once',async()=>{
+ let connections=0,active=0,peakActive=0,endedPools=0,queries=0;
+ class LimitedPool{
+  constructor(options){assert.equal(options.max,1);}
+  on(){}
+  async end(){endedPools++;}
+  async connect(){
+   connections++;
+   if(connections===1)throw Object.assign(new Error('too many connections'),{code:'53300'});
+   active++;peakActive=Math.max(peakActive,active);
+   return {
+    async query(sql){
+     queries++;
+     const text=String(sql);
+     if(text.includes('pg_advisory_xact_lock'))return {rows:[]};
+     if(text.includes('to_regclass'))return {rows:[{name:null}]};
+     if(text.startsWith('SELECT pg_database_size'))return {rows:[{bytes:'1'}]};
+     return {rows:[]};
+    },
+    release(){active--;},
+   };
+  }
+ }
+ const tier=await postgresTier('postgresql://fake:fake@db.example/test',0,LimitedPool);
+ assert.deepEqual(await Promise.all([tier.databaseSize('one'),tier.databaseSize('two')]),['1','1']);
+ assert.equal(connections,3,'the initial 53300 failure is retried after a brief backoff; the queued second operation uses a later connection');
+ assert.equal(peakActive,1,'one Telegram tier never opens overlapping PostgreSQL clients');
+ assert.equal(active,0);
+ assert.equal(endedPools,2,'each operation releases its short-lived pool');
+ assert.ok(queries>0);
+ await tier.close();
+});
 test('legacy checkpoints migrate atomically without losing files, memory or other tenants',async()=>{
  const {pg,tier}=await fixture();try{
   await pg.exec('CREATE TABLE nish_checkpoints(tenant TEXT PRIMARY KEY,revision BIGINT,body JSONB)');

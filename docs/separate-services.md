@@ -50,23 +50,24 @@ Render's port. Telegram owns the one public listener. Logs are forwarded with th
 prefixes `[us-auto-pinger]`, `[us-2-auto-pinger]`, `[us-3-auto-pinger]`, and
 `[telegram-bot]`.
 
-Use these process admission settings on the Render service:
+Use these soft scheduler admission settings on the Render service:
 
 ```text
 AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT=10
-AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=50
+AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT=90
+AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=128
 ```
 
-These are **per-Auto-Pinger-process soft admission thresholds only**. Each worker samples
-its own Node process CPU usage and RSS. The 50 MB memory value is additional RSS growth
-above that worker's initial process-RSS baseline, so a normal Node runtime starting above
-50 MB does not immediately pause its queue. If its own growth reaches the allowance, that
-worker pauses admitting new work. Its pause log reports current RSS, startup baseline,
-measured growth, and the configured RSS threshold in MB. These are not hard CPU/RAM limits:
-in-flight pings continue, and the setting does not cap Telegram or impose an OS/provider
-limit. A hard per-process limit would require process-level cgroups or separate containers,
-which is outside this single-service setup. Render's service plan controls the hard CPU/RAM
-allocation and may throttle or restart the whole service if it is exhausted.
+These thresholds pause **new queue claims**; they do not terminate in-flight pings or
+impose an OS/provider limit. CPU is sampled per Node worker. Memory admission uses the
+shared service cgroup's actual memory usage, so all three Auto Pinger processes and the
+Telegram process contribute to the same 90% pressure threshold. Pause logs report the
+sampled container pressure and the configured threshold. If cgroup memory usage or its
+limit is unavailable, workers fall back to process RSS growth above each worker's initial
+sample; that fallback is clamped to at least 128 MB to avoid the prior false pauses from
+small Node RSS increases. The monitor cannot impose a hard per-process limit in this
+single-service setup; Render's plan controls the hard allocation and can throttle or
+restart the whole service if exhausted.
 
 Do not create three Render services or require three hostnames for these worker slots.
 Keep the existing shared Aiven database configuration and preserve the monitor rows,

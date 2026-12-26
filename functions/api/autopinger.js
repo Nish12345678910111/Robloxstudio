@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getUser } from "../_lib/auth.js";
+import { getUserOrThrow } from "../_lib/auth.js";
 import { json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import {
   AUTO_PINGER_MAX_INTERVAL_SECONDS,
@@ -274,7 +274,7 @@ function userSafeTargetError(error) {
 }
 
 export function createAutoPingerHandlers({
-  getUserImpl = getUser,
+  getUserImpl = getUserOrThrow,
   store = defaultStore,
   validateTargetImpl = validateTargetUrl,
   validateIcmpTargetImpl = validateIcmpTarget,

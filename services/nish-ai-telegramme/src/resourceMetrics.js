@@ -208,6 +208,7 @@ export function createAutoPingerProcessResourceSampler({
       memoryPercent: boundedPercent(rssBytes, snapshot.memoryLimitBytes),
       ...(includeProcessRssBytes ? {
         processRssBytes: rssBytes != null && rssBytes <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(rssBytes) : null,
+        containerMemoryPercent: boundedPercent(snapshot.memoryUsedBytes, snapshot.memoryLimitBytes),
       } : {}),
     });
   };

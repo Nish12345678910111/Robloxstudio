@@ -52,10 +52,22 @@ export async function postgresTier(url,index,PoolType){
    await client.query(`ALTER TABLE public.${legacyName} RENAME TO ${targetName}`);
   }
  }
- async function operation(tenant,action){
+ let operationTail=Promise.resolve();
+ function operation(tenant,action){
+  const task=operationTail.then(()=>runOperation(tenant,action));
+  operationTail=task.catch(()=>{});
+  return task;
+ }
+ async function runOperation(tenant,action){
   const pool=new Pool(options);pool.on('error',()=>{});let client;
   try{
-   client=await pool.connect();await client.query('BEGIN');
+   try{client=await pool.connect();}
+  catch(error){
+   if(error?.code!=='53300')throw error;
+   await new Promise(resolve=>setTimeout(resolve,500));
+   client=await pool.connect();
+  }
+  await client.query('BEGIN');
    await client.query('SELECT pg_advisory_xact_lock(179831, 7529)');
    await renameOwnedLegacyTables(client);
    for(const [name,definition,ownership] of [
@@ -129,6 +141,6 @@ export async function postgresTier(url,index,PoolType){
    if(r.rows.length>1)throw new Error('Ambiguous database filename');
    if(!r.rows.length)return null;const f=savedRow(r.rows[0]);return {id:f.id,filename:f.filename,raw:f.raw,extracted:f.extracted};
   }),
-  async close(){},
+  async close(){await operationTail;},
  };
 }
