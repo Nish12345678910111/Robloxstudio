@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { createAutoPingerHandlers, parseAutoPingerHealthTargets } from "../functions/api/autopinger.js";
+import { getPostgresPoolRegistry } from "../functions/_lib/postgres-pools.js";
 import { createAutoPingerHealthServer } from "../workers/suga/health.mjs";
 import { probeAutoPingerHealth } from "../workers/suga/security.js";
 import {
@@ -75,11 +76,12 @@ test("US-only Auto Pinger deployment documents one shared Render service, proces
   assert.match(deployment, /https:\/\/auto-ping-and-telegrame\.onrender\.com\/health\/autopinger/);
   assert.match(deployment, /one shared root health URL/i);
   assert.match(deployment, /AUTO_PINGER_HEALTH_URL=/);
-  assert.match(deployment, /initial process-RSS baseline/i);
+  assert.match(deployment, /initial\s+sample/i);
   assert.match(deployment, /AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT=10/);
-  assert.match(deployment, /AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=50/);
-  assert.match(deployment, /soft admission thresholds/i);
-  assert.match(deployment, /not hard/i);
+  assert.match(deployment, /AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT=90/);
+  assert.match(deployment, /AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=128/);
+  assert.match(deployment, /soft scheduler admission settings/i);
+  assert.match(deployment, /impose an OS\/provider limit/i);
   assert.match(deployment, /missing or stale worker remains\s+`unavailable`/);
   assert.match(deployment, /AUTO_PINGER_AUTH_KEY/);
   assert.match(deployment, /\/usr\/bin\/ping/);
@@ -262,6 +264,19 @@ test("unauthenticated monitor reads return a clean account gate without querying
   assert.match(page, /access === "guest"/);
   assert.match(page, /access === "signed-in"/);
   assert.match(page, /No monitor URLs are shown before your session is verified/);
+});
+
+test("an unavailable account database is not misreported as an invalid Auto Pinger session", async () => {
+  const logs = [];
+  const handlers = createAutoPingerHandlers({
+    getUserImpl: async () => { throw Object.assign(new Error("temporary PostgreSQL failure"), { code: "53300" }); },
+    logger: { warn: (...args) => logs.push(args) },
+  });
+  const response = await handlers.dispatch(request("/api/autopinger/monitors"), {}, ["monitors"], "GET");
+  const text = await response.text();
+  assert.equal(response.status, 503);
+  assert.doesNotMatch(text, /53300|temporary PostgreSQL failure/);
+  assert.ok(logs.some(([, fields]) => fields?.operation === "session_lookup"));
 });
 
 test("the API allowlists monitor fields and never persists submitted username, password, headers, or credentials", async () => {
@@ -776,6 +791,38 @@ test("a standalone health identity never fabricates process metrics when only th
   }
 });
 
+test("account and Auto Pinger APIs share one isolate-scoped PostgreSQL pool without closing it from the monitor store", async () => {
+  const databaseUrl = "postgres://shared:secret@account-db.aivencloud.com/shared-pool?sslmode=require";
+  const registry = getPostgresPoolRegistry("server");
+  const previous = registry.get(databaseUrl);
+  let connects = 0;
+  let ends = 0;
+  const pool = {
+    on() {},
+    async query() { return { rows: [] }; },
+    async connect() {
+      connects++;
+      return {
+        async query() { return { rows: [] }; },
+        release() {},
+      };
+    },
+    async end() { ends++; },
+  };
+  registry.set(databaseUrl, pool);
+  const store = createAutoPingerStore({ logger: { warn() {} } });
+  try {
+    assert.deepEqual(await store.listMonitors(OWNER, { AIVEN_DATABASE_URL: databaseUrl }), []);
+    await store.close();
+    assert.equal(connects, 1, "schema bootstrap and the monitor read use the registry's existing pool");
+    assert.equal(registry.get(databaseUrl), pool, "closing the request-scoped monitor store leaves the auth/session pool warm");
+    assert.equal(ends, 0);
+  } finally {
+    registry.delete(databaseUrl);
+    if (previous) registry.set(databaseUrl, previous);
+  }
+});
+
 test("concurrent Suga workers serialize the shared schema bootstrap with a database advisory lock", async () => {
   const database = {
     key: "AIVEN_DATABASE_URL",
@@ -1185,7 +1232,7 @@ test("monitor creation writes only the monitor and saved-result table on Aiven w
   assert.equal(poolOptionsSeen[0].max, 1);
   assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 5_000);
   assert.equal(poolOptionsSeen[0].maxLifetimeSeconds, undefined);
-  assert.equal(poolOptionsSeen[0].options, undefined);
+  assert.equal(poolOptionsSeen[0].options, "-c idle_session_timeout=30s");
   assert.ok(queries.every(call => call.hostname === "account-db.aivencloud.com"));
   assert.ok(queries.some(call => call.sql.includes(`public.${AUTO_PINGER_DATA_TABLE}`)));
   assert.ok(queries.every(call => !/nish_auto_pinger_account_shards/i.test(call.sql)));

@@ -28,8 +28,9 @@ const ENV = {
   AUTO_PINGER_REGION: "us",
   AUTO_PINGER_WORKER_ONLY: "false",
   AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT: "10",
-  AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: "50",
-  AUTO_PINGER_MAX_CONCURRENT_PINGS: "2",
+    AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: "50",
+    AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT: "87",
+    AUTO_PINGER_MAX_CONCURRENT_PINGS: "2",
   AUTO_PINGER_MAX_BUFFERED_MONITORS: "25",
   AUTO_PINGER_AUTH_KEY: "e".repeat(64),
   TELEGRAM_BOT_TOKEN: "telegram-secret",
@@ -136,6 +137,7 @@ test("combined Suga creates three isolated worker environments and one Telegram 
     assert.equal(worker.AUTO_PINGER_MAX_BUFFERED_MONITORS, "25");
     assert.equal(worker.AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT, "10");
     assert.equal(worker.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB, "50");
+    assert.equal(worker.AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT, "87");
     assert.equal(worker.AUTO_PINGER_METRICS_SCOPE, "process");
     assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined, "worker children do not need the public-listener auth key");
     assert.equal(worker.AUTO_PINGER_WORKER_ONLY, undefined);
@@ -151,11 +153,13 @@ test("combined Suga creates three isolated worker environments and one Telegram 
   const defaultWorkers = combinedServiceEnvironments({ ...ENV,
     AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT: undefined,
     AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: undefined,
+    AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT: undefined,
   }).workers;
   assert.deepEqual(defaultWorkers.map(worker => [
     worker.AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT,
     worker.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB,
-  ]), [["10", "50"], ["10", "50"], ["10", "50"]]);
+    worker.AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT,
+  ]), [["10", "128", "90"], ["10", "128", "90"], ["10", "128", "90"]]);
 
   assert.equal(shouldRunSugaWorkerOnly({ AUTO_PINGER_WORKER_ONLY: "true" }), true);
   assert.equal(shouldRunSugaWorkerOnly({ AUTO_PINGER_WORKER_ONLY: "1" }), true);
@@ -214,6 +218,7 @@ test("one combined Suga service spawns three labeled worker processes and Telegr
     assert.equal(worker.AUTO_PINGER_MAX_BUFFERED_MONITORS, "25");
     assert.equal(worker.AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT, "10");
     assert.equal(worker.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB, "50");
+    assert.equal(worker.AUTO_PINGER_CONTAINER_MEMORY_THRESHOLD_PERCENT, "87");
     assert.equal(worker.AIVEN_DATABASE_URL, ENV.AIVEN_DATABASE_URL);
     assert.equal(worker.AUTO_PINGER_AUTH_KEY, undefined);
     assert.equal(worker.HOST, undefined);
