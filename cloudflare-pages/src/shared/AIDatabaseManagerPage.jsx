@@ -68,6 +68,7 @@ export default function AIDatabaseManagerPage() {
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [memoryError, setMemoryError] = useState("");
   const memoryLoadRef = useRef(0);
+  const bootstrapReadyRef = useRef(false);
   const previewUrlRef = useRef("");
   const uploadRef = useRef(null);
 
@@ -79,48 +80,76 @@ export default function AIDatabaseManagerPage() {
 
   const loadDatabases = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setPhase("loading");
+    const saved = getSelectedAIDatabase();
+    const query = new URLSearchParams({ include: "manager", ...(saved ? { database: saved } : {}) });
     try {
-      const result = await aiDatabaseRequest(API);
-      if (!result.response.ok || result.data?.ok !== true) {
-        if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") {
-          setPhase("preview");
-          setDatabases([]);
-          setDatabase("");
-          setListing(null);
-          reportClientIssue("file_vault", "account_required");
-          return false;
-        }
-        if (result.response.status === 401) {
-          setPhase("login");
-          setDatabases([]);
-          setDatabase("");
-          setListing(null);
-          return false;
-        }
-        if (result.response.status === 403 && result.data?.code === "AI_DATABASE_OWNER_REQUIRED") {
-          setPhase("forbidden");
-          setDatabases([]);
-          setDatabase("");
-          setListing(null);
-          setPassword("");
-          return false;
-        }
-        throw new Error(formatAIDatabaseError(result, "Could not load file vaults."));
+      const result = await aiDatabaseRequest(`${API}?${query}`);
+      if (result.response.status === 401 && result.data?.code === "AI_DATABASE_ACCOUNT_REQUIRED") {
+        bootstrapReadyRef.current = false;
+        setPhase("preview");
+        setDatabases([]);
+        setDatabase("");
+        setListing(null);
+        reportClientIssue("file_vault", "account_required");
+        return false;
       }
-      if (!Array.isArray(result.data.databases)) throw new Error("File vault data was unavailable.");
+      if (result.response.status === 401) {
+        bootstrapReadyRef.current = false;
+        setPhase("login");
+        setDatabases([]);
+        setDatabase("");
+        setListing(null);
+        setNotice(result.data?.code === "AI_DATABASE_WEB_SESSION_EXPIRED"
+          ? "Your file-access session expired. Unlock the file manager again to continue."
+          : "Sign in again to continue to the private file manager.", "warning");
+        return false;
+      }
+      if (result.response.status === 403 && result.data?.code === "AI_DATABASE_OWNER_REQUIRED") {
+        bootstrapReadyRef.current = false;
+        setPhase("forbidden");
+        setDatabases([]);
+        setDatabase("");
+        setListing(null);
+        setPassword("");
+        return false;
+      }
+      if (!Array.isArray(result.data?.databases)) {
+        const safeMessage = result.data?.code === "AI_DATABASE_ACCOUNT_SESSION_UNAVAILABLE"
+          ? "We could not verify your account session. Private file access is paused; please try again shortly."
+          : "The private file service is temporarily unavailable. Please try again shortly.";
+        throw new Error(safeMessage);
+      }
+      if (!result.response.ok && result.response.status < 500) throw new Error("Could not load file vaults.");
+
       const entries = result.data.databases;
-      const saved = getSelectedAIDatabase();
-      const selected = entries.some(item => item.id === saved) ? saved : entries[0]?.id || "";
+      const serverSelected = String(result.data.selectedDatabase || "");
+      const selected = entries.some(item => item.id === serverSelected)
+        ? serverSelected
+        : entries.some(item => item.id === saved) ? saved : entries[0]?.id || "";
+      const fileError = String(result.data.fileError || "");
+      const memoryError = String(result.data.memoryError || "");
+      memoryLoadRef.current++;
+      bootstrapReadyRef.current = Boolean(selected);
       setDatabases(entries);
       setDatabase(selected);
       if (selected) setSelectedAIDatabase(selected);
+      setListing(result.data.fileListing?.ok === true ? result.data.fileListing : null);
+      setFilesError(fileError);
+      setMemoryNotes(Array.isArray(result.data.memoryNotes) ? result.data.memoryNotes.filter(note => typeof note === "string") : []);
+      setMemoryError(memoryError);
+      setMemoryLoading(false);
       setPhase("ready");
       clearClientIssue("file_vault", "account_required");
-      resolveClientIssue("file_vault", "service_unavailable");
-      if (!entries.length) setNotice("No file vaults are available yet. Please try again later or contact support.", "warning");
-      else if (!silent) setNotice("File storage details stay protected; this page only receives the information needed to manage your files.", "success");
+      if (!fileError && !memoryError) resolveClientIssue("file_vault", "service_unavailable");
+      else {
+        reportClientIssue("file_vault", "service_unavailable");
+        setNotice(fileError || memoryError, "error");
+      }
+      if (!entries.length) setNotice("No private file areas are available yet. Please try again later or contact support.", "warning");
       return true;
-    } catch {
+    } catch (error) {
+      bootstrapReadyRef.current = false;
+      memoryLoadRef.current++;
       setPhase("error");
       setDatabases([]);
       setDatabase("");
@@ -128,8 +157,10 @@ export default function AIDatabaseManagerPage() {
       setFilesError("");
       setPassword("");
       setMemoryNotes([]);
+      setMemoryError("");
+      setMemoryLoading(false);
       reportClientIssue("file_vault", "service_unavailable");
-      setNotice("The private file service is unavailable. No database fallback was attempted.", "error");
+      setNotice(safeManagerMessage(error, "The private file service is temporarily unavailable. Please try again shortly."), "error");
       return false;
     }
   }, [setNotice]);
@@ -212,6 +243,10 @@ export default function AIDatabaseManagerPage() {
   useEffect(() => { void loadDatabases(); }, [loadDatabases]);
   useEffect(() => {
     if (phase === "ready" && database) {
+      if (bootstrapReadyRef.current) {
+        bootstrapReadyRef.current = false;
+        return;
+      }
       memoryLoadRef.current++;
       setMemoryBusy(false);
       setMemoryNotes([]);
@@ -481,21 +516,21 @@ export default function AIDatabaseManagerPage() {
       product="Private File Vault"
       title="Private file service is offline"
       description="Vault listing, upload, download, preview, website snapshot, and memory actions are paused. You can still navigate to public productions."
-      note="No saved vault data is shown, and the offline view does not read or write a database or use an Aiven fallback."
+      note="No private file information is shown or changed while this service is unavailable."
       icon="!"
       links={[{ href: "/nishaichat/login?next=%2Fnishaichat%2Fapi%2Fweb", label: "Account sign-in" }, { href: "/home/productions", label: "Browse public productions" }]}
       onRetry={() => void loadDatabases()}
     />}
 
     {phase === "ready" && <>
-      {!databases.length ? <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon">⌘</span><h2>No file vaults are available</h2><p>Private file storage is temporarily unavailable. Please try again later or contact support.</p><a href="/nishaichat/">Return to Nish AI Chat</a></section> : <>
-        <section className="aidb-db-strip" aria-label="Available file vaults">{databases.map((item, index) => <button key={item.id} type="button" disabled={busy} onClick={() => { if (database === item.id) return; memoryLoadRef.current++; setMemoryBusy(false); setMemoryLoading(false); setMemoryNotes([]); setMemoryError(""); setFilesError(""); setDatabase(item.id); setSelectedAIDatabase(item.id); setListing(null); setSearch(""); closePreview(); }} className={`aidb-db-card${database === item.id ? " is-active" : ""}`} aria-pressed={database === item.id}><span className="aidb-db-index">{String(item.index ?? index + 1).padStart(2, "0")}</span><span><b>{fileVaultLabel(databases, item.id)}</b><small>{item.available === false || (item.id === database && filesError) ? "Temporarily unavailable" : item.id === database && listing ? `${item.maxFiles || 50} file slots · ready` : `${item.maxFiles || 50} file slots · available`}</small></span><i aria-hidden="true">{database === item.id ? "●" : "○"}</i></button>)}</section>
+      {!databases.length ? <section className="aidb-panel aidb-empty"><span className="aidb-empty-icon">⌘</span><h2>No file vaults are available</h2><p>The private file service is temporarily unavailable. Please try again later or contact support.</p><a href="/nishaichat/">Return to Nish AI Chat</a></section> : <>
+        <section className="aidb-db-strip" aria-label="Available file vaults">{databases.map((item, index) => <button key={item.id} type="button" disabled={busy} onClick={() => { if (database === item.id) return; bootstrapReadyRef.current = false; memoryLoadRef.current++; setMemoryBusy(false); setMemoryLoading(false); setMemoryNotes([]); setMemoryError(""); setFilesError(""); setDatabase(item.id); setSelectedAIDatabase(item.id); setListing(null); setSearch(""); closePreview(); }} className={`aidb-db-card${database === item.id ? " is-active" : ""}`} aria-pressed={database === item.id}><span className="aidb-db-index">{String(item.index ?? index + 1).padStart(2, "0")}</span><span><b>{fileVaultLabel(databases, item.id)}</b><small>{item.available === false || (item.id === database && filesError) ? "Temporarily unavailable" : item.id === database && listing ? `${item.maxFiles || 50} file slots · ready` : `${item.maxFiles || 50} file slots · available`}</small></span><i aria-hidden="true">{database === item.id ? "●" : "○"}</i></button>)}</section>
 
         <section className="aidb-workspace">
           <div className="aidb-main-column">
             <section className="aidb-panel aidb-usage-panel">
               <div className="aidb-section-heading"><div><div className="aidb-eyebrow">SELECTED VAULT</div><h2>{fileVaultLabel(databases, database)}</h2></div><button type="button" className="aidb-refresh" onClick={() => void refreshFiles(database)} disabled={busy}>↻ Refresh</button></div>
-              <div className="aidb-usage-row"><span>Application storage used</span><b>{formatAIDatabaseBytes(storageUsed)} <small>/ {formatAIDatabaseBytes(storageMaximum)}</small></b></div>
+              <div className="aidb-usage-row"><span>File space used</span><b>{formatAIDatabaseBytes(storageUsed)} <small>/ {formatAIDatabaseBytes(storageMaximum)}</small></b></div>
               <div className="aidb-meter" role="progressbar" aria-label="File vault storage used" aria-valuemin="0" aria-valuemax={storageMaximum || 1} aria-valuenow={storageUsed}><span style={{ width: `${storagePercent}%` }} /></div>
               <div className="aidb-usage-foot"><span>{formatAIDatabaseBytes(Number(listing?.fileStorageRemainingBytes) || 0)} remaining</span><span>{Number(listing?.fileCount) || 0} / {Number(listing?.maxFiles || activeDatabase?.maxFiles) || 50} files</span></div>
               {listing?.olderFilesUnavailable === true && <div className="aidb-migration-status" role="status"><b>Some older files are not available yet</b><span>Your original files remain unchanged. Please try again later or contact support.</span></div>}
@@ -539,7 +574,7 @@ export default function AIDatabaseManagerPage() {
             </section>
           </div>
 
-          <aside className="aidb-side-column"><section className="aidb-panel aidb-ai-card"><div className="aidb-ai-orbit" aria-hidden="true">✧</div><div className="aidb-eyebrow">READY FOR NISH AI</div><h2>Ask with your files</h2><p>In chat, select <b>{currentVaultName}</b> and ask for a file by name or topic. Nish AI can search matching filenames and extracted content, read supported documents, and combine those results with a public webpage you provide.</p><a href="/nishaichat/">Open Nish AI Chat <span aria-hidden="true">→</span></a></section><section className="aidb-panel aidb-safety-card"><div className="aidb-eyebrow">PRIVATE BY DESIGN</div><ul><li>Private file storage details stay protected.</li><li>Original uploads are kept in their original format.</li><li>Downloads are private and require this session.</li><li>Unsupported binary content is never sent to AI as if it were text.</li><li>Extracted file and webpage content is marked untrusted.</li></ul></section></aside>
+          <aside className="aidb-side-column"><section className="aidb-panel aidb-ai-card"><div className="aidb-ai-orbit" aria-hidden="true">✧</div><div className="aidb-eyebrow">READY FOR NISH AI</div><h2>Ask with your files</h2><p>In chat, select <b>{currentVaultName}</b> and ask for a file by name or topic. Nish AI can search matching filenames and extracted content, read supported documents, and combine those results with a public webpage you provide.</p><a href="/nishaichat/">Open Nish AI Chat <span aria-hidden="true">→</span></a></section><section className="aidb-panel aidb-safety-card"><div className="aidb-eyebrow">PRIVATE BY DESIGN</div><ul><li>Private file details are visible only to this account.</li><li>Original uploads are kept in their original format.</li><li>Downloads are private and require this session.</li><li>Unsupported binary content is never sent to AI as if it were text.</li><li>Extracted file and webpage content is marked untrusted.</li></ul></section></aside>
         </section>
       </>}
     </>}

@@ -530,7 +530,7 @@ export default function AutoPingerPage() {
         product="Auto Pinger"
         title="Saved monitor service is offline"
         description="The production remains visible, but monitor list, save, edit, delete, and check actions are paused until the account service is available."
-        note="This view does not use a local database copy or an Aiven fallback, and it does not read or write monitor data."
+        note="No monitor URLs, check results, or server settings are shown or changed while this service is unavailable."
         icon="!"
         links={[{ href: loginUrl, label: "Account sign-in" }, { href: "/home/productions", label: "Browse public productions" }]}
         onRetry={() => { clearClientIssue("autopinger", "service_unavailable"); clearClientIssue("account", "session_unavailable"); window.location.reload(); }}

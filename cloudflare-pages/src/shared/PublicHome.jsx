@@ -141,6 +141,7 @@ function LiveTelemetry({ presence, deployment }) {
 }
 
 export default function PublicHome({ deployment = "cloudflare", presence = null }) {
+  const serviceStatusEndpoint = deployment === "vercel" ? "/api/public-service-status" : "/api/service-status";
   const featuredProjects = getFeaturedProjects(deployment);
   const publishedProjectCount = featuredProjects.filter(project => project.status === "PUBLISHED").length;
   const lockedProjectCount = featuredProjects.filter(project => project.status === "LOCKED").length;
@@ -254,7 +255,7 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
           <div className="np-monitoring-grid">
             <LiveTelemetry presence={presence} deployment={deployment} />
-            <ClientIssuePanel />
+            <ClientIssuePanel endpoint={serviceStatusEndpoint} />
           </div>
           <div className="np-projects-heading">
             <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">Three productions.<br /><em>Access clearly shown.</em></h2><p>Cloud Phone and Nish Chat require administrator access; Nish AI Chat remains available.</p></div>

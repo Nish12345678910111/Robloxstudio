@@ -5,7 +5,7 @@ import { appendSessionCookie, clientIp, json, readLimitedBody, sameOrigin } from
 import { safeDatabaseErrorDetails } from "../_lib/db-diagnostics.js";
 
 const AUTH_BUSY = "Login is temporarily unavailable. Please try again shortly.";
-const SESSION_SETUP = "Login setup is incomplete: configure a random SESSION_SECRET containing at least 32 UTF-8 bytes or verify that the existing DATABASE_CONNECTION_KEY is set to at least 32 bytes.";
+const SESSION_SETUP = "Secure sign-in is temporarily unavailable. Please try again later or contact support.";
 const AUTH_MAX_BODY_BYTES = 8_192;
 export const AUTH_MAX_PASSWORD_CHARS = 256;
 const ACCOUNT_LOGIN_LIMIT = 30;

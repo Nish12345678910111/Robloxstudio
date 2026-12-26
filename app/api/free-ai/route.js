@@ -1,3 +1,4 @@
+import { after } from "next/server.js";
 import {
   onRequestFreeGet,
   onRequestFreeOptions,
@@ -5,6 +6,7 @@ import {
 } from "../../../functions/api/ai-chat.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 import { json } from "../../../functions/_lib/http.js";
+import { observeAIServiceResponse } from "../service-issue-monitor.js";
 
 async function browsePublicPage(...args) {
   const { browsePublicPage: renderPublicPage } = await import("../ai-chat/headless-browser.js");
@@ -128,7 +130,7 @@ export async function POST(request) {
 
   try {
     const response = await onRequestFreePost({ request, env, browserImpl: browsePublicPage, publicJsonImpl: fetchPublicJson });
-    return holdCapacityUntilResponseEnds(response, release);
+    return holdCapacityUntilResponseEnds(observeAIServiceResponse(response, "free_ai", env, { scheduleImpl: task => after(task) }), release);
   } catch (error) {
     release();
     throw error;

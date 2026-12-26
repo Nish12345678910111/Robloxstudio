@@ -22,6 +22,9 @@ import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connectio
 import { safeDatabaseErrorDetails } from "../../../functions/_lib/db-diagnostics.js";
 import { dispatchAIDatabaseRequest } from "../../../functions/api/ai-database.js";
 import { dispatchAutoPingerRequest } from "../../../functions/api/autopinger.js";
+import { onRequestGet as serviceStatusGet } from "../../../functions/api/service-status.js";
+import { after } from "next/server.js";
+import { classifyBackendApiPath, reportServerIssue, resolveServerIssue } from "../../../functions/_lib/server-issue-feed.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,6 +32,12 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const env = process.env;
+function scheduleServerTask(callback) {
+  if (typeof callback !== "function") return;
+  try { after(callback); }
+  catch { void Promise.resolve().then(callback).catch(() => {}); }
+}
+
 async function dispatch(request, context, method) {
   const proxyMarker = request.headers.get("x-ncp-api-proxy");
   const trustedPagesProxy = proxyMarker === "cloudflare-pages" &&
@@ -51,6 +60,9 @@ async function dispatch(request, context, method) {
   if (parts[0] === "autopinger") {
     if (!trustedPagesProxy) return json({ error: "not found" }, 404);
     return dispatchAutoPingerRequest(request, env, parts.slice(1), method);
+  }
+  if (parts.length === 1 && parts[0] === "service-status" && method === "GET") {
+    return serviceStatusGet({ request, env, scheduleImpl: scheduleServerTask });
   }
   if (parts.length === 1 && parts[0] === "auth" && method === "POST") {
     return authPost({ request, env });
@@ -144,10 +156,27 @@ async function dispatch(request, context, method) {
   return json({ error: "not found" }, 404);
 }
 
-export const GET = (request, context) => dispatch(request, context, "GET");
-export const HEAD = (request, context) => dispatch(request, context, "HEAD");
-export const POST = (request, context) => dispatch(request, context, "POST");
-export const PUT = (request, context) => dispatch(request, context, "PUT");
-export const DELETE = (request, context) => dispatch(request, context, "DELETE");
-export const PATCH = (request, context) => dispatch(request, context, "PATCH");
-export const OPTIONS = (request, context) => dispatch(request, context, "OPTIONS");
+async function dispatchWithServerIssueReporting(request, context, method) {
+  let service = "";
+  try { service = classifyBackendApiPath(new URL(request.url).pathname); } catch {}
+  try {
+    const response = await dispatch(request, context, method);
+    if (service && response.status >= 500) {
+      scheduleServerTask(() => reportServerIssue(service, "service_unavailable", env));
+    } else if (service && response.status >= 200 && response.status < 400) {
+      scheduleServerTask(() => resolveServerIssue(service, "service_unavailable", env));
+    }
+    return response;
+  } catch (error) {
+    if (service) scheduleServerTask(() => reportServerIssue(service, "service_unavailable", env));
+    throw error;
+  }
+}
+
+export const GET = (request, context) => dispatchWithServerIssueReporting(request, context, "GET");
+export const HEAD = (request, context) => dispatchWithServerIssueReporting(request, context, "HEAD");
+export const POST = (request, context) => dispatchWithServerIssueReporting(request, context, "POST");
+export const PUT = (request, context) => dispatchWithServerIssueReporting(request, context, "PUT");
+export const DELETE = (request, context) => dispatchWithServerIssueReporting(request, context, "DELETE");
+export const PATCH = (request, context) => dispatchWithServerIssueReporting(request, context, "PATCH");
+export const OPTIONS = (request, context) => dispatchWithServerIssueReporting(request, context, "OPTIONS");

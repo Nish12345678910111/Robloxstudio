@@ -1,11 +1,9 @@
-import { FREE_AI_API_PATH } from "./free-ai-models.js";
-
 const MAX_CLIENT_ISSUES = 12;
+const MAX_ISSUE_AGE_MS = 24 * 60 * 60 * 1000;
 const EMPTY_ISSUES = Object.freeze([]);
 
-// This is a local, in-memory status feed. Only fixed, reviewed issue codes and
-// copy can enter it; request URLs, response bodies, account values, and errors
-// are intentionally never retained or sent anywhere.
+// Small in-memory flags used by individual pages to pause protected controls.
+// Cross-production reporting is sourced only from the server status endpoint.
 const ISSUE_COPY = Object.freeze({
   account: Object.freeze({
     session_unavailable: Object.freeze({ label: "Account", message: "Account status could not be verified. Account-only actions are paused.", severity: "error" }),
@@ -25,11 +23,11 @@ const ISSUE_COPY = Object.freeze({
   }),
   ai_chat: Object.freeze({
     account_required: Object.freeze({ label: "Nish AI Chat", message: "The saved workspace needs a verified account. Public Free AI remains a separate option.", severity: "info" }),
-    service_unavailable: Object.freeze({ label: "Nish AI Chat", message: "The account-backed AI service is unavailable. Private database access remains protected; no anonymous fallback is enabled.", severity: "error" }),
+    service_unavailable: Object.freeze({ label: "Nish AI Chat", message: "The AI service is temporarily unavailable. Existing private content stays protected.", severity: "error" }),
     memory_unavailable: Object.freeze({ label: "Account memory", message: "Account memory could not be verified. Memory writes are paused; chat history remains separate.", severity: "error" }),
   }),
   file_vault: Object.freeze({
-    service_unavailable: Object.freeze({ label: "Private File Vault", message: "The private file service is unavailable. Stored file and memory actions are paused.", severity: "error" }),
+    service_unavailable: Object.freeze({ label: "Private File Vault", message: "Private file access is temporarily unavailable. File and memory actions are paused.", severity: "error" }),
     account_required: Object.freeze({ label: "Private File Vault", message: "A verified authorized account is required. No private file details were loaded.", severity: "info" }),
   }),
   ai_artifacts: Object.freeze({
@@ -37,7 +35,7 @@ const ISSUE_COPY = Object.freeze({
   }),
   pdf_studio: Object.freeze({
     account_required: Object.freeze({ label: "PDF Studio AI", message: "AI requests need a verified account. Local PDF tools remain available.", severity: "info" }),
-    ai_unavailable: Object.freeze({ label: "PDF Studio AI", message: "AI actions are unavailable. Local PDF processing remains available; no database fallback is used.", severity: "error" }),
+    ai_unavailable: Object.freeze({ label: "PDF Studio AI", message: "AI actions are unavailable. Local PDF processing remains available.", severity: "error" }),
     local_operation_failed: Object.freeze({ label: "PDF Studio", message: "A local PDF operation could not complete. The file stays in this browser.", severity: "warning" }),
   }),
   cloud_phone: Object.freeze({
@@ -65,65 +63,12 @@ const ISSUE_COPY = Object.freeze({
   }),
 });
 
-const ISSUE_SESSION_KEY = "nish-client-issues-v1";
-const MAX_ISSUE_AGE_MS = 24 * 60 * 60 * 1000;
 const subscribers = new Set();
-const installedFetchMonitors = new WeakMap();
-const installedErrorMonitors = new WeakMap();
+let issues = EMPTY_ISSUES;
 
 function copyFor(service, code) {
-  if (typeof service !== "string" || typeof code !== "string") return null;
-  if (!Object.hasOwn(ISSUE_COPY, service)) return null;
-  const serviceCopy = ISSUE_COPY[service];
-  return Object.hasOwn(serviceCopy, code) ? serviceCopy[code] : null;
-}
-
-function issueSessionStorage() {
-  try { return globalThis.window?.sessionStorage || null; }
-  catch { return null; }
-}
-
-function loadPersistedIssues() {
-  const storage = issueSessionStorage();
-  if (!storage?.getItem) return EMPTY_ISSUES;
-  try {
-    const stored = JSON.parse(storage.getItem(ISSUE_SESSION_KEY) || "null");
-    if (!Array.isArray(stored)) return EMPTY_ISSUES;
-    const now = Date.now();
-    const safe = stored.slice(-MAX_CLIENT_ISSUES).flatMap(item => {
-      const copy = copyFor(item?.service, item?.code);
-      const status = item?.status === "resolved" ? "resolved" : item?.status === "active" ? "active" : "";
-      const updatedAt = Number(item?.updatedAt);
-      const firstSeenAt = Number(item?.firstSeenAt);
-      if (!copy || !status || !Number.isFinite(updatedAt) || !Number.isFinite(firstSeenAt) || updatedAt > now + 60_000 || now - updatedAt > MAX_ISSUE_AGE_MS) return [];
-      return [Object.freeze({
-        id: `${item.service}:${item.code}`,
-        service: item.service,
-        code: item.code,
-        label: copy.label,
-        message: status === "resolved" ? `${copy.message} Recovery was observed.` : copy.message,
-        severity: copy.severity,
-        status,
-        firstSeenAt,
-        updatedAt,
-      })];
-    });
-    return safe.length ? Object.freeze(safe) : EMPTY_ISSUES;
-  } catch { return EMPTY_ISSUES; }
-}
-
-let issues = loadPersistedIssues();
-
-function persistIssues() {
-  const storage = issueSessionStorage();
-  if (!storage?.setItem) return;
-  try {
-    if (!issues.length) {
-      storage.removeItem?.(ISSUE_SESSION_KEY);
-      return;
-    }
-    storage.setItem(ISSUE_SESSION_KEY, JSON.stringify(issues.map(({ service, code, status, firstSeenAt, updatedAt }) => ({ service, code, status, firstSeenAt, updatedAt }))));
-  } catch {}
+  if (typeof service !== "string" || typeof code !== "string" || !Object.hasOwn(ISSUE_COPY, service)) return null;
+  return Object.hasOwn(ISSUE_COPY[service], code) ? ISSUE_COPY[service][code] : null;
 }
 
 function notify() {
@@ -138,20 +83,14 @@ export function subscribeToClientIssues(callback) {
   return () => subscribers.delete(callback);
 }
 
-export function getClientIssuesSnapshot() {
-  return issues;
-}
-
-export function getClientIssuesServerSnapshot() {
-  return EMPTY_ISSUES;
-}
+export function getClientIssuesSnapshot() { return issues; }
+export function getClientIssuesServerSnapshot() { return EMPTY_ISSUES; }
 
 export function pruneExpiredClientIssues(now = Date.now()) {
   const timestamp = Number.isFinite(Number(now)) ? Number(now) : Date.now();
   const fresh = issues.filter(item => Number.isFinite(item.updatedAt) && timestamp - item.updatedAt <= MAX_ISSUE_AGE_MS);
   if (fresh.length === issues.length) return false;
   issues = fresh.length ? Object.freeze(fresh) : EMPTY_ISSUES;
-  persistIssues();
   notify();
   return true;
 }
@@ -163,18 +102,10 @@ export function reportClientIssue(service, code, now = Date.now()) {
   const timestamp = Number.isFinite(Number(now)) ? Number(now) : Date.now();
   const existing = issues.find(item => item.id === id);
   const next = Object.freeze({
-    id,
-    service,
-    code,
-    label: copy.label,
-    message: copy.message,
-    severity: copy.severity,
-    status: "active",
-    firstSeenAt: existing?.firstSeenAt || timestamp,
-    updatedAt: timestamp,
+    id, service, code, label: copy.label, message: copy.message, severity: copy.severity,
+    status: "active", firstSeenAt: existing?.firstSeenAt || timestamp, updatedAt: timestamp,
   });
   issues = Object.freeze([...issues.filter(item => item.id !== id), next].slice(-MAX_CLIENT_ISSUES));
-  persistIssues();
   notify();
   return true;
 }
@@ -189,7 +120,6 @@ export function resolveClientIssue(service, code, now = Date.now()) {
   issues = Object.freeze(issues.map(item => item.id === id
     ? Object.freeze({ ...item, status: "resolved", message: `${copy.message} Recovery was observed.`, updatedAt: timestamp })
     : item));
-  persistIssues();
   notify();
   return true;
 }
@@ -199,8 +129,7 @@ export function clearClientIssue(service, code) {
   const id = `${service}:${code}`;
   const next = issues.filter(item => item.id !== id);
   if (next.length === issues.length) return false;
-  issues = Object.freeze(next);
-  persistIssues();
+  issues = next.length ? Object.freeze(next) : EMPTY_ISSUES;
   notify();
   return true;
 }
@@ -209,120 +138,13 @@ export function clearResolvedClientIssues() {
   const next = issues.filter(item => item.status === "active");
   if (next.length === issues.length) return false;
   issues = next.length ? Object.freeze(next) : EMPTY_ISSUES;
-  persistIssues();
   notify();
   return true;
 }
 
-function sameOriginApiPath(input, target) {
-  const origin = target?.location?.origin;
-  if (typeof origin !== "string" || !origin) return null;
-  const raw = typeof input === "string" || input instanceof URL ? input : input?.url;
-  if (typeof raw !== "string" && !(raw instanceof URL)) return null;
-  try {
-    const url = new URL(String(raw), origin);
-    if (url.origin !== origin || (!url.pathname.startsWith("/api/") && url.pathname !== FREE_AI_API_PATH)) return null;
-    return url.pathname;
-  } catch { return null; }
-}
-
-function issueForApiPath(path) {
-  if (path === FREE_AI_API_PATH) return ["free_ai", "service_unavailable"];
-  if (path === "/api/auth") return null;
-  if (path === "/api/me" || path === "/api/logout") return ["account", "session_unavailable"];
-  if (path === "/api/users/presence") return null;
-  if (path === "/api/autopinger/servers/latency") return ["servers", "health_unavailable"];
-  if (path.startsWith("/api/autopinger/")) return ["autopinger", "service_unavailable"];
-  if (path === "/api/ai-database" || path.startsWith("/api/ai-database/")) return ["file_vault", "service_unavailable"];
-  if (path === "/api/ai-chat") return ["ai_chat", "service_unavailable"];
-  if (path === "/api/ai-memory" || path.startsWith("/api/ai-memory/")) return ["ai_chat", "memory_unavailable"];
-  if (path === "/api/ai-artifacts" || path.startsWith("/api/ai-artifacts/")) return ["ai_artifacts", "service_unavailable"];
-  if (path === "/api/vision" || path === "/api/file-extract" || path === "/api/youtube-captions") return ["production", "service_unavailable"];
-  if (path.startsWith("/api/phones")) return ["cloud_phone", "service_unavailable"];
-  if (path === "/api/friends" || path.startsWith("/api/friends/") || path === "/api/message-requests" || path.startsWith("/api/message-requests/") || path === "/api/push" || path === "/api/chat" || path.startsWith("/api/chat/") || path === "/api/users" || path.startsWith("/api/users/")) return ["nish_chat", "service_unavailable"];
-  if (path === "/api/presence/snapshot") return ["telemetry", "snapshot_unavailable"];
-  if (path === "/api/presence") return null;
-  return ["production", "service_unavailable"];
-}
-
-function resolveApiIssue(path) {
-  const issue = issueForApiPath(path);
-  if (issue?.[0] === "production") {
-    resolveClientIssue(...issue);
-    return;
-  }
-  if (path === FREE_AI_API_PATH) resolveClientIssue("free_ai", "service_unavailable");
-  else if (path === "/api/ai-chat") resolveClientIssue("ai_chat", "service_unavailable");
-  else if (path === "/api/me" || path === "/api/logout") resolveClientIssue("account", "session_unavailable");
-  else if (path.startsWith("/api/autopinger/servers/latency")) resolveClientIssue("servers", "health_unavailable");
-  else if (path.startsWith("/api/autopinger/")) resolveClientIssue("autopinger", "service_unavailable");
-  else if (path === "/api/ai-database" || path.startsWith("/api/ai-database/")) resolveClientIssue("file_vault", "service_unavailable");
-  else if (path === "/api/ai-memory" || path.startsWith("/api/ai-memory/")) resolveClientIssue("ai_chat", "memory_unavailable");
-  else if (path === "/api/ai-artifacts" || path.startsWith("/api/ai-artifacts/")) resolveClientIssue("ai_artifacts", "service_unavailable");
-  else if (path === "/api/phones" || path.startsWith("/api/phones/")) resolveClientIssue("cloud_phone", "service_unavailable");
-  else if (path === "/api/friends" || path.startsWith("/api/friends/") || path === "/api/message-requests" || path.startsWith("/api/message-requests/") || path === "/api/push" || path === "/api/chat" || path.startsWith("/api/chat/") || path === "/api/users" || path.startsWith("/api/users/")) resolveClientIssue("nish_chat", "service_unavailable");
-  else if (path === "/api/presence/snapshot") resolveClientIssue("telemetry", "snapshot_unavailable");
-}
-
-export function installClientApiIssueMonitor(target = globalThis.window) {
-  if (!target || typeof target !== "object" || typeof target.fetch !== "function" || !target.location?.origin) return () => {};
-  const existing = installedFetchMonitors.get(target);
-  if (existing) return existing.cleanup;
-  const originalFetch = target.fetch;
-  const wrappedFetch = function monitoredFetch(input, init) {
-    const path = sameOriginApiPath(input, target);
-    const issue = path ? issueForApiPath(path) : null;
-    let result;
-    try { result = originalFetch.call(target, input, init); }
-    catch (error) {
-      if (issue && error?.name !== "AbortError") reportClientIssue(...issue);
-      return Promise.reject(error);
-    }
-    if (!path || !issue) return result;
-    return Promise.resolve(result).then(response => {
-      if (response && Number(response.status) >= 500) reportClientIssue(...issue);
-      else if (response) resolveApiIssue(path);
-      return response;
-    }, error => {
-      if (error?.name !== "AbortError") reportClientIssue(...issue);
-      throw error;
-    });
-  };
-  try { target.fetch = wrappedFetch; } catch { return () => {}; }
-  let active = true;
-  const cleanup = () => {
-    if (!active) return;
-    active = false;
-    if (target.fetch === wrappedFetch) {
-      try { target.fetch = originalFetch; } catch {}
-    }
-    installedFetchMonitors.delete(target);
-  };
-  installedFetchMonitors.set(target, { cleanup, wrappedFetch });
-  return cleanup;
-}
-
-export function installGlobalClientErrorMonitor(target = globalThis.window) {
-  if (!target || typeof target !== "object" || typeof target.addEventListener !== "function") return () => {};
-  const existing = installedErrorMonitors.get(target);
-  if (existing) return existing.cleanup;
-  const onError = event => {
-    if (event?.target && event.target !== target) return;
-    reportClientIssue("runtime", "uncaught_error");
-  };
-  const onUnhandledRejection = () => reportClientIssue("runtime", "unhandled_rejection");
-  target.addEventListener("error", onError);
-  target.addEventListener("unhandledrejection", onUnhandledRejection);
-  let active = true;
-  const cleanup = () => {
-    if (!active) return;
-    active = false;
-    target.removeEventListener?.("error", onError);
-    target.removeEventListener?.("unhandledrejection", onUnhandledRejection);
-    installedErrorMonitors.delete(target);
-  };
-  installedErrorMonitors.set(target, { cleanup, onError, onUnhandledRejection });
-  return cleanup;
-}
+// Kept as no-op compatibility exports; browser fetch/runtime errors are not
+// collected or persisted. Server-side outcomes feed the shared issue panel.
+export function installClientApiIssueMonitor() { return () => {}; }
+export function installGlobalClientErrorMonitor() { return () => {}; }
 
 export const CLIENT_ISSUE_LIMIT = MAX_CLIENT_ISSUES;

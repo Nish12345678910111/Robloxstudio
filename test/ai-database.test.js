@@ -543,6 +543,10 @@ test("numbered database schema, file-list, and memory reads recover once from Po
     const listing = await listAIDatabaseFiles(target, OWNER_A, env);
     assert.equal(listing.files[0]?.filename, "retry.txt");
     assert.equal(state.queryLog.filter(entry => fileQuery(entry.sql)).length, fileQueriesBefore + 2, "the bounded read retries once on a fresh client");
+    assert.deepEqual(Object.keys(listing).includes("__serverTiming"), false, "private timing metadata is non-enumerable and does not enter JSON responses");
+    assert.ok(Number.isFinite(listing.__serverTiming?.schemaMs) && listing.__serverTiming.schemaMs >= 0);
+    assert.ok(Number.isFinite(listing.__serverTiming?.queryMs) && listing.__serverTiming.queryMs >= 0);
+    assert.ok(Number.isFinite(listing.__serverTiming?.totalMs) && listing.__serverTiming.totalMs >= 0);
 
     const memoryQuery = sql => sql.startsWith("SELECT note,created_at");
     const memoryQueriesBefore = state.queryLog.filter(entry => memoryQuery(entry.sql)).length;
@@ -1330,4 +1334,66 @@ test("selected database memory reaches provider context as a separate untrusted 
     databaseMemoryNotes: ["Must be rejected without a selection."],
     env: { BAZAARLINK_API_KEY: "test-provider-key" },
   }), /requires a signed-in account and explicit database selection/);
+});
+
+test("file-manager bootstrap returns concurrent listings with sanitized Server-Timing stages", async () => {
+  const secret = "test-only-session-secret-that-is-long-enough-123456";
+  const now = Date.now();
+  const target = { id: "AI_Database_1", index: 1, url: postgresUrl("private-database-url-marker"), maxFiles: 50, maxStorageBytes: 25 * 1024 * 1024 };
+  let tick = 0;
+  const warnings = [];
+  const withTiming = (value, timing) => {
+    Object.defineProperty(value, "__serverTiming", { value: timing, enumerable: false });
+    return value;
+  };
+  const handlers = createAIDatabaseHandlers({
+    now: () => now,
+    timingNow: () => { tick += 1_000; return tick; },
+    logger: { warn: (...args) => warnings.push(args) },
+    getUserImpl: async () => ({ id: OWNER_A, role: "admin" }),
+    listAIDatabaseTargetsImpl: () => [target],
+    getAIDatabaseTargetImpl: (_env, value) => {
+      assert.equal(value, "AI_Database_1");
+      return target;
+    },
+    listAIDatabaseFilesImpl: async () => withTiming({ files: [], fileCount: 0, storageBytes: 0, maxFiles: 50, maxStorageBytes: target.maxStorageBytes, fileStorageRemainingBytes: target.maxStorageBytes }, { schemaMs: 7_000, queryMs: 1_250, totalMs: 8_250 }),
+    listAIDatabaseMemoryNotesImpl: async () => withTiming([{ note: "Private note stays only in the authorized response." }], { schemaMs: 4_500, queryMs: 2_500, totalMs: 7_000 }),
+  });
+  const env = { SESSION_SECRET: secret };
+  const cookie = sessionCookie(secret, now);
+  const bootstrap = await handlers.listDatabases(apiRequest("/?include=manager&database=vault-01", { cookie }), env);
+  assert.equal(bootstrap.status, 200);
+  const bootstrapTiming = bootstrap.headers.get("server-timing");
+  for (const stage of ["auth", "schema", "files", "memory", "total"]) assert.match(bootstrapTiming, new RegExp(`(?:^|, )${stage};dur=\\d`));
+  assert.match(bootstrapTiming, /schema;dur=7000/);
+  assert.match(bootstrapTiming, /files;dur=1250/);
+  assert.match(bootstrapTiming, /memory;dur=2500/);
+  const bodyText = await bootstrap.text();
+  assert.match(bodyText, /selectedDatabase/);
+  assert.match(bodyText, /fileListing/);
+  assert.match(bodyText, /memoryNotes/);
+  assert.doesNotMatch(bodyText, /private-database-url-marker|postgres:\/\/|AI_Database_1/);
+
+  const cookieOnly = sessionCookie(secret, now);
+  const unauthenticatedHandlers = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => null,
+    listAIDatabaseTargetsImpl: () => assert.fail("unauthenticated users must be denied before listing configured vaults"),
+  });
+  const noSession = await unauthenticatedHandlers.listDatabases(apiRequest("/", { cookie: cookieOnly }), env);
+  assert.equal(noSession.status, 401);
+  assert.equal((await noSession.json()).code, "AI_DATABASE_ACCOUNT_REQUIRED");
+
+  const failedSessionStore = createAIDatabaseHandlers({
+    now: () => now,
+    getUserImpl: async () => { throw new Error(`database diagnostic ${"private-db-host"}`); },
+    listAIDatabaseTargetsImpl: () => assert.fail("session-store failures must not proceed to vault discovery"),
+  });
+  const unavailableSession = await failedSessionStore.listDatabases(apiRequest("/", { cookie }), env);
+  assert.equal(unavailableSession.status, 503);
+  const sessionBody = await unavailableSession.json();
+  assert.equal(sessionBody.code, "AI_DATABASE_ACCOUNT_SESSION_UNAVAILABLE");
+  assert.doesNotMatch(JSON.stringify(sessionBody), /private-db-host|database diagnostic/i);
+  assert.ok(warnings.some(([message, details]) => message === "[ncp private files] slow protected load" && details.route === "manager-bootstrap"));
+  assert.doesNotMatch(JSON.stringify(warnings), /private-database-url-marker|private-db-host|OWNER_A|AI_Database_1/);
 });
