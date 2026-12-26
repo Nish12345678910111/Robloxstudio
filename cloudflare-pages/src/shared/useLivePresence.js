@@ -5,6 +5,7 @@ import { SPA_NAVIGATION_EVENT } from "./spa-navigation.js";
 
 export const PRESENCE_HEARTBEAT_MS = 25_000;
 const PRESENCE_ENDPOINT = "/api/presence";
+const PRESENCE_SNAPSHOT_ENDPOINT = `${PRESENCE_ENDPOINT}/snapshot`;
 const SESSION_NONCE_KEY = "nish-presence-nonce-v1";
 const SERVICE_KEYS = Object.freeze(["devtools", "aichat", "chat", "cloudphone", "productions", "nish1"]);
 const SERVICE_VISIT_KEYS = Object.freeze(["home", ...SERVICE_KEYS]);
@@ -92,6 +93,35 @@ function sanitizeSnapshot(value) {
   };
 }
 
+export async function fetchSharedPresenceSnapshot(fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== "function") throw new TypeError("A fetch implementation is required.");
+  const response = await fetchImpl(PRESENCE_SNAPSHOT_ENDPOINT, {
+    method: "GET",
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+    cache: "no-store",
+  });
+  const data = await response.json().catch(() => null);
+  const snapshot = sanitizeSnapshot(data);
+  if (!response.ok || !snapshot.available || !snapshot.observedAt) {
+    throw new Error("Shared presence snapshot is unavailable.");
+  }
+  return snapshot;
+}
+
+export async function snapshotFromPresenceHeartbeat(response, service, fetchImpl = globalThis.fetch) {
+  const data = response?.json ? await response.json().catch(() => null) : null;
+  const snapshot = sanitizeSnapshot(data);
+  if (snapshot.available) return { ...snapshot, status: "available" };
+  if (service === "home") {
+    try {
+      const cached = await fetchSharedPresenceSnapshot(fetchImpl);
+      return { ...cached, status: "available" };
+    } catch {}
+  }
+  return { ...sanitizeSnapshot(EMPTY_SNAPSHOT), status: "unavailable" };
+}
+
 export function useLivePresence() {
   const [route, setRoute] = useState(() => presenceRouteForPath(
     typeof window === "undefined" ? "/" : window.location.pathname,
@@ -134,13 +164,11 @@ export function useLivePresence() {
           referrerPolicy: "no-referrer",
           cache: "no-store",
         });
-        const data = await response.json().catch(() => null);
-        if (!disposed) {
-          const next = sanitizeSnapshot(data);
-          setSnapshot({ ...next, status: next.available ? "available" : "unavailable" });
-        }
+        const next = await snapshotFromPresenceHeartbeat(response, route.service);
+        if (!disposed) setSnapshot(next);
       } catch {
-        if (!disposed) setSnapshot({ ...sanitizeSnapshot(EMPTY_SNAPSHOT), status: "unavailable" });
+        const next = await snapshotFromPresenceHeartbeat(null, route.service);
+        if (!disposed) setSnapshot(next);
       } finally {
         inFlight = false;
       }

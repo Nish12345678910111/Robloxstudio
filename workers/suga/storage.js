@@ -1,5 +1,5 @@
 import { Pool } from "pg";
-import { getPostgresPoolRegistry } from "../../functions/_lib/postgres-pools.js";
+import { getPostgresPoolRegistry } from "./postgres-pools.js";
 import { AUTO_PINGER_DEFAULT_REGION, isAutoPingerUsServer, normalizeAutoPingerRegion } from "./regions.js";
 
 const defaultPoolFactory = options => new Pool(options);

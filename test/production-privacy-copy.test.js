@@ -63,6 +63,7 @@ test("production directories explain mixed product data flows instead of blanket
   assert.match(workspace, /PRODUCTION_PRESENCE_DISCLOSURE/);
   assert.match(presenceDisclosure, /browser-generated tab nonce/);
   assert.match(presenceDisclosure, /24-hour TTL with opportunistic cleanup/);
+  assert.match(presenceDisclosure, /read-only fallback returns cached aggregate counts without creating a visitor session or forwarding client-IP headers/);
   assert.match(presenceDisclosure, /request omits browser cookies and the referrer/);
   assert.match(presenceDisclosure, /Aggregate visit totals are retained as counts/);
   assert.match(presenceDisclosure, /does not include form text or file bytes/);

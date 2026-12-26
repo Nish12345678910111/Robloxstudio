@@ -7,6 +7,7 @@ export const PRESENCE_SERVICES = Object.freeze(["home", "cloudphone", "chat", "a
 export const PRESENCE_ORIGIN = "https://nishproductions.pages.dev";
 export const PRESENCE_TTL_SECONDS = 45;
 export const PRESENCE_AGGREGATE_CACHE_TTL_SECONDS = 10;
+const PRESENCE_AGGREGATE_CACHE_CONTENTION_WAIT_MS = 100;
 export const HEARTBEAT_INTERVAL_SECONDS = 15;
 export const MAX_ACTIVE_SESSIONS_PER_IP = 5;
 export const MAX_PRESENCE_VISITS_PER_IP_PER_DAY = 100;
@@ -334,7 +335,7 @@ async function readAggregateCache(client) {
  * Reuse a shared Aiven/Postgres aggregate and elect one transaction to refresh
  * it when stale. The fast path never runs COUNT(*) for each connected viewer.
  */
-async function readCachedSnapshot(client) {
+async function readCachedSnapshot(client, { waitForCache } = {}) {
   const cached = await readAggregateCache(client);
   if (cached && cached.ageSeconds < PRESENCE_AGGREGATE_CACHE_TTL_SECONDS) return cached;
 
@@ -343,9 +344,19 @@ async function readCachedSnapshot(client) {
     [PRESENCE_AGGREGATE_CACHE_LOCK],
   );
   if (!lock.rows?.[0]?.acquired) {
-    // During a cold start, another transaction is filling the cache. Returning
-    // an empty aggregate is safer than making every concurrent request count.
-    return cached || { snapshot: emptyPresenceSnapshot(), observedAt: new Date().toISOString(), ageSeconds: 0 };
+    // During a cold start, another transaction may be filling the cache. Reuse
+    // its committed aggregate if it lands promptly; never substitute guessed
+    // counts when the cache is still absent.
+    if (cached) return cached;
+    const wait = typeof waitForCache === "function"
+      ? waitForCache
+      : milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+    await wait(PRESENCE_AGGREGATE_CACHE_CONTENTION_WAIT_MS);
+    return await readAggregateCache(client) || {
+      snapshot: emptyPresenceSnapshot(),
+      observedAt: new Date().toISOString(),
+      ageSeconds: 0,
+    };
   }
 
   // Another refresher may have committed between the first read and lock.
@@ -373,7 +384,7 @@ export async function readPresenceSnapshot({ env, trustedVercelProxy = false }, 
     await ensurePresenceSchema(client, databaseConfig.databaseUrl);
     await client.query("BEGIN");
     try {
-      const result = await readCachedSnapshot(client);
+      const result = await readCachedSnapshot(client, { waitForCache: dependencies.waitForCache });
       await client.query("COMMIT");
       return result;
     } catch (error) {
