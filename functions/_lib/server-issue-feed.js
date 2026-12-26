@@ -170,15 +170,16 @@ export function classifyBackendApiPath(pathname) {
   const path = String(pathname || "");
   if (["/api/auth", "/api/me", "/api/logout"].includes(path)) return "account";
   if (path === "/api/ai-database" || path.startsWith("/api/ai-database/")) return "file_vault";
-  if (path === "/api/ai-chat") return "ai_chat";
+  if (path === "/api/ai-chat" || path === "/api/ai-memory") return "ai_chat";
   if (path === "/api/free-ai" || path.startsWith("/api/free-ai/")) return "free_ai";
   if (path === "/api/autopinger" || path.startsWith("/api/autopinger/")) return "autopinger";
-  if (path.startsWith("/api/phones")) return "cloud_phone";
+  if (["/api/phones", "/api/phone-directive", "/api/keys", "/api/push"].includes(path)
+      || path.startsWith("/api/phones/")) return "cloud_phone";
   if (path === "/api/friends" || path.startsWith("/api/friends/")
       || path === "/api/message-requests" || path.startsWith("/api/message-requests/")
       || path === "/api/chat" || path.startsWith("/api/chat/")
       || path === "/api/users" || /^\/api\/users\/[^/]+\/chat$/.test(path)) return "nish_chat";
-  if (path === "/api/presence/snapshot") return "telemetry";
+  if (path === "/api/service-status" || path === "/api/presence" || path.startsWith("/api/presence/")) return "telemetry";
   if (path === "/api/ai-artifacts" || path.startsWith("/api/ai-artifacts/")
       || path === "/api/vision" || path === "/api/file-extract" || path === "/api/youtube-captions") return "pdf_studio";
   if (path.startsWith("/api/nish1/")) return "api_studio";

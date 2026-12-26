@@ -26,7 +26,7 @@ import "./tempaichat.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const CLOUDFLARE_CHAT = "https://nishproductions.pages.dev/chat/";
-// Browser sessions use the same-origin API; authenticated server routing keeps service tokens out of the browser.
+// Chat requests use the same-origin API; authenticated server routing keeps service tokens out of client code.
 const TEMP_AI_CHAT_API_URL = "/api/ai-chat";
 const FREE_AI_SIDEBAR_PATH = FREE_AI_PAGE_PATH;
 const MAX_VISION_IMAGE_PIXELS = 16_000_000;
@@ -1840,7 +1840,7 @@ export default function TempAIChatPage() {
               } : {};
               const hint = CLIENT_TOOL_IDS.has(toolName)
                 ? "Correct the command or arguments and retry with changed inputs."
-                : "This browser session does not support that tool. Use a supported tool or continue with available information.";
+                : "This tool is not available in this chat. Use a supported tool or continue with the information already available.";
               updateAIClientTool(call, "failed", "Step failed; checking a corrected retry.", query, failedCommandDetails);
               return { id: callId, name: toolName, ok: false, error: message, stderr: failedCommandDetails.stderr || "", hint };
             } finally {
@@ -1861,7 +1861,7 @@ export default function TempAIChatPage() {
                   id: callId,
                   name,
                   ok: false,
-                  content: "This client operation had started before the browser session was interrupted, but its result was not saved. It was not repeated to avoid duplicating side effects.",
+                  content: "This operation was interrupted before its result was saved. It was not repeated to avoid duplicating side effects.",
                   error: "The previous client operation has an unknown outcome and was not repeated.",
                   summary: "Interrupted; not repeated",
                 };
@@ -2464,11 +2464,11 @@ export default function TempAIChatPage() {
 
   if (checkingAccount) return <ProductionAvailabilityState compact mode="loading" product="Nish AI Chat" title="Checking account access" description="Saved chats and account memory stay hidden until the account session is verified." />;
   if (!account) return <ProductionAvailabilityState
+    compact
     mode={accountStatus === "offline" ? "offline" : "guest"}
     product="Nish AI Chat"
     title={accountStatus === "offline" ? "Account-backed chat is offline" : "Use AI without signing in"}
     description={accountStatus === "offline" ? "The saved chat workspace could not verify its account service. Its saved chats, account memory, and private file actions are not displayed." : "Nish AI Chat is an account-backed workspace. For an accountless conversation, open the separate public Free AI production."}
-    note="Saved chats, account memory, and private file details stay hidden until account access is verified."
     icon="✧"
     links={[{ href: FREE_AI_PAGE_PATH, label: "Open public Free AI" }, { href: getNishAIChatLoginUrl(promptHandoffRef.current), label: "Sign in to Nish AI Chat" }, { href: "/home/productions", label: "Browse public productions" }]}
     onRetry={accountStatus === "offline" ? () => { clearClientIssue("account", "session_unavailable"); location.reload(); } : undefined}
@@ -2499,7 +2499,6 @@ export default function TempAIChatPage() {
       product="Nish AI Chat"
       title="AI service is temporarily unavailable"
       description="New AI requests and account-memory writes are paused. Your verified, browser-local chats remain available to read and manage."
-      note="This status reflects a failed same-origin AI request; it does not expose response details or enable anonymous account access."
       icon="✧"
       links={[{ href: FREE_AI_PAGE_PATH, label: "Open public Free AI" }, { href: "/home/productions", label: "Browse public productions" }]}
       onRetry={() => { clearClientIssue("ai_chat", "service_unavailable"); location.reload(); }}
@@ -2534,7 +2533,6 @@ export default function TempAIChatPage() {
       product="Private AI artifacts"
       title="Stored artifact service is unavailable"
       description="Secure downloads of server-stored AI PDFs are paused. Browser-generated files and local chat remain separate."
-      note="No stored artifact bytes are fetched or copied into local storage while this issue is active."
       icon="▧"
       links={[{ href: "/home/productions", label: "Browse public productions" }]}
       retryLabel="Allow retry on next download"

@@ -1,4 +1,5 @@
 import { json, readLimitedBody, sameOrigin, signClientIpHeaders } from "./_lib/http.js";
+import { classifyBackendApiPath, reportServerIssue } from "./_lib/server-issue-feed.js";
 import { buildCloudflarePageContentSecurityPolicy } from "./_lib/page-csp.js";
 import { AI_PROVIDER_KEY_HEADERS } from "./_lib/ai-proxy.js";
 import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools-catalog.js";
@@ -167,6 +168,16 @@ function isProductionApiRequest(request, env) {
   if (env.CF_PAGES_BRANCH !== "main") return false;
   const { pathname } = new URL(request.url);
   return pathname === "/api" || pathname.startsWith("/api/");
+}
+
+function scheduleProxyIssue(context, pathname, env) {
+  const service = classifyBackendApiPath(pathname);
+  if (!service) return;
+  const task = Promise.resolve().then(() => reportServerIssue(service, "service_unavailable", env)).catch(() => {});
+  try {
+    if (typeof context?.waitUntil === "function") context.waitUntil(task);
+    else void task;
+  } catch { void task; }
 }
 
 async function cleanProxyHeaders(request, connectionKey, { includeClientIp = true } = {}) {
@@ -352,7 +363,8 @@ async function proxyApiRequest(request, env) {
   return fetch(new Request(upstreamUrl, init));
 }
 
-export async function onRequest({ request, next, env = {} }) {
+export async function onRequest(context) {
+  const { request, next, env = {} } = context;
   let response;
   const requestUrl = new URL(request.url);
   const canonicalFreeAIPath = canonicalFreeAIRoute(requestUrl.pathname);
@@ -366,13 +378,14 @@ export async function onRequest({ request, next, env = {} }) {
   } else if (requestUrl.pathname === ISOLATED_SANDBOX_PATH) {
     response = await isolatedSandboxResponse(request);
   } else if (isProductionApiRequest(request, env)) {
+    const proxyCredentialConfigured = Boolean(String(env?.DATABASE_CONNECTION_KEY || "").trim());
     try {
       response = await proxyApiRequest(request, env);
-    } catch (error) {
-      // Do not include request bodies, cookies, or database credentials in logs.
-      console.error("[ncp api proxy] Vercel API request failed", {
-        name: String(error?.name || "Error").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 60),
-      });
+      if (!proxyCredentialConfigured && response.status >= 500) scheduleProxyIssue(context, requestUrl.pathname, env);
+    } catch {
+      // Report only the reviewed service/category pair; omit request context,
+      // transport errors, and infrastructure details from logs.
+      scheduleProxyIssue(context, requestUrl.pathname, env);
       response = json({ error: "Service temporarily unavailable. Please try again shortly." }, 503);
     }
   } else {

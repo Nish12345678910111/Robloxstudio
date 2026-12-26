@@ -34,6 +34,10 @@ const freeAIStyles = read("../cloudflare-pages/src/shared/free-ai.css");
 const freeAIPagesRelay = read("../functions/free_ai/web/api.js");
 const freeAIVercelRoute = read("../app/api/free-ai/route.js");
 const clientIssuePanel = read("../cloudflare-pages/src/shared/ClientIssuePanel.jsx");
+const availabilityState = read("../cloudflare-pages/src/shared/ProductionAvailabilityState.jsx");
+const autoPingerPage = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
+const aiChatPage = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+const pdfStudioPage = read("../cloudflare-pages/src/shared/AIPDFStudioPage.jsx");
 const clientIssueFeed = read("../cloudflare-pages/src/shared/client-issue-feed.js");
 const clientIssueMonitor = read("../cloudflare-pages/src/shared/ClientIssueMonitor.jsx");
 const publicServiceStatusRoute = read("../app/api/public-service-status/route.js");
@@ -119,10 +123,11 @@ test("shared issue panel reads fixed server status on both deployments without b
   assert.match(home, /deployment === "vercel" \? "\/api\/public-service-status" : "\/api\/service-status"/);
   assert.match(clientIssuePanel, /fetch\(endpoint/);
   assert.match(clientIssuePanel, /credentials: "omit"/);
-  assert.match(clientIssuePanel, /SHARED SERVER STATUS/);
-  assert.match(clientIssuePanel, /This shared status is not limited to this browser/);
-  assert.match(clientIssuePanel, /Some services remain unverified until a server-side check runs/);
+  assert.match(clientIssuePanel, /PRODUCTION STATUS/);
+  assert.match(clientIssuePanel, /Updates automatically every 15 seconds/);
+  assert.match(clientIssuePanel, /Refresh service status/);
   assert.match(clientIssuePanel, /Object\.hasOwn\(SERVICE_COPY, service\.id\)/);
+  assert.doesNotMatch(clientIssuePanel, /no account values|request content|raw errors|server-side check|not limited to this browser/i);
   assert.doesNotMatch(clientIssuePanel, /useSyncExternalStore|Browser checks may miss|Listening in this tab|issue\.message/);
   assert.match(serviceStatusStyles, /\.client-issue-scroll[^\{]*\{[^}]*overflow:auto/s);
   assert.match(serviceStatusStyles, /client-issue-pulse/);
@@ -139,11 +144,30 @@ test("shared issue panel reads fixed server status on both deployments without b
   assert.match(publicServiceStatusRoute, /x-database-connection-key/);
   assert.match(publicServiceStatusRoute, /after\(task\)/);
   assert.match(serviceStatusRoute, /parts\[0\] === "service-status"/);
+  assert.match(serviceStatusRoute, /accountLookupOutcome\(request\)/);
+  assert.match(serviceStatusRoute, /ACCOUNT_CHECK_UNAVAILABLE/);
+  assert.match(middleware, /function scheduleProxyIssue\(context, pathname, env\)/);
+  assert.match(middleware, /context\.waitUntil\(task\)/);
+  assert.match(homeMetadata, /scheduleTelemetryOutcome\(available\)/);
   assert.match(serviceStatusHandler, /cache-control.*no-store/s);
   assert.match(issueFeedModule, /ALLOWED_CODES = new Set\(\["service_unavailable"\]\)/);
   assert.match(issueFeedModule, /fixed service\/category pair/);
   assert.match(middleware, /\["\/api\/presence\/snapshot", "\/api\/service-status"\]/);
   assert.match(middleware, /sourceUrl\.pathname === "\/api\/service-status" && method === "GET"\) headers\.delete\("cookie"\)/);
+});
+
+test("availability cards and customer copy stay concise and free of internal diagnostics", () => {
+  const serviceStatusStyles = read("../cloudflare-pages/src/shared/service-status.css");
+  assert.match(serviceStatusStyles, /\.production-availability-state\{[^}]*width:min\(680px,100%\)/);
+  assert.match(serviceStatusStyles, /\.production-availability-state\.is-compact\{[^}]*padding:10px 12px/);
+  assert.match(serviceStatusStyles, /\.production-availability-state\.is-compact \.production-availability-description[^}]*font-size:8px/);
+  assert.doesNotMatch(availabilityState, /Safe preview:|LOCAL DIAGNOSTICS|BROWSER SESSION/i);
+  assert.doesNotMatch(clientIssuePanel, /SHARED SERVER STATUS|browser session|server-side|no account values|raw errors/i);
+  assert.match(autoPingerPage, /ProductionAvailabilityState compact mode="loading" product="Auto Pinger"/);
+  assert.match(aiChatPage, /compact\s+mode=\{accountStatus === "offline"/);
+  assert.match(pdfStudioPage, /compact\s+mode=\{aiFallbackMode\}/);
+  assert.doesNotMatch([aiChatPage, pdfStudioPage].join("\\n"), /Safe preview:|BROWSER SESSION/i);
+  assert.doesNotMatch([cloudflareRoutes, phoneRoute].join("\\n"), /fallback database/i);
 });
 
 test("public home and All Productions do not show an unrelated guided-tour widget", () => {

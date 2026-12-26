@@ -1,9 +1,9 @@
 import "./service-status.css";
 
 const STATE_LABELS = Object.freeze({
-  loading: "SERVICE CHECK IN PROGRESS",
-  guest: "PUBLIC PREVIEW · ACCOUNT ACTIONS PAUSED",
-  offline: "SERVICE UNAVAILABLE · READ-ONLY VIEW",
+  loading: "CHECKING SERVICE",
+  guest: "PUBLIC ACCESS",
+  offline: "TEMPORARILY UNAVAILABLE",
 });
 
 export default function ProductionAvailabilityState({
@@ -11,7 +11,7 @@ export default function ProductionAvailabilityState({
   mode = "offline",
   title,
   description,
-  note = "While this preview is shown, it does not load or write saved records. Private account data is not displayed.",
+  note = "",
   icon = "◈",
   links = [],
   compact = false,
@@ -31,7 +31,7 @@ export default function ProductionAvailabilityState({
       <p className="production-availability-kicker">{STATE_LABELS[safeMode]} <i /> {product}</p>
       <h2>{title || (safeMode === "loading" ? `Checking ${product}` : safeMode === "guest" ? `${product} public preview` : `${product} is temporarily unavailable`)}</h2>
       <p className="production-availability-description">{description || (safeMode === "loading" ? "Checking service access. No saved production data is shown during this check." : safeMode === "guest" ? "You can view this production and navigate to other public tools. Sign-in is only needed for the account-backed features listed here." : "The production remains available to view, but its account-backed service is paused until it can be verified.")}</p>
-      {note && <p className="production-availability-note"><b>Safe preview:</b> {note}</p>}
+      {note && <p className="production-availability-note">{note}</p>}
       {(links.length > 0 || typeof onRetry === "function") && <nav className="production-availability-links" aria-label={`${product} navigation`}>
         {links.map(link => link && typeof link.href === "string" && typeof link.label === "string"
           ? <a href={link.href} key={`${link.href}:${link.label}`}>{link.label}<span aria-hidden="true">↗</span></a>

@@ -473,7 +473,6 @@ export default function AIPDFStudioPage() {
       product="PDF Studio AI"
       title={authState === "checking" ? "Local tools are ready" : authState === "guest" ? "PDF tools work without signing in" : "AI service is paused"}
       description={aiFallbackDescription}
-      note="AI requests are paused while service access is unavailable. Local PDF files and edits stay in this browser."
       icon="▤"
       links={authState === "guest" ? [{ href: "/nishaichat/login?next=%2Fnishaichat%2Fpdf-studio", label: "Sign in for AI" }, { href: "/home/productions", label: "Browse public tools" }] : aiFallbackMode === "offline" ? [{ href: FREE_AI_PAGE_PATH, label: "Open public Free AI" }, { href: "/home/productions", label: "Browse public tools" }] : []}
       onRetry={aiFallbackMode === "offline" ? () => { clearClientIssue("account", "session_unavailable"); clearClientIssue("ai_chat", "service_unavailable"); clearClientIssue("pdf_studio", "ai_unavailable"); location.reload(); } : undefined}
@@ -484,7 +483,6 @@ export default function AIPDFStudioPage() {
       product="Private AI artifacts"
       title="Stored artifact service is unavailable"
       description="Downloads of server-stored PDFs are paused. Local PDF files and exports remain available in this browser."
-      note="No stored artifact bytes are fetched or copied into local storage while this issue is active."
       icon="▧"
       retryLabel="Allow retry on next download"
       onRetry={() => clearClientIssue("ai_artifacts", "service_unavailable")}

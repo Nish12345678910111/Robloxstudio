@@ -88,22 +88,33 @@ function sessionError(message, status = 400) {
   return json({ ok: false, error: message }, status);
 }
 
+const SERVER_TIMING_STAGES = new Set(["auth", "schema", "files", "memory", "total"]);
+const SERVER_TIMING_ROUTES = new Set(["vault-list", "manager-bootstrap", "file-list", "memory-list"]);
 function defaultTimingNow() { return globalThis.performance?.now?.() ?? Date.now(); }
 function elapsedSince(startedAt, timingNow) {
   const value = Number(timingNow()) - Number(startedAt);
   return Number.isFinite(value) && value >= 0 ? Math.round(value * 10) / 10 : 0;
 }
 function withServerTiming(response, stages, route, logger = console) {
-  const safeStages = (Array.isArray(stages) ? stages : []).flatMap(([name, value]) => {
+  const entries = Array.isArray(stages) ? stages.filter(stage => Array.isArray(stage) && stage.length >= 2) : [];
+  const safeStages = entries.flatMap(([name, value]) => {
     const duration = Number(value);
-    return /^[a-z][a-z0-9_-]{0,24}$/.test(String(name || "")) && Number.isFinite(duration) && duration >= 0
+    return SERVER_TIMING_STAGES.has(name) && Number.isFinite(duration) && duration >= 0
       ? [`${name};dur=${Math.round(duration * 10) / 10}`]
       : [];
   });
-  const total = Number(stages?.find?.(([name]) => name === "total")?.[1]);
+  const total = Number(entries.find(([name]) => name === "total")?.[1]);
   if (Number.isFinite(total) && total >= 5_000) {
-    try { logger?.warn?.("[ncp private files] slow protected load", { route, durationMs: Math.round(total), stages: Object.fromEntries((stages || []).filter(([name]) => name !== "total" && /^[a-z][a-z0-9_-]{0,24}$/.test(String(name || ""))).map(([name, value]) => [name, Math.round(Number(value) || 0)])) }); }
-    catch { /* Timing diagnostics never affect a protected response. */ }
+    const diagnosticStages = Object.fromEntries(entries
+      .filter(([name, value]) => name !== "total" && SERVER_TIMING_STAGES.has(name) && Number.isFinite(Number(value)) && Number(value) >= 0)
+      .map(([name, value]) => [name, Math.round(Number(value))]));
+    try {
+      logger?.warn?.("[ncp private files] slow protected load", {
+        route: SERVER_TIMING_ROUTES.has(route) ? route : "private-file-request",
+        durationMs: Math.round(total),
+        stages: diagnosticStages,
+      });
+    } catch { /* Timing diagnostics never affect a protected response. */ }
   }
   const headers = new Headers(response.headers);
   if (safeStages.length) headers.set("server-timing", safeStages.join(", "));

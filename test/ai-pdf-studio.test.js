@@ -99,7 +99,7 @@ test("PDF Studio remains routed and the database-manager browser route is restor
   assert.match(routes, /path === "\/nishaichat\/api\/web"\) return <AIDatabaseManagerPage \/>/);
   assert.match(page, /original bytes are never uploaded by PDF Studio/);
   assert.match(page, /Open, preview, reorder, remove, and export PDF pages locally without an account/);
-  assert.match(page, /Local PDF files and edits stay in this browser/);
+  assert.doesNotMatch(page, /note="AI requests are paused while service access is unavailable/);
   assert.match(page, /disabled=\{exportBusy \|\| loadBusy\}/, "local export remains separate from AI availability");
   assert.match(page, /disabled=\{aiBusy \|\| !aiRequestAvailable\}/, "only AI submission requires the verified account and available AI service");
   assert.match(page, /disabled=\{isServerStoredPdfArtifact\(artifact\) && !privateArtifactDownloadsAvailable\}/, "server-stored downloads require the account and artifact service, not AI availability");

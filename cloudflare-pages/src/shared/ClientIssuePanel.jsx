@@ -2,16 +2,16 @@ import { useEffect, useMemo, useState } from "react";
 import "./service-status.css";
 
 const SERVICE_COPY = Object.freeze({
-  account: Object.freeze({ label: "Account services", available: "A server-side account-store check succeeded.", unavailable: "The server could not verify account-service health." }),
-  file_vault: Object.freeze({ label: "Private file access", available: "A read-only check of configured private-file services succeeded.", degraded: "Some configured private-file services did not pass the read-only check.", unavailable: "The server could not verify private-file service health.", not_configured: "No private-file service is configured for this deployment." }),
-  ai_chat: Object.freeze({ label: "Nish AI Chat", issue: "A recent server-side request failed. This shared status is not limited to this browser.", recovered: "A successful server-side response was observed after the issue." }),
-  free_ai: Object.freeze({ label: "Public Free AI", issue: "A recent server-side request failed. This shared status is not limited to this browser.", recovered: "A successful server-side response was observed after the issue." }),
-  autopinger: Object.freeze({ label: "Auto Pinger", issue: "A recent server-side request failed. This shared status is not limited to this browser.", recovered: "A successful server-side response was observed after the issue." }),
-  cloud_phone: Object.freeze({ label: "Cloud Phone", issue: "A recent server-side request failed. This shared status is not limited to this browser.", recovered: "A successful server-side response was observed after the issue." }),
-  nish_chat: Object.freeze({ label: "Nish Chat", issue: "A recent server-side request failed. This shared status is not limited to this browser.", recovered: "A successful server-side response was observed after the issue." }),
-  telemetry: Object.freeze({ label: "Aggregate telemetry", issue: "A recent server-side request failed. This shared status is not limited to this browser.", recovered: "A successful server-side response was observed after the issue." }),
-  pdf_studio: Object.freeze({ label: "PDF Studio AI", issue: "A recent server-side request failed. This shared status is not limited to this browser.", recovered: "A successful server-side response was observed after the issue." }),
-  api_studio: Object.freeze({ label: "API Studio", issue: "A recent server-side request failed. This shared status is not limited to this browser.", recovered: "A successful server-side response was observed after the issue." }),
+  account: Object.freeze({ label: "Account services", available: "Account service is responding.", unavailable: "Account service could not be reached." }),
+  file_vault: Object.freeze({ label: "Private file access", available: "Private file access is responding.", degraded: "Some file actions may be unavailable.", unavailable: "Private file access could not be reached.", not_configured: "File access is not configured." }),
+  ai_chat: Object.freeze({ label: "Nish AI Chat", issue: "A recent request could not be completed.", recovered: "Service is responding again." }),
+  free_ai: Object.freeze({ label: "Public Free AI", issue: "A recent request could not be completed.", recovered: "Service is responding again." }),
+  autopinger: Object.freeze({ label: "Auto Pinger", issue: "A recent request could not be completed.", recovered: "Service is responding again." }),
+  cloud_phone: Object.freeze({ label: "Cloud Phone", issue: "A recent request could not be completed.", recovered: "Service is responding again." }),
+  nish_chat: Object.freeze({ label: "Nish Chat", issue: "A recent request could not be completed.", recovered: "Service is responding again." }),
+  telemetry: Object.freeze({ label: "Live metrics", issue: "A recent update could not be completed.", recovered: "Updates are available again." }),
+  pdf_studio: Object.freeze({ label: "PDF Studio AI", issue: "A recent request could not be completed.", recovered: "Service is responding again." }),
+  api_studio: Object.freeze({ label: "API Studio", issue: "A recent request could not be completed.", recovered: "Service is responding again." }),
 });
 const VALID_SERVICE_STATUSES = new Set(["available", "degraded", "unavailable", "not_configured", "recovered", "unverified"]);
 
@@ -27,6 +27,12 @@ function formatTime(value) {
   if (!parsed) return "Not checked";
   try { return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(parsed)); }
   catch { return "Not checked"; }
+}
+
+function isoTime(value) {
+  const parsed = timestamp(value);
+  const date = new Date(parsed);
+  return parsed && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
 function safeSnapshot(value) {
@@ -54,9 +60,9 @@ function safeSnapshot(value) {
     const message = status === "available" ? copy.available
       : status === "degraded" ? copy.degraded || copy.unavailable || "Some service checks did not pass."
         : status === "not_configured" ? copy.not_configured || "This service is not configured."
-          : status === "recovered" ? copy.recovered || "A successful server-side response was observed after the issue."
-            : status === "unavailable" ? copy.issue || copy.unavailable || "A server-side health check did not pass."
-              : "No recent server-side outcome is recorded for this service.";
+          : status === "recovered" ? copy.recovered || "Service is responding again."
+            : status === "unavailable" ? copy.issue || copy.unavailable || "A recent check did not pass."
+              : "Waiting for a recent update.";
     return [{
       id: service.id,
       label: copy.label,
@@ -65,6 +71,8 @@ function safeSnapshot(value) {
       checkedAt: timestamp(service.checkedAt) || issue?.updatedAt || 0,
     }];
   }) : [];
+  const priority = { unavailable: 0, degraded: 1, not_configured: 2, recovered: 3, available: 4, unverified: 5 };
+  services.sort((left, right) => (priority[left.status] ?? 9) - (priority[right.status] ?? 9));
   return { services, checkedAt: timestamp(value.checkedAt), activeCount: issues.filter(issue => issue.status === "active").length };
 }
 
@@ -74,27 +82,29 @@ function statusLabel(status) {
   if (status === "unavailable") return "ISSUE";
   if (status === "not_configured") return "NOT CONFIGURED";
   if (status === "recovered") return "RECOVERED";
-  return "NOT VERIFIED";
+  return "CHECKING";
 }
 
 export default function ClientIssuePanel({ endpoint = "/api/service-status" } = {}) {
   const [snapshot, setSnapshot] = useState(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const services = useMemo(() => snapshot?.services || [], [snapshot]);
   const activeCount = snapshot?.activeCount || 0;
   const statusText = failed
     ? snapshot ? "Refresh failed" : "Status unavailable"
-    : loading ? "Checking services"
-      : activeCount ? `${activeCount} issue${activeCount === 1 ? "" : "s"}`
-        : "Shared server status";
+    : activeCount ? `${activeCount} issue${activeCount === 1 ? "" : "s"}`
+      : loading ? "Checking services" : "No active issues";
 
   useEffect(() => {
     let mounted = true;
     let inFlight = false;
+    const controller = new AbortController();
     const load = async () => {
       if (inFlight) return;
       inFlight = true;
+      if (mounted) setLoading(true);
       try {
         const response = await fetch(endpoint, {
           method: "GET",
@@ -103,6 +113,7 @@ export default function ClientIssuePanel({ endpoint = "/api/service-status" } = 
           credentials: "omit",
           redirect: "error",
           referrerPolicy: "no-referrer",
+          signal: controller.signal,
         });
         const data = await response.json().catch(() => null);
         const safe = response.ok ? safeSnapshot(data) : null;
@@ -122,26 +133,30 @@ export default function ClientIssuePanel({ endpoint = "/api/service-status" } = 
     document.addEventListener("visibilitychange", onFocus);
     return () => {
       mounted = false;
+      controller.abort();
       window.clearInterval(interval);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [endpoint]);
+  }, [endpoint, refreshNonce]);
 
-  return <aside className="client-issue-panel" aria-label="Shared server service status">
+  return <aside className="client-issue-panel" aria-label="Production service status">
     <div className="client-issue-panel-heading">
-      <div><p>SHARED SERVER STATUS <i /></p><h2>Service status</h2></div>
+      <div><p>PRODUCTION STATUS <i /></p><h2>Service status</h2></div>
       <span className={`client-issue-summary${activeCount || failed ? " has-issues" : ""}`}><i aria-hidden="true" />{statusText}</span>
     </div>
-    <div className="client-issue-scroll" role="log" aria-live="polite" aria-relevant="additions text" tabIndex={0}>
+    <div className="client-issue-scroll" role="region" aria-label="Service availability details" aria-live="polite" aria-relevant="text" aria-busy={loading} tabIndex={0}>
       {services.length ? <ol>
         {services.map(service => <li key={service.id} className={`client-issue-row is-${service.status}`}>
           <span className="client-issue-dot" aria-hidden="true" />
           <span className="client-issue-copy"><b>{service.label}</b><small>{service.message}</small></span>
-          <span className="client-issue-meta"><b>{statusLabel(service.status)}</b><time>{formatTime(service.checkedAt)}</time></span>
+          <span className="client-issue-meta"><b>{statusLabel(service.status)}</b><time dateTime={isoTime(service.checkedAt)}>{formatTime(service.checkedAt)}</time></span>
         </li>)}
-      </ol> : <p className="client-issue-empty"><span aria-hidden="true">{failed ? "!" : "✦"}</span>{failed ? "Server status could not be loaded. Try again shortly." : loading ? "Checking production services…" : "No server status is available yet."}</p>}
+      </ol> : <p className="client-issue-empty"><span aria-hidden="true">{failed ? "!" : "✦"}</span>{failed ? "Status could not be loaded. Try again shortly." : loading ? "Checking production services…" : "Status is not available yet."}</p>}
     </div>
-    <div className="client-issue-panel-foot"><p>Shared server-side checks and fixed issue categories are shown here. Some services remain unverified until a server-side check runs. No account values, request content, or raw errors are included.</p><span className="client-issue-updated">{snapshot?.checkedAt ? `Checked ${formatTime(snapshot.checkedAt)}` : ""}</span></div>
+    <div className="client-issue-panel-foot">
+      <div><p>Updates automatically every 15 seconds.</p><span className="client-issue-updated">{snapshot?.checkedAt ? `Updated ${formatTime(snapshot.checkedAt)}` : ""}</span></div>
+      <button type="button" onClick={() => { setFailed(false); setLoading(true); setRefreshNonce(current => current + 1); }} disabled={loading} aria-label="Refresh service status">{loading ? "Checking…" : "Refresh"}</button>
+    </div>
   </aside>;
 }
