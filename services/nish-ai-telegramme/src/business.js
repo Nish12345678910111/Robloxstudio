@@ -13,6 +13,27 @@ import {isIP} from 'node:net';
 
 const digest=s=>createHash('sha256').update(String(s)).digest();
 const TYPES=new Set('sale followup payment task deadline shift attendance leave stock report'.split(' '));
+const BUSINESS_FEATURE_COMMANDS=new Set([
+  'dailybrief','storage','providers','deliveries','businesshelp','memory','records','reminders','remember','record','done',
+  'forgetbusiness','watch','unwatch','sleep','workflow','confirm','members','approve','revoke','agent','remind',
+]);
+function requestsProtectedBusinessFeature(command,text){
+ if(command&&BUSINESS_FEATURE_COMMANDS.has(command))return true;
+ if(command)return false;
+ const value=String(text||'').trim();
+ if(!value)return false;
+ if(parseChatAction(value))return true;
+ const protectedData=/\b(?:my|our|saved|private|personal)\s+(?:(?:chat|conversation)\s+)?(?:files?|documents?|records?|reminders?|notes?|memories?|memory|history|archive|databases?|preferences?|workflows?|tasks?|deliveries|sales|payments?|stock|attendance|leave|shifts?)\b/i;
+ const protectedQuery=/\b(?:show|list|open|send|download|delete|remove|pin|unpin|find|read|search|retrieve|recall|summari[sz]e|remember|forget|tell me about|what|where|which|how many|how much|can you|could you|please)\b/i;
+ if(protectedData.test(value)&&protectedQuery.test(value))return true;
+ if(/\b(?:show|list|open|send|download|delete|remove|pin|unpin|find|read|search|retrieve|recall|summari[sz]e)\b[\s\S]{0,180}\b(?:files?|documents?|records?|reminders?|notes?|memory|memories|chat history|conversation history|archive|databases?)\b/i.test(value))return true;
+ if(/\b(?:what did i|what have i|what do you remember about me|what was i asking|show chat history|show (?:my )?(?:chat|conversation) history|recall (?:my )?(?:chat|conversation) history)\b/i.test(value))return true;
+ if(/\b(?:AI_)?database[_ ]?[1-9]\d*\b|\b(?:all|every|each)\s+(?:of\s+)?(?:(?:my|the|configured|available|neon|ai)\s+){0,3}databases?\b/i.test(value)
+   &&/\b(?:read|view|open|see|describe|summari[sz]e|analy[sz]e|find|search|load|download|show|list)\b/i.test(value))return true;
+ if(/^(?:(?:please|kindly)\s+|(?:can|could|would|will)\s+you\s+|i\s+(?:want|need)\s+you\s+to\s+)?(?:remember(?: that)?|save (?:this|that|a note)|remind me|record|log|assign (?:a )?task|request leave|show (?:my |the )?business report)\b/i.test(value))return true;
+ if(/^(?:(?:please|kindly)\s+|(?:can|could|would|will)\s+you\s+|i\s+(?:want|need)\s+you\s+to\s+)?(?:record|log|add|create|update|delete|remove|mark|assign|request|schedule)\b[^.!?\n]{0,140}\b(?:a sale|sale|payment|stock|attendance|leave|shift|business record|task|deadline|delivery|customer|workflow)\b/i.test(value))return true;
+ return false;
+}
 // Explicit opt-in durable bot service. Never used by the stateless HTTP API.
 export async function createBusiness({env,telegram,reader,providers,media,now=Date.now,storageFactory=createTieredStorage,dailySummarize}) {
   env={...env,BOT_CHAT_PASSWORD:env.BOT_CHAT_PASSWORD||env.CHAT_KEY,BUSINESS_DB_PATH:env.BUSINESS_DB_PATH||env.SQLITE_PATH};
@@ -296,6 +317,7 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
       return JSON.stringify(result);
     },
     get storageMode(){return storage.mode;},
+    isAuthenticated(message){return Boolean(message?.chat&&message?.from&&auth.authenticated(`${message.chat.id}:${message.from.id}`));},
     async claimUpdate(id,scope){
       try{
         if(!Number.isSafeInteger(id)||id<0)throw new Error('Invalid Telegram update');
@@ -338,7 +360,13 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
         else await send(`Hi! This group is supported. To unlock it for your account, send ${loginCommand} <password>. I check a group password only after Telegram confirms the login message was deleted; members may see it before deletion, so private login is safer. After login, address every request with ${mention}.`);
         return true;
       }
-      if(command==='start'){await send('Hi! How can I help you today!');if(!auth.authenticated(scope))await prompt();return true;}
+      if(command==='start'){
+        if(!auth.authenticated(scope))auth.clearPrompt(scope);
+        await send(auth.authenticated(scope)
+          ?'Hi! How can I help you today!'
+          :'Hi! Ordinary AI chat works without unlocking. Saved notes, reminders and private files are separate protected features; they are available only after you explicitly unlock this chat.');
+        return true;
+      }
       const pending=isGroup?null:auth.pending(scope);
       if(isGroup&&command==='ownerlogin'){await send('Owner login is private-chat only. No owner password was checked.');return true;}
       if(command==='ownerlogin'&&!baseAuth.ownerAvailable){await send('Owner access is disabled. Ordinary chat works; configure an independent BOT_OWNER_PASSWORD only if you need owner features.');return true;}
@@ -365,8 +393,10 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
           else{await prompt(command==='ownerlogin'||Boolean(pending?.owner));await send('Incorrect password. Please try again in the password prompt.');}
         }catch(error){await storageAlert(error);await send('Login locked, storage unavailable or owner already bound. Try again later.');}return true;
       }
+      if(command==='logout'&&!auth.authenticated(scope)){auth.clearPrompt(scope);await send('This chat is already locked.');return true;}
       if(!auth.authenticated(scope)){
-        if(isGroup)await send(`This group is locked for your account. Unlock with ${loginCommand} <password>, then address requests with ${mention}. Group password messages may be visible before deletion; private login is safer.`);
+        if(!requestsProtectedBusinessFeature(command,text))return false;
+        if(isGroup)await send(`This group is locked for your account. Unlock with ${loginCommand} <password>, then address requests with ${mention}. Ordinary AI chat does not access saved business data.`);
         else await prompt();
         return true;
       }
@@ -472,15 +502,15 @@ export async function createBusiness({env,telegram,reader,providers,media,now=Da
     },
     async saveTurn(message,prompt,answer){
       const scope=`${message.chat.id}:${message.from.id}`;
-      if(!auth.authenticated(scope))return;
+      if(!auth.authenticated(scope))return {saved:false,durable:false};
       // Archive completion is independent of the smaller business-note quota.
       chatHistory.save(scope,redact(prompt),redact(answer),'completed');
       await flush();
-      if(db.prepare('SELECT count(*) n FROM records WHERE scope=?').get(scope).n>=100||db.prepare('SELECT count(*) n FROM records').get().n>=2000){if(storage.mode==='memory')throw new Error('Temporary memory only');return;}
+      if(db.prepare('SELECT count(*) n FROM records WHERE scope=?').get(scope).n>=100||db.prepare('SELECT count(*) n FROM records').get().n>=2000)return {saved:true,durable:storage.mode!=='memory'};
       add(scope,'conversation',`User: ${prompt.slice(0,650)}\nAssistant: ${answer.slice(0,800)}`);
       db.prepare("UPDATE records SET expires=? WHERE scope=? AND kind='conversation'").run(8640000000000000,scope);
       await flush();
-      if(storage.mode==='memory')throw new Error('Temporary memory only');
+      return {saved:true,durable:storage.mode!=='memory'};
     },
     context(message,{includeHistory=true,includeFiles=true}={}){
       const scope=`${message.chat.id}:${message.from.id}`;

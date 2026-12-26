@@ -59,7 +59,8 @@ function usagePercent(value) {
     : null;
 }
 
-const AUTO_PINGER_HEALTH_REGIONS = new Set(["us", "us-2", "us-3"]);
+const AUTO_PINGER_HEALTH_REGION_IDS = Object.freeze(["us", "us-2", "us-3"]);
+const AUTO_PINGER_HEALTH_REGIONS = new Set(AUTO_PINGER_HEALTH_REGION_IDS);
 
 function normalizedWorkerHealthSnapshots(value, now = Date.now()) {
   const snapshots = new Map();
@@ -116,8 +117,30 @@ export function createAppServer({
     const autoPingerRegion = autoPingerRoute?.region || config.autoPingerRegion;
     if ((method === "GET" || head) && autoPingerRoute) {
       if (config.autoPingerSupervisedWorkers) {
-        if (!AUTO_PINGER_HEALTH_REGIONS.has(autoPingerRegion)
-            || !hasAutoPingerAuthAccess(req, config.autoPingerAuthKey)) {
+        if (!hasAutoPingerAuthAccess(req, config.autoPingerAuthKey)) {
+          sendJson(res, 404, { ok: false, error: "Not found" }, { head });
+          return;
+        }
+        if (!autoPingerRoute.region && !autoPingerRoute.metrics) {
+          const now = Date.now();
+          const workers = Object.fromEntries(AUTO_PINGER_HEALTH_REGION_IDS.map(region => {
+            const snapshot = workerHealthSnapshots.get(region);
+            const snapshotAge = snapshot ? now - snapshot.sampledAt : Infinity;
+            const healthy = Boolean(snapshot) && snapshotAge >= -5_000 && snapshotAge <= 30_000;
+            return [region, {
+              ok: healthy,
+              service: "nish-auto-pinger",
+              region,
+              status: healthy ? "healthy" : "unavailable",
+              cpuPercent: healthy ? usagePercent(snapshot.cpuPercent) : null,
+              memoryPercent: healthy ? usagePercent(snapshot.memoryPercent) : null,
+              checkedAt: healthy ? new Date(snapshot.sampledAt).toISOString() : null,
+            }];
+          }));
+          sendJson(res, 200, { ok: true, service: "nish-auto-pinger", workers }, { head });
+          return;
+        }
+        if (!AUTO_PINGER_HEALTH_REGIONS.has(autoPingerRegion)) {
           sendJson(res, 404, { ok: false, error: "Not found" }, { head });
           return;
         }

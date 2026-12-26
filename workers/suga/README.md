@@ -1,200 +1,156 @@
-# Suga Auto Pinger worker
+# Suga Auto Pinger + Telegram: one Render service
 
-The code supports up to three separately addressable US Suga instance slots:
+The Suga container supports three separate Auto Pinger worker processes in a single
+Render service. Together with the Telegram bot, the supervisor launches exactly four
+children:
 
-| Instance | `AUTO_PINGER_REGION` | Dashboard label |
+| Child process | `AUTO_PINGER_REGION` | Dashboard/log identity |
 | --- | --- | --- |
-| Primary | `us` | NISH SERVER 1 |
-| Secondary | `us-2` | NISH SERVER 2 |
-| Tertiary | `us-3` | NISH SERVER 3 |
+| Auto Pinger worker | `us` | NISH SERVER 1 · `[us-auto-pinger]` |
+| Auto Pinger worker | `us-2` | NISH SERVER 2 · `[us-2-auto-pinger]` |
+| Auto Pinger worker | `us-3` | NISH SERVER 3 · `[us-3-auto-pinger]` |
+| Telegram bot | primary listener | `[telegram-bot]` |
 
-Each instance claims only its own queue lane from the shared database. The health and
-metrics URL for each card must point to that same instance. A URL reports one
-container's readings; never reuse one URL for multiple cards or present copied values
-as separate CPU/RAM measurements. If an instance has no URL, the dashboard marks it
-not configured and does not allow new monitors to be assigned to it.
+Each Auto Pinger child claims only its own queue lane, samples its own Node process, and
+publishes only its own region health snapshot over IPC. The three pinger workers and
+Telegram share one Render host, container, filesystem, service CPU/RAM allocation, and
+public listener. These are separate processes and queue slots—not separate machines or
+geographic locations.
 
-## Render: instance topology and dashboard mapping
+## Render setup
 
-Run one Render **Web Service per Auto Pinger server slot** (`us`, `us-2`, and `us-3`).
-Build each from this directory and the supplied Dockerfile, with
-`AUTO_PINGER_WORKER_ONLY=true` and exactly one matching `AUTO_PINGER_REGION`. Each
-service uses the same writable SSL-enabled `AIVEN_DATABASE_URL` and the same high-entropy
-`AUTO_PINGER_AUTH_KEY`, both marked Sensitive. Keep Render's assigned `PORT` and set
-`HOST=0.0.0.0`. Do not set `AUTO_PINGER_CLAIM_REGIONS`: a Suga process claims only its
-own lane, and legacy multi-region settings are ignored.
+Deploy **one Render Web Service**, not three, using repository
+`Nish12345678910111/Robloxstudio`, build context `workers/suga`, and the supplied
+`Dockerfile`. It installs Node.js 22 dependencies with `npm ci --omit=dev`, installs and
+verifies `/usr/bin/ping` with `cap_net_raw+ep`, and runs the service as the unprivileged
+`node` user. The Dockerfile starts `node combined.mjs`.
 
-Give each service its own Render HTTPS host. In Vercel Production, keep
-`AUTO_PINGER_REGIONS=us` and set `AUTO_PINGER_HEALTH_URLS` to a JSON map with the
-matching service host for each region, for example:
+Set `AUTO_PINGER_WORKER_ONLY=false` (or leave it unset), `HOST=0.0.0.0`, and keep
+Render's assigned `PORT`. The three worker children have separate region environments,
+share the same writable SSL-enabled Aiven database, and do not bind a port. The Telegram
+child owns Render's one public HTTP listener and receives the shared health auth key.
+Mark `AIVEN_DATABASE_URL`, `AUTO_PINGER_AUTH_KEY`, Telegram tokens, and bot passwords
+Sensitive in Render.
 
-```json
-{
-  "us": "https://<render-server-1-host>/health/autopinger",
-  "us-2": "https://<render-server-2-host>/health/autopinger",
-  "us-3": "https://<render-server-3-host>/health/autopinger"
-}
-```
-
-These hostnames are placeholders, not live URLs. Never reuse one service URL for
-multiple slots or substitute region-prefixed paths on a shared service: that would
-share one container's resource boundary rather than isolate instances. The API rejects
-identical health URLs, verifies each response's region identity, and never returns the
-URLs or auth key to the browser. `AUTO_PINGER_REGIONS=us` only enables the three cards;
-it does not create the Render services or configure their URLs.
-
-Use Node.js 22 and `npm ci --omit=dev`. Keep the build context at `workers/suga`; the
-image includes the canonical Telegram package from `services/nish-ai-telegramme`.
-
-## Render: variables for one dedicated server
-
-Repeat this configuration once per server, changing only `AUTO_PINGER_REGION` to
-`us`, `us-2`, or `us-3`. Use exactly one ID per service. Mark the database URL and auth
-key **Sensitive** in Render:
+Required/shared service settings include:
 
 ```text
-AUTO_PINGER_WORKER_ONLY=true
-AUTO_PINGER_REGION=us-2
-AIVEN_DATABASE_URL=<same writable SSL-enabled Aiven URL used by the API>
-AUTO_PINGER_AUTH_KEY=<same random key of at least 32 characters used by the API>
-HOST=0.0.0.0
-```
-
-The Dockerfile defaults to `node combined.mjs`; worker-only mode starts just the
-assigned scheduler lane and its protected health listener, without Telegram. Keep
-Render's assigned `PORT`; it serves `/health/autopinger` and
-`/health/autopinger/metrics`, both requiring the bearer key. Do not run two services
-for the same region. Telegram variables are not needed here. For strict service-level
-resource isolation, run the Telegram bot in a different Render service.
-
-The combined mode (`AUTO_PINGER_WORKER_ONLY=false`) may run Telegram beside one
-configured Auto Pinger region, but it does not create three isolated instances. A
-Render Free web service can spin down after inactivity; use an always-on plan for a
-continuous scheduler.
-
-## Render: Telegram bot alongside Server 1 (optional)
-
-If Telegram must share a Render service with Auto Pinger, use combined mode for Server 1
-only. It starts one `us` worker plus the Telegram bot; deploy `us-2` and `us-3` as the
-dedicated worker-only services above. This combined service shares its Render resource
-boundary with Telegram, so keep Telegram separate when measuring or enforcing the
-pinger's service-level resource budget. Mark passwords, tokens, and database URLs Sensitive:
-
-```text
-TELEGRAM_BOT_TOKEN=<token from BotFather>
-TEMPAICHAT_API_TOKEN=<same token configured on the Cloudflare Pages AI endpoint>
-TEMPAICHAT_API_URL=https://nishproductions.pages.dev/nishaichat/api/
-BOT_CHAT_PASSWORD=<new private password for the bot>
-AIVEN_DATABASE_URL=<same writable SSL-enabled Aiven URL used by Vercel>
-AUTO_PINGER_AUTH_KEY=<same random key of at least 32 characters used by Vercel>
-AUTO_PINGER_REGION=us
 AUTO_PINGER_WORKER_ONLY=false
-TELEGRAM_MODE=polling
+AUTO_PINGER_REGION=us
+AIVEN_DATABASE_URL=<same writable SSL-enabled Aiven URL used by Vercel>
+AUTO_PINGER_AUTH_KEY=<same high-entropy secret used by Vercel>
 HOST=0.0.0.0
+PORT=<assigned by Render; leave intact>
+TELEGRAM_BOT_TOKEN=<token from BotFather>
+TEMPAICHAT_API_TOKEN=<same token configured on Cloudflare Pages>
+TEMPAICHAT_API_URL=https://nishproductions.pages.dev/nishaichat/api/
+BOT_CHAT_PASSWORD=<private bot password>
+TELEGRAM_MODE=polling
 ```
 
-Leave Render's assigned `PORT` unchanged. The Dockerfile's default command is
-`node combined.mjs`; `AUTO_PINGER_WORKER_ONLY=false` runs the Telegram process and
-only the one worker selected by `AUTO_PINGER_REGION=us`. Its health route reports that
-worker's own process usage; it does not publish measurements for `us-2` or `us-3`.
-Without Neon slots, persistent Telegram business data can use a Render disk mounted
-at `/data` with `BUSINESS_DB_PATH=/data/nish-business.sqlite`; without the disk, local
-data may be lost when the instance is replaced.
+`AUTO_PINGER_REGION=us` is the Telegram listener's primary/default identity. The
+supervisor ignores it for worker enumeration and always starts the three queue workers
+`us`, `us-2`, and `us-3`. Do not set `AUTO_PINGER_CLAIM_REGIONS`; it cannot merge lanes
+into one worker. Worker-only mode remains available for local testing, but is not the
+requested Render deployment.
 
-To put **Telegram bot memory, saved files and other bot state only** in Neon instead,
-set one or more distinct Sensitive `NEON_DATABASE_1`, `NEON_DATABASE_2`, and
-`NEON_DATABASE_3` PostgreSQL URLs on this combined Telegram + Auto Pinger service.
-Telegram then uses only those Neon targets and ignores its local business path and
-legacy database URL aliases. `NEON_DATABASE_MAX_BYTES` optionally adjusts the bot-side
-per-database soft budget (500 MiB default; rollover at 90%). This setting does not change
-the Auto Pinger: keep `AIVEN_DATABASE_URL` and its existing Vercel/Render configuration
-unchanged, because the pinger continues using that database. The Neon variables are
-consumed by Telegram persistence only, not the website/API or worker-only pinger.
-Older Telegram local/legacy data is not automatically migrated; back it up before
-switching. Startup restores the newest complete verified memory checkpoint (stale copies
-are not merged); explicit all-database file searches aggregate configured sources while
-current ownership/deletion state prevents removed files from resurfacing. See
-`services/nish-ai-telegramme/docs/TELEGRAM_DATABASE_FILES.md` for rollover and failure
-details.
+Each pinger worker logs with its own label; Telegram logs keep their own label. The
+supervisor stops the complete child group if one child exits unexpectedly. The public
+health listener is the Telegram child; no extra Render service or hostname is needed.
 
-In Vercel Production, `AUTO_PINGER_REGIONS=us` enables the three supported cards. Set
-`AUTO_PINGER_HEALTH_URLS` to each dedicated Render service's distinct host, for example
-(with placeholder hosts only):
+## Vercel: shared health URL
+
+Keep Vercel Production's existing `AIVEN_DATABASE_URL` and
+`AUTO_PINGER_AUTH_KEY`. Set `AUTO_PINGER_REGIONS=us` and map all three slots to the same
+root URL:
 
 ```json
 {
-  "us": "https://<render-server-1-host>/health/autopinger",
-  "us-2": "https://<render-server-2-host>/health/autopinger",
-  "us-3": "https://<render-server-3-host>/health/autopinger"
+  "us": "https://auto-ping-and-telegrame.onrender.com/health/autopinger",
+  "us-2": "https://auto-ping-and-telegrame.onrender.com/health/autopinger",
+  "us-3": "https://auto-ping-and-telegrame.onrender.com/health/autopinger"
 }
 ```
 
-The three IDs are `us`, `us-2`, and `us-3` (`us-1` is not supported). Do not use one
-combined service with region-prefixed paths as a substitute for separate Render
-instances. Keep Vercel's existing `AIVEN_DATABASE_URL` and `AUTO_PINGER_AUTH_KEY`, and
-copy those exact values to each Suga service; never put secret values in chat, logs, or
-source. Vercel calls each health URL server-to-server. After deployment, verify each
-URL returns its matching `region` and its own metrics, and that each worker logs
-`database-connected` without missing configuration.
+That URL is the expected shared endpoint. The authenticated
+`/health/autopinger` route returns a combined `workers` object keyed by `us`, `us-2`,
+and `us-3`. Vercel validates the selected entry's `ok`, service, and region identity,
+then associates only that entry's CPU/RAM values with its matching slot. If one child is
+missing or stale, only that slot is unavailable; no other process's metrics are reused.
+The API cache is region/key-specific and the browser refreshes every 30 seconds. Health
+URLs and the bearer key stay server-side.
 
-A Render Free web service can spin down after inactivity. That is acceptable for a
-smoke test, but not reliable for a continuous monitoring scheduler or always-available
-Telegram bot: use an always-on service/plan for production. A Background Worker can
-keep a scheduler process running, but it does not provide the public HTTP health
-endpoint this dashboard probes; use a web service when that health URL is required.
+Do not configure three distinct service hostnames, or use three region-prefixed paths on
+one hostname. Keep monitor assignments and queue identities attached to their region.
 
-## Runtime, database, and resource readings
+## Process metrics, soft thresholds, and shared host limits
 
-The API and all Suga instances use the same writable `public."AUTO_PINGER_DATA"`
-PostgreSQL table. The runtime applies its idempotent schema and the US-only cutover
-migration automatically. Existing monitor rows not assigned to one of the three
-supported instance IDs are moved to `us` without deleting their targets or history.
-Use a role that can create/alter the table and indexes and read, insert, update, and
-delete rows.
+Set these values on Render:
 
-Each instance polls every 10 seconds, buffers at most 25 monitors, and runs at most
-two concurrent checks by default. `RESOURCE_CPU_PERCENT` and
-`RESOURCE_MEMORY_PERCENT` are soft admission thresholds (50–99): they can pause new
-scheduler work, but they are not hard CPU or RAM caps and cannot stop in-flight work
-or other processes. The Render service plan sets the hard per-instance vCPU and RAM
-allocation. The application cannot guarantee a hard 10% CPU ceiling or an arbitrary
-RAM limit; at the provider limit, workloads may be throttled or restarted. Confirm the
-Render plan and available controls before treating a requested percentage as a cap.
+```text
+AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT=10
+AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB=50
+```
 
-Worker-only services sample their own cgroup: CPU is a measured usage delta and RAM
-is measured against a finite cgroup memory limit. If the runtime exposes no trustworthy
-quota or limit, a metric remains unavailable rather than fabricated. The API cache is
-20 seconds and the browser polls every 30 seconds, so fresh samples normally appear on
-each UI poll. `/health/autopinger` and `/health/autopinger/metrics` require the bearer
-key. The API verifies matching region identity and fetches metrics server-to-server;
-browser responses contain only the instance label, status, latency, CPU, RAM, and check
-time—never the health URL or auth key.
+They are **soft admission-control thresholds per Auto Pinger worker process**, not hard
+OS/container limits. Each child measures CPU with its own `process.cpuUsage()` delta and
+RAM with its own process RSS. CPU percent is normalized against the shared Render CPU
+quota; RAM percent is the process RSS relative to the shared service memory limit. Thus
+the three measurements are distinct process readings against one common host allocation.
 
-## ICMP troubleshooting
+When one worker reaches 10% CPU or 50 MB RSS, only that worker pauses admitting new
+queue work. An already-running ping is not stopped; these values do not cap or stop the
+Telegram process or other workers. Hard per-process caps would require process-level
+cgroups or separate containers and are out of scope. Render's plan supplies the hard
+service-level vCPU/RAM limit. If the runtime does not expose a trustworthy process counter
+or finite memory/CPU denominator, that metric is shown unavailable instead of guessed
+from host-wide readings. The Auto Pinger UI labels CPU/RAM as process-level values within
+one shared Render host. Its latency is a health probe to the shared host, so individual
+slot latency values may be similar.
 
-ICMP checks run directly from the selected US Suga instance. The supplied Debian image
-installs `iputils-ping`, sets `cap_net_raw+ep` on `/usr/bin/ping`, verifies the file
-capability during the image build, and runs the Node service as the unprivileged
-`node` user. The worker invokes `/usr/bin/ping` directly so a restricted `PATH` cannot
-make an installed binary appear missing.
+The authenticated `/health/autopinger` response is no-store. Region-prefixed health and
+metrics routes remain available for diagnosis, but production Vercel slots use the one
+combined root URL.
 
-- `ICMP unavailable` means the running container could not find `/usr/bin/ping`.
-  Confirm the Suga build context is `workers/suga`, the latest Docker image was built,
-  and `/usr/bin/ping` exists in that image.
-- `ICMP check failed` after the executable starts usually indicates that the provider
-  stripped file capabilities or blocks raw ICMP sockets. Confirm
-  `getcap /usr/bin/ping` reports `cap_net_raw=ep` and that the runtime permits raw
-  ICMP sockets.
-- A timeout means the executable ran but the target did not reply before the
-  configured timeout. Some public targets block echo requests.
+## Database, saved monitors, and Telegram state
 
-A repository merge alone cannot verify the provider's final container or network
-policy. Rebuild/redeploy the Suga service and check its non-secret startup/runtime
-logs after updating the image.
+The Vercel API and all three pinger workers use the same writable
+`public."AUTO_PINGER_DATA"` PostgreSQL table. Startup applies the idempotent schema and
+US-only cutover migration. Unsupported legacy region IDs are moved to `us` without
+deleting saved targets or history. Use a role allowed to create/alter the table and
+indexes and read, insert, update, and delete rows.
 
-## Maintenance
+Telegram's durable business data can use a Render disk mounted at `/data` with
+`BUSINESS_DB_PATH=/data/nish-business.sqlite`; without persistent storage, local state
+may be lost when Render replaces the instance. Alternatively, configure one or more
+distinct Sensitive `NEON_DATABASE_1`, `NEON_DATABASE_2`, and `NEON_DATABASE_3` PostgreSQL
+URLs on this service for Telegram persistence only. Telegram then uses those Neon
+sources and ignores its local business path and legacy database URL aliases.
+`NEON_DATABASE_MAX_BYTES` optionally adjusts the Telegram per-database soft budget
+(500 MiB default; rollover begins at 90%). This does not change Auto Pinger storage:
+keep `AIVEN_DATABASE_URL` for Vercel and all three worker children. Older Telegram local
+or legacy data is not automatically migrated; back it up before switching. See
+`services/nish-ai-telegramme/docs/TELEGRAM_DATABASE_FILES.md` for rollover, checkpoints,
+and failure details.
 
-When changing the canonical Telegram bot package, run
-`node scripts/sync-suga-telegram-bundle.mjs` from the repository root. The combined
-service tests fail if the bundled package drifts. Do not place production URLs,
-credentials, or database dumps in the repository.
+If older Auto Pinger rows remain in Neon shards, pause old workers and stop old API writes
+at cutover. Run `npm run migrate:autopinger-to-aiven` from the repository root with the
+source URLs available only in the local shell. The importer preserves source rows; verify
+counts before retiring old databases. Never put legacy source credentials in Render,
+Vercel, Pages, source control, logs, or chat.
+
+## ICMP troubleshooting and operations
+
+ICMP checks run from the selected Auto Pinger worker. The image installs `/usr/bin/ping`,
+verifies the capability during the build, and invokes the binary directly so a restricted
+`PATH` cannot hide it.
+
+- **ICMP unavailable:** check that the deployed image used this Dockerfile/build context.
+- **ICMP check failed:** verify `getcap /usr/bin/ping` reports `cap_net_raw=ep` and that
+  Render permits raw ICMP sockets.
+- **Timeout:** the target did not reply before the deadline; some public hosts block echo.
+
+A Render Free Web Service can spin down after inactivity. Use an always-on plan for a
+continuous scheduler and always-available Telegram bot. Confirm the live health payload,
+child log labels, environment variables, and service plan after deployment; repository
+changes cannot verify the provider's live configuration.

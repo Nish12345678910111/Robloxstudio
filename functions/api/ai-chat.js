@@ -107,6 +107,11 @@ const MAX_CONTINUATION_CHARS = 180_000;
 const MAX_CONTINUATION_MESSAGES = 64;
 const MAX_TOOL_ROUNDS = 12;
 const MAX_PDF_TOOL_FAILURE_ATTEMPTS = 3;
+const MAX_CLIENT_ARTIFACT_FAILURE_ATTEMPTS = 3;
+const REQUIRED_CLIENT_ARTIFACT_TOOL_NAMES = new Set([
+  "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file",
+  "create_epub_file", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image",
+]);
 const MAX_TOTAL_TOOL_CALLS = 24;
 const MAX_TOOL_CALLS_PER_RESPONSE = 20;
 const MAX_PARALLEL_PUBLIC_READ_CALLS = 3;
@@ -1164,9 +1169,42 @@ function selectProviderToolsWithinLimit(requestTools, requestUtilityNames) {
 
 const CLIENT_ARTIFACT_TYPES = new Set([
   "application/pdf", "application/zip", "application/json", "application/xml", "text/plain", "text/markdown", "text/html", "text/css", "text/javascript", "text/csv;charset=utf-8",
+  ...SAFE_TEXT_FILE_MEDIA_TYPES,
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.oasis.opendocument.text", "application/epub+zip",
   "image/svg+xml", "image/png", "image/jpeg", "image/webp",
 ]);
+const REQUIRED_CLIENT_ARTIFACT_FORMATS = new Map([
+  ["create_docx_file", { extension: ".docx", mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }],
+  ["create_invoice_file", { extension: ".docx", mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }],
+  ["create_xlsx_file", { extension: ".xlsx", mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }],
+  ["create_pptx_file", { extension: ".pptx", mediaType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }],
+  ["create_odt_file", { extension: ".odt", mediaType: "application/vnd.oasis.opendocument.text" }],
+  ["create_epub_file", { extension: ".epub", mediaType: "application/epub+zip" }],
+  ["create_json_file", { extension: ".json", mediaType: "application/json" }],
+  ["create_csv_file", { extension: ".csv", mediaType: "text/csv" }],
+  ["create_svg_image", { extension: ".svg", mediaType: "image/svg+xml" }],
+]);
+
+function hasRequiredClientArtifactEvidence(toolName, toolResult) {
+  if (toolResult?.ok !== true || toolResult.pending === true) return false;
+  if (typeof toolResult.artifactId === "string" && toolResult.artifactId.trim()) return true;
+  if (!Array.isArray(toolResult.files)) return false;
+  return toolResult.files.some(file => {
+    if (!file || typeof file !== "object" || Array.isArray(file)) return false;
+    const filename = String(file.filename || "").trim();
+    const mediaType = String(file.mediaType || "").trim().toLowerCase();
+    if (!filename || filename.length > 120 || filename.includes("/") || filename.includes("\\") || /[\u0000-\u001f\u007f]/.test(filename)
+      || !CLIENT_ARTIFACT_TYPES.has(mediaType)
+      || (file.size !== undefined && (!Number.isFinite(Number(file.size)) || Number(file.size) <= 0))) return false;
+    if (toolName === "create_text_file") {
+      const textMediaType = mediaType.split(";", 1)[0].trim();
+      if (!SAFE_TEXT_FILE_MEDIA_TYPES.includes(textMediaType)) return false;
+      try { safeTextFileMediaType(filename, textMediaType); return true; } catch { return false; }
+    }
+    const format = REQUIRED_CLIENT_ARTIFACT_FORMATS.get(toolName);
+    return Boolean(format && filename.toLowerCase().endsWith(format.extension) && mediaType.split(";", 1)[0].trim() === format.mediaType);
+  });
+}
 
 function clientStringArgument(args, key, maxLength, required = false) {
   const value = args?.[key];
@@ -1222,7 +1260,8 @@ function collectToolFailureCounts(messages = []) {
 }
 
 function maxToolFailureAttempts(name) {
-  return ["create_pdf_file", "svg_to_pdf"].includes(name) ? MAX_PDF_TOOL_FAILURE_ATTEMPTS : MAX_TOOL_ROUNDS;
+  if (["create_pdf_file", "svg_to_pdf"].includes(name)) return MAX_PDF_TOOL_FAILURE_ATTEMPTS;
+  return REQUIRED_CLIENT_ARTIFACT_TOOL_NAMES.has(name) ? MAX_CLIENT_ARTIFACT_FAILURE_ATTEMPTS : MAX_TOOL_ROUNDS;
 }
 
 function toolFailurePayload(name, error, failureCounts) {
@@ -5767,6 +5806,43 @@ function requestsPdfArtifact(value) {
   });
 }
 
+// Route explicit generated-file requests through the matching artifact tool. This
+// prevents a provider's text-only claim or a different file format from silently
+// substituting for the user's requested deliverable.
+function requestedClientArtifactToolName(value) {
+  const request = intentText(value).replace(/\biamge\b/gi, "image").replace(/\bfiel\b/gi, "file");
+  if (!request || asksPdfHowTo(request) || asksPdfCapability(request) || isPdfCapabilityStatement(request)
+    || /\b(?:browser|virtual)\s+workspace\b|\bworkspace\s+files?\b/i.test(request)
+    || /^(?:how|why|what|where|when)\b/i.test(request)
+    || /\b(?:do not|don't|dont|never|no need to)\b[^.!?\n]{0,100}\b(?:create|make|generate|write|draw|attach|send|export)\b[^.!?\n]{0,100}\b(?:files?|images?|pictures?|icons?|documents?|downloads?)\b/i.test(request)) return "";
+  if (requestsPdfArtifact(request) || requestsSvgToPdfArtifact(request)) return "";
+  const creationVerb = /\b(?:create|make|generate|prepare|write|export|save|convert|build|produce|give|send|attach|return)\b/i.test(request);
+  if (!creationVerb) return "";
+  if (/\b(?:\.docx|docx|word document)\b/i.test(request)) return "create_docx_file";
+  if (/\b(?:\.xlsx|xlsx|excel (?:file|spreadsheet|workbook)|spreadsheet)\b/i.test(request)) return "create_xlsx_file";
+  if (/\b(?:\.pptx|pptx|powerpoint|slide deck|slides? deck)\b/i.test(request)) return "create_pptx_file";
+  if (/\b(?:\.odt|odt|open document text)\b/i.test(request)) return "create_odt_file";
+  if (/\b(?:\.epub|epub|ebook|e-book)\b/i.test(request)) return "create_epub_file";
+  if (/\b(?:\.csv|csv file|comma[- ]separated file)\b/i.test(request)) return "create_csv_file";
+  if (/\b(?:\.json|json file)\b/i.test(request)) return "create_json_file";
+  if (/\.(?:html?|css|js|mjs|cjs|py|lua|luau|ts|tsx|jsx|md|markdown|txt)\b|\b(?:txt|text|plain[- ]text|markdown|html|css|script|source)\s+(?:file|document)\b/i.test(request)
+    || /\b(?:save|export|write|create|make|generate)\b[^.!?\n]{0,120}\b(?:as\s+)?txt\b/i.test(request)) return "create_text_file";
+  const imageIntent = /\b(?:image|picture|illustration|drawing|icon|logo|svg|png)\b/i.test(request)
+    && /\b(?:give|send|show|provide|attach|return|create|make|generate|draw|illustrate|render|design)\b/i.test(request);
+  if (imageIntent) return "create_svg_image";
+  if (/\b(?:file|document)\b/i.test(request)) return "create_text_file";
+  return "";
+}
+
+function requestsExplicitWebResearch(value) {
+  const request = intentText(value);
+  if (!request || isPdfCapabilityStatement(request)
+    || /\b(?:do not|don't|dont|never|no need to|without)\b[^.!?\n]{0,100}\b(?:search|research|browse|look up)\b/i.test(request)) return false;
+  return /\b(?:web|online|internet)\s+(?:research|search|sources?)\b/i.test(request)
+    || /\b(?:research|search|look\s*up|investigate|find)\b[^.!?\n]{0,120}\b(?:the\s+)?(?:web|online|internet|sources?|articles?|pages?)\b/i.test(request)
+    || /\b(?:search|research)\s+(?:the\s+)?(?:web|internet)\b/i.test(request);
+}
+
 function requestsCustomPdfArtwork(value = []) {
   const request = intentText(value);
   return /\b(?:gui|dashboard|user interface|interface mockup|wireframe|poster|infographic|illustration|illustrated|artwork|visual(?:ly)?|graphic(?:al)?|tree|map|logo|icon|drawing|drawn|custom(?:ized|ised| design| layout)?|bespoke|distinctive|cover art)\b/i.test(request);
@@ -6356,13 +6432,16 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
   const resumeTaskRequest = currentIntent.resumeTaskRequest;
   const safeUserPromptInstructions = validateUserPromptInstructions(userPromptInstructions);
   const pdfRequestSource = isClearContinuationRequest(currentUserRequest) && resumeTaskRequest ? resumeTaskRequest : currentUserRequest;
+  const clientArtifactRequestSource = isClearContinuationRequest(currentUserRequest) && resumeTaskRequest ? resumeTaskRequest : currentUserRequest;
   const requestedPdfToolName = requestsSvgToPdfArtifact(pdfRequestSource)
     ? "svg_to_pdf"
     : requestsPdfArtifact(pdfRequestSource) ? "create_pdf_file" : "";
+  const requestedClientArtifactTool = requestedPdfToolName ? "" : requestedClientArtifactToolName(clientArtifactRequestSource);
+  const requiresExplicitWebResearch = requestsExplicitWebResearch(clientArtifactRequestSource);
   const pdfIntentRequest = requestedPdfToolName ? pdfTaskSpecification(messages, pdfRequestSource) : "";
   const requiredPdfPageCount = requestedPdfToolName === "create_pdf_file" ? requestedPdfPageCount(pdfIntentRequest) : null;
   const requiresCurrentNewsSearch = requestsCurrentNewsSearch(pdfRequestSource);
-  const requiresSearchWeb = requestsCurrentWeather(pdfRequestSource) || requiresCurrentNewsSearch;
+  const requiresSearchWeb = requestsCurrentWeather(pdfRequestSource) || requiresCurrentNewsSearch || requiresExplicitWebResearch;
   const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(requestIdInput)) ? String(requestIdInput) : crypto.randomUUID();
   const requestStartedAt = Number.isFinite(Number(requestStartedAtInput)) && Number(requestStartedAtInput) > 0 && Number(requestStartedAtInput) <= Date.now() ? Number(requestStartedAtInput) : Date.now();
   const elapsedMs = () => Math.max(0, Date.now() - requestStartedAt);
@@ -6418,10 +6497,15 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
   const pdfToolChoice = requestedPdfToolName
     ? { type: "function", function: { name: requestedPdfToolName } }
     : "auto";
+  const clientArtifactToolChoice = requestedClientArtifactTool
+    ? { type: "function", function: { name: requestedClientArtifactTool } }
+    : "auto";
   const titleToolChoice = { type: "function", function: { name: "set_chat_title" } };
   const requiredPdfToolName = requestedPdfToolName;
   const priorToolNamesByCallId = new Map();
   const priorSuccessfulPdfTools = new Set();
+  let priorClientArtifactSucceeded = false;
+  let priorExplicitWebSearchSucceeded = false;
   for (const message of toolContext) {
     if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
       for (const call of message.tool_calls) priorToolNamesByCallId.set(call.id, call.function.name);
@@ -6432,19 +6516,29 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
         const toolResult = JSON.parse(message.content);
         if (toolResult?.ok === true && toolResult?.mediaType === "application/pdf" && typeof toolResult.filename === "string" && Number.isInteger(toolResult.pageCount) && toolResult.pageCount > 0
           && (requiredPdfPageCount === null || toolResult.pageCount === requiredPdfPageCount)) priorSuccessfulPdfTools.add(name);
+        if (name === requestedClientArtifactTool && hasRequiredClientArtifactEvidence(name, toolResult)) priorClientArtifactSucceeded = true;
+        if (name === "search_web" && toolResult?.ok === true && Array.isArray(toolResult.results) && toolResult.results.length > 0) priorExplicitWebSearchSucceeded = true;
       } catch {}
     }
   }
   let requiredPdfToolSucceeded = Boolean(requiredPdfToolName && priorSuccessfulPdfTools.has(requiredPdfToolName));
   let requiredPdfToolPending = Boolean(requiredPdfToolName && !requiredPdfToolSucceeded);
+  const previousClientArtifactFailures = requestedClientArtifactTool ? collectToolFailureCounts(toolContext).get(requestedClientArtifactTool) || 0 : 0;
+  let requiredClientArtifactSucceeded = Boolean(requestedClientArtifactTool && priorClientArtifactSucceeded);
+  let requiredClientArtifactUnavailable = Boolean(requestedClientArtifactTool && !requiredClientArtifactSucceeded
+    && previousClientArtifactFailures >= maxToolFailureAttempts(requestedClientArtifactTool));
+  let requiredClientArtifactPending = Boolean(requestedClientArtifactTool && !requiredClientArtifactSucceeded && !requiredClientArtifactUnavailable);
+  let requiredExplicitWebSearchSucceeded = !requiresExplicitWebResearch || priorExplicitWebSearchSucceeded;
+  let requiredExplicitWebSearchFailed = false;
   const previousPdfFailures = requiredPdfToolName ? collectToolFailureCounts(toolContext).get(requiredPdfToolName) || 0 : 0;
   let requiredPdfToolRetriesExhausted = Boolean(requiredPdfToolName && previousPdfFailures >= maxToolFailureAttempts(requiredPdfToolName));
   let requiredPdfToolFailure = "";
   const requiredSearchWebToolChoice = { type: "function", function: { name: "search_web" } };
-  let requiredSearchWebPending = requiresSearchWeb;
+  let requiredSearchWebPending = requiresSearchWeb && (!requiresExplicitWebResearch || !priorExplicitWebSearchSucceeded);
   const nextRequiredToolChoice = () => requiredSearchWebPending
     ? requiredSearchWebToolChoice
-    : requiredPdfToolPending ? requiredPdfToolRetriesExhausted ? "none" : pdfToolChoice : "auto";
+    : requiredPdfToolPending ? requiredPdfToolRetriesExhausted ? "none" : pdfToolChoice
+      : requiredClientArtifactPending ? clientArtifactToolChoice : "auto";
   const initialToolChoice = generateTitle ? titleToolChoice : nextRequiredToolChoice();
   const stream = new ReadableStream({
     start(controller) {
@@ -6471,13 +6565,16 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
       };
       let directToolsUsed = [];
       let allowChatTitle = true;
-      const requestCompletion = (contextMessages, toolChoice) => {
+      const requestCompletion = (contextMessages, toolChoice, { allowTextOnlyForPendingArtifact = false } = {}) => {
         emit(controller, { type: "checkpoint" });
         const availableTools = Array.isArray(providerToolsOverride) ? providerToolsOverride : providerToolsForRequest(directApiClient, canUseAIDatabase);
         const requestTools = availableTools.filter(tool => {
           const name = tool.function.name;
           if (!allowChatTitle && name === "set_chat_title") return false;
           if (name === "analyze_attached_image" && !safeVisionImage) return false;
+          if (requestedClientArtifactTool && REQUIRED_CLIENT_ARTIFACT_TOOL_NAMES.has(name)
+            && (name !== requestedClientArtifactTool || !requiredClientArtifactPending || requiredClientArtifactUnavailable
+              || requiresExplicitWebResearch && !requiredExplicitWebSearchSucceeded)) return false;
           return !PDF_ARTIFACT_TOOL_NAMES.has(name) || (requiredPdfToolPending && !requiredPdfToolRetriesExhausted && name === requiredPdfToolName);
         });
         const requestUtilityNames = directApiClient || Array.isArray(providerToolsOverride)
@@ -6489,6 +6586,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
           (generateTitle && selectedToolName === "set_chat_title")
           || (requiredSearchWebPending && selectedToolName === "search_web")
           || (requiredPdfToolPending && !requiredPdfToolRetriesExhausted && selectedToolName === requiredPdfToolName)
+          || (requiredClientArtifactPending && selectedToolName === requestedClientArtifactTool && !allowTextOnlyForPendingArtifact)
         );
         return requestProviderCompletion({
           providers, messages: contextMessages, controller, signal: abort.signal, fetchImpl, toolChoice, requireSelectedTool,
@@ -6502,7 +6600,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
           return completion;
         });
       };
-      const requestCompletionWithRecovery = async (contextMessages, toolChoice, continuationToolChoice = toolChoice, allowFinalSynthesisRetry = false) => {
+      const requestCompletionWithRecovery = async (contextMessages, toolChoice, continuationToolChoice = toolChoice, allowFinalSynthesisRetry = false, allowTextOnlyForPendingArtifact = false) => {
         const retryFinalSynthesis = async () => {
           const hasToolResults = contextMessages.some(message => message.role === "tool");
           if (!allowFinalSynthesisRetry || !hasToolResults || abort.signal.aborted) return null;
@@ -6519,7 +6617,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
         };
         let completion;
         try {
-          completion = await requestCompletion(contextMessages, toolChoice);
+          completion = await requestCompletion(contextMessages, toolChoice, { allowTextOnlyForPendingArtifact });
         } catch (error) {
           const recovered = await retryFinalSynthesis();
           if (recovered) return recovered;
@@ -6582,9 +6680,11 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
           : requiredSearchWebPending ? requiredSearchWebToolChoice
           : requiredPdfToolPending && hasToolResults
             ? requiredPdfToolRetriesExhausted ? "none" : pdfToolChoice
-            : hasToolResults && blockedDuplicateInContinuation ? "none" : hasToolResults ? "auto" : initialToolChoice;
+            : requiredClientArtifactPending ? clientArtifactToolChoice
+              : hasToolResults && blockedDuplicateInContinuation ? "none" : hasToolResults ? "auto" : initialToolChoice;
         let result = await requestCompletionWithRecovery(context, continuationToolChoice, continuationToolChoice,
-          hasToolResults && textFileBuffers.size === 0 && !requiredPdfToolPending);
+          hasToolResults && textFileBuffers.size === 0 && !requiredPdfToolPending && !requiredClientArtifactPending,
+          textFileBuffers.size > 0);
         if (generateTitle && !result.toolCalls.some(call => call.function.name === "set_chat_title") && !result.toolCalls.length) {
           result = await requestCompletionWithRecovery(context, nextToolChoice);
           nextToolChoice = "auto";
@@ -6741,6 +6841,26 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
               resultText = JSON.stringify(toolResult ?? { error: "File-vault operation returned no result." });
             }
             if (name === "search_web" && requiredSearchWebPending) requiredSearchWebPending = false;
+            if (name === "search_web" && requiresExplicitWebResearch && requestedClientArtifactTool) {
+              requiredExplicitWebSearchSucceeded = !failed && Array.isArray(toolResult?.results) && toolResult.results.length > 0;
+              requiredExplicitWebSearchFailed = !requiredExplicitWebSearchSucceeded;
+              if (requiredExplicitWebSearchFailed) {
+                requiredClientArtifactPending = false;
+                requiredClientArtifactUnavailable = true;
+              }
+            }
+            if (name === requestedClientArtifactTool && requiredClientArtifactPending) {
+              const createdArtifact = !failed && hasRequiredClientArtifactEvidence(name, toolResult);
+              if (createdArtifact) {
+                requiredClientArtifactSucceeded = true;
+                requiredClientArtifactPending = false;
+                requiredClientArtifactUnavailable = false;
+              } else if (toolFailureCounts.get(name) >= maxToolFailureAttempts(name)
+                || !failed && toolResult?.ok === true && !toolResult.pending) {
+                requiredClientArtifactPending = false;
+                requiredClientArtifactUnavailable = true;
+              }
+            }
             if (name === requiredPdfToolName && !requiredPdfToolSucceeded) {
               const generatedPdf = !failed && toolResult?.ok === true && toolResult.mediaType === "application/pdf"
                 && typeof toolResult.filename === "string" && Number.isInteger(toolResult.pageCount) && toolResult.pageCount > 0
@@ -6804,9 +6924,11 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
           nextToolChoice = textFileBuffers.size ? fileToolChoice
             : requiredSearchWebPending ? requiredSearchWebToolChoice
               : requiredPdfToolPending ? requiredPdfToolRetriesExhausted ? "none" : pdfToolChoice
-                : roundExhausted || nextToolId >= MAX_TOTAL_TOOL_CALLS ? "none" : "auto";
+                : requiredClientArtifactPending ? clientArtifactToolChoice
+                  : roundExhausted || nextToolId >= MAX_TOTAL_TOOL_CALLS ? "none" : "auto";
           result = await requestCompletionWithRecovery(context, nextToolChoice, nextToolChoice,
-            textFileBuffers.size === 0 && !requiredPdfToolPending);
+            textFileBuffers.size === 0 && !requiredPdfToolPending && !requiredClientArtifactPending,
+            textFileBuffers.size > 0);
         }
         if (!abort.signal.aborted && !handedOff) {
           if (textFileBuffers.size) {
@@ -6815,6 +6937,9 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
             emit(controller, { type: "incomplete", reason: "text_file", filename: pendingFile?.filename || "" });
           }
           if (requiredPdfToolPending && requiredPdfToolName) emitRequiredPdfFailure();
+          if (requestedClientArtifactTool && !requiredClientArtifactSucceeded) {
+            emit(controller, { type: "incomplete", reason: "required_artifact" });
+          }
           if (directApiClient) {
             const toolsUsed = publicDirectToolUsage(directToolsUsed);
             emit(controller, { type: "tools_used", tools: toolsUsed });
@@ -6826,6 +6951,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
       })().catch(error => {
         if (!abort.signal.aborted) {
           if (requiredPdfToolPending && requiredPdfToolName) emitRequiredPdfFailure();
+          if (requestedClientArtifactTool && !requiredClientArtifactSucceeded) emit(controller, { type: "incomplete", reason: "required_artifact" });
           if (directApiClient) emit(controller, { type: "tools_used", tools: publicDirectToolUsage(directToolsUsed) });
           const providerFailure = error?.aiProviderFailure === true;
           emit(controller, {

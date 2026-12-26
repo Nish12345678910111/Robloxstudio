@@ -1,7 +1,7 @@
 import { createAutoPingerStore } from "./storage.js";
 import { pingTarget } from "./security.js";
 import { getAutoPingerWorkerRegion, getAutoPingerWorkerRegions, isAutoPingerUsServer } from "./regions.js";
-import { createResourceBudget } from "./telegram-bot/src/resourceBudget.js";
+import { createAutoPingerProcessResourceBudget } from "./processResourceBudget.js";
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number(value);
@@ -76,7 +76,7 @@ export function createSugaScheduler({
   random = Math.random,
   budget,
 } = {}) {
-  budget ??= createResourceBudget({ env });
+  budget ??= createAutoPingerProcessResourceBudget({ env });
   const config = sugaConfig(env);
   const log = (level, fields) => safeLog(logger, level, fields, config.region);
   let ticking = false;
@@ -89,7 +89,7 @@ export function createSugaScheduler({
     if (ticking) return { skipped: true, scannedDatabases: 0, claimed: 0, completed: 0 };
     ticking = true;
     try {
-      const admission = budget.check();
+      const admission = await budget.check();
       if (!admission.allowed) {
         const reason = ["memory", "cpu"].includes(admission.reason) ? admission.reason : "resource";
         return { skipped: true, reason, scannedDatabases: 0, claimed: 0, completed: 0 };

@@ -441,7 +441,8 @@ function safeRequestResult(result, clock = Date.now, latencyMs = null) {
   };
 }
 
-const HEALTH_RESPONSE_SHAPE_FIELDS = Object.freeze(["ok", "service", "region", "error"]);
+const MAX_HEALTH_RESPONSE_BYTES = 2_048;
+const HEALTH_RESPONSE_SHAPE_FIELDS = Object.freeze(["ok", "service", "region", "workers", "error"]);
 
 function healthResponseBodyShape(body) {
   if (!body) return { type: "empty" };
@@ -472,6 +473,16 @@ function safeHealthContentType(headers) {
   return value === "application/json" ? "application/json" : value ? "other" : "missing";
 }
 
+function safeHealthPercent(value) {
+  return Number.isFinite(value) && value >= 0 && value <= 100
+    ? Math.round(value * 10) / 10
+    : null;
+}
+
+function safeHealthCheckedAt(value, fallback) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : fallback;
+}
+
 /**
  * A bounded authenticated Vercel-to-worker probe. Only HTTPS health URLs are
  * accepted, DNS is revalidated at socket connect time, redirects are not followed,
@@ -499,7 +510,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
           ? diagnostic.httpStatus
           : null,
         contentType: ["application/json", "other", "missing"].includes(diagnostic.contentType) ? diagnostic.contentType : "missing",
-        bodyBytes: Number.isInteger(diagnostic.bodyBytes) && diagnostic.bodyBytes >= 0 ? Math.min(diagnostic.bodyBytes, 513) : 0,
+        bodyBytes: Number.isInteger(diagnostic.bodyBytes) && diagnostic.bodyBytes >= 0 ? Math.min(diagnostic.bodyBytes, MAX_HEALTH_RESPONSE_BYTES + 1) : 0,
         bodyShape: Object.freeze({ ...(diagnostic.bodyShape || { type: "no_response" }) }),
         identity: Object.freeze({
           okIsTrue: diagnostic.identity?.okIsTrue === true,
@@ -548,6 +559,7 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
     return await new Promise(resolve => {
       let settled = false;
       let request;
+      let regionPayload = null;
       let diagnostic = {
         httpStatus: null,
         contentType: "missing",
@@ -561,10 +573,17 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
         clearTimeout(timer);
         requestSignal.removeEventListener("abort", onAbort);
         reportDiagnostic({ ...diagnostic, accepted: healthy, failure: healthy ? null : failure });
+        const cpuPercent = safeHealthPercent(regionPayload?.cpuPercent);
+        const memoryPercent = safeHealthPercent(regionPayload?.memoryPercent);
         resolve({
           status: healthy ? "healthy" : "unavailable",
           latencyMs: healthy ? elapsedSince(startedAt, clock) : null,
-          checkedAt: checkedAtNow(),
+          checkedAt: safeHealthCheckedAt(regionPayload?.checkedAt, checkedAtNow()),
+          ...(healthy ? {
+            cpuPercent,
+            memoryPercent,
+            metricsAvailable: cpuPercent != null || memoryPercent != null,
+          } : {}),
         });
       };
       const onAbort = () => {
@@ -604,8 +623,8 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
             if (settled) return;
             const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             bytes += data.length;
-            diagnostic.bodyBytes = Math.min(bytes, 513);
-            if (bytes > 512) {
+            diagnostic.bodyBytes = Math.min(bytes, MAX_HEALTH_RESPONSE_BYTES + 1);
+            if (bytes > MAX_HEALTH_RESPONSE_BYTES) {
               diagnostic.bodyShape = { type: "truncated" };
               finish(false, "body_too_large");
               try { request?.destroy?.(); } catch {}
@@ -618,22 +637,41 @@ export async function probeAutoPingerHealth(value, expectedRegion, {
             finish(false, "response_error");
           });
           response?.on?.("end", () => {
-            diagnostic.bodyBytes = Math.min(bytes, 513);
+            diagnostic.bodyBytes = Math.min(bytes, MAX_HEALTH_RESPONSE_BYTES + 1);
             diagnostic.bodyShape = healthResponseBodyShape(body);
             let payload = null;
             let parsed = false;
             try { payload = JSON.parse(body); parsed = true; }
             catch { /* The shape and failure category are logged without body content. */ }
-            diagnostic.identity = {
-              okIsTrue: payload?.ok === true,
-              serviceMatches: payload?.service === "nish-auto-pinger",
-              regionMatches: payload?.region === expectedRegion,
-            };
+            const combinedWorkers = payload?.workers !== null && typeof payload?.workers === "object"
+              && !Array.isArray(payload.workers);
+            regionPayload = combinedWorkers ? payload.workers[expectedRegion] : payload;
+            const combinedIdentity = combinedWorkers
+              ? {
+                okIsTrue: payload?.ok === true && regionPayload?.ok === true,
+                serviceMatches: payload?.service === "nish-auto-pinger" && regionPayload?.service === "nish-auto-pinger",
+                regionMatches: regionPayload?.region === expectedRegion,
+              }
+              : {
+                okIsTrue: payload?.ok === true,
+                serviceMatches: payload?.service === "nish-auto-pinger",
+                regionMatches: payload?.region === expectedRegion,
+              };
+            diagnostic.identity = combinedIdentity;
             if (diagnostic.httpStatus !== 200) { finish(false, "http_status"); return; }
             if (contentType !== "application/json") { finish(false, "content_type"); return; }
             if (!parsed) { finish(false, "invalid_json"); return; }
-            const healthy = diagnostic.identity.okIsTrue && diagnostic.identity.serviceMatches && diagnostic.identity.regionMatches;
-            finish(healthy, healthy ? null : "identity_mismatch");
+            const identityMatches = combinedIdentity.okIsTrue && combinedIdentity.serviceMatches && combinedIdentity.regionMatches;
+            if (!combinedIdentity.serviceMatches || !combinedIdentity.regionMatches || payload?.ok !== true) {
+              finish(false, "identity_mismatch");
+              return;
+            }
+            if (combinedWorkers && (regionPayload?.ok !== true || regionPayload?.status !== "healthy")) {
+              finish(false, "worker_unavailable");
+              return;
+            }
+            if (!identityMatches) { finish(false, "identity_mismatch"); return; }
+            finish(true, null);
           });
         });
       } catch {

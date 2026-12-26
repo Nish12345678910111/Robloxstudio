@@ -82,10 +82,10 @@ describe("Nish AI API Client", () => {
     assert.ok(!result.content.includes("private internal query"));
 
     assert.deepEqual(toolNotifications, [
-      "Tool: search_web - running",
-      "Tool: search_web - completed",
-      "Tool: calculate - running",
-      "Tool: calculate - failed",
+      "Tool: (search_web) - (running)",
+      "Tool: (search_web) - (completed)",
+      "Tool: (calculate) - (running)",
+      "Tool: (calculate) - (failed)",
     ]);
 
     assert.equal(result.tools.length, 2);
@@ -122,6 +122,30 @@ describe("Nish AI API Client", () => {
     assert.equal(res.content, "Clean recovered answer plus extra");
     assert.ok(!res.content.includes("Partial broken provider output"));
     assert.ok(snapshots.includes(""));
+  });
+
+  it("coalesces a burst of content snapshots while preserving reset semantics and the final text", async () => {
+    const deltas=Array.from({length:1_000},(_,index)=>({type:"content",delta:`piece-${index};`}));
+    const events=[...deltas,{type:"reset",scope:"request"},{type:"content",delta:"Final recovered text."},{type:"done"}];
+    const wire=events.map(event=>`data: ${JSON.stringify(event)}\n\n`).join("");
+    const mockFetch=async()=>new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode(wire));controller.close();}}),{
+      headers:{"content-type":"text/event-stream; charset=utf-8"},
+    });
+    const client=createNishAiClient({apiUrl:"https://nishproductions.pages.dev/nishaichat/api/",apiToken:"mock-test-token",fetchImpl:mockFetch});
+    const snapshots=[];
+    const result=await client.streamChat({messages:[{role:"user",content:"Test coalesced content"}],onContent:(text,meta)=>snapshots.push({text,reset:meta?.reset===true})});
+    assert.equal(result.content,"Final recovered text.");
+    assert.deepEqual(snapshots,[{text:"Final recovered text.",reset:true}],"a single SSE chunk should not enqueue one callback per delta");
+  });
+
+  it("fails the SSE stream visibly instead of silently dropping callbacks beyond the bound", async () => {
+    const events=[...Array.from({length:129},(_,id)=>({type:"tool",id,name:"bounded_tool",state:"running"})),{type:"done"}];
+    const wire=events.map(event=>`data: ${JSON.stringify(event)}\n\n`).join("");
+    const mockFetch=async()=>new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode(wire));controller.close();}}),{
+      headers:{"content-type":"text/event-stream; charset=utf-8"},
+    });
+    const client=createNishAiClient({apiUrl:"https://nishproductions.pages.dev/nishaichat/api/",apiToken:"mock-test-token",fetchImpl:mockFetch});
+    await assert.rejects(client.streamChat({messages:[{role:"user",content:"Stress callback bound"}]}),error=>error?.code==="STREAM_INTERRUPTED");
   });
 
   it("handles 401, 429, 502, stream error, and timeouts safely without leaking upstream error bodies or tokens", async () => {
@@ -232,8 +256,8 @@ describe("Nish AI API Client", () => {
       redactText("Authorization: Bearer secret123", ["secret123"]),
       "Authorization: Bearer [REDACTED]"
     );
-    assert.equal(formatToolStatusLine("search_web", "complete"), "Tool: search_web - completed");
-    assert.equal(formatToolStatusLine("run_virtual_cli", "error"), "Tool: run_virtual_cli - failed");
+    assert.equal(formatToolStatusLine("search_web", "complete"), "Tool: (search_web) - (completed)");
+    assert.equal(formatToolStatusLine("run_virtual_cli", "error"), "Tool: (run_virtual_cli) - (failed)");
   });
 
   it("handles browser-tool handoff gracefully by returning safe fallback continuation", async () => {

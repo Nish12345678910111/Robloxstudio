@@ -3,7 +3,7 @@ import { createAutoPingerStore } from "./storage.js";
 import { createSugaScheduler } from "./scheduler.js";
 import { createAutoPingerHealthServer } from "./health.mjs";
 import { getAutoPingerWorkerRegion, getAutoPingerWorkerRegions } from "./regions.js";
-import { createAutoPingerProcessResourceSampler, createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
+import { createAutoPingerProcessResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
 
 const AUTO_PINGER_HEALTH_REPORT_INTERVAL_MS = 10_000;
 
@@ -11,6 +11,7 @@ export { createSugaScheduler, sugaConfig } from "./scheduler.js";
 export { createAutoPingerStore, discoverAutoPingerDatabase } from "./storage.js";
 export { AUTO_PINGER_HEALTH_PATHS, createAutoPingerHealthServer } from "./health.mjs";
 export { createAutoPingerProcessResourceSampler, createAutoPingerResourceSampler } from "./telegram-bot/src/resourceMetrics.js";
+export { createAutoPingerProcessResourceBudget } from "./processResourceBudget.js";
 export { AutoPingerTargetError, parsePublicHttpUrl, parsePublicIcmpHost, pingIcmpTarget, pingTarget, probeAutoPingerHealth, probeAutoPingerMetrics, resolvePublicHost, validateIcmpTarget, validateTargetUrl } from "./security.js";
 export { AUTO_PINGER_DEFAULT_REGION, AUTO_PINGER_US_SERVER_IDS, getAutoPingerRegionLabel, getAutoPingerRegions, getAutoPingerWorkerRegion, getAutoPingerWorkerRegions, isAutoPingerUsServer, normalizeAutoPingerRegion } from "./regions.js";
 export async function runSugaWorker({ env = process.env, logger = console } = {}) {
@@ -24,9 +25,9 @@ export async function runSugaWorker({ env = process.env, logger = console } = {}
   let healthReportTimer;
   let store;
   try {
-    const sampleResources = String(env?.AUTO_PINGER_METRICS_SCOPE || "").trim().toLowerCase() === "process"
-      ? createAutoPingerProcessResourceSampler()
-      : createAutoPingerResourceSampler();
+    // A worker always reports its own process usage; the siblings and Telegram
+    // share the same Render service cgroup but must never be folded into it.
+    const sampleResources = createAutoPingerProcessResourceSampler();
     healthServer = createAutoPingerHealthServer({
       env: { ...env, AUTO_PINGER_REGION: region },
       logger,

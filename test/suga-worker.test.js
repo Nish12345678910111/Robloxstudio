@@ -23,6 +23,13 @@ import { AUTO_PINGER_US_SERVER_IDS, getAutoPingerWorkerRegion, getAutoPingerWork
 
 const PUBLIC_DNS = async () => [{ address: "8.8.8.8", family: 4 }];
 
+function createTestScheduler(options = {}) {
+  return createSugaScheduler({
+    ...options,
+    budget: options.budget || { check: async () => ({ allowed: true, reason: null }) },
+  });
+}
+
 function logFields(args) {
   if (args?.[1] && typeof args[1] === "object") return args[1];
   const line = String(args?.[0] || "").replace(/^\[[^\]]+\]\s*/, "");
@@ -273,8 +280,15 @@ test("authenticated server-health latency accepts only a bounded HTTPS response 
     },
   });
   assert.equal(healthy.status, "healthy");
-  assert.deepEqual(healthy, { status: "healthy", latencyMs: healthy.latencyMs, checkedAt: healthy.checkedAt });
-  assert.equal(Number.isFinite(healthy.latencyMs), true, "only server identity and probe latency are returned");
+  assert.deepEqual(healthy, {
+    status: "healthy",
+    latencyMs: healthy.latencyMs,
+    checkedAt: healthy.checkedAt,
+    cpuPercent: null,
+    memoryPercent: null,
+    metricsAvailable: false,
+  });
+  assert.equal(Number.isFinite(healthy.latencyMs), true, "only bounded metrics and probe latency are returned");
   assert.equal(typeof healthy.latencyMs, "number");
   assert.ok(Number.isFinite(Date.parse(healthy.checkedAt)));
   assert.equal(requested.url, "https://us-health.example/health/autopingerupstream");
@@ -393,6 +407,74 @@ test("authenticated health probes accept region-prefixed routes only for the mat
     requestImpl: () => { throw new Error("mismatched route must not be requested"); },
   });
   assert.equal(mismatchedPath.status, "unavailable");
+});
+
+test("shared health probe extracts each region's own process metrics from the combined response", async () => {
+  const authKey = "f".repeat(64);
+  const regions = ["us", "us-2", "us-3"];
+  const workers = Object.fromEntries(regions.map((region, index) => [region, {
+    ok: true,
+    service: "nish-auto-pinger",
+    region,
+    status: "healthy",
+    cpuPercent: 12.5 + index,
+    memoryPercent: 30 + index,
+    checkedAt: "2026-12-12T00:00:00.000Z",
+  }]));
+  const body = JSON.stringify({ ok: true, service: "nish-auto-pinger", workers });
+  assert.ok(Buffer.byteLength(body) > 512, "the three-worker payload exercises the larger bounded health response limit");
+
+  for (const [index, region] of regions.entries()) {
+    let requested;
+    const result = await probeAutoPingerHealth("https://auto-ping-and-telegrame.onrender.com/health/autopinger", region, {
+      authKey,
+      lookupAll: PUBLIC_DNS,
+      requestImpl: (url, options, onResponse) => fakeRequest({ onEnd: () => {
+        requested = { url: url.href, authorization: options.headers.authorization };
+        const response = new EventEmitter();
+        response.statusCode = 200;
+        response.headers = { "content-type": "application/json; charset=utf-8" };
+        setImmediate(() => {
+          onResponse(response);
+          response.emit("data", Buffer.from(body));
+          response.emit("end");
+        });
+      } }),
+    });
+    assert.equal(result.status, "healthy");
+    assert.equal(result.cpuPercent, 12.5 + index);
+    assert.equal(result.memoryPercent, 30 + index);
+    assert.equal(result.metricsAvailable, true);
+    assert.equal(result.checkedAt, "2026-12-12T00:00:00.000Z");
+    assert.deepEqual(requested, {
+      url: "https://auto-ping-and-telegrame.onrender.com/health/autopinger",
+      authorization: `Bearer ${authKey}`,
+    });
+  }
+
+  const unavailableWorkers = {
+    ...workers,
+    "us-2": { ...workers["us-2"], ok: false, status: "unavailable", cpuPercent: null, memoryPercent: null },
+  };
+  const diagnostics = [];
+  const unavailable = await probeAutoPingerHealth("https://auto-ping-and-telegrame.onrender.com/health/autopinger", "us-2", {
+    authKey,
+    lookupAll: PUBLIC_DNS,
+    onDiagnostic: diagnostic => diagnostics.push(diagnostic),
+    requestImpl: (_url, _options, onResponse) => fakeRequest({ onEnd: () => {
+      const response = new EventEmitter();
+      response.statusCode = 200;
+      response.headers = { "content-type": "application/json" };
+      setImmediate(() => {
+        onResponse(response);
+        response.emit("data", Buffer.from(JSON.stringify({ ok: true, service: "nish-auto-pinger", workers: unavailableWorkers })));
+        response.emit("end");
+      });
+    } }),
+  });
+  assert.deepEqual(unavailable, { status: "unavailable", latencyMs: null, checkedAt: unavailable.checkedAt });
+  assert.equal(diagnostics[0].identity.regionMatches, true);
+  assert.equal(diagnostics[0].failure, "worker_unavailable", "a failed slot does not borrow another worker's healthy values");
 });
 
 test("resource metrics probe uses a region-matched HTTPS path and a private bearer header", async () => {
@@ -594,7 +676,7 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
   };
   let active = 0;
   let maxActive = 0;
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_REGION: "us", AUTO_PINGER_MAX_BUFFERED_MONITORS: "2", AUTO_PINGER_MAX_CONCURRENT_PINGS: "2", AUTO_PINGER_REQUEST_TIMEOUT_MS: "500" },
     store,
     logger: { warn: (...args) => logs.push(args), info: (...args) => logs.push(args) },
@@ -622,7 +704,7 @@ test("Suga polls only the shared Aiven database and respects bounded buffers and
 test("the scheduler routes persisted keyword and ICMP monitor settings to the proper check modes", async () => {
   const seen = [];
   const saved = [];
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_REGION: "us" },
     store: {
       discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
@@ -659,7 +741,7 @@ test("a Suga worker claims and dispatches only its assigned US queue lane", asyn
   const assignedRegion = "us-2";
   const claims = [];
   const dispatches = [];
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_REGION: assignedRegion, AUTO_PINGER_CLAIM_REGIONS: "us,us-2,us-3" },
     store: {
       discoverDatabase: () => database,
@@ -701,7 +783,7 @@ test("US Suga normalizes unsupported stored lanes to its assigned instance", asy
   ];
   const claims = [];
   const dispatches = [];
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_REGION: "us-2" },
     store: {
       discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
@@ -725,7 +807,7 @@ test("US Suga normalizes unsupported stored lanes to its assigned instance", asy
 
 test("US scheduler diagnostics do not expose targets or database connection details", async () => {
   const logs = [];
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_REGION: "us-3" },
     store: {
       discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
@@ -744,7 +826,7 @@ test("US scheduler diagnostics do not expose targets or database connection deta
 test("Suga rejects unsupported worker locations and keeps the scheduler on its US lane", async () => {
   let claimedRegions;
   let pingOptions;
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_REGION: "legacy" },
     store: {
       discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
@@ -771,7 +853,7 @@ test("Suga rejects unsupported worker locations and keeps the scheduler on its U
 
 test("Suga does not report a claimed ping as completed when its result row was not updated", async () => {
   const logs = [];
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_REGION: "us" },
     store: {
       discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
@@ -798,7 +880,7 @@ test("Suga will not treat legacy Neon shard bindings as a runtime storage fallba
     },
     logger: { warn() {} },
   });
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { NEON_DATABASE_PINGER_1: "postgres://monitor:secret@pinger-one.neon.tech/pings?sslmode=require" },
     store,
     logger: { warn() {}, info() {} },
@@ -812,7 +894,7 @@ test("Suga will not treat legacy Neon shard bindings as a runtime storage fallba
 test("Suga reports a missing Aiven URL once instead of repeating legacy shard warnings", async () => {
   const controller = new AbortController();
   const logs = [];
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: {},
     store: { discoverDatabase: () => null },
     logger: {
@@ -839,7 +921,7 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
   const logs = [];
   let available = false;
   let claims = 0;
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: {},
     store: {
       discoverDatabase: () => database,
@@ -1073,7 +1155,7 @@ test("worker pings only enabled rows that are due in the same table and saves ea
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
   const pingCalls = [];
   const checkedAt = new Date(nowMs + 2_500).toISOString();
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: {
       AIVEN_DATABASE_URL: databaseUrl,
       AUTO_PINGER_REGION: "us",
@@ -1120,7 +1202,7 @@ test("the worker run loop continues scanning until it receives its stop signal",
     connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
   };
   let scans = 0;
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_POLL_INTERVAL_MS: "1000" },
     store: {
       discoverDatabase: () => database,
@@ -1142,7 +1224,7 @@ test("Auto Pinger yields database and network work under shared memory pressure"
   const logs = [];
   let abortDuringRun = false;
   let databaseReads = 0;
-  const scheduler = createSugaScheduler({
+  const scheduler = createTestScheduler({
     env: { AUTO_PINGER_REGION: "us" },
     budget: { check: () => {
       if (abortDuringRun) controller.abort();

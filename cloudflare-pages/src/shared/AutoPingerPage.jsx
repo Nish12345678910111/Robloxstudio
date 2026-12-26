@@ -8,8 +8,8 @@ import ServerSelectionList from "./ServerSelectionList.jsx";
 import "./auto-pinger.css";
 
 const MONITORS_API = "/api/autopinger/monitors";
-const SERVER_LATENCY_API = "/api/autopinger/servers/latency";
-const SERVER_LATENCY_POLL_MS = 30_000;
+const SERVER_HEALTH_API = "/api/autopinger/servers/latency";
+const SERVER_HEALTH_POLL_MS = 30_000;
 const SERVER_ERROR_MESSAGE = "There was a server error. Please try again shortly.";
 const ICMP_SERVER_UNAVAILABLE_MESSAGE = "Choose a configured US Nish Server for ICMP checks.";
 const PING_RESULT_POLL_MS = 3_000;
@@ -96,7 +96,7 @@ export default function AutoPingerPage() {
   const [monitors, setMonitors] = useState([]);
   const [limit, setLimit] = useState(25);
   const [servers, setServers] = useState([]);
-  const [serverLatencies, setServerLatencies] = useState({});
+  const [serverHealthChecks, setServerHealthChecks] = useState({});
   const [serverConfigStatus, setServerConfigStatus] = useState("loading");
   const [serverRegion, setServerRegion] = useState("");
   const [pageError, setPageError] = useState("");
@@ -259,12 +259,12 @@ export default function AutoPingerPage() {
     let pending = false;
     let controller = null;
 
-    async function refreshServerLatencies() {
+    async function refreshServerHealth() {
       if (!live || pending) return;
       pending = true;
       controller = new AbortController();
       try {
-        const response = await fetch(SERVER_LATENCY_API, {
+        const response = await fetch(SERVER_HEALTH_API, {
           cache: "no-store",
           credentials: "same-origin",
           signal: controller.signal,
@@ -279,42 +279,45 @@ export default function AutoPingerPage() {
         }
         if (!response.ok) throw new Error(data.error || SERVER_ERROR_MESSAGE);
         const returned = Array.isArray(data.servers) ? data.servers : [];
+        const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
+          ? Math.round(value * 10) / 10
+          : null;
         const next = {};
         for (const id of ids) {
           const check = returned.find(item => item?.id === id);
           const validStatus = ["healthy", "unavailable", "not_configured", "misconfigured"].includes(check?.status);
-          const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
-            ? Math.round(value * 10) / 10
-            : null;
-          const metricsApplicable = validStatus && check.metricsApplicable !== false;
-          const cpuPercent = metricsApplicable && check.status === "healthy" ? validPercent(check.cpuPercent) : null;
-          const memoryPercent = metricsApplicable && check.status === "healthy" ? validPercent(check.memoryPercent) : null;
-          const metricsAvailable = metricsApplicable && check?.metricsAvailable === true && (cpuPercent != null || memoryPercent != null);
-          next[id] = validStatus ? {
-            status: check.status,
-            latencyMs: check.status === "healthy" && Number.isFinite(check.latencyMs) && check.latencyMs >= 0
+          const status = validStatus ? check.status : "unavailable";
+          const cpuPercent = status === "healthy" ? validPercent(check.cpuPercent) : null;
+          const memoryPercent = status === "healthy" ? validPercent(check.memoryPercent) : null;
+          const metricsAvailable = status === "healthy" && check.metricsAvailable === true
+            && (cpuPercent != null || memoryPercent != null);
+          next[id] = {
+            status,
+            latencyMs: status === "healthy" && Number.isFinite(check.latencyMs) && check.latencyMs >= 0
               ? check.latencyMs
               : null,
             cpuPercent: metricsAvailable ? cpuPercent : null,
             memoryPercent: metricsAvailable ? memoryPercent : null,
-            metricsApplicable,
+            metricsAvailable,
             ...(typeof check.checkedAt === "string" && Number.isFinite(Date.parse(check.checkedAt))
               ? { checkedAt: check.checkedAt }
               : {}),
-          } : { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsApplicable: true };
+          };
         }
-        setServerLatencies(next);
+        setServerHealthChecks(next);
       } catch {
         if (live && !controller?.signal.aborted) {
-          setServerLatencies(Object.fromEntries(ids.map(id => [id, { status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsApplicable: true }])));
+          setServerHealthChecks(Object.fromEntries(ids.map(id => [id, {
+            status: "unavailable", latencyMs: null, cpuPercent: null, memoryPercent: null, metricsAvailable: false,
+          }])));
         }
       } finally {
         pending = false;
       }
     }
 
-    void refreshServerLatencies();
-    const interval = setInterval(() => { void refreshServerLatencies(); }, SERVER_LATENCY_POLL_MS);
+    void refreshServerHealth();
+    const interval = setInterval(() => { void refreshServerHealth(); }, SERVER_HEALTH_POLL_MS);
     return () => {
       live = false;
       clearInterval(interval);
@@ -501,7 +504,7 @@ export default function AutoPingerPage() {
                 onChange={setServerRegion}
                 disabled={serverConfigStatus !== "ready" || !servers.length}
                 emptyText={serverConfigStatus === "failed" ? "Nish Servers unavailable" : "No Nish Server configured"}
-                latencies={serverLatencies}
+                healthChecks={serverHealthChecks}
               />
               <label className="auto-pinger-field" htmlFor="auto-pinger-type"><span>Monitor type</span><select id="auto-pinger-type" value={monitorType} onChange={event => { const type = event.target.value; setMonitorType(type); if (type !== "http") setMethod("GET"); }}><option value="http">HTTP status</option><option value="keyword">GET keyword check</option><option value="icmp">ICMP ping</option></select></label>
               {monitorType === "http" && <label className="auto-pinger-field" htmlFor="auto-pinger-method"><span>Method</span><select id="auto-pinger-method" value={method} onChange={event => setMethod(event.target.value)}><option value="GET">GET · response check</option><option value="HEAD">HEAD · headers only</option></select></label>}
@@ -535,7 +538,7 @@ export default function AutoPingerPage() {
                     onChange={serverRegion => setEditDraft(current => ({ ...current, serverRegion }))}
                     disabled={serverConfigStatus !== "ready" || !servers.length || busyKey === monitor.id}
                     emptyText={serverConfigStatus === "failed" ? "Nish Servers unavailable" : "No Nish Server configured"}
-                    latencies={serverLatencies}
+                    healthChecks={serverHealthChecks}
                   />
                   <label className="auto-pinger-field" htmlFor={`edit-type-${monitor.id}`}><span>Monitor type</span><select id={`edit-type-${monitor.id}`} value={editDraft.monitorType} onChange={event => { const type = event.target.value; setEditDraft(current => ({ ...current, monitorType: type, method: type === "http" ? current.method : "GET" })); }}><option value="http">HTTP status</option><option value="keyword">GET keyword check</option><option value="icmp">ICMP ping</option></select></label>
                   {editDraft.monitorType === "http" && <label className="auto-pinger-field" htmlFor={`edit-method-${monitor.id}`}><span>Method</span><select id={`edit-method-${monitor.id}`} value={editDraft.method} onChange={event => setEditDraft(current => ({ ...current, method: event.target.value }))}><option value="GET">GET</option><option value="HEAD">HEAD</option></select></label>}

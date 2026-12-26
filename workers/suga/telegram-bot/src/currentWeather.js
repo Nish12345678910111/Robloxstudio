@@ -2,14 +2,14 @@ import {restrictedGet} from './safeHttp.js';
 // Deliberately narrow routing: never treat a document, forecast, conversion or
 // compound request as a standalone weather query.
 export function weatherPlaces(text,previous=[]){
- const input=String(text).trim().replace(/\bcurrentweather\b/gi,'current weather').replace(/\btemperaturee?w{2,}e?\b/gi,'temperature');
+ const input=String(text).trim().replace(/\bcurrentweather\b/gi,'current weather').replace(/\btemperaturee?w{2,}e?\b/gi,'temperature').replace(/\bremp\b/gi,'temp');
  if(input.length>240||! /\b(?:temp+p?|temperature|weather)\b/i.test(input)||/\b(?:yesterday|historical|history|last week|last year|tomorrow|forecast|convert|celsius|fahrenheit|create|pdf|save|send|remember|schedule|remind|delete|buy|pay|post|upload)\b/i.test(input))return null;
  const lead=input.replace(/[?!.]+$/g,' ').replace(/^(?:(?:bro+[ro]*|please|can you|can u|tell me|tell|what is|what's|what are|show me|give me|current|now|today)\s+)+/i,'');
- const candidates=lead.replace(/\b(?:current|temp+p?|temperature|weather)\b/gi,' ').split(/\s+(?:and|&)\s+/i);
+ const candidates=lead.split(/\s+(?:and|&)\s+/i);
  const places=[];
  for(const rawCandidate of candidates){
-  const place=rawCandidate.replace(/^(?:\s*(?:also|the|in|of|for|at|to)\s+)+/i,'')
-   .replace(/\s+(?:now|today|please|also|the)$/i,'').replace(/\s+/g,' ').trim();
+  const place=rawCandidate.replace(/\b(?:current|temp+p?|temperature|weather|local|time|now|today|also|the|in|of|for|at|to|please)\b/gi,' ')
+   .replace(/\s+/g,' ').replace(/^[, ]+|[, ]+$/g,'').trim();
   if(!place)continue;
   if(!/^[\p{L}][\p{L}\p{M} .'-]{1,79}(?:,\s*[\p{L}\p{M} .'-]{2,40})?$/u.test(place)||/\b(?:sources?|links?|citations?|create|pdf|and|or|forecast|tomorrow|yesterday|convert|celsius|fahrenheit|why|how|explain|write|search|delete|save|send|remember|schedule|remind|buy|pay|post|upload)\b/i.test(place))return null;
   const normalized=place.replace(/\bdehli\b/ig,'Delhi');

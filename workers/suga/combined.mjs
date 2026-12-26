@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAutoPingerWorkerRegion } from "./regions.js";
+import { AUTO_PINGER_DEFAULT_REGION, AUTO_PINGER_US_SERVER_IDS, getAutoPingerWorkerRegion } from "./regions.js";
 import { runSugaWorker } from "./index.mjs";
 
 const WORKER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -21,8 +21,6 @@ const WORKER_BASE_ENV = new Set([
   "NODE_ENV",
   "NODE_OPTIONS",
   "NODE_EXTRA_CA_CERTS",
-  "RESOURCE_MEMORY_PERCENT",
-  "RESOURCE_CPU_PERCENT",
 ]);
 const WORKER_AUTO_PINGER_ENV = new Set([
   "AUTO_PINGER_REGION",
@@ -31,6 +29,8 @@ const WORKER_AUTO_PINGER_ENV = new Set([
   "AUTO_PINGER_MAX_BUFFERED_MONITORS",
   "AUTO_PINGER_REQUEST_TIMEOUT_MS",
   "AUTO_PINGER_JITTER_PERCENT",
+  "AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT",
+  "AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB",
 ]);
 
 function safeToken(value, fallback = "unknown", maximum = 48) {
@@ -59,21 +59,28 @@ function forwardChildOutput(child, service, stdout, stderr) {
 export function combinedServiceEnvironments(source = process.env) {
   const entries = Object.entries(source || {}).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)]);
   const telegram = Object.fromEntries(entries.filter(([key]) => key !== "AIVEN_DATABASE_URL" && !key.startsWith("AUTO_PINGER_")));
-  const region = getAutoPingerWorkerRegion(source);
-  telegram.AUTO_PINGER_REGION = region;
+  // The one public listener defaults to the primary slot for the legacy root
+  // health route. Region-prefixed routes reach each supervised worker snapshot.
+  telegram.AUTO_PINGER_REGION = AUTO_PINGER_DEFAULT_REGION;
   const authKey = String(source?.AUTO_PINGER_AUTH_KEY || "").trim();
   if (authKey.length >= 32 && authKey.length <= 512 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(authKey)) {
     telegram.AUTO_PINGER_AUTH_KEY = authKey;
   }
   telegram.AUTO_PINGER_SUPERVISED_WORKERS = "true";
-  const worker = Object.fromEntries(entries.filter(([key]) =>
+  const workerBase = Object.fromEntries(entries.filter(([key]) =>
     WORKER_BASE_ENV.has(key) || key === "AIVEN_DATABASE_URL" || WORKER_AUTO_PINGER_ENV.has(key)));
-  worker.AUTO_PINGER_REGION = region;
-  // One process reports one server's metrics and claims only that slot's queue.
-  // Keep per-instance workload settings unscaled; multi-slot deployments use
-  // multiple dedicated services instead of multiplexing regions here.
-  worker.AUTO_PINGER_METRICS_SCOPE = "process";
-  return Object.freeze({ telegram: Object.freeze(telegram), worker: Object.freeze(worker) });
+  const processCpuThreshold = String(source?.AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT || "10").trim();
+  const processMemoryThreshold = String(source?.AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB || "50").trim();
+  const workers = AUTO_PINGER_US_SERVER_IDS.map(region => Object.freeze({
+    ...workerBase,
+    AUTO_PINGER_REGION: region,
+    // Every worker process samples itself; thresholds are soft admission checks only.
+    AUTO_PINGER_PROCESS_CPU_THRESHOLD_PERCENT: processCpuThreshold,
+    AUTO_PINGER_PROCESS_MEMORY_THRESHOLD_MB: processMemoryThreshold,
+    // All three processes still share the one Render service cgroup and hostname.
+    AUTO_PINGER_METRICS_SCOPE: "process",
+  }));
+  return Object.freeze({ telegram: Object.freeze(telegram), workers: Object.freeze(workers) });
 }
 
 function childIsRunning(child) {
@@ -142,7 +149,6 @@ export function startCombinedSugaService({
   }
 
   const workerHealthSnapshots = new Map();
-  const workerRegion = childEnvs.worker.AUTO_PINGER_REGION;
   let telegramChild = null;
   const publishWorkerHealthSnapshots = () => {
     const child = telegramChild;
@@ -162,17 +168,17 @@ export function startCombinedSugaService({
     }
   };
   const specifications = [
-    {
-      region: workerRegion,
-      healthRegions: [workerRegion],
-      service: `${workerRegion}-auto-pinger`,
-      args: ["index.mjs"],
-      cwd: workerDirectory,
-      env: {
-        ...childEnvs.worker,
-        AUTO_PINGER_REGION: workerRegion,
-      },
-    },
+    ...childEnvs.workers.map(workerEnv => {
+      const region = workerEnv.AUTO_PINGER_REGION;
+      return {
+        region,
+        healthRegions: [region],
+        service: `${region}-auto-pinger`,
+        args: ["index.mjs"],
+        cwd: workerDirectory,
+        env: workerEnv,
+      };
+    }),
     { service: "telegram-bot", args: ["src/index.js"], cwd: telegramDirectory, env: childEnvs.telegram, role: "telegram" },
   ];
 

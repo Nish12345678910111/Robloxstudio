@@ -163,6 +163,7 @@ export function createAutoPingerProcessResourceSampler({
   readFileImpl = readFile,
   clock = Date.now,
   parallelismImpl = availableParallelism,
+  includeProcessRssBytes = false,
 } = {}) {
   let previousCpu = null;
   return async function sampleAutoPingerProcessResources() {
@@ -205,6 +206,9 @@ export function createAutoPingerProcessResourceSampler({
     return Object.freeze({
       cpuPercent,
       memoryPercent: boundedPercent(rssBytes, snapshot.memoryLimitBytes),
+      ...(includeProcessRssBytes ? {
+        processRssBytes: rssBytes != null && rssBytes <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(rssBytes) : null,
+      } : {}),
     });
   };
 }
