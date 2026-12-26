@@ -96,7 +96,7 @@ export default function LiveTelemetryDashboard({ presence = null }) {
           <article className="telemetry-stat-card is-highlight">
             <span className="telemetry-stat-label"><i /> ACTIVE SESSIONS</span>
             <b className="telemetry-stat-value">{displayCount(presence?.liveNow, available)}</b>
-            <small>browser sessions across all products</small>
+            <small>sessions across the production catalog</small>
           </article>
           <article className="telemetry-stat-card">
             <span className="telemetry-stat-label">ALL-TIME VISITS</span>

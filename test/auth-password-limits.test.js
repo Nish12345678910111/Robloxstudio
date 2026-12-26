@@ -26,8 +26,10 @@ function installFakePostgres() {
     };
   };
   Pool.prototype.query = async function query(sqlValue, params = []) {
-    const sql = String(sqlValue).replace(/\s+/g, " ").trim();
-    queries.push({ sql, params: [...params] });
+    const text = typeof sqlValue === "object" ? sqlValue.text : sqlValue;
+    const values = typeof sqlValue === "object" ? sqlValue.values || [] : params;
+    const sql = String(text).replace(/\s+/g, " ").trim();
+    queries.push({ sql, params: [...values] });
     return { rows: [] };
   };
 }

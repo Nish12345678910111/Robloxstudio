@@ -19,11 +19,11 @@ import { onRequestPost as visionPost } from "../../../functions/api/vision.js";
 import { onRequestGet as aiArtifactGet, onRequestHead as aiArtifactHead } from "../../../functions/api/ai-artifacts.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
-import { safeDatabaseErrorDetails } from "../../../functions/_lib/db-diagnostics.js";
 import { dispatchAIDatabaseRequest } from "../../../functions/api/ai-database.js";
 import { dispatchAutoPingerRequest } from "../../../functions/api/autopinger.js";
 import { onRequestGet as serviceStatusGet } from "../../../functions/api/service-status.js";
 import { after } from "next/server.js";
+import { accountLookupOutcome } from "../../../functions/_lib/auth.js";
 import { classifyBackendApiPath, reportServerIssue, resolveServerIssue } from "../../../functions/_lib/server-issue-feed.js";
 
 export const runtime = "nodejs";
@@ -95,8 +95,7 @@ async function dispatch(request, context, method) {
     if (method !== "GET") return json({ error: "method not allowed" }, 405, { allow: "GET" });
     try {
       return json(await readPresenceSnapshot({ env, trustedVercelProxy: true }));
-    } catch (error) {
-      console.error("[ncp presence] aggregate snapshot read failed", safeDatabaseErrorDetails(error));
+    } catch {
       return json({ error: "Live telemetry is unavailable." }, 503);
     }
   }
@@ -160,14 +159,28 @@ async function dispatchWithServerIssueReporting(request, context, method) {
   let service = "";
   try { service = classifyBackendApiPath(new URL(request.url).pathname); } catch {}
   try {
-    const response = await dispatch(request, context, method);
+    let response = await dispatch(request, context, method);
+    const accountOutcome = accountLookupOutcome(request);
+    if (accountOutcome === "unavailable") {
+      if (service !== "account") scheduleServerTask(() => reportServerIssue("account", "service_unavailable", env));
+      // Some handlers preserve their legacy unauthorized response when the
+      // account helper catches a store error. Convert only that known failure;
+      // invalid or revoked sessions remain indistinguishable 401 responses.
+      if (response.status === 401 || response.status === 403) {
+        response = json({ error: "Account verification is temporarily unavailable. Please try again shortly.", code: "ACCOUNT_CHECK_UNAVAILABLE" }, 503);
+      }
+    } else if (accountOutcome === "available" && (service !== "account" || response.status < 500)) {
+      scheduleServerTask(() => resolveServerIssue("account", "service_unavailable", env));
+    }
     if (service && response.status >= 500) {
       scheduleServerTask(() => reportServerIssue(service, "service_unavailable", env));
-    } else if (service && response.status >= 200 && response.status < 400) {
+    } else if (service && response.status >= 200 && response.status < 400 && accountOutcome !== "unavailable") {
       scheduleServerTask(() => resolveServerIssue(service, "service_unavailable", env));
     }
     return response;
   } catch (error) {
+    const accountOutcome = accountLookupOutcome(request);
+    if (accountOutcome === "unavailable" && service !== "account") scheduleServerTask(() => reportServerIssue("account", "service_unavailable", env));
     if (service) scheduleServerTask(() => reportServerIssue(service, "service_unavailable", env));
     throw error;
   }

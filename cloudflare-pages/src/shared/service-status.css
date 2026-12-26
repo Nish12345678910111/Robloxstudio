@@ -10,3 +10,25 @@
 @media(prefers-reduced-motion:reduce){.production-availability-links>button{transition:none}}
 .client-issue-panel{min-height:236px}.client-issue-panel-heading>div>p{font-size:8px}.client-issue-panel-heading h2{font-size:18px}.client-issue-summary{font-size:8px}.client-issue-scroll{height:124px}.client-issue-row{min-height:51px}.client-issue-copy>b{font-size:10px}.client-issue-copy>small{font-size:9px}.client-issue-meta>b{font-size:7px}.client-issue-meta>time{font-size:8px}.client-issue-empty{min-height:122px;font-size:9px}.client-issue-panel-foot>p{font-size:7px}.client-issue-panel-foot>button{font-size:8px}
 @media(max-width:760px){.client-issue-panel{min-height:228px}.client-issue-scroll{height:120px}.client-issue-panel-foot>p{font-size:7px}}
+
+/* Compact, readable availability cards and shared status controls. */
+.production-availability-state{width:min(680px,100%);margin:16px auto 22px;padding:clamp(16px,3vw,22px);grid-template-columns:42px minmax(0,1fr);gap:12px;border-radius:17px}
+.production-availability-orbit{width:40px;height:40px;border-radius:13px;font-size:18px}
+.production-availability-copy h2{margin:6px 0 5px;font-size:clamp(16px,2.2vw,20px)}
+.production-availability-description,.production-availability-note{font-size:9px;line-height:1.55}
+.production-availability-note{margin-top:6px}
+.production-availability-links{gap:6px;margin-top:10px}
+.production-availability-links>a,.production-availability-links>button{min-height:29px;padding:0 9px;font-size:8px}
+.production-availability-state.is-compact{margin:0;padding:10px 12px;grid-template-columns:30px minmax(0,1fr);gap:9px;border-radius:11px}
+.production-availability-state.is-compact .production-availability-orbit{width:29px;height:29px;border-radius:9px;font-size:13px}
+.production-availability-state.is-compact .production-availability-copy h2{margin:3px 0;font-size:12px}
+.production-availability-state.is-compact .production-availability-kicker{font-size:7px}
+.production-availability-state.is-compact .production-availability-description,.production-availability-state.is-compact .production-availability-note{font-size:8px;line-height:1.45}
+.production-availability-state.is-compact .production-availability-note{margin-top:4px}
+.production-availability-state.is-compact .production-availability-links{gap:5px;margin-top:7px}
+.production-availability-state.is-compact .production-availability-links>a,.production-availability-state.is-compact .production-availability-links>button{min-height:27px;padding:0 8px;font-size:8px}
+.client-issue-panel-foot>div{min-width:0;display:flex;flex-direction:column;gap:2px}
+.client-issue-panel-foot>div>p{margin:0;color:#9aa6bd;font-size:8px;line-height:1.4}
+.client-issue-updated{color:#74819b;font-size:7px;font-variant-numeric:tabular-nums}
+.client-issue-panel-foot>button:focus-visible{outline:2px solid #b0a5ff;outline-offset:2px}
+@media(max-width:760px){.production-availability-state{grid-template-columns:35px minmax(0,1fr);gap:10px;margin:13px auto 18px;padding:14px}.production-availability-orbit{width:34px;height:34px;border-radius:11px;font-size:16px}.production-availability-state.is-compact{margin:0;padding:9px 10px;grid-template-columns:28px minmax(0,1fr);gap:8px}.production-availability-state.is-compact .production-availability-orbit{width:27px;height:27px}}

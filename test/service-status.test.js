@@ -102,7 +102,10 @@ test("backend API routes map only to reviewed service categories", () => {
   assert.equal(classifyBackendApiPath("/api/autopinger/check"), "autopinger");
   assert.equal(classifyBackendApiPath("/api/phones/private"), "cloud_phone");
   assert.equal(classifyBackendApiPath("/api/presence/snapshot"), "telemetry");
-  assert.equal(classifyBackendApiPath("/api/service-status"), "");
+  assert.equal(classifyBackendApiPath("/api/presence"), "telemetry");
+  assert.equal(classifyBackendApiPath("/api/service-status"), "telemetry");
+  assert.equal(classifyBackendApiPath("/api/ai-memory"), "ai_chat");
+  assert.equal(classifyBackendApiPath("/api/keys"), "cloud_phone");
   assert.equal(classifyBackendApiPath("/api/unreviewed"), "");
   assert.equal(classifyBackendApiPath(`/api/nish1/${SECRET_MARKER}`), "api_studio");
 });

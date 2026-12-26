@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { hashPassword } from "./passwords.js";
-import { safeDatabaseErrorDetails } from "./db-diagnostics.js";
 import { getPostgresPoolRegistry } from "./postgres-pools.js";
 
 const pools = getPostgresPoolRegistry("server");
@@ -14,18 +13,6 @@ export const PHONE_CREATE_COOLDOWN_SECONDS = 8;
 const AUTH_RATE_LIMIT_RETENTION_MS = 10 * 60_000;
 const dbUrl = env => String(env.AIVEN_DATABASE_URL || env.DATABASE_URL || "");
 export const dbConfigured = env => Boolean(dbUrl(env));
-
-// Include only the routable endpoint in server-side diagnostics. Never log the
-// username, password, database name, query parameters, or full connection URL.
-export function safeDatabaseTarget(env) {
-  try {
-    const url = new URL(dbUrl(env));
-    if (!["postgres:", "postgresql:"].includes(url.protocol)) throw new Error("unsupported database URL");
-    return { databaseHost: url.hostname || "not-provided", databasePort: url.port || "5432" };
-  } catch {
-    return { databaseHost: "unparseable", databasePort: "unparseable" };
-  }
-}
 
 function pool(env) {
   const cs = dbUrl(env);
@@ -43,16 +30,15 @@ function pool(env) {
   } catch {}
   const p = new Pool({
     connectionString, ...(ssl ? { ssl } : {}),
-    max: 1, idleTimeoutMillis: 5000, connectionTimeoutMillis: 10000,
+    max: 1, idleTimeoutMillis: 5000, connectionTimeoutMillis: 5000,
     query_timeout: 12000,
     // Workers may suspend idle timers; expire server-side sessions promptly so
     // abandoned isolates do not accumulate idle PostgreSQL backends.
     options: "-c idle_session_timeout=30s",
     application_name: "nishcloudphone-pages", allowExitOnIdle: true,
   });
-  p.on("error", error => {
-    console.error("[nishcloudphone db]", "idle pool client error", safeDatabaseErrorDetails(error));
-  });
+  // Consume idle pool errors without emitting driver or infrastructure details.
+  p.on("error", () => {});
   pools.set(cs, p);
   return p;
 }
@@ -85,7 +71,6 @@ export async function retryConnectionOnce(operation, onRetry) {
   try { return await operation(); }
   catch (error) {
     if (!isConnectionError(error)) throw error;
-    console.warn("[nishcloudphone db]", "retrying idempotent operation after connection failure", safeDatabaseErrorDetails(error));
     await onRetry?.(error);
     await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error)));
     return operation();
@@ -96,15 +81,18 @@ export async function retryConnectionOnce(operation, onRetry) {
 // the client receives its response. Retry only read-only statements; replaying
 // INSERT/UPDATE/DELETE could duplicate or undo a successful operation.
 const READ_ONLY_SQL = /^\s*(?:SELECT|SHOW|VALUES)\b/i;
-async function query(env, sql, params = []) {
-  const attempts = READ_ONLY_SQL.test(sql) ? 3 : 1;
+async function query(env, sql, params = [], { attempts: requestedAttempts, timeoutMs } = {}) {
+  const defaultAttempts = READ_ONLY_SQL.test(sql) ? 3 : 1;
+  const attempts = Number.isSafeInteger(requestedAttempts) ? Math.max(1, Math.min(3, requestedAttempts)) : defaultAttempts;
+  const statement = Number.isSafeInteger(timeoutMs) && timeoutMs > 0
+    ? { text: sql, values: params, query_timeout: Math.min(timeoutMs, 12_000) }
+    : null;
   let last;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    try { return await pool(env).query(sql, params); }
+    try { return statement ? await pool(env).query(statement) : await pool(env).query(sql, params); }
     catch (error) {
       last = error;
       if (!isConnectionError(error)) throw error;
-      console.warn("[nishcloudphone db]", "query connection failed; resetting pool", safeDatabaseErrorDetails(error));
       await resetPool(env);
       if (attempt + 1 < attempts) await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
     }
@@ -244,12 +232,9 @@ const DDL = [
 ];
 
 export async function dbHealth(env) {
-  if (!dbConfigured(env)) return { ok: false, code: "no-env", codeKind: "configuration" };
-  try { await query(env, "SELECT 1"); return { ok: true, code: null, codeKind: null }; }
-  catch (error) {
-    const details = safeDatabaseErrorDetails(error);
-    return { ok: false, code: details.code, codeKind: details.codeKind, classification: details.classification };
-  }
+  if (!dbConfigured(env)) return { ok: false };
+  try { await query(env, "SELECT 1"); return { ok: true }; }
+  catch { return { ok: false }; }
 }
 
 async function initializeSchema(env) {
@@ -514,11 +499,15 @@ export async function createUser(name, username, password, ip, env) {
 }
 
 export async function findUser(username, env) {
-  const { rows } = await query(env, `SELECT * FROM users_cloudphone WHERE lower(username)=lower($1) LIMIT 1`, [username]);
+  // Login lookups fail quickly during a database incident rather than spending
+  // several retry windows before the route can return a generic service error.
+  const { rows } = await query(env, `SELECT * FROM users_cloudphone WHERE lower(username)=lower($1) LIMIT 1`, [username], { attempts: 1, timeoutMs: 4_000 });
   return rows[0] || null;
 }
 export async function findUserById(id, env) {
-  const { rows } = await query(env, `SELECT id,numeric_id,name,username,role,last_seen_at,session_version FROM users_cloudphone WHERE id=$1 LIMIT 1`, [id]);
+  // Session verification is a latency-sensitive protected-access gate. One
+  // bounded lookup is enough; callers fail closed and can safely retry later.
+  const { rows } = await query(env, `SELECT id,numeric_id,name,username,role,last_seen_at,session_version FROM users_cloudphone WHERE id=$1 LIMIT 1`, [id], { attempts: 1, timeoutMs: 4_000 });
   return rows[0] || null;
 }
 

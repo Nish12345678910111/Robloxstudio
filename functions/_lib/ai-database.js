@@ -51,16 +51,16 @@ function poolForUrl(rawUrl) {
     ...(ssl ? { ssl } : {}),
     max: 1,
     idleTimeoutMillis: 5_000,
-    connectionTimeoutMillis: 8_000,
+    // Cold protected loads fail quickly when a vault is unreachable instead of
+    // stacking several long driver timeouts before the account gate can retry.
+    connectionTimeoutMillis: 4_000,
     query_timeout: 12_000,
     options: "-c idle_session_timeout=30s",
     application_name: "nish-ai-database-files",
     allowExitOnIdle: true,
   });
-  pool.on("error", error => {
-    const code = String(error?.code || "").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 40);
-    console.warn("[nish ai database] idle connection error", code || "unknown");
-  });
+  // Consume idle pool errors without logging driver or infrastructure details.
+  pool.on("error", () => {});
   poolCache.set(connectionString, pool);
   return pool;
 }
@@ -82,10 +82,6 @@ function isRetryableSchemaPreparationError(error) {
   return isRetryableDatabaseConnectionError(error) || String(error?.code || "").toUpperCase() === "55P03";
 }
 
-function retryableErrorCode(error) {
-  return String(error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 40) || "unknown";
-}
-
 async function waitForDatabaseRetry(attempt) {
   await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
 }
@@ -104,7 +100,6 @@ async function withAIDatabaseClient(databaseUrl, operation) {
       if (!isRetryableDatabaseConnectionError(error)) throw error;
       releaseError = error;
       if (attempt + 1 >= DATABASE_CONNECTION_RETRY_ATTEMPTS) throw error;
-      console.warn("[nish ai database] retrying safe database read after connection failure", retryableErrorCode(error));
     } finally {
       if (client) client.release(releaseError);
     }
@@ -711,7 +706,6 @@ function prepareAIDatabaseSchemaOnce(target) {
         return await runLegacyFileMigrations(target);
       } catch (error) {
         if (attempt + 1 >= DATABASE_CONNECTION_RETRY_ATTEMPTS || !isRetryableSchemaPreparationError(error)) throw error;
-        console.warn("[nish ai database] retrying schema preparation after transient lock or connection failure", retryableErrorCode(error));
         await waitForDatabaseRetry(attempt);
       }
     }

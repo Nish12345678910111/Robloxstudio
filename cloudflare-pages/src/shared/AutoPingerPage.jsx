@@ -513,9 +513,10 @@ export default function AutoPingerPage() {
 
       <FixedAdSlot position="top" />
 
-      {access === "checking" && <ProductionAvailabilityState mode="loading" product="Auto Pinger" title="Checking account access" description="Saved monitor data is not requested until account access has been verified." />}
+      {access === "checking" && <ProductionAvailabilityState compact mode="loading" product="Auto Pinger" title="Checking account access" description="Saved monitor data is not requested until account access has been verified." />}
 
       {access === "guest" && <ProductionAvailabilityState
+        compact
         mode="guest"
         product="Auto Pinger"
         title="View Auto Pinger without signing in"
@@ -526,6 +527,7 @@ export default function AutoPingerPage() {
       />}
 
       {access === "offline" && <ProductionAvailabilityState
+        compact
         mode="offline"
         product="Auto Pinger"
         title="Saved monitor service is offline"
@@ -536,7 +538,7 @@ export default function AutoPingerPage() {
         onRetry={() => { clearClientIssue("autopinger", "service_unavailable"); clearClientIssue("account", "session_unavailable"); window.location.reload(); }}
       />}
 
-      {access === "signed-in" && serverConfigStatus === "loading" && <ProductionAvailabilityState mode="loading" product="Auto Pinger" title="Loading saved monitor workspace" description="Checking saved monitors and public server settings before enabling account-backed controls." />}
+      {access === "signed-in" && serverConfigStatus === "loading" && <ProductionAvailabilityState compact mode="loading" product="Auto Pinger" title="Loading saved monitor workspace" description="Checking saved monitors and public server settings before enabling account-backed controls." />}
 
       {access === "signed-in" && serverConfigStatus !== "loading" && <>
         <section className="auto-pinger-dashboard-head">

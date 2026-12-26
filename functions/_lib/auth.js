@@ -4,6 +4,16 @@ import { findUserById } from "./db.js";
 
 export const COOKIE = "ncp_session";
 const encoder = new TextEncoder();
+const accountLookupOutcomes = new WeakMap();
+
+/** Return only the fixed outcome of this request's account-store lookup. */
+export function accountLookupOutcome(request) {
+  return request && typeof request === "object" ? accountLookupOutcomes.get(request) || "" : "";
+}
+
+function markAccountLookup(request, outcome) {
+  if (request && typeof request === "object") accountLookupOutcomes.set(request, outcome);
+}
 const toBase64Url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const fromBase64Url = value => Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - value.length % 4) % 4)), c => c.charCodeAt(0));
 
@@ -59,10 +69,17 @@ export async function getUserOrThrow(request, env) {
   const session = await parseSession(cookieValue(request, COOKIE), env);
   if (!session) return null;
   // A signed cookie is not enough by itself: deleted accounts and revoked
-  // roles must stop working immediately, including old admin sessions. Let
-  // database errors propagate so API handlers can distinguish an unavailable
-  // session store from an invalid or revoked cookie.
-  const user = await findUserById(session.id, env);
+  // roles must stop working immediately, including old admin sessions. Keep
+  // only a request-local fixed outcome so the API adapter can report a failed
+  // account lookup without retaining account values or database errors.
+  let user;
+  try {
+    user = await findUserById(session.id, env);
+    markAccountLookup(request, "available");
+  } catch (error) {
+    markAccountLookup(request, "unavailable");
+    throw error;
+  }
   if (!user || Number(user.session_version ?? 1) !== session.sessionVersion) return null;
   const { session_version: _sessionVersion, ...publicUser } = user;
   return publicUser;

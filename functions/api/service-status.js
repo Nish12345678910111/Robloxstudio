@@ -170,6 +170,7 @@ export async function onRequestGet({ request, env = {}, now = Date.now, dbHealth
     const snapshot = await buildSnapshot(env, checkedAt, { dbHealthImpl, vaultHealthImpl, readIssuesImpl, scheduleImpl });
     return json(snapshot, 200, { "cache-control": "no-store, max-age=0" });
   } catch {
+    schedule(() => reportServerIssue("telemetry", "service_unavailable", env), scheduleImpl);
     return json({
       ok: false,
       error: "Service status could not be loaded. Please try again shortly.",

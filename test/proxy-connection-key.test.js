@@ -84,9 +84,7 @@ test("Vercel API catch-all exposes login, Create account, current-user, and logo
     }
     assert.equal(snapshot.status, 503, "the aggregate read fails closed when its configured database is unavailable");
     assert.deepEqual(await snapshot.json(), { error: "Live telemetry is unavailable." });
-    assert.equal(presenceLogs.length, 1);
-    assert.equal(presenceLogs[0][0], "[ncp presence] aggregate snapshot read failed");
-    assert.doesNotMatch(JSON.stringify(presenceLogs), /postgres:\/\/|connection-key|session-secret/i, "diagnostics never include credentials or connection URLs");
+    assert.equal(presenceLogs.length, 0, "aggregate read failures do not log raw errors or infrastructure details");
   } finally {
     if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = previousDatabaseUrl;
