@@ -169,7 +169,7 @@ function isProductionApiRequest(request, env) {
   return pathname === "/api" || pathname.startsWith("/api/");
 }
 
-async function cleanProxyHeaders(request, connectionKey) {
+async function cleanProxyHeaders(request, connectionKey, { includeClientIp = true } = {}) {
   const headers = new Headers(request.headers);
   const connectionTokens = String(headers.get("connection") || "").split(",")
     .map(name => name.trim().toLowerCase()).filter(Boolean);
@@ -189,12 +189,14 @@ async function cleanProxyHeaders(request, connectionKey) {
   headers.delete("x-forwarded-for");
   for (const providerHeader of Object.values(AI_PROVIDER_KEY_HEADERS)) headers.delete(providerHeader);
 
-  const connectingIp = String(request.headers.get("cf-connecting-ip") || "").trim();
-  const signedIp = signClientIpHeaders(connectingIp, connectionKey);
-  if (signedIp) {
-    // Do not forward unsigned client forwarding headers. Vercel accepts this
-    // server-signed address only while its timestamp remains fresh.
-    for (const [name, value] of Object.entries(signedIp)) headers.set(name, value);
+  if (includeClientIp) {
+    const connectingIp = String(request.headers.get("cf-connecting-ip") || "").trim();
+    const signedIp = signClientIpHeaders(connectingIp, connectionKey);
+    if (signedIp) {
+      // Do not forward unsigned client forwarding headers. Vercel accepts this
+      // server-signed address only while its timestamp remains fresh.
+      for (const [name, value] of Object.entries(signedIp)) headers.set(name, value);
+    }
   }
   return headers;
 }
@@ -261,14 +263,15 @@ async function proxyApiRequest(request, env) {
   }
 
   const upstreamUrl = new URL(`${sourceUrl.pathname}${sourceUrl.search}`, VERCEL_API_ORIGIN);
-  const headers = await cleanProxyHeaders(request, connectionKey);
+  const method = request.method.toUpperCase();
+  const isReadOnlyPresenceSnapshot = sourceUrl.pathname === "/api/presence/snapshot" && method === "GET";
+  const headers = await cleanProxyHeaders(request, connectionKey, { includeClientIp: !isReadOnlyPresenceSnapshot });
   headers.set("x-ncp-api-proxy", "cloudflare-pages");
   headers.set("x-database-connection-key", connectionKey);
 
   // The backend verifies the same-origin request against its own HTTPS host.
   if (headers.has("origin")) headers.set("origin", VERCEL_API_ORIGIN);
 
-  const method = request.method.toUpperCase();
   const init = { method, headers, redirect: "manual" };
   if (method !== "GET" && method !== "HEAD") {
     if ((sourceUrl.pathname === "/api/presence" || sourceUrl.pathname === "/api/presence/") && method === "POST") {

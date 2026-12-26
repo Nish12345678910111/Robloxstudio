@@ -19,6 +19,7 @@ import { onRequestPost as visionPost } from "../../../functions/api/vision.js";
 import { onRequestGet as aiArtifactGet, onRequestHead as aiArtifactHead } from "../../../functions/api/ai-artifacts.js";
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
+import { safeDatabaseErrorDetails } from "../../../functions/_lib/db-diagnostics.js";
 import { dispatchAIDatabaseRequest } from "../../../functions/api/ai-database.js";
 import { dispatchAutoPingerRequest } from "../../../functions/api/autopinger.js";
 
@@ -82,7 +83,8 @@ async function dispatch(request, context, method) {
     if (method !== "GET") return json({ error: "method not allowed" }, 405, { allow: "GET" });
     try {
       return json(await readPresenceSnapshot({ env, trustedVercelProxy: true }));
-    } catch {
+    } catch (error) {
+      console.error("[ncp presence] aggregate snapshot read failed", safeDatabaseErrorDetails(error));
       return json({ error: "Live telemetry is unavailable." }, 503);
     }
   }

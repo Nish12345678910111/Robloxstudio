@@ -5,6 +5,8 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getPostgresPoolRegistry as getSharedPostgresPoolRegistry } from "../functions/_lib/postgres-pools.js";
+import { getPostgresPoolRegistry as getSugaPostgresPoolRegistry } from "../workers/suga/postgres-pools.js";
 import { combinedServiceEnvironments, shouldRunSugaWorkerOnly, startCombinedSugaService } from "../workers/suga/combined.mjs";
 
 const REPOSITORY_DIRECTORY = fileURLToPath(new URL("..", import.meta.url));
@@ -88,7 +90,8 @@ class FakeChild extends EventEmitter {
 
 test("Suga workspace bundles the complete Telegram package and locks its production dependencies", () => {
   const source = join(REPOSITORY_DIRECTORY, "services/nish-ai-telegramme");
-  const bundle = join(REPOSITORY_DIRECTORY, "workers/suga/telegram-bot");
+  const workerRoot = join(REPOSITORY_DIRECTORY, "workers/suga");
+  const bundle = join(workerRoot, "telegram-bot");
   const sourceFiles = packageFiles(source);
   const bundleFiles = packageFiles(bundle);
   assert.deepEqual(bundleFiles, sourceFiles);
@@ -96,13 +99,26 @@ test("Suga workspace bundles the complete Telegram package and locks its product
     assert.deepEqual(readFileSync(join(bundle, file)), readFileSync(join(source, file)), `${file} bundle drifted`);
   }
 
-  const workerPackage = JSON.parse(readFileSync(join(REPOSITORY_DIRECTORY, "workers/suga/package.json"), "utf8"));
+  const workerPackage = JSON.parse(readFileSync(join(workerRoot, "package.json"), "utf8"));
   const botPackage = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
-  const workspaceLock = JSON.parse(readFileSync(join(REPOSITORY_DIRECTORY, "workers/suga/package-lock.json"), "utf8"));
+  const workspaceLock = JSON.parse(readFileSync(join(workerRoot, "package-lock.json"), "utf8"));
+  const dockerfile = readFileSync(join(workerRoot, "Dockerfile"), "utf8");
+  const workerStorage = readFileSync(join(workerRoot, "storage.js"), "utf8");
   assert.deepEqual(workerPackage.workspaces, ["telegram-bot"]);
   assert.equal(workerPackage.scripts.start, "node combined.mjs");
   assert.equal(workspaceLock.packages["node_modules/nish-ai-telegramme"].link, true);
   assert.deepEqual(workspaceLock.packages["telegram-bot"].dependencies, botPackage.dependencies);
+  assert.match(dockerfile, /COPY \. \./, "the Suga Docker build context must copy its local pool registry module");
+  assert.match(workerStorage, /from ".\/postgres-pools\.js";/, "Suga must not import outside its workers/suga Docker build context");
+  assert.doesNotMatch(workerStorage, /functions\/_lib\/postgres-pools/, "container imports must not escape into the absent repository root tree");
+  assert.doesNotMatch(workerStorage, /\.\.\/\.\.\//, "container source imports must stay within workers/suga");
+  assert.match(readFileSync(join(workerRoot, "postgres-pools.js"), "utf8"), /export function getPostgresPoolRegistry/);
+});
+
+test("Suga's container-local pool registry keeps the server and named registry contracts", () => {
+  assert.strictEqual(getSugaPostgresPoolRegistry(), getSharedPostgresPoolRegistry());
+  assert.strictEqual(getSugaPostgresPoolRegistry("suga-test"), getSharedPostgresPoolRegistry("suga-test"));
+  assert.throws(() => getSugaPostgresPoolRegistry("Invalid"), /invalid PostgreSQL pool registry name/i);
 });
 
 test("combined Suga creates three isolated worker environments and one Telegram listener environment", () => {

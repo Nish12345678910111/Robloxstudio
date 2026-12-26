@@ -30,6 +30,9 @@ Create or use one Render **Web Service** for the repository
 - Root/build context and working directory: `workers/suga`
 - Dockerfile: `workers/suga/Dockerfile`
 - Runtime: Node.js 22, installed with the Dockerfile's `npm ci --omit=dev`
+- The image only contains this build context; keep worker imports inside `workers/suga`.
+  Its PostgreSQL pool registry is packaged locally and follows the shared registry key
+  contract used by the Pages/Vercel code.
 - Start command: the Dockerfile's default `node combined.mjs`
 - `HOST=0.0.0.0`; leave Render's assigned `PORT` intact
 - `AUTO_PINGER_WORKER_ONLY=false` (the default combined mode)

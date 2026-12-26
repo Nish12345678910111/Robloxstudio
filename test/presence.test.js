@@ -20,7 +20,7 @@ import {
 import { signClientIpHeaders } from "../functions/_lib/http.js";
 import { onRequest as presenceOnRequest, onRequestOptions } from "../functions/api/presence.js";
 import { onRequestPost as userPresenceOnRequestPost } from "../functions/api/users/presence.js";
-import { presenceRouteForPath, presenceServiceForPath, PRESENCE_HEARTBEAT_MS } from "../cloudflare-pages/src/shared/useLivePresence.js";
+import { fetchSharedPresenceSnapshot, presenceRouteForPath, presenceServiceForPath, PRESENCE_HEARTBEAT_MS, snapshotFromPresenceHeartbeat } from "../cloudflare-pages/src/shared/useLivePresence.js";
 import { PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
 import { PRODUCTION_PRESENCE_SLUGS, getProductionPresenceIdentity } from "../cloudflare-pages/src/shared/production-presence-registry.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "../cloudflare-pages/src/shared/liveTelemetryRoutes.js";
@@ -345,6 +345,75 @@ test("presence maps every production route and keeps the existing 25-second hear
   assert.equal(PRESENCE_HEARTBEAT_MS, 25_000);
 });
 
+test("the home telemetry fallback reads only a validated same-origin aggregate snapshot", async () => {
+  const observedAt = "2026-12-12T12:00:00.000Z";
+  let received;
+  const snapshot = await fetchSharedPresenceSnapshot(async (url, options) => {
+    received = { url, options };
+    return new Response(JSON.stringify({ totalVisits: 43, liveNow: 2, observedAt }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  });
+
+  assert.equal(received.url, "/api/presence/snapshot");
+  assert.deepEqual(received.options, {
+    method: "GET",
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+    cache: "no-store",
+  });
+  assert.equal(snapshot.totalVisits, 43);
+  assert.equal(snapshot.liveNow, 2);
+  assert.equal(snapshot.observedAt, observedAt);
+  assert.equal(snapshot.available, true);
+
+  const hookSource = readFileSync(new URL("../cloudflare-pages/src/shared/useLivePresence.js", import.meta.url), "utf8");
+  assert.match(hookSource, /await snapshotFromPresenceHeartbeat\(response, route\.service\)/);
+});
+
+test("the home dashboard recovers failed heartbeats from the read-only snapshot, while other routes stay unavailable", async () => {
+  const observedAt = "2026-12-12T12:00:00.000Z";
+  const validSnapshot = { totalVisits: 43, liveNow: 2, observedAt };
+  const requests = [];
+  const homeSnapshot = await snapshotFromPresenceHeartbeat(
+    new Response(JSON.stringify({ error: "heartbeat unavailable" }), { status: 503 }),
+    "home",
+    async (url, options) => {
+      requests.push({ url, options });
+      return new Response(JSON.stringify(validSnapshot), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  );
+  assert.equal(homeSnapshot.status, "available");
+  assert.equal(homeSnapshot.totalVisits, 43);
+  assert.equal(homeSnapshot.liveNow, 2);
+  assert.equal(homeSnapshot.observedAt, observedAt);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/presence/snapshot");
+
+  const otherRoute = await snapshotFromPresenceHeartbeat(
+    new Response(JSON.stringify({ error: "heartbeat unavailable" }), { status: 503 }),
+    "chat",
+    async () => { throw new Error("non-home telemetry must not read the shared fallback"); },
+  );
+  assert.equal(otherRoute.status, "unavailable");
+  assert.equal(otherRoute.totalVisits, null);
+});
+
+test("unavailable or incomplete shared presence snapshots are never marked available", async () => {
+  await assert.rejects(() => fetchSharedPresenceSnapshot(async () => new Response(
+    JSON.stringify({ error: "Live telemetry is unavailable." }),
+    { status: 503, headers: { "content-type": "application/json" } },
+  )), /snapshot is unavailable/i);
+  await assert.rejects(() => fetchSharedPresenceSnapshot(async () => new Response(
+    JSON.stringify({ totalVisits: null, liveNow: 0 }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  )), /snapshot is unavailable/i);
+});
+
 test("SPA navigation refreshes presence service after pushState route changes", () => {
   const originalWindow = globalThis.window;
   const listeners = new Map();
@@ -637,6 +706,68 @@ test("read-only presence snapshot uses the trusted database without creating a v
     withClient: async () => { connectCalls++; throw new Error("must not connect"); },
   }), /not configured/i);
   assert.equal(connectCalls, 0);
+});
+
+test("read-only snapshot waits briefly for a concurrent cold-cache refresh without inventing counts", async () => {
+  const client = new MemoryPresenceClient();
+  client.now = Date.UTC(2026, 11, 12, 12, 0, 0);
+  const cachedSnapshot = {
+    totalVisits: 88,
+    liveNow: 3,
+    services: { ...BASE_SERVICES, chat: 2, aichat: 1 },
+    serviceVisits: { ...BASE_SERVICE_VISITS, chat: 2, aichat: 1 },
+    productionCounts: BASE_PRODUCTION_COUNTS,
+    productionVisits: BASE_PRODUCTION_VISITS,
+  };
+  const originalQuery = client.query.bind(client);
+  client.query = async (sql, params = []) => {
+    const normalized = String(sql).replace(/\s+/g, " ").trim().toLowerCase();
+    if (normalized.includes("pg_try_advisory_xact_lock")) {
+      client.queryLog.push({ sql: normalized, params: structuredClone(params) });
+      return { rows: [{ acquired: false }] };
+    }
+    return originalQuery(sql, params);
+  };
+
+  let contentionWait = 0;
+  const context = {
+    env: { AIVEN_DATABASE_URL: "postgres://presence-test.example/concurrent-cache-warmup" },
+    trustedVercelProxy: true,
+  };
+  const snapshot = await readPresenceSnapshot(context, {
+    withClient: async (_env, operation) => operation(client),
+    waitForCache: async milliseconds => {
+      contentionWait = milliseconds;
+      client.aggregateCache = { snapshot: structuredClone(cachedSnapshot), observedAt: client.now - 1_000 };
+    },
+  });
+
+  assert.equal(contentionWait, 100);
+  assert.deepEqual(snapshot, {
+    ...cachedSnapshot,
+    observedAt: new Date(client.now - 1_000).toISOString(),
+    sessionWindowSeconds: 45,
+  });
+  assert.equal(client.aggregateRefreshCount, 0, "a waiter reuses the other transaction's cache rather than rerunning counts");
+  assert.equal(client.queryLog.filter(({ sql }) => sql.startsWith("select count(*)::bigint as live_now")).length, 0);
+
+  const stillCold = new MemoryPresenceClient();
+  stillCold.now = client.now;
+  const originalColdQuery = stillCold.query.bind(stillCold);
+  stillCold.query = async (sql, params = []) => {
+    const normalized = String(sql).replace(/\s+/g, " ").trim().toLowerCase();
+    if (normalized.includes("pg_try_advisory_xact_lock")) {
+      stillCold.queryLog.push({ sql: normalized, params: structuredClone(params) });
+      return { rows: [{ acquired: false }] };
+    }
+    return originalColdQuery(sql, params);
+  };
+  const unavailable = await readPresenceSnapshot(context, {
+    withClient: async (_env, operation) => operation(stillCold),
+    waitForCache: async () => {},
+  });
+  assert.equal(unavailable.totalVisits, null, "a cache that remains absent stays explicitly unavailable instead of becoming zero");
+  assert.equal(stillCold.aggregateRefreshCount, 0);
 });
 
 test("aggregate counts use one shared Aiven/Postgres snapshot cache between refresh windows", async () => {
