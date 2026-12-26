@@ -119,6 +119,16 @@ US-only cutover migration. Unsupported legacy region IDs are moved to `us` witho
 deleting saved targets or history. Use a role allowed to create/alter the table and
 indexes and read, insert, update, and delete rows.
 
+Each of the three worker processes keeps one process-local PostgreSQL pool capped at one
+connection, so the combined Render service uses at most three Auto Pinger worker sockets.
+Idle worker clients close after 30 seconds; the five-hour lifetime rotates a client only
+after its active query releases it. The Vercel API also caps each warm isolate at one
+shared pool for account and Auto Pinger operations. These settings keep worker usage below
+the 15-connection planning target without opening 15 sockets per process. A repository
+pool cap cannot guarantee a fleet-wide total across multiple Render replicas or Vercel
+isolates, because each process owns its own pool; verify that aggregate against provider
+connection metrics and deployment scaling before claiming a global 15-connection cap.
+
 Telegram's durable business data can use a Render disk mounted at `/data` with
 `BUSINESS_DB_PATH=/data/nish-business.sqlite`; without persistent storage, local state
 may be lost when Render replaces the instance. Alternatively, configure one or more

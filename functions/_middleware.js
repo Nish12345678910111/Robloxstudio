@@ -275,9 +275,9 @@ async function proxyApiRequest(request, env) {
 
   const upstreamUrl = new URL(`${sourceUrl.pathname}${sourceUrl.search}`, VERCEL_API_ORIGIN);
   const method = request.method.toUpperCase();
-  const isReadOnlyAggregateRead = ["/api/presence/snapshot", "/api/service-status"].includes(sourceUrl.pathname) && method === "GET";
+  const isReadOnlyAggregateRead = ["/api/presence/snapshot", "/api/public-presence-snapshot", "/api/service-status"].includes(sourceUrl.pathname) && method === "GET";
   const headers = await cleanProxyHeaders(request, connectionKey, { includeClientIp: !isReadOnlyAggregateRead });
-  if (sourceUrl.pathname === "/api/service-status" && method === "GET") headers.delete("cookie");
+  if (isReadOnlyAggregateRead) headers.delete("cookie");
   headers.set("x-ncp-api-proxy", "cloudflare-pages");
   headers.set("x-database-connection-key", connectionKey);
 

@@ -179,7 +179,8 @@ export function classifyBackendApiPath(pathname) {
       || path === "/api/message-requests" || path.startsWith("/api/message-requests/")
       || path === "/api/chat" || path.startsWith("/api/chat/")
       || path === "/api/users" || /^\/api\/users\/[^/]+\/chat$/.test(path)) return "nish_chat";
-  if (path === "/api/service-status" || path === "/api/presence" || path.startsWith("/api/presence/")) return "telemetry";
+  if (path === "/api/service-status" || path === "/api/presence" || path.startsWith("/api/presence/")
+      || path === "/api/public-presence-snapshot") return "telemetry";
   if (path === "/api/ai-artifacts" || path.startsWith("/api/ai-artifacts/")
       || path === "/api/vision" || path === "/api/file-extract" || path === "/api/youtube-captions") return "pdf_studio";
   if (path.startsWith("/api/nish1/")) return "api_studio";

@@ -43,6 +43,7 @@ export const NISH_PUBLIC_API_CATALOG = Object.freeze([
   { method: "POST", path: "/v1/chat", auth: "Bearer NISH_CLIENT_API_TOKEN", purpose: "Stateless server-to-server chat and bounded tool/file handoffs; the caller owns and resends context." },
   { method: "GET", path: "/v1/providers", auth: "Bearer NISH_CLIENT_API_TOKEN", purpose: "Generic process-local service status; not a live upstream probe or billing/credit report." },
   { method: "GET", path: "/api/presence/snapshot", auth: "Public aggregate through the trusted Nish Productions Pages proxy; the Vercel origin rejects untrusted direct access.", purpose: "Read-only live browser-session and visit snapshot; no visitor identities or unique-person count." },
+  { method: "GET", path: "/api/public-presence-snapshot", auth: "Public count-only aggregate for the Vercel homepage; no visitor identities or session details.", purpose: "Read-only service and visit counts with an observation time; shared for up to ten seconds to reduce database reads." },
 ]);
 
 const catalogSnapshotSource = "Build-time repository catalog snapshot; not a live read of the deployed website.";
@@ -225,7 +226,7 @@ export function getNishApiQuickstart(mode) {
 }
 
 export function getNishPublicApiCatalog() {
-  return { ok: true, endpoints: NISH_PUBLIC_API_CATALOG, note: "The presence snapshot is available only through the Nish Productions Pages proxy. The Vercel origin rejects direct untrusted requests; deployed availability depends on configured database storage." };
+  return { ok: true, endpoints: NISH_PUBLIC_API_CATALOG, note: "The /api/presence/snapshot route requires the trusted Nish Productions Pages proxy. The Vercel homepage has a separate read-only count-only snapshot route; neither route exposes visitor identities or session details. Availability depends on configured server-side storage." };
 }
 
 export function getNishChatCapabilities() {

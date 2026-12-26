@@ -102,6 +102,7 @@ test("backend API routes map only to reviewed service categories", () => {
   assert.equal(classifyBackendApiPath("/api/autopinger/check"), "autopinger");
   assert.equal(classifyBackendApiPath("/api/phones/private"), "cloud_phone");
   assert.equal(classifyBackendApiPath("/api/presence/snapshot"), "telemetry");
+  assert.equal(classifyBackendApiPath("/api/public-presence-snapshot"), "telemetry");
   assert.equal(classifyBackendApiPath("/api/presence"), "telemetry");
   assert.equal(classifyBackendApiPath("/api/service-status"), "telemetry");
   assert.equal(classifyBackendApiPath("/api/ai-memory"), "ai_chat");

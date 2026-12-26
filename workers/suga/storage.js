@@ -154,17 +154,25 @@ function isConnectionError(error) {
   const code = String(error?.code || "").toUpperCase();
   if (CONNECTION_CODES.has(code) || /^08[A-Z0-9]{3}$/.test(code) || /^ECONN/.test(code)) return true;
   const message = String(error?.message || "").toLowerCase();
-  return ["connection terminated", "connection timeout", "server closed the connection", "socket hang up", "timed out", "broken pipe"].some(term => message.includes(term));
+  return [
+    "connection terminated", "connection timeout", "server closed the connection", "socket hang up", "timed out", "broken pipe",
+    "too many connections", "too many clients", "remaining connection slots are reserved", "connection limit exceeded",
+  ].some(term => message.includes(term));
 }
 
-function safeLogError(logger, event, error) {
+function safeLogError(logger, event, error, attempt = null) {
   const fields = {
     event,
     name: String(error?.name || "Error").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 48),
     code: String(error?.code || "unknown").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 36) || "unknown",
+    ...(Number.isSafeInteger(attempt) && attempt > 0 ? { attempt } : {}),
   };
-  logger?.warn?.(`[suga storage] ${JSON.stringify(fields)}`);
+  try { logger?.warn?.(`[suga storage] ${JSON.stringify(fields)}`); } catch { /* Diagnostics never change retry or work outcomes. */ }
 }
+
+const AUTO_PINGER_POOL_MAX_CONNECTIONS_PER_PROCESS = 1;
+const AUTO_PINGER_WORKER_IDLE_TIMEOUT_MS = 30_000;
+const AUTO_PINGER_WORKER_MAX_LIFETIME_SECONDS = 5 * 60 * 60;
 
 function poolOptions(connectionString, applicationName, worker = false) {
   let normalized = connectionString;
@@ -194,12 +202,15 @@ function poolOptions(connectionString, applicationName, worker = false) {
   return {
     connectionString: normalized,
     ...(ssl === false ? { ssl: false } : ssl ? { ssl } : {}),
-    max: 1,
+    // The combined Render service starts three worker processes, each with one
+    // client maximum: at most three long-lived Auto Pinger sockets, not 15 per
+    // child. Other application runtimes have their own independently capped pools.
+    max: AUTO_PINGER_POOL_MAX_CONNECTIONS_PER_PROCESS,
     ...(worker ? {
-      // Keep the long-running worker's sole client across scans and ping batches,
-      // then rotate it after five hours once active work releases it.
-      idleTimeoutMillis: 0,
-      maxLifetimeSeconds: 5 * 60 * 60,
+      // Close stale idle sockets after a quiet period. pg-pool only removes idle
+      // clients; checked-out queries and result saves finish before lifetime rotation.
+      idleTimeoutMillis: AUTO_PINGER_WORKER_IDLE_TIMEOUT_MS,
+      maxLifetimeSeconds: AUTO_PINGER_WORKER_MAX_LIFETIME_SECONDS,
     } : {
       // Serverless API pools should not retain sockets across warm requests longer
       // than necessary; the Suga worker uses a separate long-lived pool below.
@@ -294,7 +305,15 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
   }
 
   function connectionRetryDelay(error, attempt = 0) {
-    return error?.code === "53300" ? Math.min(2_000, 750 * (attempt + 1)) : API_READ_RETRY_DELAY_MS * (attempt + 1);
+    const baseMs = String(error?.code || "").toUpperCase() === "53300" ? 750 : API_READ_RETRY_DELAY_MS;
+    const exponentialMs = Math.min(2_000, baseMs * (2 ** Math.max(0, attempt)));
+    // Small per-process jitter prevents the three Render workers from reopening
+    // together after a shared DNS or connection-capacity interruption.
+    const randomValue = Number(Math.random());
+    const jitterMs = Number.isFinite(randomValue) && randomValue >= 0 && randomValue <= 1
+      ? Math.floor(exponentialMs * 0.2 * randomValue)
+      : 0;
+    return Math.min(2_000, exponentialMs + jitterMs);
   }
 
   async function connectClient(database, worker = false, retryConnect = true) {
@@ -303,7 +322,7 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
       try { return await poolFor(database, worker).connect(); }
       catch (error) {
         if (!isConnectionError(error) || attempt + 1 >= attempts) throw error;
-        safeLogError(logger, worker ? "database-worker-connect-retry" : "database-connect-retry", error);
+        safeLogError(logger, worker ? "database-worker-connect-retry" : "database-connect-retry", error, attempt + 1);
         await resetPool(database, worker);
         await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
       }
@@ -318,7 +337,7 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
       try { return await operation(); }
       catch (error) {
         if (!isConnectionError(error) || attempt + 1 >= API_READ_ATTEMPTS) throw error;
-        safeLogError(logger, retryEvent, error);
+        safeLogError(logger, retryEvent, error, attempt + 1);
         await resetPool(database);
         await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
       }
@@ -350,7 +369,7 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
           if (isConnectionError(error)) releaseError = error;
           if (inTransaction) await client.query("ROLLBACK").catch(() => {});
           if (!isConnectionError(error) || attempt > 0) throw error;
-          safeLogError(logger, worker ? "database-worker-schema-retry" : "database-schema-retry", error);
+          safeLogError(logger, worker ? "database-worker-schema-retry" : "database-schema-retry", error, attempt + 1);
           client?.release(releaseError);
           client = null;
           await resetPool(target, worker);

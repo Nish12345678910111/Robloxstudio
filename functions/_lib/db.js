@@ -43,17 +43,23 @@ function pool(env) {
   return p;
 }
 
-const CONNECTION_ERRORS = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EPIPE", "ENOTFOUND", "57P01", "57P02", "57P03", "08000", "08003", "08006", "08001", "53300"]);
-function isConnectionError(error) {
+const CONNECTION_ERRORS = new Set([
+  "ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH",
+  "57P01", "57P02", "57P03", "08000", "08003", "08006", "08001", "53300",
+]);
+export function isDatabaseConnectionError(error) {
   if (!error) return false;
-  if (CONNECTION_ERRORS.has(error.code)) return true;
+  const code = String(error.code || "").toUpperCase();
+  if (CONNECTION_ERRORS.has(code) || /^08[A-Z0-9]{3}$/.test(code) || /^ECONN/.test(code)) return true;
   const message = String(error.message || "").toLowerCase();
   return [
     "connection terminated", "connection timeout", "server closed the connection",
-    "too many clients", "socket hang up", "econnreset", "proxy request failed",
-    "cannot connect to the specified address",
+    "too many connections", "too many clients", "remaining connection slots are reserved",
+    "connection limit exceeded", "socket hang up", "econnreset", "proxy request failed",
+    "cannot connect to the specified address", "getaddrinfo eai_again", "getaddrinfo enotfound",
   ].some(part => message.includes(part));
 }
+const isConnectionError = isDatabaseConnectionError;
 function connectionRetryDelay(error, attempt = 0) {
   return error?.code === "53300"
     ? Math.min(2_000, 750 * (attempt + 1))
