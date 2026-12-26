@@ -84,7 +84,11 @@ export async function fetchVerifiedServerPdf(artifact, { signal, fetchImpl = fet
     if (error?.name === "AbortError") throw error;
     throw new Error("The secure PDF download could not be reached. Check your connection and retry.");
   }
-  if (response.status === 401) throw new Error("Sign in again to download this PDF.");
+  if (response.status === 401) {
+    const error = new Error("Sign in again to download this PDF.");
+    error.code = "AUTH_REQUIRED";
+    throw error;
+  }
   if (response.status === 404 || response.status === 410) throw new Error("This secure PDF download was not found or has expired. Generate the PDF again.");
   if (!response.ok) throw new Error("The secure PDF download is temporarily unavailable. Retry in a moment.");
 

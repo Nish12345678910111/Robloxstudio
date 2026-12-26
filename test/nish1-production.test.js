@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
-import { NISH1_EXPERIENCES, runNish1ProductionTool } from "../cloudflare-pages/src/shared/nish1-production-processors.js";
+import { isExpectedNish1InputError, NISH1_EXPERIENCES, runNish1ProductionTool } from "../cloudflare-pages/src/shared/nish1-production-processors.js";
+import { clearClientIssue, getClientIssuesSnapshot } from "../cloudflare-pages/src/shared/client-issue-feed.js";
 import { NISH1_TOOL_SAMPLES, makeNish1SampleFiles } from "../cloudflare-pages/src/shared/nish1-production-samples.js";
 import { getProductionNetworkDisclosure } from "../cloudflare-pages/src/shared/production-network-disclosures.js";
 import { getProductionPath, getProductionSeo, HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS, PRODUCTION_SEARCH_INTENT_KEYWORDS, PRODUCTION_SUITES, resolveProductionRoute } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
@@ -105,6 +106,15 @@ test("API Studio rejects insecure and private targets before any browser request
   await assert.rejects(() => runNish1ProductionTool("api-tester", { url: "https://user:pass@example.com" }), /credentials/);
 });
 
+test("expected Nish1 input validation is not classified as a production failure", () => {
+  assert.equal(isExpectedNish1InputError(new Error("Enter CSV data first.")), true);
+  assert.equal(isExpectedNish1InputError(new Error("Choose a local PDF first.")), true);
+  assert.equal(isExpectedNish1InputError(new Error("Indent spaces must be between 0 and 8.")), true);
+  assert.equal(isExpectedNish1InputError(new Error("That spacing would produce too many rows.")), true);
+  assert.equal(isExpectedNish1InputError(new Error("Canvas is not available in this browser.")), false);
+  assert.equal(isExpectedNish1InputError(new Error("The endpoint did not respond within 10 seconds.")), false);
+});
+
 test("API Studio request options match the destination, data, and cookie/referrer disclosure", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
@@ -146,6 +156,39 @@ test("API Studio request options match the destination, data, and cookie/referre
   assert.match(getProductionNetworkDisclosure("api-tester"), /no Nish proxy/i);
 });
 
+test("API Studio surfaces only a fixed safe issue for failed direct requests and resolves it on recovery", async () => {
+  const originalFetch = globalThis.fetch;
+  const url = "https://api.example.test/status?private=never-store";
+  clearClientIssue("production", "api_request_failed");
+  try {
+    globalThis.fetch = async () => new Response("private response body", { status: 503 });
+    await runNish1ProductionTool("api-tester", { url });
+    let issue = getClientIssuesSnapshot().find(item => item.id === "production:api_request_failed");
+    assert.equal(issue?.status, "active");
+    assert.doesNotMatch(JSON.stringify(issue), /private response|api\.example|never-store/);
+
+    globalThis.fetch = async () => { throw new TypeError("private token=not-retained"); };
+    await assert.rejects(() => runNish1ProductionTool("api-tester", { url }), /failed or was blocked by CORS/);
+    issue = getClientIssuesSnapshot().find(item => item.id === "production:api_request_failed");
+    assert.equal(issue?.status, "active");
+    assert.doesNotMatch(JSON.stringify(issue), /private token|api\.example|never-store/);
+
+    globalThis.fetch = async () => new Response("private response body", { status: 200, headers: { "content-type": "text/html" } });
+    await assert.rejects(() => runNish1ProductionTool("api-response-viewer", { url }), /valid JSON/);
+    issue = getClientIssuesSnapshot().find(item => item.id === "production:api_request_failed");
+    assert.equal(issue?.status, "active", "a response parsing failure after receiving a response is still an API Studio failure");
+    assert.doesNotMatch(JSON.stringify(issue), /private response|api\.example|never-store/);
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    await runNish1ProductionTool("api-tester", { url });
+    issue = getClientIssuesSnapshot().find(item => item.id === "production:api_request_failed");
+    assert.equal(issue?.status, "resolved");
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearClientIssue("production", "api_request_failed");
+  }
+});
+
 test("generated PDF sample exercises local signing and lossless optimization", async () => {
   const [file] = await makeNish1SampleFiles("pdf-sign", {});
   assert.ok(file);
@@ -168,6 +211,9 @@ test("all added suites render their client-side workspace with local samples, pr
   const vite = read("../cloudflare-pages/vite.config.mjs");
   assert.match(suitePage, /Nish1ProductionToolWorkspace/);
   assert.match(workspace, /Try sample/);
+  assert.match(workspace, /reportClientIssue\("production", "operation_failed"\)/);
+  assert.match(workspace, /!isExpectedNish1InputError\(caught\)/);
+  assert.match(workspace, /resolveClientIssue\("production", "operation_failed"\)/);
   assert.match(workspace, /Requests go directly from your browser to the endpoint you choose/);
   assert.doesNotMatch(workspace, /Direct HTTPS request · no Nish backend|Local processing/);
   assert.match(samples, /makeNish1SampleFiles/);

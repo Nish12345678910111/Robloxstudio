@@ -5,6 +5,7 @@ import { HOME_PRODUCTIONS_PATH, PRODUCTION_CATEGORIES } from "./productionsRegis
 import "./production-workspaces.css";
 import "./productions-directory.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+import ClientIssuePanel from "./ClientIssuePanel.jsx";
 
 export default function ProductionsDirectoryPage() {
   const [category, setCategory] = useState("All");
@@ -54,6 +55,7 @@ export default function ProductionsDirectoryPage() {
     <header className="production-topbar"><a className="production-brand" href="/home"><span>n</span><b>Nish Productions</b></a><nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><span>All Productions</span></nav><a className="production-home-link production-more-link" href="/home/productions/more/all" aria-label="Explore More Productions">More Productions <b aria-hidden="true">↗</b></a></header>
     <main className="production-main">
       <section className="production-directory-hero"><p className="production-eyebrow">NISH PRODUCTIONS · SUITE DIRECTORY</p><h1>Everything you can make.<br /><em>One launchpad.</em></h1><p>Pick a category, search for what you need, and open a focused workspace. This directory includes browser utilities and account-backed Nish apps. Some tools process inputs locally; others can send direct requests to a destination you choose or load remote media. Check each product's data-flow notes before entering sensitive information.</p><div className="production-proof-pills"><span>{DIRECTORY_ITEMS.length} suites &amp; apps</span><span>Browser &amp; connected workflows</span><span>Tool-specific data notes</span></div></section>
+      <ClientIssuePanel />
       <section className="production-directory-controls" aria-label="Filter productions">
         <div className="production-selection-bar" ref={selectionBarRef}>
           <label className="production-search" htmlFor="production-picker"><span aria-hidden="true">⌕</span><input

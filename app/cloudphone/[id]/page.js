@@ -5,5 +5,5 @@ export const runtime = "nodejs";
 
 export default async function CloudPhonePage({ params }) {
   const { id } = await params;
-  return <PhoneRoute phoneId={id} />;
+  return <PhoneRoute key={id} phoneId={id} loginHref="/cloudphone/login?next=%2Fcloudphone" />;
 }

@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { usePageMeta } from "./usePageMeta.js";
 import { CLOUDFLARE_HOME_SEO } from "./public-home-seo.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./liveTelemetryRoutes.js";
+import ClientIssuePanel from "./ClientIssuePanel.jsx";
+import { reportClientIssue, resolveClientIssue } from "./client-issue-feed.js";
 
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
 
@@ -149,6 +151,11 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
   usePageMeta(deployment === "cloudflare" ? CLOUDFLARE_HOME_SEO : null);
 
   useEffect(() => {
+    if (presence?.status === "unavailable") reportClientIssue("telemetry", "snapshot_unavailable");
+    else if (presence?.status === "available") resolveClientIssue("telemetry", "snapshot_unavailable");
+  }, [presence?.status]);
+
+  useEffect(() => {
     if (!menuOpen) return undefined;
     const focusable = () => drawerRef.current?.querySelectorAll("a[href], button:not([disabled])") || [];
     const first = focusable()[0];
@@ -245,7 +252,10 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
         </section>
 
         <section className="np-projects" id="deployments" aria-labelledby="np-projects-title">
-          <LiveTelemetry presence={presence} deployment={deployment} />
+          <div className="np-monitoring-grid">
+            <LiveTelemetry presence={presence} deployment={deployment} />
+            <ClientIssuePanel />
+          </div>
           <div className="np-projects-heading">
             <div><p className="np-section-kicker"><span /> DEPLOYMENT DIRECTORY</p><h2 id="np-projects-title">Three productions.<br /><em>Access clearly shown.</em></h2><p>Cloud Phone and Nish Chat require administrator access; Nish AI Chat remains available.</p></div>
             <a className="np-projects-jump" href={cloudflareHref("/chat/", deployment)}>Nish Chat · Admin only <span aria-hidden="true">↗</span></a>

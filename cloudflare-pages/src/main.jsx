@@ -15,6 +15,10 @@ import AIPDFStudioPage from "./shared/AIPDFStudioPage.jsx";
 import ProductionAccessDenied from "./shared/ProductionAccessDenied.jsx";
 import GlobalToolNavigator from "./shared/GlobalToolNavigator.jsx";
 import { configureMotionPreference } from "./shared/motion-preferences.js";
+import { clearClientIssue, reportClientIssue, resolveClientIssue } from "./shared/client-issue-feed.js";
+import ClientIssueMonitor from "./shared/ClientIssueMonitor.jsx";
+import ProductionAvailabilityState from "./shared/ProductionAvailabilityState.jsx";
+import ClientIssuePanel from "./shared/ClientIssuePanel.jsx";
 const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
 const AutoPingerPage = lazy(() => import("./shared/AutoPingerPage.jsx"));
 const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
@@ -48,9 +52,10 @@ function Loading({ text = "Loading your cloud phone…" }) {
 class BrowserToolErrorBoundary extends React.Component {
   constructor(props) { super(props); this.state = { failed: false }; }
   static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { reportClientIssue("production", "operation_failed"); }
   render() {
     if (!this.state.failed) return this.props.children;
-    return <main className="wrap"><div className="notFound"><div className="nfIcon">⚠</div><h1>{this.props.title || "Browser tool"} could not load</h1><p className="muted">This tool is isolated from the rest of the catalog. You can retry the page or return to the browser tools directory.</p><button className="primary" type="button" onClick={() => window.location.reload()}>Retry this tool</button><p><a href={PRODUCTIONS_MORE_HUB_PATH}>Browse other tools</a> · <a href="/nishdevtools">Open DevTools directory</a></p></div></main>;
+    return <main className="wrap"><div className="notFound"><div className="nfIcon">⚠</div><h1>{this.props.title || "Browser tool"} could not load</h1><p className="muted">This tool is isolated from the rest of the catalog. You can retry the page or return to the browser tools directory.</p><button className="primary" type="button" onClick={() => { clearClientIssue("production", "operation_failed"); window.location.reload(); }}>Retry this tool</button><p><a href={PRODUCTIONS_MORE_HUB_PATH}>Browse other tools</a> · <a href="/nishdevtools">Open DevTools directory</a></p></div></main>;
   }
 }
 
@@ -98,12 +103,24 @@ function AccountPortalRoute({ initialMode = "login" }) {
     fetch("/api/me", { cache: "no-store" }).then(async response => ({ response, data: await response.json().catch(() => ({})) }))
       .then(({ response, data }) => {
         if (!live) return;
+        if (response.status >= 500) {
+          reportClientIssue("account", "session_unavailable");
+          setResult({ unavailable: true, next });
+          return;
+        }
+        resolveClientIssue("account", "session_unavailable");
         if (response.ok && data.user) { location.replace(next); return; }
-        setResult({ configured: data.configured !== false, error: data.error || "", next });
-      }).catch(() => { if (live) setResult({ configured: true, error: "", next }); });
+        setResult({ configured: data.configured !== false, next });
+      }).catch(() => {
+        if (live) {
+          reportClientIssue("account", "session_unavailable");
+          setResult({ unavailable: true, next });
+        }
+      });
     return () => { live = false; };
   }, []);
-  if (!result) return <Loading text={initialMode === "register" ? "Preparing your account…" : "Preparing secure sign-in…"} />;
+  if (!result) return <ProductionAvailabilityState mode="loading" product="Nish account portal" title={initialMode === "register" ? "Preparing account creation" : "Preparing secure sign-in"} description="Checking account access without exposing any account information." />;
+  if (result.unavailable) return <main className="loginWrap account-portal-shell"><ProductionAvailabilityState mode="offline" product="Nish account portal" title="Account service is temporarily unavailable" description="Sign-in and account creation are paused until the account service can be verified. No account details are displayed." note="The portal does not query a fallback database or expose private session data." links={[{ href: "/home", label: "Return to home" }, { href: "/home/productions", label: "Browse public productions" }]} onRetry={() => location.reload()} /><ClientIssuePanel /></main>;
   return <Login configured={result.configured} initialMode={initialMode} next={result.next} productTitle="Nish Productions" authBase="/home/account" adSlot={<HilltopAd />} />;
 }
 
@@ -111,19 +128,21 @@ function DashboardRoute({ initialUserId = null }) {
   const [state, setState] = useState({ loading: true });
   useEffect(() => {
     let live = true;
-    fetch("/api/me", { cache: "no-store" }).then(async r => ({ status: r.status, data: await r.json().catch(() => ({})) }))
-      .then(({ status, data }) => {
+    fetch("/api/me", { cache: "no-store" }).then(async response => ({ response, status: response.status, data: await response.json().catch(() => ({})) }))
+      .then(({ response, status, data }) => {
         if (!live) return;
-        if (status === 401) { location.replace(`/home/account/login?next=${encodeURIComponent(location.pathname + location.search)}`); return; }
-        if (!data.user) { setState({ error: true }); return; }
+        if (status === 401) { reportClientIssue("cloud_phone", "account_required"); setState({ guest: true }); return; }
+        if (!response.ok) { reportClientIssue("cloud_phone", "service_unavailable"); setState({ offline: true }); return; }
+        if (!data.user) { reportClientIssue("cloud_phone", "account_required"); setState({ guest: true }); return; }
         if (data.user.role !== "admin") { setState({ denied: true }); return; }
         setState({ user: data.user, tokenReady: Boolean(data.tokenReady) });
-      }).catch(() => { if (live) setState({ error: true }); });
+      }).catch(() => { if (live) { reportClientIssue("cloud_phone", "service_unavailable"); setState({ offline: true }); } });
     return () => { live = false; };
   }, []);
-  if (state.loading) return <Loading />;
+  if (state.loading) return <ProductionAvailabilityState mode="loading" product="Cloud Phone" title="Checking administrator access" description="Private phone details remain hidden until the account service verifies access." />;
   if (state.denied) return <ProductionAccessDenied product="Cloud Phone" />;
-  if (state.error) return <Problem />;
+  if (state.guest) return <ProductionAvailabilityState mode="guest" product="Cloud Phone" title="View Cloud Phone without signing in" description="Cloud Phone sessions are private and administrator-only. The public preview keeps account-specific phone lists and controls hidden." note="No phone records, identifiers, or credentials are loaded or changed in this preview." icon="☁" links={[{ href: "/home/account/login?next=%2Fcloudphone", label: "Administrator sign-in" }, { href: "/home/productions", label: "Browse public productions" }]} />;
+  if (state.offline || state.error) return <ProductionAvailabilityState mode="offline" product="Cloud Phone" title="Cloud Phone is temporarily unavailable" description="The account-backed phone service could not be verified. Private phone sessions and controls are paused." note="The offline view does not read or write phone records and does not use a database fallback." icon="☁" links={[{ href: "/home/productions", label: "Browse public productions" }, { href: "/home/account/login?next=%2Fcloudphone", label: "Account sign-in" }]} onRetry={() => { clearClientIssue("cloud_phone", "service_unavailable"); clearClientIssue("cloud_phone", "account_required"); clearClientIssue("account", "session_unavailable"); location.reload(); }} />;
   return <Dashboard user={state.user} tokenReady={state.tokenReady} adSlot={<HilltopAd />} initialUserId={initialUserId} />;
 }
 
@@ -149,7 +168,7 @@ function RouteContent() {
   if (autoPingerRedirect) return <RouteRedirect to={autoPingerRedirect} text="Opening the canonical Auto Pinger dashboard…" />;
   if (lowerPath === AUTO_PINGER_PAGE_PATH) return <Suspense fallback={<Loading text="Loading Auto Pinger…" />}><AutoPingerPage /></Suspense>;
   const productionRoute = resolveProductionRoute(path);
-  if (productionRoute) return <Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} /></Suspense>;
+  if (productionRoute) return <BrowserToolErrorBoundary key={path} title={productionRoute.tool?.shortTitle || productionRoute.suite.shortTitle}><Suspense fallback={<Loading text={`Loading ${productionRoute.suite.shortTitle}…`} />}><ProductionSuitePage suiteSlug={productionRoute.suite.slug} toolSlug={productionRoute.tool?.slug || ""} /></Suspense></BrowserToolErrorBoundary>;
   const browserToolRoute = getBrowserToolRouteByPath(path);
   if (browserToolRoute && browserToolRoute.family !== "nishdiscordtools") {
     const routeContent = browserToolRoute.source.type === "devtool"
@@ -223,13 +242,13 @@ function RouteContent() {
   if (path.startsWith("/cloudphone/")) {
     let id = "";
     try { id = decodeURIComponent(path.slice("/cloudphone/".length)); } catch {}
-    return id && !id.includes("/") ? <PhoneRoute phoneId={id} /> : <Problem text="Cloud phone not found." />;
+    return id && !id.includes("/") ? <PhoneRoute key={id} phoneId={id} /> : <Problem text="Cloud phone not found." />;
   }
   return <main className="wrap"><div className="notFound"><div className="nfIcon">✦</div><h1>Page not found</h1><p className="muted">That link doesn’t lead to a Nish Productions development.</p><a className="btnLink" href="/home">Back to Nish Productions</a></div></main>;
 }
 
 function App() {
-  return <><SiteAccessibilityFrame><RouteContent /></SiteAccessibilityFrame><GlobalToolNavigator /></>;
+  return <><ClientIssueMonitor /><SiteAccessibilityFrame><RouteContent /></SiteAccessibilityFrame><GlobalToolNavigator /></>;
 }
 
 createRoot(document.getElementById("root")).render(<App />);

@@ -98,6 +98,15 @@ test("PDF Studio remains routed and the database-manager browser route is restor
   assert.match(routes, /path === "\/nishaichat\/pdf-studio"\) return <AIPDFStudioPage \/>/);
   assert.match(routes, /path === "\/nishaichat\/api\/web"\) return <AIDatabaseManagerPage \/>/);
   assert.match(page, /original bytes are never uploaded by PDF Studio/);
+  assert.match(page, /Open, preview, reorder, remove, and export PDF pages locally without an account/);
+  assert.match(page, /Local PDF files and edits stay in this browser/);
+  assert.match(page, /disabled=\{exportBusy \|\| loadBusy\}/, "local export remains separate from AI availability");
+  assert.match(page, /disabled=\{aiBusy \|\| !aiRequestAvailable\}/, "only AI submission requires the verified account and available AI service");
+  assert.match(page, /disabled=\{isServerStoredPdfArtifact\(artifact\) && !privateArtifactDownloadsAvailable\}/, "server-stored downloads require the account and artifact service, not AI availability");
+  assert.match(page, /href: FREE_AI_PAGE_PATH, label: "Open public Free AI"/);
+  assert.match(page, /if \(responseStatus === 401 \|\| responseStatus === 403\)/);
+  assert.match(page, /if \(!response\.ok\) throw new Error\("Account verification is unavailable\."\);/);
+  assert.ok(page.indexOf("if (!response.ok) throw new Error(\"Account verification is unavailable.\")") < page.indexOf("if (!payload?.user)"), "server failures must render offline rather than as an anonymous account");
   const askStart = page.indexOf("async function askAi(");
   const requestStart = page.indexOf("body: JSON.stringify({", askStart);
   const requestEnd = page.indexOf("\n        }),", requestStart);

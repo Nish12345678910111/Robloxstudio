@@ -72,12 +72,12 @@ test("the receiving chat consumes stored handoffs once and can recover from its 
   assert.equal(fromUrl.handoff.systemPrompt, prompt.systemPrompt);
 });
 
-test("unauthenticated Nish AI Chat preserves a consumed handoff across the shared sign-in redirect", () => {
+test("unauthenticated Nish AI Chat preserves a consumed handoff in its validated sign-in link", () => {
   const chat = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
   const routes = read("../cloudflare-pages/src/main.jsx");
   assert.match(chat, /promptHandoffRef\.current = handoffResult\.handoff/);
   assert.match(chat, /getNishAIChatLoginUrl\(promptHandoffRef\.current\)/);
-  assert.match(chat, /onClick=\{event => \{ event\.preventDefault\(\); location\.assign\(getNishAIChatLoginUrl\(promptHandoffRef\.current\)\); \}\}/);
+  assert.match(chat, /href: getNishAIChatLoginUrl\(promptHandoffRef\.current\)/);
   assert.match(routes, /safeAccountNextPath\(params\.get\("next"\) \|\| defaultNext\)/);
   assert.match(routes, /location\.replace\(next\)/);
 });

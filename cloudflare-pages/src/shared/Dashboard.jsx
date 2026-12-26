@@ -1,10 +1,13 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import UsersChat from "./UsersChat.jsx";
 import { pushSpaRoute } from "./spa-navigation.js";
 import AccountMenu from "./AccountMenu.jsx";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import { CLOUD_PHONE_DATA_FLOW_DISCLOSURE } from "./phone-data-disclosure.js";
+import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
+import ProductionAccessDenied from "./ProductionAccessDenied.jsx";
+import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 const fmt = t => t ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 async function phoneAccessToken(password) {
   if (!password) return "";
@@ -115,8 +118,11 @@ function PhoneCard({ p, user, onStop, onDelete, onToast, deleting = false }) {
     </footer>
   </section>);
 }
-export default function Dashboard({ user, tokenReady, adSlot = null, initialUserId = null }) {
+export default function Dashboard({ user, tokenReady, adSlot = null, initialUserId = null, loginHref = "/home/account/login?next=%2Fcloudphone" }) {
+  const clientIssues = useSyncExternalStore(subscribeToClientIssues, getClientIssuesSnapshot, getClientIssuesServerSnapshot);
+  const chatServiceUnavailable = clientIssues.some(issue => issue.id === "nish_chat:service_unavailable" && issue.status === "active");
   const [phones, setPhones] = useState([]), [creating, setCreating] = useState(false);
+  const [serviceState, setServiceState] = useState("loading");
   const [phoneEdition, setPhoneEdition] = useState("android11");
   const [toasts, setToasts] = useState([]);
   const toastId = useRef(0);
@@ -133,13 +139,47 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
     noticeRef.current = t || null;
   }, [pushToast]);
   const [deletingPhones, setDeletingPhones] = useState(() => new Set());
-  const load = useCallback(async () => {
-    const r = await fetch("/api/phones", { cache: "no-store" }).catch(() => null);
-    if (!r) { setNotice("Many users are using free cloud phones, try again later."); return; }
-    if (r.ok) { const d = await r.json().catch(() => ({})); setPhones(d.phones || []); setNotice(d.notice || null); }
-    else if (r.status === 401) location.replace("/home/account/login?next=%2Fcloudphone");
-    else { const d = await r.json().catch(() => ({})); setNotice(d.error || "Many users are using free cloud phones, try again later."); }
+  const pausePhoneWorkspace = useCallback(nextState => {
+    setServiceState(nextState);
+    setPhones([]);
+    setCreating(false);
+    setDeletingPhones(new Set());
+    setNotice("");
   }, [setNotice]);
+  const handlePhoneServiceError = useCallback(response => {
+    if (response?.status === 401) {
+      pausePhoneWorkspace("guest");
+      reportClientIssue("cloud_phone", "account_required");
+    } else if (response?.status === 403) {
+      pausePhoneWorkspace("denied");
+    } else {
+      pausePhoneWorkspace("offline");
+      reportClientIssue("cloud_phone", "service_unavailable");
+    }
+  }, [pausePhoneWorkspace]);
+  const handleChatSessionExpired = useCallback(() => {
+    pausePhoneWorkspace("guest");
+    reportClientIssue("cloud_phone", "account_required");
+    reportClientIssue("nish_chat", "account_required");
+  }, [pausePhoneWorkspace]);
+  const load = useCallback(async () => {
+    const response = await fetch("/api/phones", { cache: "no-store" }).catch(() => null);
+    if (!response?.ok) {
+      handlePhoneServiceError(response);
+      return false;
+    }
+    const data = await response.json().catch(() => null);
+    if (!Array.isArray(data?.phones) || data.phones.some(phone => !phone || typeof phone !== "object" || Array.isArray(phone))) {
+      handlePhoneServiceError({ status: 502 });
+      return false;
+    }
+    setPhones(data.phones);
+    setServiceState("ready");
+    setNotice(data.notice || null);
+    clearClientIssue("cloud_phone", "account_required");
+    resolveClientIssue("cloud_phone", "service_unavailable");
+    return true;
+  }, [handlePhoneServiceError, setNotice]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const ping = () => fetch("/api/users/presence", { method: "POST" }).catch(() => {});
@@ -151,10 +191,14 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
 
   // Poll fast (6s) while anything is starting/running so state changes -
   // especially errors - appear almost instantly; slow (20s) when idle.
-  useEffect(() => { const active = phones.some(x => !x.conclusion && x.status !== "completed");
-    const i = setInterval(() => { if (!document.hidden) load(); }, active ? 6000 : 20000); return () => clearInterval(i); }, [load, phones]);
+  useEffect(() => {
+    if (serviceState !== "ready") return undefined;
+    const active = phones.some(x => !x.conclusion && x.status !== "completed");
+    const i = setInterval(() => { if (!document.hidden) void load(); }, active ? 6000 : 20000);
+    return () => clearInterval(i);
+  }, [load, phones, serviceState]);
   async function create() {
-    if (creating) return;
+    if (creating || serviceState !== "ready" || !tokenReady) return;
     const edition = phoneEdition;
     setCreating(true); setMsg("");
     const r = await fetch("/api/phones", {
@@ -168,39 +212,40 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
         viewerUrl: null, password: null }, ...ps]);
       if (d.state === "busy") setNotice("Many users are using free cloud phones, try again later.");
       else setMsg(`✅ Android ${edition === "android15-arm64" ? "15 ARM64 (software emulation)" : edition === "android15" ? "15 x86_64 compatibility test" : "11"} phone created — it is starting.`);
-      load();
+      void load();
+    } else if (!r || r.status >= 500 || r.status === 401 || r.status === 403) {
+      handlePhoneServiceError(r);
     } else setNotice(d.error || "Many users are using free cloud phones, try again later.");
     setCreating(false);
   }
   async function stop(id) {
-    const r = await fetch(`/api/phones/${encodeURIComponent(id)}/stop`, { method: "POST" }).catch(() => null);
-    const d = await r?.json().catch(() => ({})) || {};
-    if (r?.ok) { setMsg("Stopping cloud phone…"); load(); }
-    else setNotice(d.error || "Many users are using free cloud phones, try again later.");
+    if (serviceState !== "ready") return;
+    const response = await fetch(`/api/phones/${encodeURIComponent(id)}/stop`, { method: "POST" }).catch(() => null);
+    const data = await response?.json().catch(() => ({})) || {};
+    if (response?.ok) { setMsg("Stopping cloud phone…"); void load(); }
+    else if (!response || response.status >= 500 || response.status === 401 || response.status === 403) handlePhoneServiceError(response);
+    else setNotice(data.error || "Many users are using free cloud phones, try again later.");
   }
   async function del(p) {
-    if (!confirm(`Delete Cloud Phone ${p.phoneId}? A running phone will be stopped first.`)) return;
+    if (serviceState !== "ready" || !confirm(`Delete Cloud Phone ${p.phoneId}? A running phone will be stopped first.`)) return;
     const key = p.runId || p.phoneId;
     const deletingId = String(p.phoneId || key);
     if (deletingPhones.has(deletingId)) return;
     setDeletingPhones(current => new Set(current).add(deletingId));
-    // Keep the card visible until the server confirms deletion. Hiding it
-    // optimistically made the dashboard show 1 phone while hidden workflows
-    // were still running and consuming the five-phone quota.
     setMsg(`Deleting ${p.phoneId}… stopping it first, this can take ~30s.`);
     try {
       for (let i = 0; i < 40; i++) {
-        try {
-          const r = await fetch(`/api/phones/${encodeURIComponent(key)}/delete`, { method: "DELETE" });
-          const d = await r.json();
-          if (d.deleted) { setMsg("Cloud phone deleted."); await load(); return; }
-          if (!r.ok && r.status !== 202) {
-            setNotice(d.error || "Many users are using free cloud phones, try again later.");
-            await load();
-            return;
-          }
-        } catch {}
-        await new Promise(res => setTimeout(res, 4000));
+        const response = await fetch(`/api/phones/${encodeURIComponent(key)}/delete`, { method: "DELETE" }).catch(() => null);
+        if (!response) { handlePhoneServiceError(null); return; }
+        const data = await response.json().catch(() => ({}));
+        if (data.deleted) { setMsg("Cloud phone deleted."); await load(); return; }
+        if (!response.ok && response.status !== 202) {
+          if (response.status >= 500 || response.status === 401 || response.status === 403) handlePhoneServiceError(response);
+          else setNotice(data.error || "Many users are using free cloud phones, try again later.");
+          await load();
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 4000));
       }
       setMsg("Delete is taking long - the phone remains listed until the server confirms it has stopped.");
       await load();
@@ -221,12 +266,16 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
     if (pw === null) return;
     const r = await fetch("/api/me", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) }).catch(() => null);
     const d = await r?.json().catch(() => ({})) || {};
-    if (r?.ok && d.ok) location.href = "/home/account/login?next=%2Fcloudphone";
+    if (r?.ok && d.ok) location.href = loginHref;
     else alert(d.error || "Could not delete account. Please try again.");
   }
   const visibleAll = phones;
   const visible = user.role === "admin" && view === "all" ? visibleAll : visibleAll.filter(p => p.owner === user.username);
   const liveCount = visible.filter(p => p.status === "in_progress" || p.status === "running").length;
+  if (serviceState === "loading") return <ProductionAvailabilityState mode="loading" product="Cloud Phone" title="Loading private phone list" description="Cloud Phone details and management controls stay hidden until the account-backed service responds." />;
+  if (serviceState === "guest") return <ProductionAvailabilityState mode="guest" product="Cloud Phone" title="View Cloud Phone without signing in" description="Cloud Phone records are private to the verified account. Sign in again to see your phone list and management controls." note="No phone identifiers, statuses, passwords, or viewer URLs are shown in this preview." icon="☁" links={[{ href: loginHref, label: "Administrator sign-in" }, { href: "/home/productions", label: "Browse public productions" }]} />;
+  if (serviceState === "denied") return <ProductionAccessDenied product="Cloud Phone" />;
+  if (serviceState === "offline") return <ProductionAvailabilityState mode="offline" product="Cloud Phone" title="Private phone service is unavailable" description="The phone list could not be loaded or verified. Create, stop, delete, and account actions are paused." note="No phone records are shown or changed while this offline state is active." icon="☁" links={[{ href: "/home/productions", label: "Browse public productions" }, { href: loginHref, label: "Account sign-in" }]} onRetry={() => { clearClientIssue("cloud_phone", "service_unavailable"); setServiceState("loading"); void load(); }} />;
   return (<div className="shell">
     {!sideOpen && <button className="sideFab" onClick={() => setSideOpen(true)} title="Open sidebar">☰</button>}
     <aside className={sideOpen ? "side" : "side closed"}>
@@ -250,7 +299,7 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
         <b>Account safety</b>
         <span>Use official Roblox apps only. Emulator support can vary; executors, cheats, exploit tools, and modified clients may break app rules and risk a ban. We cannot bypass third-party enforcement.</span>
       </aside>
-      <button className="primary wide" onClick={create} disabled={creating || !tokenReady}>{creating ? "Creating…" : "＋ New Cloud Phone"}</button>
+      <button className="primary wide" onClick={create} disabled={creating || !tokenReady || serviceState !== "ready"}>{creating ? "Creating…" : "＋ New Cloud Phone"}</button>
       <button className="ghost wide" onClick={logout}>Log out</button>
       <button className="danger wide" onClick={delAccount}>🗑 Delete my account</button>
       <p className="sideNote">🔒 Your phones are private — only you can see them{user.role === "admin" ? ", except you as admin see everyone's" : ""}. Max 5 active phones at once.</p>
@@ -262,11 +311,11 @@ export default function Dashboard({ user, tokenReady, adSlot = null, initialUser
     {adSlot}
     {!tokenReady && <p className="warn">⏳ Cloud phones are busy right now — Many users are using free cloud phones, try again later.</p>}
     <div className="toasts">{toasts.map(t => <div key={t.id} className={"toast " + t.kind} onClick={() => setToasts(ts => ts.filter(x => x.id !== t.id))}>{t.kind === "warn" ? "⚠️ " : ""}{t.text}</div>)}</div>
-    {view === "users" ? <UsersChat user={user} initialUserId={initialUserId} onToast={pushToast} /> : <>
+    {view === "users" ? chatServiceUnavailable ? <ProductionAvailabilityState mode="offline" product="Nish Chat" title="Private messaging is unavailable" description="Member lists, conversations, and messaging actions are paused until the chat service responds." note="The phone dashboard remains separate; no private conversation data is shown in this offline view." icon="✦" links={[{ href: "/home/productions", label: "Browse public productions" }]} onRetry={() => { clearClientIssue("nish_chat", "service_unavailable"); setView("mine"); window.setTimeout(() => setView("users"), 0); }} /> : <UsersChat user={user} initialUserId={initialUserId} onToast={pushToast} onSessionExpired={handleChatSessionExpired} /> : <>
       <div className="stats"><div><b>{visible.length}</b><span>total phones</span></div><div><b>{liveCount}</b><span>running now</span></div><div><b>4 CPU · 12 GB</b><span>per phone (max)</span></div><div><b>~6 h</b><span>max session</span></div></div>
       {visible.length === 0 ? <p className="empty">No phones yet. Hit <b>＋ New Cloud Phone</b> — each click starts a separate cloud phone, so you can run many phones at once. When one initializes, its live screen appears right inside its phone box.</p>
         : <div className="grid">{visible.map(p => <PhoneCard key={p.phoneId || p.runId} p={p} user={user} onStop={stop} onDelete={del} onToast={pushToast} deleting={deletingPhones.has(String(p.phoneId || p.runId))} />)}</div>}
-      <button className="fab" onClick={create} disabled={creating || !tokenReady} title="New Cloud Phone">{creating ? "…" : "＋"}</button>
+      <button className="fab" onClick={create} disabled={creating || !tokenReady || serviceState !== "ready"} title="New Cloud Phone">{creating ? "…" : "＋"}</button>
     </>}
       <LegalPolicyLinks className="dashboard-legal-links" />
     </main></div>);

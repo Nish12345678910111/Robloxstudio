@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import AccountMenu from "./AccountMenu.jsx";
 import { fetchVerifiedServerPdf, isServerStoredPdfArtifact } from "./nish-ai-chat-artifacts.js";
 import { MAX_PDF_BYTES, MAX_PDF_PAGES, buildPdfTextAttachments, extractPdfPages, parsePdfPageExpression, safePdfFilename } from "./nish-ai-pdf-studio.js";
 import "./ai-pdf-studio.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
+import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
+import { FREE_AI_PAGE_PATH } from "./free-ai-models.js";
+import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 
 const PDF_STUDIO_CHAT_URL = "/api/ai-chat";
 let pdfjsPromise;
@@ -72,9 +75,11 @@ function fileSizeLabel(size) {
 }
 
 export default function AIPDFStudioPage() {
+  const clientIssues = useSyncExternalStore(subscribeToClientIssues, getClientIssuesSnapshot, getClientIssuesServerSnapshot);
+  const aiActionsAvailable = clientIssues.every(issue => !["ai_chat:service_unavailable", "pdf_studio:ai_unavailable"].includes(issue.id) || issue.status !== "active");
+  const aiArtifactsUnavailable = clientIssues.some(issue => issue.id === "ai_artifacts:service_unavailable" && issue.status === "active");
   const [account, setAccount] = useState(null);
   const [authState, setAuthState] = useState("checking");
-  const [accountError, setAccountError] = useState("");
   const [file, setFile] = useState(null);
   const [pdfDocument, setPdfDocument] = useState(null);
   const [pageTexts, setPageTexts] = useState([]);
@@ -97,23 +102,51 @@ export default function AIPDFStudioPage() {
   const canvasRef = useRef(null);
   const pdfDocumentRef = useRef(null);
   const requestAbortRef = useRef(null);
+  const accountGenerationRef = useRef(0);
   const loadSequenceRef = useRef(0);
   const objectUrlsRef = useRef(new Set());
+  const aiRequestAvailable = authState === "ready" && aiActionsAvailable;
+  const privateArtifactDownloadsAvailable = authState === "ready" && !aiArtifactsUnavailable;
+
+  function handleSessionExpired() {
+    accountGenerationRef.current++;
+    requestAbortRef.current?.abort();
+    setAccount(null);
+    setAuthState("guest");
+    setMessages([]);
+    setDraft("");
+    setAiBusy(false);
+    setStatus("");
+    setError("");
+    clearClientIssue("account", "session_unavailable");
+    reportClientIssue("pdf_studio", "account_required");
+  }
 
   useEffect(() => {
     let live = true;
     fetch("/api/me", { cache: "no-store", credentials: "same-origin" })
-      .then(async response => ({ status: response.status, payload: await response.json().catch(() => ({})) }))
-      .then(({ status: responseStatus, payload }) => {
+      .then(async response => ({ response, status: response.status, payload: await response.json().catch(() => ({})) }))
+      .then(({ response, status: responseStatus, payload }) => {
         if (!live) return;
-        if (responseStatus === 401 || !payload?.user) {
-          location.replace("/nishaichat/login?next=%2Fnishaichat%2Fpdf-studio");
+        if (responseStatus === 401 || responseStatus === 403) {
+          setAccount(null);
+          setAuthState("guest");
+          reportClientIssue("pdf_studio", "account_required");
+          return;
+        }
+        if (!response.ok) throw new Error("Account verification is unavailable.");
+        if (!payload?.user) {
+          setAccount(null);
+          setAuthState("guest");
+          reportClientIssue("pdf_studio", "account_required");
           return;
         }
         setAccount(payload.user);
         setAuthState("ready");
+        clearClientIssue("pdf_studio", "account_required");
+        resolveClientIssue("account", "session_unavailable");
       })
-      .catch(() => { if (live) { setAccountError("Could not verify your Nish account. Check your connection and retry."); setAuthState("error"); } });
+      .catch(() => { if (live) { setAuthState("offline"); reportClientIssue("account", "session_unavailable"); } });
     return () => { live = false; };
   }, []);
 
@@ -290,6 +323,10 @@ export default function AIPDFStudioPage() {
 
   async function downloadAiArtifact(artifact) {
     setError("");
+    if (isServerStoredPdfArtifact(artifact) && !privateArtifactDownloadsAvailable) {
+      setError("Secure AI artifact downloads need a verified account and available artifact service. Local PDF exports remain available.");
+      return;
+    }
     try {
       const blob = isServerStoredPdfArtifact(artifact)
         ? await fetchVerifiedServerPdf(artifact)
@@ -303,12 +340,21 @@ export default function AIPDFStudioPage() {
       anchor.remove();
       window.setTimeout(() => revokeObjectUrl(url), 30_000);
     } catch (reason) {
+      if (reason?.code === "AUTH_REQUIRED") {
+        handleSessionExpired();
+        return;
+      }
       setError(String(reason?.message || "The AI-generated PDF could not be downloaded."));
     }
   }
 
   async function askAi(event) {
     event?.preventDefault?.();
+    if (!aiRequestAvailable || !account) {
+      setError("AI requests need a verified account and available service. Local PDF tools remain available.");
+      if (authState === "guest") reportClientIssue("pdf_studio", "account_required");
+      return;
+    }
     const prompt = draft.trim();
     if (!prompt || prompt.length > 8_000 || aiBusy || loadBusy) return;
     setError("");
@@ -331,6 +377,7 @@ export default function AIPDFStudioPage() {
     const currentMessages = [...messages, nextUserMessage].slice(-24).map(({ role, content }) => ({ role, content }));
     const history = currentMessages.slice(-20);
     const controller = new AbortController();
+    const requestAccountGeneration = accountGenerationRef.current;
     requestAbortRef.current = controller;
     setMessages(current => [...current, nextUserMessage, { id: assistantId, role: "assistant", content: "", artifacts: [] }].slice(-24));
     setDraft("");
@@ -354,17 +401,21 @@ export default function AIPDFStudioPage() {
         }),
       });
       if (response.status === 401) {
-        location.replace("/nishaichat/login?next=%2Fnishaichat%2Fpdf-studio");
+        handleSessionExpired();
         return;
       }
       if (!response.ok) {
+        if (response.status >= 500) reportClientIssue("pdf_studio", "ai_unavailable");
         const payload = await response.json().catch(() => null);
-        throw new Error(String(payload?.error || payload?.message || `The AI request failed (HTTP ${response.status}).`));
+        throw new Error(response.status >= 500 ? "AI service is temporarily unavailable. Local PDF tools are still available." : String(payload?.error || payload?.message || `The AI request failed (HTTP ${response.status}).`));
       }
+      resolveClientIssue("pdf_studio", "ai_unavailable");
+      resolveClientIssue("ai_chat", "service_unavailable");
       await readSseEvents(response, event => {
+        if (requestAccountGeneration !== accountGenerationRef.current || controller.signal.aborted) return;
         if (event.type === "content" && typeof event.delta === "string") accumulated += event.delta;
         else if (event.type === "delta" && typeof event.text === "string") accumulated += event.text;
-        else if (event.type === "error") streamError = String(event.error || "The AI request could not finish.");
+        else if (event.type === "error") { streamError = "The AI response could not complete. Local PDF actions remain available."; reportClientIssue("pdf_studio", "ai_unavailable"); }
         else if (event.type === "done") completed = true;
         else if (event.type === "handoff") streamError = "This request needs a browser-only workspace tool. Open the main Nish AI Chat to continue that task.";
         else if (event.type === "artifact" && event.artifact?.mediaType === "application/pdf") {
@@ -381,6 +432,7 @@ export default function AIPDFStudioPage() {
       if (!completed) throw new Error("The AI stream ended before it completed. Retry your request.");
       setStatus("AI response complete.");
     } catch (reason) {
+      if (requestAccountGeneration !== accountGenerationRef.current) return;
       if (reason?.name !== "AbortError") {
         setError(String(reason?.message || "The AI request failed. Please try again."));
         setStatus("");
@@ -397,19 +449,46 @@ export default function AIPDFStudioPage() {
     setRotations(current => ({ ...current, [pageNumber]: ((Number(current[pageNumber]) || 0) + amount + 360) % 360 }));
   }
 
-  if (authState === "checking") return <main className="ai-pdf-auth-state"><span className="ai-pdf-spinner" />Opening PDF Studio…</main>;
-  if (authState === "error") return <main className="ai-pdf-auth-state is-error"><b>PDF Studio is unavailable</b><p>{accountError}</p><button type="button" onClick={() => location.reload()}>Retry</button></main>;
+  const aiFallbackMode = authState === "checking" ? "loading" : authState === "guest" ? "guest" : aiRequestAvailable ? "" : "offline";
+  const aiFallbackDescription = authState === "checking"
+    ? "Local PDF actions are available while account access is checked for optional AI features."
+    : authState === "guest"
+      ? "Open, preview, reorder, remove, and export PDF pages locally without an account. AI requests need a verified session."
+      : "AI requests are paused. Open, preview, edit, and export local PDFs in this browser; stored artifact downloads remain available only while account and artifact services are verified.";
 
   return <main className="ai-pdf-page">
     <header className="ai-pdf-header">
       <a className="ai-pdf-brand" href="/nishaichat"><span aria-hidden="true">▧</span><span><b>Nish AI PDF Studio</b><small>PRIVATE · LOCAL PDF WORKSPACE</small></span></a>
-      <div className="ai-pdf-header-actions"><a href="/nishaichat">Back to Nish AI Chat</a><AccountMenu user={account} currentProduct="Nish AI PDF Studio" /></div>
+      <div className="ai-pdf-header-actions"><a href="/nishaichat">Back to Nish AI Chat</a>{account ? <AccountMenu user={account} currentProduct="Nish AI PDF Studio" /> : <a className="ai-pdf-sign-in-link" href="/nishaichat/login?next=%2Fnishaichat%2Fpdf-studio">Sign in for AI</a>}</div>
     </header>
 
     <section className="ai-pdf-intro">
       <div><span className="ai-pdf-eyebrow">PDF STUDIO</span><h1>Review, edit, and ask AI.</h1><p>PDF pages stay in this browser. When you ask AI about a document, only bounded text extracted from the page range you choose is sent.</p></div>
       <span className="ai-pdf-shield" aria-hidden="true">✧</span>
     </section>
+
+    {aiFallbackMode && <ProductionAvailabilityState
+      compact
+      mode={aiFallbackMode}
+      product="PDF Studio AI"
+      title={authState === "checking" ? "Local tools are ready" : authState === "guest" ? "PDF tools work without signing in" : "AI service is paused"}
+      description={aiFallbackDescription}
+      note="AI requests are disabled until service access is verified. Local PDF files and edits stay in this browser; no database or Aiven fallback is used."
+      icon="▤"
+      links={authState === "guest" ? [{ href: "/nishaichat/login?next=%2Fnishaichat%2Fpdf-studio", label: "Sign in for AI" }, { href: "/home/productions", label: "Browse public tools" }] : aiFallbackMode === "offline" ? [{ href: FREE_AI_PAGE_PATH, label: "Open public Free AI" }, { href: "/home/productions", label: "Browse public tools" }] : []}
+      onRetry={aiFallbackMode === "offline" ? () => { clearClientIssue("account", "session_unavailable"); clearClientIssue("ai_chat", "service_unavailable"); clearClientIssue("pdf_studio", "ai_unavailable"); location.reload(); } : undefined}
+    />}
+    {aiArtifactsUnavailable && <ProductionAvailabilityState
+      compact
+      mode="offline"
+      product="Private AI artifacts"
+      title="Stored artifact service is unavailable"
+      description="Downloads of server-stored PDFs are paused. Local PDF files and exports remain available in this browser."
+      note="No stored artifact bytes are fetched or copied into local storage while this issue is active."
+      icon="▧"
+      retryLabel="Allow retry on next download"
+      onRetry={() => clearClientIssue("ai_artifacts", "service_unavailable")}
+    />}
 
     {error && <div className="ai-pdf-alert" role="alert"><span>{error}</span><button type="button" onClick={() => setError("")}>Dismiss</button></div>}
     {status && <div className="ai-pdf-status" role="status">{status}</div>}
@@ -440,7 +519,7 @@ export default function AIPDFStudioPage() {
           </section>
         </>}
 
-        {!pdfDocument && <section className="ai-pdf-panel ai-pdf-studio-start"><span className="ai-pdf-eyebrow">NO FILE REQUIRED</span><h2>Use AI to create a new PDF</h2><p>Ask for a PDF deliverable in the assistant below and it will build a designed PDF file you can securely download.</p><button type="button" onClick={() => setDraft("Create a one-page PDF about ")}>Start a new PDF request</button></section>}
+        {!pdfDocument && <section className="ai-pdf-panel ai-pdf-studio-start"><span className="ai-pdf-eyebrow">NO FILE REQUIRED</span><h2>Use AI to create a new PDF</h2><p>Ask for a PDF deliverable in the assistant below and it will build a designed PDF file you can securely download.</p><button type="button" disabled={!aiRequestAvailable} onClick={() => setDraft("Create a one-page PDF about ")}>Start a new PDF request</button></section>}
       </section>
 
       <aside className="ai-pdf-ai-column">
@@ -449,12 +528,12 @@ export default function AIPDFStudioPage() {
           {pdfDocument && <div className="ai-pdf-context-control"><label>Pages to send for AI context<input value={pageRange} onChange={event => setPageRange(event.target.value)} placeholder="all or 1-4, 8" maxLength={1_000} /></label><small>Only text is sent · up to 24,000 characters · no OCR for scanned pages</small></div>}
           <div className="ai-pdf-chat" aria-live="polite">
             {!messages.length && <div className="ai-pdf-chat-empty"><span aria-hidden="true">✧</span><b>{pdfDocument ? "Your document stays local" : "Your PDF assistant is ready"}</b><p>{pdfDocument ? "Ask for a summary, a key date, a plain-language explanation, or a specific detail from the selected pages." : "Describe the PDF you want created, or open a local PDF to ask questions and edit its pages."}</p></div>}
-            {messages.map(message => <article className={`ai-pdf-message ${message.role}`} key={message.id}><b>{message.role === "user" ? "You" : "Nish AI"}</b>{message.content && <div className="ai-pdf-message-text">{message.content}</div>}{(message.artifacts || []).map((artifact, index) => <div className="ai-pdf-download-card" key={`${artifact.id || artifact.filename}-${index}`}><span aria-hidden="true">▧</span><div><b>{artifact.filename || "AI-generated PDF"}</b><small>{Number(artifact.pageCount) > 0 ? `${artifact.pageCount} pages · ` : ""}{Number(artifact.size) > 0 ? fileSizeLabel(artifact.size) : "PDF artifact"}</small></div><button type="button" onClick={() => void downloadAiArtifact(artifact)}>Download</button></div>)}</article>)}
+            {messages.map(message => <article className={`ai-pdf-message ${message.role}`} key={message.id}><b>{message.role === "user" ? "You" : "Nish AI"}</b>{message.content && <div className="ai-pdf-message-text">{message.content}</div>}{(message.artifacts || []).map((artifact, index) => <div className="ai-pdf-download-card" key={`${artifact.id || artifact.filename}-${index}`}><span aria-hidden="true">▧</span><div><b>{artifact.filename || "AI-generated PDF"}</b><small>{Number(artifact.pageCount) > 0 ? `${artifact.pageCount} pages · ` : ""}{Number(artifact.size) > 0 ? fileSizeLabel(artifact.size) : "PDF artifact"}</small></div><button type="button" disabled={isServerStoredPdfArtifact(artifact) && !privateArtifactDownloadsAvailable} onClick={() => void downloadAiArtifact(artifact)}>Download</button></div>)}</article>)}
             {aiBusy && <div className="ai-pdf-ai-working"><span className="ai-pdf-spinner" />Nish AI is working…<button type="button" onClick={() => requestAbortRef.current?.abort()}>Stop</button></div>}
           </div>
           <form className="ai-pdf-composer" onSubmit={askAi}>
-            <textarea value={draft} onChange={event => setDraft(event.target.value)} maxLength={8_000} rows={4} disabled={aiBusy} placeholder={pdfDocument ? "Ask a question about the selected PDF pages…" : "Describe a PDF you want Nish AI to create…"} />
-            <div><small>{draft.length.toLocaleString()} / 8,000</small><button type="submit" disabled={!draft.trim() || aiBusy || loadBusy}>{aiBusy ? "Working…" : "Ask Nish AI"}</button></div>
+            <textarea value={draft} onChange={event => setDraft(event.target.value)} maxLength={8_000} rows={4} disabled={aiBusy || !aiRequestAvailable} placeholder={pdfDocument ? "Ask a question about the selected PDF pages…" : "Describe a PDF you want Nish AI to create…"} />
+            <div><small>{draft.length.toLocaleString()} / 8,000</small><button type="submit" disabled={!draft.trim() || aiBusy || loadBusy || !aiRequestAvailable}>{aiBusy ? "Working…" : "Ask Nish AI"}</button></div>
           </form>
           <p className="ai-pdf-privacy-note">Untrusted PDF text is used only for this request. The source PDF is not saved to chat history or uploaded to a server.</p>
         </section>

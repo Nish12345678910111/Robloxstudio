@@ -1,8 +1,12 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pushSpaRoute } from "./spa-navigation.js";
+import { reportClientIssue } from "./client-issue-feed.js";
 
 const api = (url, options) => fetch(url, { cache: "no-store", ...options });
+const isRecord = value => value && typeof value === "object" && !Array.isArray(value);
+const isRecordList = value => Array.isArray(value) && value.every(isRecord);
+const isPersonList = value => isRecordList(value) && value.every(person => typeof person.numericId === "string" || Number.isSafeInteger(person.numericId));
 const sameMessage = (a,b) => a.id===b.id && a.content===b.content && a.deleted===b.deleted && a.editedAt===b.editedAt && a.seenAt===b.seenAt;
 const mergeMessages = (oldItems, incoming) => {
   const byId = new Map(oldItems.map(item => [item.id,item]));
@@ -27,7 +31,7 @@ const pushKeyBytes = value => {
   return Uint8Array.from(raw, char => char.charCodeAt(0));
 };
 
-export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeBase="/user"}) {
+export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeBase="/user",onSessionExpired=null}) {
   const routeBasePath = routeBase === "/chat" ? "/chat" : "/cloudphone";
   const profilePath = useCallback(numericId => routeBase === "/chat"
     ? `/chat/users/${encodeURIComponent(numericId)}`
@@ -38,6 +42,10 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
     const loginPath = "/home/account/login";
     return loginPath + "?next=" + encodeURIComponent(next);
   }, [routeBase]);
+  const handleSessionExpired = useCallback(() => {
+    if (typeof onSessionExpired === "function") onSessionExpired();
+    else location.replace(cloudPhoneLoginUrl());
+  }, [cloudPhoneLoginUrl, onSessionExpired]);
   const [users,setUsers]=useState([]);
   const [friendData,setFriendData]=useState({friends:[],incomingRequests:[],outgoingRequests:[]});
   const [messageRequests,setMessageRequests]=useState([]);
@@ -68,17 +76,19 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
 
   const loadDirectory=useCallback(async()=>{
     const [userResponse,friendResponse,requestResponse]=await Promise.all([api("/api/users"),api("/api/friends"),api("/api/message-requests")]);
-    if(userResponse.status===401 || friendResponse.status===401 || requestResponse.status===401){location.replace(cloudPhoneLoginUrl());return;}
+    if(userResponse.status===401 || friendResponse.status===401 || requestResponse.status===401){handleSessionExpired();return;}
+    if(!userResponse.ok || !friendResponse.ok || !requestResponse.ok){reportClientIssue("nish_chat","service_unavailable");return;}
     const [userData,friendJson,requestJson]=await Promise.all([
       userResponse.json().catch(()=>({})),friendResponse.json().catch(()=>({})),requestResponse.json().catch(()=>({}))
     ]);
-    if(userResponse.ok) setUsers(userData.users||[]);
-    if(friendResponse.ok) setFriendData({
-      friends:friendJson.friends||[],incomingRequests:friendJson.incomingRequests||[],outgoingRequests:friendJson.outgoingRequests||[]
-    });
-    else onToast("warn",friendJson.error||"Could not load friend requests.");
-    if(requestResponse.ok) setMessageRequests(requestJson.requests||[]);
-  },[cloudPhoneLoginUrl,onToast]);
+    if(!isPersonList(userData.users) || !isPersonList(friendJson.friends) || !isPersonList(friendJson.incomingRequests) || !isPersonList(friendJson.outgoingRequests) || !isPersonList(requestJson.requests)){
+      reportClientIssue("nish_chat","service_unavailable");
+      return;
+    }
+    setUsers(userData.users);
+    setFriendData({friends:friendJson.friends,incomingRequests:friendJson.incomingRequests,outgoingRequests:friendJson.outgoingRequests});
+    setMessageRequests(requestJson.requests);
+  },[handleSessionExpired,onToast]);
 
   useEffect(()=>{
     loadDirectory();
@@ -132,9 +142,14 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
       const response=await api("/api/users/"+encodeURIComponent(id)+"/chat"+query);
       const data=await response.json().catch(()=>({}));
       if(!response.ok){
-        if(response.status===401)location.replace(cloudPhoneLoginUrl());
+        if(response.status===401)handleSessionExpired();
         else if(response.status===404)onToast("warn",data.error||"This user account could not be found.");
         else if(firstLoad)setLoadError(data.error||"Could not load this conversation. Tap Retry.");
+        return;
+      }
+      if(!Array.isArray(data.messages) || !data.messages.every(message => isRecord(message) && typeof message.id === "string" && typeof message.content === "string")){
+        reportClientIssue("nish_chat","service_unavailable");
+        if(firstLoad)setLoadError("The conversation service returned an unavailable response. Tap Retry later.");
         return;
       }
       if(String(activeRef.current)!==String(id))return;
@@ -160,7 +175,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
       if(firstLoad)setLoading(false);
       setLoadingMore(false);
     }
-  },[cloudPhoneLoginUrl,onToast]);
+  },[handleSessionExpired,onToast]);
 
   fetchMessagesRef.current=fetchMessages;
   useEffect(()=>{
@@ -182,6 +197,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
         method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({content})
       });
       const data=await response.json().catch(()=>({}));
+      if(response.status===401){handleSessionExpired();return;}
       if(!response.ok){onToast("warn",data.error||"Message could not be sent.");return;}
       if(data.messageRequestStatus)setChatAccess(current=>({...current,canReply:true,messageRequestStatus:data.messageRequestStatus}));
       setMessages(previous=>mergeMessages(previous,[data.message]));
@@ -197,6 +213,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
       method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({content})
     });
     const data=await response.json().catch(()=>({}));
+    if(response.status===401){handleSessionExpired();return;}
     if(!response.ok){onToast("warn",data.error||"Could not edit message.");return;}
     setMessages(previous=>previous.map(item=>item.id===message.id?data.message:item));
     setEditingId(null);setEditText("");
@@ -206,6 +223,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
     if(!confirm("Delete this message for both users?"))return;
     const response=await api("/api/chat/"+encodeURIComponent(message.id),{method:"DELETE"});
     const data=await response.json().catch(()=>({}));
+    if(response.status===401){handleSessionExpired();return;}
     if(!response.ok){onToast("warn",data.error||"Could not delete message.");return;}
     setMessages(previous=>previous.map(item=>item.id===message.id?{...item,content:"",deleted:true,seenAt:null}:item));
   }
@@ -222,12 +240,14 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
       if(permission!=="granted"){onToast("warn","Allow notifications in your browser settings to enable friend alerts.");return;}
       const keyResponse=await api("/api/push");
       const keyData=await keyResponse.json().catch(()=>({}));
+      if(keyResponse.status===401){handleSessionExpired();return;}
       if(!keyResponse.ok||!keyData.publicKey){onToast("warn",keyData.error||"Push notifications are not configured on the server yet.");return;}
       const registration=await navigator.serviceWorker.register("/sw.js");
       let subscription=await registration.pushManager.getSubscription();
       if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushKeyBytes(keyData.publicKey)});
       const response=await api("/api/push",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(subscription)});
       const data=await response.json().catch(()=>({}));
+      if(response.status===401){handleSessionExpired();return;}
       if(!response.ok){onToast("warn",data.error||"Could not enable notifications.");return;}
       setPushEnabled(true);onToast("ok","Friend message notifications enabled.");
     }catch{onToast("warn","Could not enable notifications on this browser.");}
@@ -239,6 +259,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
       method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})
     });
     const data=await response.json().catch(()=>({}));
+    if(response.status===401){handleSessionExpired();return;}
     if(!response.ok){onToast("warn",data.error||"Could not update message request.");return;}
     if(String(activeId)===String(numericId)){
       setChatAccess({canReply:action==="accept",incomingMessageRequest:false,messageRequestStatus:action==="accept"?"accepted":"declined"});
@@ -263,6 +284,7 @@ export default function UsersChat({user,initialUserId=null,onToast=()=>{},routeB
         response=await api("/api/friends/"+encodeURIComponent(id),{method:"DELETE"});
       }
       data=await response.json().catch(()=>({}));
+      if(response.status===401){handleSessionExpired();return;}
       if(!response.ok){onToast("warn",data.error||"Friend action failed.");return;}
       onToast("ok",action==="send"?"Friend request sent.":action==="accept"?"Friend request accepted.":action==="decline"?"Request declined.":action==="cancel"?"Friend request cancelled.":"Friend removed.");
       await loadDirectory();

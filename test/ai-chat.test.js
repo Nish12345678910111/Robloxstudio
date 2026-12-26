@@ -1120,13 +1120,35 @@ test("chat removes the memory-limit UI and sends full current history plus safel
 });
 
 
+test("Nish AI Chat distinguishes an unavailable account service from a guest session", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
+  const accountCheckStart = page.indexOf('fetch("/api/me", { cache: "no-store" })');
+  const accountCheckEnd = page.indexOf("return () => { active = false; };", accountCheckStart);
+  assert.ok(accountCheckStart >= 0 && accountCheckEnd > accountCheckStart);
+  const accountCheck = page.slice(accountCheckStart, accountCheckEnd);
+  assert.match(accountCheck, /response\.status === 401 \|\| response\.status === 403/);
+  assert.match(accountCheck, /if \(!response\.ok\) throw new Error\("Account verification is unavailable\."\);/);
+  assert.ok(accountCheck.indexOf("if (!response.ok)") < accountCheck.indexOf("if (!data.user)"), "a server failure must not be classified as a guest just because its response has no user");
+  assert.match(page, /accountStatus === "offline" \? "Account-backed chat is offline"/);
+  assert.match(page, /Saved chats and account memory stay hidden until the account session is verified/);
+  assert.match(page, /disabled=\{serverPdf && !artifactDownloadsAvailable\}/, "server-stored AI artifacts are not downloaded during an artifact-service outage");
+  assert.match(page, /if \(isServerStoredPdfArtifact\(artifact\) && aiArtifactsUnavailable\)/);
+  const memoryStart = page.indexOf("async function saveAccountMemoryNotes(");
+  const memoryEnd = page.indexOf("\n  useEffect", memoryStart);
+  assert.ok(memoryStart >= 0 && memoryEnd > memoryStart);
+  const memoryHandler = page.slice(memoryStart, memoryEnd);
+  assert.match(memoryHandler, /if \(aiServiceUnavailable \|\| aiMemoryUnavailable\) \{\s*setMemoryWarning\([\s\S]*?\);\s*return;/);
+  assert.ok(memoryHandler.indexOf("if (apiError)") < memoryHandler.indexOf("persistActiveChat({ memoryNotes: notes })"), "account memory failures must not fall back to local chat storage");
+});
+
+
 test("composer keeps Enter for newlines and sends only from click or Ctrl/Cmd+Enter", () => {
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   assert.match(page, /Enter for a new line · Click Send \(or Ctrl\+Enter\) to send/);
   assert.match(page, /if \(event\.key === "Enter" && \(event\.ctrlKey \|\| event\.metaKey\) && !event\.shiftKey\) \{\s*event\.preventDefault\(\);\s*sendMessage\(event\);/);
   assert.match(page, /<form className="temp-ai-composer" onSubmit=\{sendMessage\}>/);
-  assert.match(page, /type="button" className="temp-ai-send-button" onClick=\{sendMessage\} disabled=\{\(!draft\.trim\(\) && !visionImage\) \|\| !memoryLoaded \|\| busy \|\| imageProcessing \|\| storageCleaning \|\| workspaceClearing \|\| retrySeconds > 0\}>\{imageProcessing \? "Preparing…" : "Send"\} \{!imageProcessing && <b>↑<\/b>\}/);
+  assert.match(page, /type="button" className="temp-ai-send-button" onClick=\{sendMessage\} disabled=\{\(!draft\.trim\(\) && !visionImage\) \|\| !memoryLoaded \|\| busy \|\| imageProcessing \|\| storageCleaning \|\| workspaceClearing \|\| retrySeconds > 0 \|\| aiServiceUnavailable\}>\{imageProcessing \? "Preparing…" : "Send"\} \{!imageProcessing && <b>↑<\/b>\}/);
   assert.match(page, /if \(\(!typedContent && !selectedImage\) \|\| busy \|\| imageProcessing \|\| visionAbortRef\.current \|\| storageCleaning \|\| workspaceClearing \|\| !account \|\| !memoryLoaded\) return;/);
   const sendHandler = page.match(/async function sendMessage\(event\) \{([\s\S]*?)\n  \}\n\n  function saveEditedMessage/);
   assert.ok(sendHandler, "the send handler should remain extractable for focused regressions");

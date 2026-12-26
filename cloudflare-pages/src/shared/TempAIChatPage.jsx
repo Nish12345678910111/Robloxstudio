@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import AccountMenu from "./AccountMenu.jsx";
 import { runBrowserTool } from "./tempaichat-tools.js";
 import { AI_CLIENT_TOOLS as ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS, AI_CLIENT_TOOL_IDS as ALL_AI_CLIENT_TOOL_IDS } from "../../../functions/_lib/ai-client-tools.js";
@@ -20,6 +20,8 @@ import { MAX_VISION_IMAGE_BYTES, MAX_VISION_SOURCE_BYTES, formatByteLimit } from
 import { FREE_AI_PAGE_PATH } from "./free-ai-models.js";
 import { NISH_AI_PROMPT_HANDOFF_HASH_PREFIX, buildNishPromptHandoffLoginNext, readNishPromptHandoff } from "./nish-ai-prompt-handoff.js";
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
+import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
+import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 import "./tempaichat.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
@@ -546,7 +548,7 @@ function ToolActivityGroup({ tools = [] }) {
 const MessageBubble = memo(function MessageBubble({
   message, avatarLabel, isWorking = false, isSpeaking = false, isLatestMessage = false,
   hasRetryRequest = false, showInlineRetry = false, retryDisabled = false, retryLabel = "Retry", regenerateDisabled = false,
-  editingDisabled = false, onOpenFileLink, onPreviewArtifact, onDownloadArtifact, onDownloadSvgPng,
+  editingDisabled = false, databaseActionsAvailable = true, artifactDownloadsAvailable = true, onOpenFileLink, onPreviewArtifact, onDownloadArtifact, onDownloadSvgPng,
   onReadAloud, onRetry, onRegenerate, onSaveEdit, onSwitchVersion,
 }) {
   const [copyState, setCopyState] = useState("Copy");
@@ -632,13 +634,13 @@ const MessageBubble = memo(function MessageBubble({
         return <div className={`temp-ai-artifact${expired ? " is-expired" : ""}`} key={artifact.id}>
           <span aria-hidden="true">{artifact.mediaType?.startsWith("image/") ? "◈" : artifact.mediaType === "application/pdf" ? "▧" : artifact.mediaType === "application/zip" ? "▣" : "▤"}</span>
           <div><b>{artifact.filename}</b><small>{expired ? serverPdf ? "Secure PDF download expired" : "File content is unavailable in this chat" : serverPdf ? `Private server download · expires ${new Date(artifact.expiresAt).toLocaleString()}` : `Saved in this browser · ${artifact.mediaType}`}</small></div>
-          {!expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
+          {!expired && <><button type="button" onClick={() => onPreviewArtifact(artifact)}>View</button><button type="button" disabled={serverPdf && !artifactDownloadsAvailable} onClick={() => onDownloadArtifact(artifact)}>{artifact.mediaType === "image/svg+xml" ? "Download SVG" : "Download"}</button>{artifact.mediaType === "image/svg+xml" && <button type="button" onClick={() => void onDownloadSvgPng(artifact)}>Download PNG</button>}</>}
         </div>;
       })}</div>}
       {databaseFileCards.length > 0 && <div className="temp-ai-database-file-cards" aria-label="Private files">{databaseFileCards.map(file => <div className="temp-ai-database-file-card" key={`${file.vaultId}:${file.id}`}>
         <span aria-hidden="true">{file.mediaType === "application/pdf" ? "▧" : file.mediaType.startsWith("image/") ? "◈" : "▤"}</span>
         <div><b title={file.filename}>{file.filename}</b><small>Private file · {formatAIDatabaseBytes(file.size)} · {file.isPinned === true ? "Pinned for AI context" : file.isPinned === false ? "Not pinned" : "Private original"}</small></div>
-        <a href={aiDatabaseFileDownloadUrl(file.vaultId, file.id)} download={file.filename} aria-label={`Download original ${file.filename}`}>Download original</a>
+        {databaseActionsAvailable ? <a href={aiDatabaseFileDownloadUrl(file.vaultId, file.id)} download={file.filename} aria-label={`Download original ${file.filename}`}>Download original</a> : <span className="temp-ai-database-file-unavailable" aria-disabled="true">Vault unavailable</span>}
       </div>)}</div>}
       <div className="temp-ai-message-actions">
         <button type="button" className={`temp-ai-message-action${copyState === "Copied ✓" ? " is-copied" : ""}`} aria-label={copyState === "Copied ✓" ? "Copied message" : "Copy message"} onClick={copyMessage}>
@@ -675,6 +677,12 @@ function retryAfterSeconds(value, now = Date.now()) {
 }
 
 const PRIVATE_AI_ERROR_DETAIL_RE = /\b(?:groq|openrouter|gemini|openai|anthropic|claude|deepseek|bazaarlink|jina|vercel|cloudflare|provider|upstream|postgres(?:ql)?|mysql|mariadb|mongodb|redis|sqlite|oracle|bytea|sqlstate|database|schema|relation|column|table|migration|ai_database(?:_[a-z0-9_]+)?)\b|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\//i;
+
+function isAIServiceFailureEvent(event) {
+  const status = Number(event?.status ?? event?.details?.status);
+  const reason = String(event?.reason ?? event?.details?.reason ?? "");
+  return event?.code === "AI_PROVIDER_FAILURE" || (Number.isSafeInteger(status) && status >= 500 && status <= 599) || ["upstream_server_error", "timeout", "network_error"].includes(reason);
+}
 
 function aiStreamErrorMessage(event) {
   if (event?.code === "AI_PROVIDER_FAILURE") return "The AI service is temporarily unavailable. Please try again.";
@@ -817,9 +825,14 @@ async function svgArtifactToPng(artifact) {
 }
 
 export default function TempAIChatPage() {
+  const clientIssues = useSyncExternalStore(subscribeToClientIssues, getClientIssuesSnapshot, getClientIssuesServerSnapshot);
+  const aiServiceUnavailable = clientIssues.some(issue => issue.id === "ai_chat:service_unavailable" && issue.status === "active");
+  const aiMemoryUnavailable = clientIssues.some(issue => issue.id === "ai_chat:memory_unavailable" && issue.status === "active");
+  const fileVaultUnavailable = clientIssues.some(issue => issue.id === "file_vault:service_unavailable" && issue.status === "active");
+  const aiArtifactsUnavailable = clientIssues.some(issue => issue.id === "ai_artifacts:service_unavailable" && issue.status === "active");
   const [account, setAccount] = useState(null);
   const [checkingAccount, setCheckingAccount] = useState(true);
-  const [accountError, setAccountError] = useState("");
+  const [accountStatus, setAccountStatus] = useState("checking");
   const [messages, setMessages] = useState([]);
   const [chats, setChats] = useState([]);
   const [activeChatId, setActiveChatId] = useState("");
@@ -875,6 +888,31 @@ export default function TempAIChatPage() {
   if (!storeRef.current) storeRef.current = createBrowserChatStore();
   const invokeRetryLastRequest = useCallback(() => retryLastRequestRef.current?.(), []);
   const invokeRegenerateMessage = useCallback(messageId => regenerateMessageRef.current?.(messageId), []);
+
+  const handleSessionExpired = useCallback(() => {
+    activeRequestRef.current?.abort?.abort();
+    abortRef.current?.abort();
+    visionAbortRef.current?.abort();
+    for (const controller of summaryAbortControllersRef.current.values()) controller.abort();
+    storageCleanupGenerationRef.current++;
+    window.clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = null;
+    setAccount(null);
+    setAccountStatus("guest");
+    chatsRef.current = [];
+    messagesRef.current = [];
+    activeChatRef.current = null;
+    setChats([]);
+    setMessages([]);
+    setActiveChatId("");
+    setMemoryLoaded(false);
+    setDraft("");
+    setVisionImage(null);
+    setPreviewArtifact(null);
+    setError("");
+    setRetryRequest(null);
+    reportClientIssue("ai_chat", "account_required");
+  }, []);
 
   const setConversation = useCallback(updater => {
     setMessages(current => {
@@ -933,6 +971,10 @@ export default function TempAIChatPage() {
 
   async function saveAccountMemoryNotes(notes) {
     const saved = new Set(persistentMemoryNotesRef.current);
+    if (aiServiceUnavailable || aiMemoryUnavailable) {
+      setMemoryWarning("Account memory is unavailable. These notes were not sent or stored; retry after the account memory service recovers.");
+      return;
+    }
     let apiError = null;
     for (const note of notes) {
       if (saved.has(note)) continue;
@@ -942,19 +984,23 @@ export default function TempAIChatPage() {
           body: JSON.stringify({ note }),
         });
         const data = await response.json().catch(() => ({}));
-        if (response.status === 401) { location.replace(getNishAIChatLoginUrl(promptHandoffRef.current)); throw new Error("Sign in again to save account memory."); }
+        if (response.status === 401) {
+          handleSessionExpired();
+          throw new Error("Sign in to save account memory. Local browser chats remain private to this device.");
+        }
         if (!response.ok || !Array.isArray(data.notes)) throw new Error(data.error || "Account memory could not be saved.");
+        resolveClientIssue("ai_chat", "memory_unavailable");
         for (const savedNote of data.notes) if (typeof savedNote === "string") saved.add(savedNote);
         persistentMemoryNotesRef.current = [...saved].slice(-20);
       } catch (reason) { apiError = reason; break; }
     }
-    try { await persistActiveChat({ memoryNotes: notes }); }
-    catch {
-      if (!apiError) setMemoryWarning("Account memory was saved, but this browser could not save the extra chat-local copy.");
+    if (apiError) {
+      persistentMemoryNotesRef.current = [...saved].slice(-20);
+      throw apiError;
     }
-    const next = [...saved].slice(-20);
-    persistentMemoryNotesRef.current = next;
-    if (apiError) throw apiError;
+    try { await persistActiveChat({ memoryNotes: notes }); }
+    catch { setMemoryWarning("Account memory was saved, but this browser could not save the extra chat-local copy."); }
+    persistentMemoryNotesRef.current = [...saved].slice(-20);
   }
 
   useEffect(() => {
@@ -983,17 +1029,39 @@ export default function TempAIChatPage() {
       .then(async response => ({ response, data: await response.json().catch(() => ({})) }))
       .then(({ response, data }) => {
         if (!active) return;
-        if (response.status === 401) {
-          location.replace(getNishAIChatLoginUrl(promptHandoffRef.current));
+        if (response.status === 401 || response.status === 403) {
+          setAccountStatus("guest");
+          reportClientIssue("ai_chat", "account_required");
           return;
         }
-        if (!response.ok || !data.user) throw new Error(data.error || "Could not load your account.");
+        if (!response.ok) throw new Error("Account verification is unavailable.");
+        if (!data.user) {
+          setAccountStatus("guest");
+          reportClientIssue("ai_chat", "account_required");
+          return;
+        }
         setAccount(data.user);
+        setAccountStatus("ready");
+        clearClientIssue("ai_chat", "account_required");
+        resolveClientIssue("account", "session_unavailable");
       })
-      .catch(reason => { if (active) setAccountError(reason.message || "Could not connect to your account."); })
+      .catch(() => {
+        if (active) {
+          setAccountStatus("offline");
+          reportClientIssue("account", "session_unavailable");
+        }
+      })
       .finally(() => { if (active) setCheckingAccount(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!aiServiceUnavailable) return undefined;
+    activeRequestRef.current?.abort?.abort();
+    abortRef.current?.abort();
+    for (const controller of summaryAbortControllersRef.current.values()) controller.abort();
+    return undefined;
+  }, [aiServiceUnavailable]);
 
   useEffect(() => {
     persistentMemoryNotesRef.current = [];
@@ -1245,6 +1313,10 @@ export default function TempAIChatPage() {
   }
 
   const downloadArtifact = useCallback(async artifact => {
+    if (isServerStoredPdfArtifact(artifact) && aiArtifactsUnavailable) {
+      setError("Secure artifact downloads are paused while the stored-artifact service is unavailable.");
+      return;
+    }
     try {
       const blob = isServerStoredPdfArtifact(artifact)
         ? await fetchVerifiedServerPdf(artifact)
@@ -1252,9 +1324,10 @@ export default function TempAIChatPage() {
       if (!blob) throw new Error("This artifact has no available downloadable file bytes.");
       downloadBlob(blob, artifact.filename);
     } catch (reason) {
+      if (reason?.code === "AUTH_REQUIRED") { handleSessionExpired(); return; }
       setError(reason?.message || "Could not download this file.");
     }
-  }, []);
+  }, [aiArtifactsUnavailable, handleSessionExpired]);
 
   const downloadSvgPng = useCallback(async artifact => {
     try {
@@ -1291,6 +1364,10 @@ export default function TempAIChatPage() {
   }
 
   async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.", options = {}) {
+    if (aiServiceUnavailable) {
+      setError("Nish AI Chat is offline. New AI requests are paused; use public Free AI or return later.");
+      return false;
+    }
     if (blockDuringCooldown()) return false;
     const generateTitle = options.generateTitle === true;
     const previousVisionDescription = [...messagesRef.current].reverse().find(message => message?.role === "assistant" && typeof message.visionDescription === "string")?.visionDescription;
@@ -1302,7 +1379,7 @@ export default function TempAIChatPage() {
     const currentUserRequest = String(options.currentUserRequest ?? [...currentHistoryForMemory].reverse().find(message => message?.role === "user")?.content ?? "").trim().slice(0, 8_000);
     const resumeTaskRequest = explicitResumeTaskRequest(currentUserRequest, options.resumeTaskRequest);
     const userPromptInstructions = String(options.userPromptInstructions || "").trim().slice(0, 4_000);
-    const selectedVaultId = getSelectedAIDatabase();
+    const selectedVaultId = fileVaultUnavailable ? "" : getSelectedAIDatabase();
     const requestChatId = String(activeChatRef.current?.id || "");
     const requestCurrentHistoryIndex = buildCurrentHistoryIndex(currentHistoryForMemory);
     const requestSavedChatsIndex = buildSavedChatsIndex(chatsRef.current, activeChatRef.current?.id);
@@ -1546,7 +1623,7 @@ export default function TempAIChatPage() {
         });
         resetIdleTimer();
         if (response.status === 401) {
-          location.replace(getNishAIChatLoginUrl(promptHandoffRef.current));
+          handleSessionExpired();
           return false;
         }
         if (!response.ok) {
@@ -1661,6 +1738,7 @@ export default function TempAIChatPage() {
             updateMessage(assistantMessage.id, message => ({ ...message, incomplete: true, incompleteReason }));
           } else if (event.type === "error") {
             closeTimelinePhase();
+            if (isAIServiceFailureEvent(event)) reportClientIssue("ai_chat", "service_unavailable");
             streamError = aiStreamErrorMessage(event);
           } else if (event.type === "done") {
             closeTimelinePhase();
@@ -1820,6 +1898,7 @@ export default function TempAIChatPage() {
           await persistWorkflowState();
         }
         if (!isRequestCurrent() || activeChatRef.current?.id !== requestChatId) return false;
+        resolveClientIssue("ai_chat", "service_unavailable");
         if (generateTitle && activeChatRef.current?.titleSource === "default") {
           const firstUserMessage = history.find(message => message.role === "user");
           if (firstUserMessage) replaceActiveChat({ title: suggestedChatTitle(firstUserMessage.content, "New chat"), titleSource: "ai" });
@@ -1898,6 +1977,7 @@ export default function TempAIChatPage() {
     event?.preventDefault?.();
     const typedContent = draft.trim();
     const selectedImage = visionImage;
+    if (aiServiceUnavailable) { setError("Nish AI Chat is offline. Account-backed requests are paused; use public Free AI or return later."); return; }
     if ((!typedContent && !selectedImage) || busy || imageProcessing || visionAbortRef.current || storageCleaning || workspaceClearing || !account || !memoryLoaded) return;
     if (blockDuringCooldown()) return;
     if (typedContent.length > 8_000) { setError("Messages can contain up to 8,000 characters."); return; }
@@ -2287,7 +2367,8 @@ export default function TempAIChatPage() {
   }
 
   async function summarizeChatRecord(chatId, generation) {
-    let record = activeChatRef.current?.id === chatId ? activeChatRef.current : await storeRef.current.get(String(account?.id ?? account?.username ?? ""), chatId);
+    if (!account || aiServiceUnavailable) return;
+    let record = activeChatRef.current?.id === chatId ? activeChatRef.current : await storeRef.current.get(String(account.id ?? account.username ?? ""), chatId);
     if (!record || generation !== storageCleanupGenerationRef.current) return;
     const sourceUpdatedAt = Number(record.updatedAt) || 0;
     const start = Math.max(0, Math.min(record.messages.length, Number(record.memoryThrough) || 0));
@@ -2381,9 +2462,17 @@ export default function TempAIChatPage() {
   retryLastRequestRef.current = retryLastRequest;
   regenerateMessageRef.current = regenerateMessage;
 
-  if (checkingAccount) return <main className="temp-ai-check"><span className="temp-ai-spinner" />Opening Nish AI Chat…</main>;
-  if (!account) return <main className="temp-ai-check temp-ai-check-error"><section><b>Sign in to use Nish AI Chat</b><p>{accountError || "Use your Nish Productions account to continue."}</p>
-    <a href="/nishaichat/login?next=%2Fnishaichat" onClick={event => { event.preventDefault(); location.assign(getNishAIChatLoginUrl(promptHandoffRef.current)); }}>Continue to sign in</a></section></main>;
+  if (checkingAccount) return <ProductionAvailabilityState mode="loading" product="Nish AI Chat" title="Checking account access" description="Saved chats and account memory stay hidden until the account session is verified." />;
+  if (!account) return <ProductionAvailabilityState
+    mode={accountStatus === "offline" ? "offline" : "guest"}
+    product="Nish AI Chat"
+    title={accountStatus === "offline" ? "Account-backed chat is offline" : "Use AI without signing in"}
+    description={accountStatus === "offline" ? "The saved chat workspace could not verify its account service. Its saved chats, account memory, and private file actions are not displayed." : "Nish AI Chat is an account-backed workspace. For an accountless conversation, open the separate public Free AI production."}
+    note="This preview does not load or write saved chats, account memory, or file-vault data. No database or Aiven fallback is used."
+    icon="✧"
+    links={[{ href: FREE_AI_PAGE_PATH, label: "Open public Free AI" }, { href: getNishAIChatLoginUrl(promptHandoffRef.current), label: "Sign in to Nish AI Chat" }, { href: "/home/productions", label: "Browse public productions" }]}
+    onRetry={accountStatus === "offline" ? () => { clearClientIssue("account", "session_unavailable"); location.reload(); } : undefined}
+  />;
 
   const retrySeconds = retryWaitSeconds();
   const retryActionLabel = retryRequest?.workflowState?.clientToolResults?.length ? "Continue" : "Retry";
@@ -2404,6 +2493,53 @@ export default function TempAIChatPage() {
         <AccountMenu user={account} currentProduct="Nish AI Chat" />
       </div>
     </header>
+    {aiServiceUnavailable && <ProductionAvailabilityState
+      compact
+      mode="offline"
+      product="Nish AI Chat"
+      title="AI service is temporarily unavailable"
+      description="New AI requests and account-memory writes are paused. Your verified, browser-local chats remain available to read and manage."
+      note="This status reflects a failed same-origin AI request; it does not expose response details or enable anonymous account access."
+      icon="✧"
+      links={[{ href: FREE_AI_PAGE_PATH, label: "Open public Free AI" }, { href: "/home/productions", label: "Browse public productions" }]}
+      onRetry={() => { clearClientIssue("ai_chat", "service_unavailable"); location.reload(); }}
+    />}
+    {aiMemoryUnavailable && <ProductionAvailabilityState
+      compact
+      mode="offline"
+      product="Account memory"
+      title="Account memory writes are paused"
+      description="Chat can continue, but new account-memory notes stay local to this browser chat until the account memory service recovers."
+      note="No memory note is sent while this issue is active. Your existing browser-local chats remain available."
+      icon="⌑"
+      links={[{ href: "/home/productions", label: "Browse public productions" }]}
+      retryLabel="Allow retry on next memory update"
+      onRetry={() => clearClientIssue("ai_chat", "memory_unavailable")}
+    />}
+    {fileVaultUnavailable && <ProductionAvailabilityState
+      compact
+      mode="offline"
+      product="Private File Vault"
+      title="Private file service is unavailable"
+      description="AI requests continue without the selected private vault, and vault file downloads are disabled until service access is available."
+      note="No private file details are added to AI requests while this issue is active. Browser-local chat files remain separate."
+      icon="⌑"
+      links={[{ href: "/home/productions", label: "Browse public productions" }]}
+      retryLabel="Allow retry on next vault action"
+      onRetry={() => clearClientIssue("file_vault", "service_unavailable")}
+    />}
+    {aiArtifactsUnavailable && <ProductionAvailabilityState
+      compact
+      mode="offline"
+      product="Private AI artifacts"
+      title="Stored artifact service is unavailable"
+      description="Secure downloads of server-stored AI PDFs are paused. Browser-generated files and local chat remain separate."
+      note="No stored artifact bytes are fetched or copied into local storage while this issue is active."
+      icon="▧"
+      links={[{ href: "/home/productions", label: "Browse public productions" }]}
+      retryLabel="Allow retry on next download"
+      onRetry={() => clearClientIssue("ai_artifacts", "service_unavailable")}
+    />}
     <div className="temp-ai-layout">
       {sidebarOpen && <button type="button" className="temp-ai-sidebar-scrim" aria-label="Close chat history" onClick={() => setSidebarOpen(false)} />}
       <aside id="temp-ai-sidebar" className={`temp-ai-sidebar${sidebarOpen ? " is-open" : ""}`} role={sidebarOpen ? "dialog" : undefined} aria-modal={sidebarOpen ? "true" : undefined} aria-label="Chat history">
@@ -2462,7 +2598,7 @@ export default function TempAIChatPage() {
               hasRetryRequest={hasRetryRequest} showInlineRetry={hasRetryRequest && !error}
               retryDisabled={hasRetryRequest && (busy || retrySeconds > 0)}
               retryLabel={hasRetryRequest && retrySeconds > 0 ? `${retryActionLabel} in ${retrySeconds}s` : retryActionLabel}
-              regenerateDisabled={canRegenerate && busy} editingDisabled={busy || !memoryLoaded}
+              regenerateDisabled={canRegenerate && busy} editingDisabled={busy || !memoryLoaded} databaseActionsAvailable={!fileVaultUnavailable} artifactDownloadsAvailable={!aiArtifactsUnavailable}
               onOpenFileLink={openSavedFile} onPreviewArtifact={setPreviewArtifact}
               onDownloadArtifact={downloadArtifact} onDownloadSvgPng={downloadSvgPng}
               onReadAloud={readAloud} onRetry={invokeRetryLastRequest} onRegenerate={invokeRegenerateMessage}
@@ -2486,7 +2622,7 @@ export default function TempAIChatPage() {
             <div><b>{visionImage.name}</b><small>{(visionImage.size / 1024).toFixed(1)} KB · converted to a safe image format · image bytes are not saved to chat history</small></div>
             <button type="button" aria-label="Remove attached image" disabled={imageProcessing} onClick={() => setVisionImage(null)}>×</button>
           </div>}
-          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} placeholder={!memoryLoaded ? "Loading saved chat…" : storageCleaning ? "Cleaning saved storage…" : workspaceClearing ? "Clearing active workspace…" : imageProcessing ? "Preparing and analyzing image…" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
+          <textarea ref={textareaRef} value={draft} maxLength={8_000} rows={1} disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0 || aiServiceUnavailable} placeholder={!memoryLoaded ? "Loading saved chat…" : storageCleaning ? "Cleaning saved storage…" : workspaceClearing ? "Clearing active workspace…" : imageProcessing ? "Preparing and analyzing image…" : aiServiceUnavailable ? "AI service unavailable · retry later" : retrySeconds > 0 ? `Available in ${retrySeconds}s…` : "Message Nish AI Chat…"}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
@@ -2497,9 +2633,9 @@ export default function TempAIChatPage() {
           <div className="temp-ai-composer-footer">
             <div className="temp-ai-composer-meta"><span>Enter for a new line · Click Send (or Ctrl+Enter) to send</span><span>{draft.length.toLocaleString()} / 8,000</span></div>
             <div className="temp-ai-composer-actions">
-              <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0} onClick={() => visionImagePickerRef.current?.click()} aria-label={`Attach an image up to ${formatByteLimit(MAX_VISION_SOURCE_BYTES)}; images are resized to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)}`}>＋ Image</button>
+              <button type="button" className="temp-ai-attach-image" disabled={!memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0 || aiServiceUnavailable} onClick={() => visionImagePickerRef.current?.click()} aria-label={`Attach an image up to ${formatByteLimit(MAX_VISION_SOURCE_BYTES)}; images are resized to ${formatByteLimit(MAX_VISION_IMAGE_BYTES)}`}>＋ Image</button>
               {(busy || imageProcessing) && <button type="button" className="temp-ai-stop-button" onClick={stop}>Stop</button>}
-              <button type="button" className="temp-ai-send-button" onClick={sendMessage} disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0}>{imageProcessing ? "Preparing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
+              <button type="button" className="temp-ai-send-button" onClick={sendMessage} disabled={(!draft.trim() && !visionImage) || !memoryLoaded || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0 || aiServiceUnavailable}>{imageProcessing ? "Preparing…" : "Send"} {!imageProcessing && <b>↑</b>}</button>
             </div>
           </div>
         </form>
