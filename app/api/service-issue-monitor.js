@@ -30,13 +30,23 @@ function observeEventStream(response, service, env, { scheduleImpl, reportImpl, 
   };
   const decoder = new TextDecoder();
   let buffer = "";
+  // A tool that failed inside this otherwise successful (HTTP 200) response
+  // was handled and reported to the user as a failed step. Its terminal
+  // outcome is not evidence of a site-wide AI outage, however often the same
+  // chat repeats it (for example pressing Continue after a failed search).
+  // Only a stream error with no preceding failed tool, or an HTTP 5xx
+  // response, is counted as service-unavailable evidence.
+  let sawFailedTool = false;
   const inspect = block => {
     const data = block.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
     if (!data || data.length > 32_768) return;
     let event;
     try { event = JSON.parse(data); } catch { return; }
-    if (event?.type === "done") settle("resolved");
-    else if (event?.type === "error" && REPORTED_STREAM_ERRORS.has(String(event.code || ""))) settle("active");
+    if (event?.type === "tool" && event.state === "failed") sawFailedTool = true;
+    else if (event?.type === "done") settle("resolved");
+    else if (event?.type === "error" && REPORTED_STREAM_ERRORS.has(String(event.code || ""))) {
+      settle(sawFailedTool ? null : "active");
+    }
   };
   const inspectChunk = chunk => {
     try {

@@ -1293,6 +1293,26 @@ function toolFailurePayload(name, error, failureCounts) {
   return { ok: false, error: diagnostic, stderr, hint, recovery, attempt: attempts, maxAttempts, retryable };
 }
 
+// Deterministic user-facing text for the handled-tool-failure path. This is
+// only used after both the ordinary post-tool completion and the bounded
+// text-only synthesis retry have failed to produce any assistant text, so a
+// failed tool (for example a web search on a "Continue" turn) can never end
+// the turn in silence. It deliberately contains no tool/provider diagnostics.
+function toolFailureFallbackText(failureCounts) {
+  if (!failureCounts?.size) return "";
+  const labelFor = name => ({
+    search_web: "web search",
+    browse_public_page: "page browsing",
+    fetch_public_json: "public JSON fetching",
+  }[name] || name.replace(/[_-]+/g, " "));
+  if (failureCounts.has("search_web")) {
+    return "Web search failed, so I couldn't verify current information from live sources. Please try again in a moment, or ask me a question that doesn't need current information.";
+  }
+  const labels = [...failureCounts.keys()].map(labelFor);
+  const joined = labels.length > 1 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels[0];
+  return `I couldn't finish using ${joined} because that step failed, and I couldn't produce a complete answer from the available results. Please try again, or let me know if you'd like me to try a different approach.`;
+}
+
 function normalizeBrowserToolArguments(name, args) {
   if (!AI_EXTENDED_CLIENT_TOOL_NAMES.has(name)) throw new Error("Invalid browser-tool request.");
   const safe = sanitizeClientToolArguments(name, args, AI_CLIENT_TOOL_DEFINITIONS);
@@ -6567,6 +6587,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
       };
       let directToolsUsed = [];
       let allowChatTitle = true;
+      let toolFailureFallbackEmitted = false;
       const requestCompletion = (contextMessages, toolChoice, { allowTextOnlyForPendingArtifact = false } = {}) => {
         emit(controller, { type: "checkpoint" });
         const availableTools = Array.isArray(providerToolsOverride) ? providerToolsOverride : providerToolsForRequest(directApiClient, canUseAIDatabase);
@@ -6615,7 +6636,23 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
             recoveryMessages.unshift({ role: "system", content: synthesisInstruction });
           }
           try { return await requestCompletion(recoveryMessages, "none"); }
-          catch { return null; }
+          catch {
+            // Both synthesis attempts failed. If a tool already failed in this
+            // response (in-loop, or carried in on a browser-tool continuation),
+            // the failure is handled: emit plain assistant text explaining it
+            // and finish normally instead of ending the turn with no text and
+            // a terminal error event. Successful-tool provider failures keep
+            // the existing resumable error behaviour above (no failures here).
+            if (!toolFailureFallbackEmitted && !abort.signal.aborted) {
+              const fallback = toolFailureFallbackText(collectToolFailureCounts(contextMessages));
+              if (fallback) {
+                toolFailureFallbackEmitted = true;
+                emit(controller, { type: "content", delta: fallback });
+                return { content: fallback, toolCalls: [], finishReason: "stop" };
+              }
+            }
+            return null;
+          }
         };
         let completion;
         try {
@@ -6687,7 +6724,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
         let result = await requestCompletionWithRecovery(context, continuationToolChoice, continuationToolChoice,
           hasToolResults && textFileBuffers.size === 0 && !requiredPdfToolPending && !requiredClientArtifactPending,
           textFileBuffers.size > 0);
-        if (generateTitle && !result.toolCalls.some(call => call.function.name === "set_chat_title") && !result.toolCalls.length) {
+        if (!toolFailureFallbackEmitted && generateTitle && !result.toolCalls.some(call => call.function.name === "set_chat_title") && !result.toolCalls.length) {
           result = await requestCompletionWithRecovery(context, nextToolChoice);
           nextToolChoice = "auto";
         }
