@@ -11,7 +11,8 @@ import "./auto-pinger.css";
 
 const MONITORS_API = "/api/autopinger/monitors";
 const SERVER_HEALTH_API = "/api/autopinger/servers/latency";
-const SERVER_HEALTH_POLL_MS = 30_000;
+const SERVER_HEALTH_POLL_MS = 10_000;
+const MONITOR_LIST_POLL_MS = 10_000;
 const SERVER_ERROR_MESSAGE = "There was a server error. Please try again shortly.";
 const ICMP_SERVER_UNAVAILABLE_MESSAGE = "Choose a configured US Nish Server for ICMP checks.";
 const PING_RESULT_POLL_MS = 3_000;
@@ -136,10 +137,15 @@ export default function AutoPingerPage() {
     pingPollVersions.current.clear();
   }
 
-  async function fetchMonitorList({ quiet = false } = {}) {
+  async function fetchMonitorList({ quiet = false, preserveOnError = false, signal } = {}) {
     try {
-      const response = await fetch(MONITORS_API, { cache: "no-store", credentials: "same-origin" });
+      const response = await fetch(MONITORS_API, {
+        cache: "no-store",
+        credentials: "same-origin",
+        ...(signal ? { signal } : {}),
+      });
       const data = await readJson(response);
+      if (signal?.aborted) return false;
       if (response.status === 401) {
         pausePrivateMonitorActions("guest");
         reportClientIssue("autopinger", "account_required");
@@ -163,9 +169,12 @@ export default function AutoPingerPage() {
       resolveClientIssue("autopinger", "service_unavailable");
       return nextMonitors;
     } catch {
-      pausePrivateMonitorActions("offline");
+      if (signal?.aborted) return false;
       reportClientIssue("autopinger", "service_unavailable");
-      setPageError("Saved monitors are temporarily unavailable. No monitor data was changed.");
+      if (!preserveOnError) {
+        pausePrivateMonitorActions("offline");
+        setPageError("Saved monitors are temporarily unavailable. No monitor data was changed.");
+      }
       return false;
     }
   }
@@ -295,6 +304,32 @@ export default function AutoPingerPage() {
     void verifySession();
     return () => { live = false; };
   }, []);
+
+  useEffect(() => {
+    if (access !== "signed-in" || serverConfigStatus !== "ready") return undefined;
+    let live = true;
+    let pending = false;
+    let controller = null;
+
+    async function refreshMonitorList() {
+      if (!live || pending) return;
+      pending = true;
+      controller = new AbortController();
+      try {
+        await fetchMonitorList({ quiet: true, preserveOnError: true, signal: controller.signal });
+      } finally {
+        pending = false;
+        controller = null;
+      }
+    }
+
+    const interval = setInterval(() => { void refreshMonitorList(); }, MONITOR_LIST_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(interval);
+      controller?.abort();
+    };
+  }, [access, serverConfigStatus]);
 
   useEffect(() => {
     if (access !== "signed-in" || serverConfigStatus !== "ready" || !serverIds) return undefined;
@@ -614,7 +649,7 @@ export default function AutoPingerPage() {
                 <div><span>SCHEDULE</span><b>{monitor.enabled ? INTERVALS.find(([seconds]) => seconds === monitor.intervalSeconds)?.[1] || `${monitor.intervalSeconds}s` : "Paused"}</b></div>
               </div>
               <div className="auto-pinger-monitor-actions">
-                <button type="button" className="auto-pinger-primary" onClick={() => void pingNow(monitor)} disabled={Boolean(busyKey) || !monitor.enabled} title={monitor.enabled ? "Queue one rate-limited check" : "Resume this monitor before requesting a manual check"}>{busyKey === `ping:${monitor.id}` ? "Queuing…" : "Ping now"}</button>
+                <button type="button" className="auto-pinger-primary" onClick={() => void pingNow(monitor)} disabled={Boolean(busyKey) || !monitor.enabled} title={monitor.enabled ? "Queue a manual check" : "Resume this monitor before requesting a manual check"}>{busyKey === `ping:${monitor.id}` ? "Queuing…" : "Ping now"}</button>
                 <button type="button" className="auto-pinger-secondary" onClick={() => void updateMonitor(monitor.id, { enabled: !monitor.enabled }, monitor.enabled ? "Monitor paused." : "Monitor resumed.")} disabled={Boolean(busyKey)}>{monitor.enabled ? "Pause" : "Resume"}</button>
                 <button type="button" className="auto-pinger-secondary" onClick={() => beginEdit(monitor)} disabled={Boolean(busyKey) || editingId === monitor.id}>Edit</button>
                 <button type="button" className="auto-pinger-danger" onClick={() => void deleteMonitor(monitor)} disabled={Boolean(busyKey)}>Delete</button>
