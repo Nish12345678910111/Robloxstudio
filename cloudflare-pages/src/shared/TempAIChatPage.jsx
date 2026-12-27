@@ -494,7 +494,7 @@ function CommandSlide({ tool }) {
   const errorText = String(tool.stderr || tool.error || "");
   return <details className={`temp-ai-command-slide${running ? " is-running" : ""}`} open={expanded} aria-busy={running}
     onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary><span>CLI command</span><code>{tool.command || tool.query || "Command"}</code><small>{running ? "Running" : exitCode === null ? (tool.state === "failed" ? "Failed" : "Done") : `Exit ${exitCode}`}</small></summary>
+    <summary><code>{tool.command || tool.query || "Command"}</code><small>{running ? "Running" : exitCode === null ? (tool.state === "failed" ? "Failed" : "Done") : `Exit ${exitCode}`}</small></summary>
     <div className="temp-ai-command-output" ref={outputRef}>
       <section><h4>Exact command</h4><pre className="temp-ai-command-line">{tool.command || tool.query || ""}</pre></section>
       <section><h4>stdout</h4><pre>{String(tool.stdout || "") || "(no output)"}</pre></section>
@@ -506,34 +506,32 @@ function CommandSlide({ tool }) {
 
 function ToolActivityGroup({ tools = [] }) {
   const running = tools.some(tool => tool.state === "running");
-  const commandCount = tools.filter(tool => tool.name === "run_virtual_cli").length;
-  const [expanded, setExpanded] = useState(running);
-  const wasRunningRef = useRef(running);
+  const runningTool = [...tools].reverse().find(tool => tool.state === "running");
+  const failed = tools.some(tool => tool.state === "failed");
+  const [expanded, setExpanded] = useState(true);
   useEffect(() => {
     if (running) setExpanded(true);
-    else if (wasRunningRef.current) setExpanded(false);
-    wasRunningRef.current = running;
   }, [running]);
-  const label = running ? "AI activity · in progress" : "AI activity log";
+  const label = running
+    ? FRIENDLY_TOOL_STATUS[runningTool?.name] || `${toolLabel(runningTool?.name)}…`
+    : failed ? "Some steps failed" : "Steps complete";
   return <details className={`temp-ai-tool-group${running ? " is-running" : " is-settled"}`} open={expanded} aria-busy={running}
     onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary className="temp-ai-tool-group-summary">
-      <span className={`temp-ai-activity-mark${running ? " is-running" : ""}`} aria-hidden="true">{running ? "◌" : "✓"}</span>
-      <span><b>{label}</b><small>{tools.length} visible tool {tools.length === 1 ? "step" : "steps"}{commandCount ? ` · ${commandCount} CLI ${commandCount === 1 ? "call" : "calls"}` : ""}</small></span>
+      <span className={`temp-ai-activity-mark${running ? " is-running" : failed ? " is-failed" : ""}`} aria-hidden="true">{running ? "◌" : failed ? "!" : "✓"}</span>
+      <span><b>{label}</b><small>{tools.length} tool {tools.length === 1 ? "step" : "steps"}</small></span>
     </summary>
     <div className="temp-ai-tool-group-body">
-      <p className="temp-ai-activity-disclosure">This log shows user-visible actions and results. Private internal reasoning is not displayed.</p>
-      {commandCount > 0 && <h4>Commands</h4>}
       <ol className="temp-ai-tool-rows" aria-label="Tools used in this step">
         {tools.map((tool, index) => {
           const state = ["running", "complete", "failed"].includes(tool.state) ? tool.state : "complete";
-          const summary = String(tool.summary || tool.query || (state === "running" ? "Working…" : state === "failed" ? "No error summary was returned." : "Completed successfully."));
+          const summary = String(tool.summary || tool.query || (state === "running" ? "Working…" : state === "failed" ? "No error summary was returned." : ""));
           const command = String(tool.command || tool.query || "").trim() || "(no command provided)";
           const searchResults = tool.name === "search_web" && Array.isArray(tool.results) ? tool.results.slice(0, 6) : [];
           return <li key={tool.key || `${tool.name}-${index}`} className={`temp-ai-tool-row is-${state}`}>
             <span className={`temp-ai-activity-mark is-${state}`} aria-hidden="true">{state === "running" ? "◌" : state === "failed" ? "!" : "✓"}</span>
             <span className="temp-ai-activity-copy"><b>{toolLabel(tool.name)}</b><small>{summary}</small></span>
-            <span className={`temp-ai-activity-state is-${state}`} role={state === "running" ? "status" : undefined}>{state === "running" ? "Running" : state === "failed" ? "Failed" : "Done"}</span>
+            {state !== "complete" && <span className={`temp-ai-activity-state is-${state}`} role={state === "running" ? "status" : undefined}>{state === "running" ? "Running" : "Failed"}</span>}
             {tool.name === "run_virtual_cli" && <CommandSlide tool={{ ...tool, command, state }} />}
             {searchResults.length > 0 && <ul className="temp-ai-tool-results">{searchResults.map((result, resultIndex) => <li key={`${result.url}-${resultIndex}`}>
               <a href={result.url} target="_blank" rel="noreferrer"><b>{result.title}</b><small>{[result.source, result.publishedAt ? new Date(result.publishedAt).toLocaleDateString() : ""].filter(Boolean).join(" · ")}</small>{result.snippet && <span>{result.snippet}</span>}</a>
@@ -546,14 +544,13 @@ function ToolActivityGroup({ tools = [] }) {
 }
 
 const MessageBubble = memo(function MessageBubble({
-  message, avatarLabel, isWorking = false, isSpeaking = false, isLatestMessage = false,
+  message, isWorking = false, isSpeaking = false, isLatestMessage = false,
   hasRetryRequest = false, showInlineRetry = false, retryDisabled = false, retryLabel = "Retry", regenerateDisabled = false,
   editingDisabled = false, databaseActionsAvailable = true, artifactDownloadsAvailable = true, onOpenFileLink, onPreviewArtifact, onDownloadArtifact, onDownloadSvgPng,
   onReadAloud, onRetry, onRegenerate, onSaveEdit, onSwitchVersion,
 }) {
   const [copyState, setCopyState] = useState("Copy");
   const [editing, setEditing] = useState(false);
-  const [progressExpanded, setProgressExpanded] = useState(true);
   const [editDraft, setEditDraft] = useState(String(message.content || ""));
   const copyTimerRef = useRef(null);
   const versions = Array.isArray(message.versions) ? message.versions : [];
@@ -562,6 +559,8 @@ const MessageBubble = memo(function MessageBubble({
     : 0;
   const fileCards = filterPinnedChatArtifacts(message.artifacts, message.pinnedArtifacts);
   const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
+  const hasRunningTool = (message.toolUsage || []).some(tool => tool.state === "running");
+  const requestElapsed = message.role === "assistant" && message.requestInfo?.requestId ? formatRequestElapsed(message.requestInfo.elapsedMs) : "";
 
   useEffect(() => {
     if (!editing) setEditDraft(String(message.content || ""));
@@ -605,17 +604,10 @@ const MessageBubble = memo(function MessageBubble({
   }
 
   return <article className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
-    <div className="temp-ai-message-avatar">{message.role === "user" ? avatarLabel : "✧"}</div>
     <div className="temp-ai-message-content">
-      <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}</div>
-      {message.role === "assistant" && isWorking && <details className="temp-ai-progress-slider" open={progressExpanded} aria-busy="true" onToggle={event => setProgressExpanded(event.currentTarget.open)}>
-        <summary><span className="temp-ai-progress-indicator" aria-hidden="true" /><span><b aria-live="polite">{friendlyWorkingStatus(message)}</b><small>Live AI activity</small></span></summary>
-        <div><p>Progress updates and user-visible tool actions appear here. Private internal reasoning is not displayed.</p></div>
-      </details>}
-      {message.role === "assistant" && message.requestInfo?.requestId && <small className="temp-ai-request-info" aria-label={`Request ID ${message.requestInfo.requestId}${formatRequestElapsed(message.requestInfo.elapsedMs) ? `, elapsed ${formatRequestElapsed(message.requestInfo.elapsedMs)}` : ""}`}>
-        Request <code>{message.requestInfo.requestId}</code>{formatRequestElapsed(message.requestInfo.elapsedMs) ? ` · ${formatRequestElapsed(message.requestInfo.elapsedMs)}` : ""}
-      </small>}
+      <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}{requestElapsed && <span className="temp-ai-request-info" title={`Request ${message.requestInfo.requestId}`} aria-label={`Elapsed ${requestElapsed}`}>{requestElapsed}</span>}</div>
       {message.role === "assistant" && <AssistantTimeline message={message} onOpenFileLink={onOpenFileLink} />}
+      {message.role === "assistant" && isWorking && !hasRunningTool && <p className="temp-ai-progress-slider" role="status" aria-live="polite"><span className="temp-ai-progress-indicator" aria-hidden="true" /><span>{friendlyWorkingStatus(message)}</span></p>}
       {editing ? <form className="temp-ai-message-edit" onSubmit={submitEdit}>
         <textarea aria-label="Edit your message" autoFocus maxLength={8_000} rows={3} value={editDraft} onChange={event => setEditDraft(event.target.value)} />
         <div className="temp-ai-message-edit-actions">
@@ -2474,12 +2466,11 @@ export default function TempAIChatPage() {
   const visibleNotice = error || storageError || memoryWarning || workspaceNotice;
   const visibleNoticeType = error ? "error" : storageError ? "warning" : memoryWarning ? "info" : "success";
   const activeChat = chats.find(chat => chat.id === activeChatId) || activeChatRef.current || { title: "New chat", pinnedFiles: [], workspaceFiles: [] };
-  const avatarLabel = String(account.name || account.username).slice(0, 1).toUpperCase();
   return <main className="temp-ai-page">
-    <button type="button" className={`temp-ai-floating-toggle${sidebarOpen ? " is-open" : ""}`} aria-label={sidebarOpen ? "Close chat history" : "Open chat history"} title="Chat history" aria-expanded={sidebarOpen} aria-controls="temp-ai-sidebar" onClick={() => setSidebarOpen(open => !open)}>
-      <span className="temp-ai-hamburger" aria-hidden="true"><i /><i /><i /></span><span>Chats</span>
-    </button>
     <header className="temp-ai-header">
+      <button type="button" className={`temp-ai-floating-toggle${sidebarOpen ? " is-open" : ""}`} aria-label={sidebarOpen ? "Close chat history" : "Open chat history"} title="Chat history" aria-expanded={sidebarOpen} aria-controls="temp-ai-sidebar" onClick={() => setSidebarOpen(open => !open)}>
+        <span className="temp-ai-hamburger" aria-hidden="true"><i /><i /><i /></span><span>Chats</span>
+      </button>
       <a className="temp-ai-brand" href="/home"><span>✧</span><div><b>Nish AI Chat</b><small>NISH PRODUCTIONS</small></div></a>
       <div className="temp-ai-header-center"><span className="temp-ai-current-title" title={activeChat.title}>{activeChat.title}</span><span className="temp-ai-ephemeral">Saved on this browser</span></div>
       <div className="temp-ai-header-actions">
@@ -2576,7 +2567,6 @@ export default function TempAIChatPage() {
       </aside>
       <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">
         {messages.length === 0 ? <div className="temp-ai-welcome">
-          <div className="temp-ai-orbit" aria-hidden="true">✧</div><p className="temp-ai-eyebrow">NISH AI CHAT</p>
           <h1>What can I help<br /><em>you make today?</em></h1>
           <p className="temp-ai-welcome-copy">Ask a question, research the web, create files, or work with a browser-only virtual workspace. Your chat history stays saved on this browser.</p>
           <div className="temp-ai-suggestions"><button type="button" onClick={() => setDraft("Search today's top news headlines and include links to the sources.")}>Search today's news</button><button type="button" onClick={() => setDraft("Create a small JavaScript script in this chat's browser workspace and explain how to run it.")}>Create a script</button><button type="button" onClick={() => setDraft("Read the file I name from this chat's browser workspace and summarize it in plain English.")}>Analyze a file</button><button type="button" onClick={() => setDraft("Create a one-page PDF checklist for planning a project.")}>Make a PDF</button></div>
@@ -2589,7 +2579,7 @@ export default function TempAIChatPage() {
             const isLatestMessage = messages.at(-1)?.id === message.id;
             const hasRetryRequest = retryRequest?.assistantMessage?.id === message.id;
             const canRegenerate = isLatestMessage && message.role === "assistant" && !message.superseded && !message.clientToolResult;
-            return <MessageBubble key={message.id} message={message} avatarLabel={avatarLabel}
+            return <MessageBubble key={message.id} message={message}
               isWorking={message.role === "assistant" && activeAssistantId === message.id && busy}
               isSpeaking={speakingMessageId === message.id} isLatestMessage={isLatestMessage}
               hasRetryRequest={hasRetryRequest} showInlineRetry={hasRetryRequest && !error}
