@@ -290,6 +290,20 @@ export function sanitizeStoredMessage(message, index = 0, { includeVersions = tr
     if (videoAttachmentFilename) stored.videoAttachmentFilename = videoAttachmentFilename;
   }
   const toolUsage = safeToolUsage(message.toolUsage);
+  // A tool can only be "running" while this page is alive. If a saved record
+  // still says running (tab discarded/reloaded mid-tool on mobile), settle it
+  // as interrupted so the restored chat offers Continue instead of spinning
+  // forever with no way to resume.
+  const hadRunningTool = toolUsage.some(tool => tool.state === "running");
+  if (hadRunningTool) {
+    toolUsage.forEach(tool => {
+      if (tool.state === "running") {
+        tool.state = "failed";
+        tool.summary = "Interrupted";
+      }
+    });
+    if (message.role === "assistant") stored.interrupted = true;
+  }
   const artifacts = safeArtifacts(message.artifacts);
   const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
   const timeline = safeTimeline(message.timeline);

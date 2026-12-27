@@ -49,8 +49,14 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.doesNotMatch(page, /<details className="temp-ai-progress-slider"/);
   assert.match(page, /<p className="temp-ai-progress-slider" role="status" aria-live="polite">/);
   assert.match(styles, /\.temp-ai-chat\{[^}]*border:0[^}]*background:transparent/);
-  assert.match(styles, /\.temp-ai-composer\{[^}]*border:0[^}]*background:transparent/);
+  assert.match(styles, /\.temp-ai-composer\{[^}]*border:1px solid var\(--ai-border\)[^}]*border-radius:18px/, "composer is an outlined surface with comfortable padding");
+  assert.match(styles, /\.temp-ai-composer:focus-within\{[^}]*border-color:rgba\(150,168,220,\.45\)/);
+  assert.match(styles, /\.temp-ai-page\{[^}]*height:100dvh/, "page height is viewport-locked so the history rail cannot stretch with chat content");
+  assert.match(styles, /\.temp-ai-header-actions\{[^}]*margin-left:auto/, "header actions stay flush right on mobile when the center title is hidden");
   assert.doesNotMatch(styles, /\.temp-ai-chat\{[^}]*border-radius:20px/);
+  const accountStyles = read("../cloudflare-pages/src/shared/account-menu.css");
+  assert.match(accountStyles, /@media\(max-width:640px\)\{\.account-menu-panel\{position:fixed[^}]*left:12px;right:12px/, "account panel is a viewport-pinned sheet on phones instead of clipping off-screen");
+  assert.match(accountStyles, /\.account-menu-panel\{[^}]*max-height:calc\(100dvh - 90px\)/);
 });
 
 test("PDF artifacts open in the universal file viewer and retain styled preview metadata", () => {

@@ -658,6 +658,8 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   const retryEnd = page.indexOf("function clearChatView", retryStart);
   const retryFlow = page.slice(retryStart, retryEnd);
   assert.doesNotMatch(retryFlow, /timeline: \[\]|toolUsage: \[\]|artifacts: \[\]/, "retry keeps prior phases, tool results, and attachments instead of erasing chronology");
+  assert.match(page, /const serviceInterrupted = getClientIssuesSnapshot\(\)\.some\(issue => issue\.id === "ai_chat:service_unavailable" && issue\.status === "active"\);/, "a service-circuit abort mid-tool still offers Continue instead of a dead end");
+  assert.match(page, /if \(timeoutMessage \|\| reason\?.name !== "AbortError" \|\| serviceInterrupted\) \{/);
   assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
   assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
   assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);

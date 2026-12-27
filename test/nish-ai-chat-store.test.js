@@ -230,3 +230,42 @@ test("each chat workspace uses localStorage up to 4 MiB and IndexedDB above that
   const unavailable = createBrowserWorkspaceStore({ indexedDBImpl: null, storage: memoryStorage() });
   await assert.rejects(unavailable.save("large-chat", [{ filename: "large.txt", content: largeContent }]), /larger than 4 MiB and IndexedDB is not available/);
 });
+
+test("a tool still marked running when the chat is saved is restored as interrupted so Continue can resume it", async () => {
+  const storage = memoryStorage();
+  const store = createBrowserChatStore({ indexedDBImpl: null, storage });
+  const chat = createChatRecord("account-a");
+  chat.messages = [
+    { id: "user-1", role: "user", content: "Run the script and check its output." },
+    {
+      id: "assistant-1",
+      role: "assistant",
+      content: "",
+      toolUsage: [
+        { key: "tool-1", name: "run_virtual_cli", state: "running", summary: "Working in your browser", command: "node script.js", stdout: "", stderr: "" },
+        { key: "tool-2", name: "calculate", state: "complete", summary: "4" },
+      ],
+    },
+  ];
+  await store.save(chat);
+  const restored = (await store.list("account-a"))[0];
+  const assistant = restored.messages[1];
+  assert.equal(assistant.interrupted, true, "reload mid-tool must surface the interrupted state that enables Continue");
+  assert.equal(assistant.toolUsage[0].state, "failed");
+  assert.equal(assistant.toolUsage[0].summary, "Interrupted");
+  assert.equal(assistant.toolUsage[1].state, "complete", "settled tools are preserved as they were");
+});
+
+test("completed tool activity round-trips without being marked interrupted", () => {
+  const record = normalizeChatRecord({
+    id: "chat-1",
+    accountId: "account-a",
+    title: "Done",
+    messages: [
+      { id: "user-1", role: "user", content: "Add two numbers." },
+      { id: "assistant-1", role: "assistant", content: "4", toolUsage: [{ key: "tool-1", name: "calculate", state: "complete", summary: "4" }] },
+    ],
+  }, "account-a");
+  assert.equal(record.messages[1].interrupted, undefined);
+  assert.equal(record.messages[1].toolUsage[0].state, "complete");
+});
