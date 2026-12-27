@@ -4,6 +4,7 @@ import { PDFDocument } from "pdf-lib";
 import "regenerator-runtime/runtime.js";
 import { NOTO_SANS_DEVANAGARI_BOLD, NOTO_SANS_DEVANAGARI_REGULAR } from "../_lib/ai-unicode-fonts.js";
 import { getUserOrThrow } from "../_lib/auth.js";
+import { configuredProviderApiKeys } from "../_lib/ai-provider-credentials.js";
 import {
   AI_CHAT_ARTIFACT_MAX_BYTES,
   consumeDatabaseRateLimits,
@@ -48,7 +49,6 @@ const GROQ_FREE_MODELS = Object.freeze([...GROQ_CHAT_MODELS, GROQ_FREE_VISION_MO
 const DEFAULT_AI_HORDE_MODEL = "koboldcpp/Meta-Llama-3.1-8B-Instruct";
 const FREE_AI_DEFAULT_COMPLETION_TOKENS = 2_048;
 const FREE_AI_COMPLETION_TOKENS_HARD_LIMIT = 4_096;
-const MAX_FREE_AI_PROVIDER_ATTEMPTS = Math.max(FREE_AI_MAX_MODEL_CHOICES, FREE_AI_RANDOM_MODEL_IDS.length);
 const AI_PROVIDERS = [
   { key: "OPENROUTER_API_KEY", modelKey: "OPENROUTER_MODEL", backupModelsKey: "OPENROUTER_BACKUP_MODELS", url: "https://openrouter.ai/api/v1/chat/completions", model: "openrouter/free", modelPool: OPENROUTER_FREE_MODELS, freeModelPool: OPENROUTER_FREE_MODELS, modelAvailability: "dynamic_router", priority: 0 },
   { key: "GROQ_API_KEY", modelKey: "GROQ_MODEL", backupModelsKey: "GROQ_BACKUP_MODELS", url: "https://api.groq.com/openai/v1/chat/completions", model: GROQ_CHAT_MODELS[0], modelPool: GROQ_CHAT_MODELS, freeModelPool: GROQ_FREE_MODELS, priority: 1 },
@@ -1611,6 +1611,10 @@ async function consumeMainAIRequestRateLimit({ userId, accountUserId = "", ip, e
     : consumeAIRateLimit(userId, requestIp, now);
 }
 
+function providerHealthKey(provider) {
+  return String(provider?.healthKey || provider?.key || "");
+}
+
 function providerHealth(healthStore, key) {
   let state = healthStore.get(key);
   if (!state) {
@@ -1672,7 +1676,7 @@ function observeProviderRateLimit(healthStore, provider, response) {
   const hasRateLimit = Object.values(rateLimit).some(group => Object.values(group).some(value => value !== null));
   if (!hasRateLimit) return;
   rateLimit.observedAt = new Date().toISOString();
-  providerHealth(healthStore, provider.key).rateLimit = rateLimit;
+  providerHealth(healthStore, providerHealthKey(provider)).rateLimit = rateLimit;
 }
 
 function retryDelayMs(value, now = Date.now()) {
@@ -1685,7 +1689,7 @@ function retryDelayMs(value, now = Date.now()) {
 }
 
 function markProviderFailure(healthStore, provider, { status = 0, retryAfter = "" } = {}) {
-  const state = providerHealth(healthStore, provider.key);
+  const state = providerHealth(healthStore, providerHealthKey(provider));
   state.failures = Math.min(state.failures + 1, 12);
   state.lastStatus = Number(status) || 0;
   const now = Date.now();
@@ -1702,7 +1706,7 @@ function markProviderFailure(healthStore, provider, { status = 0, retryAfter = "
 }
 
 function markProviderSuccess(healthStore, provider, firstByteLatencyMs) {
-  const state = providerHealth(healthStore, provider.key);
+  const state = providerHealth(healthStore, providerHealthKey(provider));
   const latency = Math.max(0, Math.min(Number(firstByteLatencyMs) || 0, 120_000));
   state.firstByteLatencyMs = state.firstByteLatencyMs === null ? latency : Math.round(state.firstByteLatencyMs * 0.7 + latency * 0.3);
   state.successes = Math.min(state.successes + 1, 1_000);
@@ -1713,16 +1717,16 @@ function markProviderSuccess(healthStore, provider, firstByteLatencyMs) {
 }
 
 function providerScore(a, b, healthStore) {
-  const aHealth = providerHealth(healthStore, a.key);
-  const bHealth = providerHealth(healthStore, b.key);
+  const aHealth = providerHealth(healthStore, providerHealthKey(a));
+  const bHealth = providerHealth(healthStore, providerHealthKey(b));
   const aScore = (aHealth.firstByteLatencyMs ?? 1_000) + a.priority * 250;
   const bScore = (bHealth.firstByteLatencyMs ?? 1_000) + b.priority * 250;
   return aScore - bScore || a.priority - b.priority;
 }
 
 function orderHealthyProviders(providers, healthStore, now = Date.now()) {
-  return providers.filter(provider => providerHealth(healthStore, provider.key).cooldownUntil <= now)
-    .sort((a, b) => a.priority - b.priority || (a.modelIndex || 0) - (b.modelIndex || 0) || providerScore(a, b, healthStore));
+  return providers.filter(provider => providerHealth(healthStore, providerHealthKey(provider)).cooldownUntil <= now)
+    .sort((a, b) => a.priority - b.priority || (a.modelIndex || 0) - (b.modelIndex || 0) || (a.credentialIndex || 0) - (b.credentialIndex || 0) || providerScore(a, b, healthStore));
 }
 
 const DEPRECATED_AI_MODEL_IDS = Object.freeze({
@@ -1822,13 +1826,13 @@ function configuredProviderEndpoint(env, provider) {
   return provider.url.replace("{accountId}", accountId);
 }
 
-function configuredProviderCredential(provider, env) {
-  const configuredKey = String(env?.[provider.key] || "").trim();
+function configuredProviderCredentials(provider, env) {
+  const configuredKeys = configuredProviderApiKeys(env, provider.key);
+  if (configuredKeys.length) return configuredKeys;
   const anonymousEnabled = Boolean(provider.anonymousEnabledKey)
     && String(env?.[provider.anonymousEnabledKey] || "").trim().toLowerCase() === "true";
-  const anonymousApiKey = anonymousEnabled ? String(provider.anonymousApiKey || "").trim() : "";
-  const apiKey = configuredKey || anonymousApiKey;
-  return { apiKey, enabled: Boolean(apiKey) || anonymousEnabled };
+  if (!anonymousEnabled) return [];
+  return [{ envKey: provider.key, apiKey: String(provider.anonymousApiKey || "").trim() }];
 }
 
 export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now = Date.now(), randomImpl = Math.random) {
@@ -1836,12 +1840,13 @@ export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now
   const outputTokenLimit = configuredAICompletionTokenLimit(env?.AI_MAX_COMPLETION_TOKENS);
   const temperature = configuredAITemperature(env?.AI_TEMPERATURE);
   const configured = AI_PROVIDERS.flatMap(provider => {
-    const { apiKey, enabled } = configuredProviderCredential(provider, env);
+    const credentials = configuredProviderCredentials(provider, env);
     const url = configuredProviderEndpoint(env, provider);
-    if (!enabled || !url) return [];
+    if (!credentials.length || !url) return [];
     const configuredOrder = freeProviderOrder.indexOf(provider.key);
     const priority = configuredOrder >= 0 ? configuredOrder : provider.priority;
-    return configuredProviderModels(env, provider, randomImpl).map((model, modelIndex) => {
+    const models = configuredProviderModels(env, provider, randomImpl);
+    return credentials.flatMap((credential, credentialIndex) => models.map((model, modelIndex) => {
       const modelTokenCap = Number(provider.maxCompletionTokens);
       const maxCompletionTokens = Number.isSafeInteger(modelTokenCap) && modelTokenCap > 0
         ? Math.min(outputTokenLimit, modelTokenCap)
@@ -1857,19 +1862,21 @@ export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now
         url,
         model,
         modelIndex,
-        candidateId: `${provider.key}:${model}`,
-        apiKey,
+        credentialIndex,
+        healthKey: credential.envKey,
+        candidateId: `${provider.key}:${credential.envKey}:${model}`,
+        apiKey: credential.apiKey,
         maxCompletionTokens,
         temperature: supportsProviderTemperature(provider, model) ? temperature : null,
       };
-    });
+    }));
   });
   const healthy = orderHealthyProviders(configured, healthStore, now);
   const healthyCandidates = new Set(healthy.map(provider => provider.candidateId));
   const cooling = configured.filter(provider => !healthyCandidates.has(provider.candidateId)).sort((a, b) => {
-    const aHealth = providerHealth(healthStore, a.key);
-    const bHealth = providerHealth(healthStore, b.key);
-    return aHealth.cooldownUntil - bHealth.cooldownUntil || a.priority - b.priority || a.modelIndex - b.modelIndex || providerScore(a, b, healthStore);
+    const aHealth = providerHealth(healthStore, providerHealthKey(a));
+    const bHealth = providerHealth(healthStore, providerHealthKey(b));
+    return aHealth.cooldownUntil - bHealth.cooldownUntil || a.priority - b.priority || a.modelIndex - b.modelIndex || a.credentialIndex - b.credentialIndex || providerScore(a, b, healthStore);
   });
   return [...healthy, ...cooling];
 }
@@ -1879,19 +1886,39 @@ function selectFreeAIProviderCandidates(providers, modelSelection, randomImpl = 
   for (const publicModel of FREE_AI_MODEL_IDS) {
     const target = FREE_AI_PUBLIC_MODEL_TARGETS[publicModel];
     if (!target) continue;
-    const candidate = providers.find(provider => provider.key === target.providerKey && provider.model === target.upstreamModel);
-    if (candidate) candidatesByPublicModel.set(publicModel, candidate);
+    const candidates = providers.filter(provider => provider.key === target.providerKey && provider.model === target.upstreamModel);
+    if (candidates.length) candidatesByPublicModel.set(publicModel, candidates);
   }
   const selectedModels = modelSelection?.mode === "explicit"
     ? modelSelection.models.filter(model => candidatesByPublicModel.has(model))
     : rotateModelCandidates(FREE_AI_RANDOM_MODEL_IDS.filter(model => candidatesByPublicModel.has(model)), randomImpl);
-  return selectedModels.map(model => candidatesByPublicModel.get(model)).filter(Boolean).slice(0, MAX_FREE_AI_PROVIDER_ATTEMPTS);
+  // A selected model may have an arbitrary number of credential slots. Keep
+  // every key in the retry chain before moving on to the next model fallback.
+  return selectedModels.flatMap(model => candidatesByPublicModel.get(model) || []);
 }
 
 export function getAIProviderHealthSnapshot(healthStore = AI_PROVIDER_HEALTH) {
   return AI_PROVIDERS.map(provider => {
-    const state = healthStore.get(provider.key);
-    return { key: provider.key, ...(state ? { ...state } : { firstByteLatencyMs: null, successes: 0, failures: 0, cooldownUntil: 0, lastStatus: 0 }) };
+    const states = [...healthStore.entries()]
+      .filter(([credentialKey]) => credentialKey === provider.key || credentialKey.startsWith(`${provider.key}_`))
+      .map(([, state]) => state);
+    const latest = states.reduce((best, state) => best === null || Number(state?.lastCheckedAt) > Number(best?.lastCheckedAt) ? state : best, null);
+    const firstByteLatencyMs = states.reduce((minimum, state) => Number.isFinite(state?.firstByteLatencyMs)
+      ? Math.min(minimum, state.firstByteLatencyMs)
+      : minimum, Infinity);
+    const cooldownUntil = states.reduce((minimum, state) => Math.min(minimum, Number(state?.cooldownUntil) || 0), Infinity);
+    return {
+      key: provider.key,
+      firstByteLatencyMs: Number.isFinite(firstByteLatencyMs) ? firstByteLatencyMs : null,
+      successes: states.reduce((total, state) => total + (Number(state?.successes) || 0), 0),
+      failures: states.reduce((total, state) => total + (Number(state?.failures) || 0), 0),
+      cooldownUntil: Number.isFinite(cooldownUntil) ? cooldownUntil : 0,
+      lastStatus: Number(latest?.lastStatus) || 0,
+      ...(states.length ? {
+        lastCheckedAt: Number(latest?.lastCheckedAt) || 0,
+        rateLimit: latest?.rateLimit ?? null,
+      } : {}),
+    };
   });
 }
 
@@ -1909,7 +1936,7 @@ export function getAIProviderStatusSnapshot(env, healthStore = AI_PROVIDER_HEALT
   const configured = configuredNishAIChatProviders(env, healthStore, now, () => 0);
   if (!configured.length) return { status: "unavailable", message: "The AI service is not currently available." };
   const eligible = configured.some(provider => {
-    const state = healthStore.get(provider.key) || {};
+    const state = healthStore.get(providerHealthKey(provider)) || {};
     return !(Number(state.cooldownUntil) > now);
   });
   return {
@@ -7109,9 +7136,9 @@ export function createFreeAIEnvironment(env = {}) {
 
   for (const provider of requestedOrder) {
     const config = FREE_AI_PROVIDER_CONFIG[provider];
-    const apiKey = String(env?.[config.key] || "").trim();
-    if (!apiKey) continue;
-    freeEnv[config.key] = apiKey;
+    const credentials = configuredProviderApiKeys(env, config.key);
+    if (!credentials.length) continue;
+    for (const credential of credentials) freeEnv[credential.envKey] = credential.apiKey;
     freeEnv[config.modelKey] = safeAllowedFreeModel(env?.[config.modelOverrideKey], config.defaultModel, config.modelAllowlist);
     clearProviderBackups(freeEnv, config.backupPrefix);
     freeEnv.__FREE_AI_PROVIDER_ORDER.push(config.key);
@@ -7121,7 +7148,7 @@ export function createFreeAIEnvironment(env = {}) {
 }
 
 function hasConfiguredFreeAIProvider(env) {
-  return Object.values(FREE_AI_PROVIDER_CONFIG).some(config => Boolean(String(env?.[config.key] || "").trim()));
+  return Object.values(FREE_AI_PROVIDER_CONFIG).some(config => configuredProviderApiKeys(env, config.key).length > 0);
 }
 
 function freeAIStatusProviderId(key) {

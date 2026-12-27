@@ -113,6 +113,21 @@ test("vision configuration is restricted to the approved model endpoints", () =>
   assert.deepEqual(backups, ["custom/vision-model", "backup/vision-one", "backup/vision-two"]);
 });
 
+test("vision configuration supports numbered credentials before model fallbacks", () => {
+  const providers = configuredVisionProviders({
+    GROQ_API_KEY_10: "groq-ten-key",
+    GROQ_API_KEY_2: "groq-two-key",
+    GROQ_VISION_MODEL: "custom/vision-primary",
+    GROQ_VISION_BACKUP_MODELS: "custom/vision-backup",
+  });
+  assert.deepEqual(providers.map(({ credentialKey, apiKey, model }) => [credentialKey, apiKey, model]), [
+    ["GROQ_API_KEY_2", "groq-two-key", "custom/vision-primary"],
+    ["GROQ_API_KEY_10", "groq-ten-key", "custom/vision-primary"],
+    ["GROQ_API_KEY_2", "groq-two-key", "custom/vision-backup"],
+    ["GROQ_API_KEY_10", "groq-ten-key", "custom/vision-backup"],
+  ]);
+});
+
 test("authenticated vision handler sends image bytes to Groq and returns a bounded description", async () => {
   let providerUrl = "";
   let providerRequest;
@@ -199,6 +214,40 @@ test("vision failover reaches the configured image-capable fallback", async () =
   assert.equal(requests[0].options.headers.authorization, "Bearer groq-server-key");
   assert.equal(requests[1].options.headers.authorization, "Bearer gemini-server-key");
   assert.equal(requests[1].options.headers["x-goog-api-key"], "gemini-server-key");
+});
+
+test("vision exhausts numbered keys in order before moving to another vision provider", async () => {
+  const attempts = [];
+  const handler = createVisionHandlers({
+    ...authenticatedOptions,
+    fetchImpl: async (url, options) => {
+      const attempt = {
+        url: String(url),
+        apiKey: options.headers.authorization.replace(/^Bearer /, ""),
+        model: JSON.parse(options.body).model,
+      };
+      attempts.push(attempt);
+      if (attempt.url.includes("api.groq.com")) return jsonResponse({ error: "private quota detail" }, 429);
+      return jsonResponse({ choices: [{ message: { content: "The image was analyzed by Gemini." } }] });
+    },
+  });
+  const response = await handler.post({
+    request: postImage(),
+    env: {
+      GROQ_API_KEY_10: "groq-number-ten",
+      GROQ_API_KEY_2: "groq-number-two",
+      GEMINI_API_KEY_1: "gemini-number-one",
+      OPENROUTER_API_KEY_1: "must-not-run-openrouter",
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, description: "The image was analyzed by Gemini." });
+  assert.deepEqual(attempts.map(({ apiKey, model }) => [apiKey, model]), [
+    ["groq-number-two", "qwen/qwen3.8-27b"],
+    ["groq-number-ten", "qwen/qwen3.8-27b"],
+    ["gemini-number-one", "gemini-3.1-flash-lite"],
+  ]);
 });
 
 test("focused attached-image analysis includes the question for Groq", async () => {

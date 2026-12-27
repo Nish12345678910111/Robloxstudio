@@ -729,6 +729,48 @@ test("free API limits fallback attempts to the requested provider-neutral model 
   assert.ok(attempts.every(attempt => attempt.maxTokens <= 4_096));
   assert.match(stream, /The selected fallback completed the request/);
 });
+test("Free AI tries numbered-only keys in order before continuing to the selected provider fallback", async () => {
+  const attempts = [];
+  const response = await onRequestFreePost({
+    request: userMessageRequest({ body: {
+      models: ["gpt-oss-20b", "auto:free"],
+      messages: [{ role: "user", content: "Hello" }],
+      currentUserRequest: "Hello",
+    } }),
+    env: {
+      FREE_AI_PROVIDER_ORDER: "groq,bazaarlink",
+      GROQ_API_KEY_10: "free-groq-ten-key",
+      GROQ_API_KEY_2: "free-groq-two-key",
+      BAZAARLINK_API_KEY_1: "free-bazaarlink-key",
+      OPENROUTER_API_KEY_1: "must-not-enter-free-api",
+    },
+    rateLimitImpl: () => ({ limited: false, retryAfterSeconds: 0 }),
+    providerHealthStore: new Map(),
+    providerModelRandom: () => 0,
+    providerDiagnosticLogger: () => {},
+    fetchImpl: async (url, options) => {
+      const attempt = {
+        url: String(url),
+        apiKey: String(options.headers.authorization || "").replace(/^Bearer /, ""),
+        model: JSON.parse(options.body).model,
+      };
+      attempts.push(attempt);
+      if (attempt.url.includes("api.groq.com")) return new Response("private rate-limit details", { status: 429 });
+      return upstreamSse([
+        { choices: [{ delta: { content: "The numbered-key fallback succeeded." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /The numbered-key fallback succeeded/);
+  assert.deepEqual(attempts.map(({ apiKey, model }) => [apiKey, model]), [
+    ["free-groq-two-key", "openai/gpt-oss-20b"],
+    ["free-groq-ten-key", "openai/gpt-oss-20b"],
+    ["free-bazaarlink-key", "auto:free"],
+  ]);
+});
 test("Free AI uses only Groq, Gemini, and BazaarLink model and vision pools", () => {
   const env = createFreeAIEnvironment({
     GROQ_API_KEY: "groq-secret",
