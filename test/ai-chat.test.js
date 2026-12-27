@@ -6718,6 +6718,47 @@ test("a bounded final-synthesis retry returns assistant prose after an empty pos
   assert.equal(events.some(event => event.type === "error"), false);
 });
 
+test("a rejected post-tool provider continuation still synthesizes after a successful Word artifact", async () => {
+  const providerRequests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Create a Word document about trees." }],
+    env: { BAZAARLINK_API_KEY: "tool-synthesis-recovery-test-key" },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      providerRequests.push(body);
+      if (providerRequests.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "docx-before-recovery", type: "function", function: { name: "create_docx_file", arguments: JSON.stringify({
+          filename: "trees", title: "Trees", content: "# Trees\n\nTrees support diverse habitats and clean air.\n\n## Why trees matter\n\nTheir roots stabilize soil, their canopies provide shade, and their leaves absorb carbon dioxide.",
+        }) } }],
+      } }] }), { headers: { "content-type": "application/json" } });
+      if (providerRequests.length <= 3) return new Response("provider rejected the tool transcript", { status: 400 });
+      assert.equal(Object.hasOwn(body, "tool_choice"), false, "recovery uses a text-only completion");
+      assert.equal(Object.hasOwn(body, "tools"), false, "recovery does not offer another tool call");
+      return upstreamSse([
+        { choices: [{ delta: { content: "The Word document about trees was created successfully. It explains how trees support habitats, soil, and clean air." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+
+  const output = await response.text();
+  const events = serverEvents(output);
+  const finalText = events.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.equal(providerRequests.length, 4, "two rejected tool-context attempts are followed by one bounded synthesis retry");
+  assert.equal(providerRequests[1].tool_choice, "auto");
+  assert.match(providerRequests[3].messages[0].content, /Final response after tool use/);
+  const toolResult = providerRequests[3].messages.find(message => message.role === "tool");
+  const result = JSON.parse(toolResult.content);
+  assert.equal(result.ok, true);
+  assert.equal(result.filename, "trees.docx");
+  assert.match(finalText, /Word document about trees was created successfully/i);
+  assert.ok(events.some(event => event.type === "tool" && event.name === "create_docx_file" && event.state === "complete"));
+  assert.ok(events.some(event => event.type === "artifact" && event.artifact?.filename === "trees.docx"));
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.equal(events.at(-1).type, "done");
+});
+
 test("JSON provider reasoning fields and inline think blocks never leave the server", async () => {
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello" }],

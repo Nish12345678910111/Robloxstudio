@@ -700,6 +700,7 @@ test("a colloquial request to give a PDF produces a real downloadable artifact",
 test("PDF tool selection distinguishes custom SVG page design from SVG-to-PDF conversion", async () => {
   const cases = [
     ["Create a bespoke PDF using custom SVG artwork of a tree.", "create_pdf_file"],
+    ["Can you create a PDF about trees?", "create_pdf_file"],
     ["PDF please.", "create_pdf_file"],
     ["Can u give pdf file?", "create_pdf_file"],
     ["I'd like a PDF of this plan.", "create_pdf_file"],

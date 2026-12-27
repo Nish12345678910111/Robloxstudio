@@ -678,12 +678,6 @@ function retryAfterSeconds(value, now = Date.now()) {
 
 const PRIVATE_AI_ERROR_DETAIL_RE = /\b(?:groq|openrouter|gemini|openai|anthropic|claude|deepseek|bazaarlink|jina|vercel|cloudflare|provider|upstream|postgres(?:ql)?|mysql|mariadb|mongodb|redis|sqlite|oracle|bytea|sqlstate|database|schema|relation|column|table|migration|ai_database(?:_[a-z0-9_]+)?)\b|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\//i;
 
-function isAIServiceFailureEvent(event) {
-  const status = Number(event?.status ?? event?.details?.status);
-  const reason = String(event?.reason ?? event?.details?.reason ?? "");
-  return event?.code === "AI_PROVIDER_FAILURE" || (Number.isSafeInteger(status) && status >= 500 && status <= 599) || ["upstream_server_error", "timeout", "network_error"].includes(reason);
-}
-
 function aiStreamErrorMessage(event) {
   if (event?.code === "AI_PROVIDER_FAILURE") return "The AI service is temporarily unavailable. Please try again.";
   const message = typeof event?.message === "string" ? event.message.trim().slice(0, 420) : "";
@@ -1364,7 +1358,7 @@ export default function TempAIChatPage() {
   }
 
   async function requestAssistant(history, assistantMessage, failureText = "The AI request failed. Please try again.", options = {}) {
-    if (aiServiceUnavailable) {
+    if (getClientIssuesSnapshot().some(issue => issue.id === "ai_chat:service_unavailable" && issue.status === "active")) {
       setError("Nish AI Chat is offline. New AI requests are paused; use public Free AI or return later.");
       return false;
     }
@@ -1738,7 +1732,8 @@ export default function TempAIChatPage() {
             updateMessage(assistantMessage.id, message => ({ ...message, incomplete: true, incompleteReason }));
           } else if (event.type === "error") {
             closeTimelinePhase();
-            if (isAIServiceFailureEvent(event)) reportClientIssue("ai_chat", "service_unavailable");
+            // A stream error belongs to this request, not a client-side circuit
+            // breaker that would disable every future chat or memory write.
             streamError = aiStreamErrorMessage(event);
           } else if (event.type === "done") {
             closeTimelinePhase();
@@ -2501,7 +2496,11 @@ export default function TempAIChatPage() {
       description="New AI requests and account-memory writes are paused. Your verified, browser-local chats remain available to read and manage."
       icon="✧"
       links={[{ href: FREE_AI_PAGE_PATH, label: "Open public Free AI" }, { href: "/home/productions", label: "Browse public productions" }]}
-      onRetry={() => { clearClientIssue("ai_chat", "service_unavailable"); location.reload(); }}
+      onRetry={() => {
+        clearClientIssue("ai_chat", "service_unavailable");
+        if (retryRequest) retryLastRequestRef.current?.();
+        else setError("");
+      }}
     />}
     {aiMemoryUnavailable && <ProductionAvailabilityState
       compact
