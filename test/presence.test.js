@@ -356,7 +356,7 @@ test("the home telemetry fallback reads only a validated same-origin aggregate s
     });
   });
 
-  assert.equal(received.url, "/api/presence/snapshot");
+  assert.equal(received.url, "/api/public-presence-snapshot");
   assert.deepEqual(received.options, {
     method: "GET",
     credentials: "omit",
@@ -392,7 +392,7 @@ test("the home dashboard recovers failed heartbeats from the read-only snapshot,
   assert.equal(homeSnapshot.liveNow, 2);
   assert.equal(homeSnapshot.observedAt, observedAt);
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, "/api/presence/snapshot");
+  assert.equal(requests[0].url, "/api/public-presence-snapshot");
 
   const otherRoute = await snapshotFromPresenceHeartbeat(
     new Response(JSON.stringify({ error: "heartbeat unavailable" }), { status: 503 }),

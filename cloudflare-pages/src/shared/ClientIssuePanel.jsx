@@ -85,7 +85,7 @@ function statusLabel(status) {
   return "CHECKING";
 }
 
-export default function ClientIssuePanel({ endpoint = "/api/service-status" } = {}) {
+export default function ClientIssuePanel({ endpoint = "/api/public-service-status" } = {}) {
   const [snapshot, setSnapshot] = useState(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);

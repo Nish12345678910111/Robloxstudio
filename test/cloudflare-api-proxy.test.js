@@ -209,6 +209,50 @@ test("Vercel homepage telemetry proxy forwards only the read-only aggregate cred
   } finally { globalThis.fetch = realFetch; }
 });
 
+test("public service-status requests proxy as read-only aggregates without forwarding client identity", async () => {
+  let upstreamRequest;
+  const status = {
+    ok: true,
+    checkedAt: "2026-12-12T12:00:00.000Z",
+    status: "issues",
+    activeCount: 1,
+    services: [{ id: "file_vault", status: "unavailable" }],
+    issues: [],
+  };
+  globalThis.fetch = async request => {
+    upstreamRequest = request;
+    return new Response(JSON.stringify(status), {
+      status: 200,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
+  };
+  try {
+    const response = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/public-service-status", {
+        headers: {
+          "cf-connecting-ip": "203.0.113.51",
+          "x-forwarded-for": "198.51.100.8",
+          "x-ncp-client-ip": "192.0.2.77",
+          cookie: "ncp_session=not-needed-for-status",
+        },
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("public-status-key") },
+      next: async () => new Response("unexpected Pages route", { status: 404 }),
+    });
+
+    assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/public-service-status");
+    assert.equal(upstreamRequest.method, "GET");
+    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), proxyKey("public-status-key"));
+    for (const header of [
+      "cf-connecting-ip", "x-forwarded-for", "x-ncp-client-ip",
+      "x-ncp-client-ip-timestamp", "x-ncp-client-ip-signature", "cookie",
+    ]) assert.equal(upstreamRequest.headers.get(header), null, `${header} is unnecessary for public status`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), status);
+  } finally { globalThis.fetch = realFetch; }
+});
+
 test("the trusted Vercel AI route uses Vercel-side providers, never Pages-side provider keys", async () => {
   let upstreamRequest;
   globalThis.fetch = async request => {
