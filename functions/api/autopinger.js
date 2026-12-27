@@ -98,7 +98,7 @@ function safeServerLog(logger, error, operation) {
 }
 
 const HEALTH_PROBE_LOG_INTERVAL_MS = 60_000;
-const HEALTHY_LATENCY_CACHE_TTL_MS = 20_000;
+const HEALTH_RESULT_CACHE_TTL_MS = 5_000;
 const HEALTH_PROBE_FAILURES = new Set([
   "invalid_auth_key", "invalid_health_url", "invalid_region", "request_aborted", "body_too_large",
   "http_status", "content_type", "invalid_json", "identity_mismatch", "worker_unavailable", "response_error", "timeout",
@@ -159,9 +159,6 @@ function serverError(error, logger, operation) {
   if (error?.code === "AUTOPINGER_MONITOR_DISABLED") {
     return json({ error: "This monitor is paused. Resume it before requesting a manual check." }, 409);
   }
-  if (error?.code === "AUTOPINGER_PING_COOLDOWN") {
-    return json({ error: "This monitor was pinged recently. Wait for its next scheduled interval before requesting another check." }, 429);
-  }
   return json({ error: "There was a server error. Please try again shortly." }, 503);
 }
 
@@ -215,7 +212,7 @@ export function createAutoPingerHandlers({
     const cached = latencyResultCache.get(key);
     if (cached && cached.expiresAt > now) return cached.promise || cached.value;
 
-    const entry = { expiresAt: now + HEALTHY_LATENCY_CACHE_TTL_MS, value: null, promise: null };
+    const entry = { expiresAt: now + HEALTH_RESULT_CACHE_TTL_MS, value: null, promise: null };
     entry.promise = (async () => {
       let probe = null;
       try {
@@ -251,7 +248,7 @@ export function createAutoPingerHandlers({
     if (latencyResultCache.size > 64) latencyResultCache.delete(latencyResultCache.keys().next().value);
     try {
       entry.value = await entry.promise;
-      entry.expiresAt = Number(clock()) + (entry.value.status === "healthy" ? HEALTHY_LATENCY_CACHE_TTL_MS : 15_000);
+      entry.expiresAt = Number(clock()) + HEALTH_RESULT_CACHE_TTL_MS;
       return entry.value;
     } finally { entry.promise = null; }
   }

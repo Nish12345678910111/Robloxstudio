@@ -184,7 +184,10 @@ test("Auto Pinger restores live per-slot CPU, RAM, health latency, and shared-ho
   const styles = read("../cloudflare-pages/src/shared/auto-pinger-server-list.css");
   assert.ok(page.includes("ServerSelectionList"));
   assert.ok(page.includes("SERVER_HEALTH_API = \"/api/autopinger/servers/latency\""));
-  assert.ok(page.includes("SERVER_HEALTH_POLL_MS = 30_000"));
+  assert.ok(page.includes("SERVER_HEALTH_POLL_MS = 10_000"));
+  assert.ok(page.includes("MONITOR_LIST_POLL_MS = 10_000"));
+  assert.match(page, /setInterval\(\(\) => \{ void refreshMonitorList\(\); \}, MONITOR_LIST_POLL_MS\)/);
+  assert.ok(page.includes("preserveOnError: true"));
   assert.ok(page.includes("fetch(SERVER_HEALTH_API"));
   assert.match(page, /check\.cpuPercent/);
   assert.match(page, /check\.memoryPercent/);
@@ -621,6 +624,7 @@ test("health cache is region-specific when one shared URL serves all three slots
   };
   const healthCalls = [];
   let now = Date.parse("2026-12-12T00:00:00.000Z");
+  let metricGeneration = 0;
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
     clock: () => now,
@@ -630,8 +634,8 @@ test("health cache is region-specific when one shared URL serves all three slots
       return {
         status: "healthy",
         latencyMs: 20 + index,
-        cpuPercent: 10 * (index + 1),
-        memoryPercent: 20 + 10 * index,
+        cpuPercent: 10 * (index + 1) + metricGeneration,
+        memoryPercent: 20 + 10 * index + metricGeneration,
         metricsAvailable: true,
         checkedAt: "2026-12-12T00:00:00.000Z",
       };
@@ -651,11 +655,17 @@ test("health cache is region-specific when one shared URL serves all three slots
 
   const cachedResponse = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
   assert.deepEqual((await cachedResponse.json()).servers, data.servers);
-  assert.equal(healthCalls.length, 3, "each region reuses only its own result inside the 20-second cache window");
+  assert.equal(healthCalls.length, 3, "each region reuses only its own result inside the 5-second cache window");
 
-  now += 20_001;
-  await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
+  metricGeneration = 1;
+  now += 5_001;
+  const refreshedResponse = await handlers.dispatch(request("/api/autopinger/servers/latency"), env, ["servers", "latency"], "GET");
+  const refreshedServers = (await refreshedResponse.json()).servers;
+  assert.equal(refreshedResponse.status, 200);
   assert.equal(healthCalls.length, 6, "all region-specific cache entries refresh after expiry");
+  assert.deepEqual(refreshedServers.map(server => [server.id, server.cpuPercent, server.memoryPercent]), [
+    ["us", 11, 21], ["us-2", 21, 31], ["us-3", 31, 41],
+  ], "new per-worker metrics replace the previous cached readings");
 
   await handlers.dispatch(request("/api/autopinger/servers/latency"), {
     ...env,
@@ -968,10 +978,11 @@ test("storage changes an existing monitor's server region and queues its next pi
   await store.close();
 });
 
-test("manual monitor pings enforce a database-backed cooldown and return a clear 429", async () => {
+test("manual monitor pings are repeatable, owner-scoped, and reject paused monitors", async () => {
   const queries = [];
-  let allowManualPing = true;
+  const otherAccount = "00000000-0000-4000-8000-000000000001";
   let monitorEnabled = true;
+  let successfulQueueUpdates = 0;
   const poolFactory = () => connectThroughPoolQuery({
     on() {},
     async end() {},
@@ -982,33 +993,52 @@ test("manual monitor pings enforce a database-backed cooldown and return a clear
         || sql.startsWith("SELECT pg_advisory_xact_lock")
         || sql.startsWith("WITH migration AS")) return { rows: [] };
       if (sql.startsWith(`UPDATE public.${AUTO_PINGER_DATA_TABLE}`)) {
+        assert.match(sql, /WHERE user_id=\$1 AND id=\$2/);
         assert.match(sql, /enabled IS TRUE/);
-        assert.match(sql, /manual_ping_requested_at IS NULL OR manual_ping_requested_at <= now\(\) - interval_seconds \* interval '1 second'/);
-        assert.match(sql, /last_checked_at IS NULL OR last_checked_at <= now\(\) - interval_seconds \* interval '1 second'/);
-        return { rows: allowManualPing && monitorEnabled ? [{ id: MONITOR }] : [] };
+        assert.doesNotMatch(sql, /manual_ping_requested_at IS NULL|last_checked_at IS NULL/);
+        const owned = params[0] === OWNER && params[1] === MONITOR;
+        if (owned && monitorEnabled) successfulQueueUpdates++;
+        return { rows: owned && monitorEnabled ? [{ id: MONITOR }] : [] };
       }
-      if (sql.startsWith(`SELECT enabled FROM public.${AUTO_PINGER_DATA_TABLE}`)) return { rows: [{ enabled: monitorEnabled }] };
+      if (sql.startsWith(`SELECT enabled FROM public.${AUTO_PINGER_DATA_TABLE}`)) {
+        assert.match(sql, /WHERE user_id=\$1 AND id=\$2/);
+        const owned = params[0] === OWNER && params[1] === MONITOR;
+        return { rows: owned ? [{ enabled: monitorEnabled }] : [] };
+      }
       throw new Error(`Unexpected query in manual-ping fixture: ${sql}`);
     },
   });
   const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
   const env = { AIVEN_DATABASE_URL: "postgres://account:secret@aiven.example/pings?sslmode=require" };
   try {
-    assert.equal(await store.requestImmediatePing(OWNER, MONITOR, env), true);
-    allowManualPing = false;
-    await assert.rejects(() => store.requestImmediatePing(OWNER, MONITOR, env), error => error.code === "AUTOPINGER_PING_COOLDOWN");
+    for (let attempt = 0; attempt < 4; attempt++) {
+      assert.equal(await store.requestImmediatePing(OWNER, MONITOR, env), true, "every manual request queues another check");
+    }
+    assert.equal(successfulQueueUpdates, 4);
+    assert.equal(await store.requestImmediatePing(otherAccount, MONITOR, env), false, "another account cannot queue this monitor");
     monitorEnabled = false;
     await assert.rejects(() => store.requestImmediatePing(OWNER, MONITOR, env), error => error.code === "AUTOPINGER_MONITOR_DISABLED");
     assert.ok(queries.some(({ sql }) => sql.includes("manual_ping_requested_at=now()")));
   } finally { await store.close(); }
 
+  const queuedOwners = [];
   const handlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
-    store: { requestImmediatePing: async () => { throw Object.assign(new Error("cooldown"), { code: "AUTOPINGER_PING_COOLDOWN" }); } },
+    store: { requestImmediatePing: async (owner, id) => { queuedOwners.push([owner, id]); return true; } },
   });
-  const response = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}/ping`, { method: "POST" }), {}, ["monitors", MONITOR, "ping"], "POST");
-  assert.equal(response.status, 429);
-  assert.match((await response.json()).error, /pinged recently/i);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await handlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}/ping`, { method: "POST" }), {}, ["monitors", MONITOR, "ping"], "POST");
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), { ok: true, queued: true });
+  }
+  assert.deepEqual(queuedOwners, Array.from({ length: 3 }, () => [OWNER, MONITOR]));
+
+  const guestHandlers = createAutoPingerHandlers({
+    getUserImpl: async () => null,
+    store: { requestImmediatePing: async () => { throw new Error("guests must not queue checks"); } },
+  });
+  const guest = await guestHandlers.dispatch(request(`/api/autopinger/monitors/${MONITOR}/ping`, { method: "POST" }), {}, ["monitors", MONITOR, "ping"], "POST");
+  assert.equal(guest.status, 401);
 
   const pausedHandlers = createAutoPingerHandlers({
     getUserImpl: async () => ({ id: OWNER }),
@@ -1019,6 +1049,8 @@ test("manual monitor pings enforce a database-backed cooldown and return a clear
   assert.match((await paused.json()).error, /paused/i);
   const page = read("../cloudflare-pages/src/shared/AutoPingerPage.jsx");
   assert.match(page, /disabled=\{Boolean\(busyKey\) \|\| !monitor\.enabled\}/);
+  assert.match(page, /Queue a manual check/);
+  assert.doesNotMatch(page, /rate-limited check|AUTOPINGER_PING_COOLDOWN/);
 });
 
 test("Auto Pinger uses only the shared Aiven account database and ignores legacy shard bindings", () => {

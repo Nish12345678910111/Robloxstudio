@@ -120,7 +120,7 @@ rather than being guessed from host-wide usage.
 The Auto Pinger selector shows live CPU, RAM, and health-endpoint latency for each slot.
 CPU/RAM are process-level readings within the shared Render host; the latency is a
 server-side probe to the shared health URL, so the three latency values may be similar.
-The Vercel cache is 20 seconds and the browser refreshes every 30 seconds.
+The Vercel health-result cache is 5 seconds, and the browser refreshes CPU, RAM, and latency every 10 seconds. Saved monitor results also refresh every 10 seconds.
 
 ## Database and existing monitor data
 

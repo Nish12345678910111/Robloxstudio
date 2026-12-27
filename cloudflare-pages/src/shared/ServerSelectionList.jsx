@@ -68,7 +68,7 @@ export default function ServerSelectionList({
     {servers.length > 0
       ? <>
         <p className="auto-pinger-server-list-caption">
-          One shared health URL checks all three worker processes. Each row shows CPU, RAM, and latency only from its matching worker in the combined response. All three processes share one Render service and host; these readings do not represent separate machines. Values refresh every 30 seconds.
+          One shared health URL checks all three worker processes. Each row shows CPU, RAM, and latency only from its matching worker in the combined response. All three processes share one Render service and host; these readings do not represent separate machines. Values refresh every 10 seconds.
         </p>
         <ul className="auto-pinger-server-list" id={listId} aria-label={`${listLabel} options`}>
           {servers.map(server => {

@@ -576,18 +576,15 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
          SET next_ping_at=now(),updated_at=now(),manual_ping_requested_at=now()
          WHERE user_id=$1 AND id=$2
            AND enabled IS TRUE
-           AND (manual_ping_requested_at IS NULL OR manual_ping_requested_at <= now() - interval_seconds * interval '1 second')
-           AND (last_checked_at IS NULL OR last_checked_at <= now() - interval_seconds * interval '1 second')
          RETURNING id`,
         [owner, id]);
       if (rows[0]) return true;
       const existing = await poolFor(database).query(
         `SELECT enabled FROM public.${AUTO_PINGER_DATA_TABLE} WHERE user_id=$1 AND id=$2 LIMIT 1`, [owner, id]);
       if (existing.rows[0]?.enabled === false) throw autoPingerError("AUTOPINGER_MONITOR_DISABLED");
-      if (existing.rows[0]) throw autoPingerError("AUTOPINGER_PING_COOLDOWN");
       return false;
     } catch (error) {
-      if (["AUTOPINGER_MONITOR_DISABLED", "AUTOPINGER_PING_COOLDOWN"].includes(error?.code)) throw error;
+      if (error?.code === "AUTOPINGER_MONITOR_DISABLED") throw error;
       safeLogError(logger, "database-ping-queue-failed", error);
       throw autoPingerError("AUTOPINGER_WRITE_UNAVAILABLE");
     }
