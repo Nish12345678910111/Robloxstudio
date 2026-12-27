@@ -150,13 +150,25 @@ function isStorageCapacityError(error) {
   ].some(term => message.includes(term));
 }
 
-function isConnectionError(error) {
+function isConnectionCapacityError(error) {
+  const code = String(error?.code || "").toUpperCase();
+  if (code === "53300") return true;
+  const message = String(error?.message || "").toLowerCase();
+  return [
+    "too many connections", "too many clients", "remaining connection slots are reserved", "connection limit exceeded",
+  ].some(term => message.includes(term));
+}
+
+export function isAutoPingerConnectionError(error) {
   const code = String(error?.code || "").toUpperCase();
   if (CONNECTION_CODES.has(code) || /^08[A-Z0-9]{3}$/.test(code) || /^ECONN/.test(code)) return true;
   const message = String(error?.message || "").toLowerCase();
   return [
     "connection terminated", "connection timeout", "server closed the connection", "socket hang up", "timed out", "broken pipe",
-    "too many connections", "too many clients", "remaining connection slots are reserved", "connection limit exceeded",
+    "getaddrinfo enotfound", "getaddrinfo eai_again", "name or service not known", "temporary failure in name resolution",
+    "dns lookup failed", "cannot connect to the specified address", "connection refused", "network is unreachable",
+    "host is unreachable", "too many connections", "too many clients", "remaining connection slots are reserved",
+    "connection limit exceeded",
   ].some(term => message.includes(term));
 }
 
@@ -218,7 +230,9 @@ function poolOptions(connectionString, applicationName, worker = false) {
     }),
     connectionTimeoutMillis: worker ? 5_000 : 10_000,
     query_timeout: worker ? 8_000 : 12_000,
-    ...(!worker ? { options: "-c idle_session_timeout=30s" } : {}),
+    // Keep PostgreSQL from retaining an idle socket if the process is suspended
+    // before pg-pool's local idle timer can run. This does not terminate active queries.
+    options: worker ? "-c idle_session_timeout=60s" : "-c idle_session_timeout=30s",
     application_name: applicationName,
     allowExitOnIdle: true,
   };
@@ -321,7 +335,9 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
     for (let attempt = 0; attempt < attempts; attempt++) {
       try { return await poolFor(database, worker).connect(); }
       catch (error) {
-        if (!isConnectionError(error) || attempt + 1 >= attempts) throw error;
+        if (!isAutoPingerConnectionError(error)
+            || attempt + 1 >= attempts
+            || (worker && isConnectionCapacityError(error))) throw error;
         safeLogError(logger, worker ? "database-worker-connect-retry" : "database-connect-retry", error, attempt + 1);
         await resetPool(database, worker);
         await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
@@ -336,7 +352,7 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
     for (let attempt = 0; attempt < API_READ_ATTEMPTS; attempt++) {
       try { return await operation(); }
       catch (error) {
-        if (!isConnectionError(error) || attempt + 1 >= API_READ_ATTEMPTS) throw error;
+        if (!isAutoPingerConnectionError(error) || attempt + 1 >= API_READ_ATTEMPTS) throw error;
         safeLogError(logger, retryEvent, error, attempt + 1);
         await resetPool(database);
         await new Promise(resolve => setTimeout(resolve, connectionRetryDelay(error, attempt)));
@@ -366,9 +382,11 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
           inTransaction = false;
           return;
         } catch (error) {
-          if (isConnectionError(error)) releaseError = error;
+          if (isAutoPingerConnectionError(error)) releaseError = error;
           if (inTransaction) await client.query("ROLLBACK").catch(() => {});
-          if (!isConnectionError(error) || attempt > 0) throw error;
+          if (!isAutoPingerConnectionError(error)
+              || attempt > 0
+              || (worker && isConnectionCapacityError(error))) throw error;
           safeLogError(logger, worker ? "database-worker-schema-retry" : "database-schema-retry", error, attempt + 1);
           client?.release(releaseError);
           client = null;
@@ -455,7 +473,7 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
         transaction = false;
         return publicMonitorRecord(rows[0]);
       } catch (error) {
-        if (isConnectionError(error)) releaseError = error;
+        if (isAutoPingerConnectionError(error)) releaseError = error;
         if (transaction) await client.query("ROLLBACK").catch(() => {});
         throw error;
       } finally {
@@ -629,7 +647,7 @@ export function createAutoPingerStore({ poolFactory = defaultPoolFactory, logger
       transaction = false;
       return claimed;
     } catch (error) {
-      if (isConnectionError(error)) releaseError = error;
+      if (isAutoPingerConnectionError(error)) releaseError = error;
       if (transaction) await client.query("ROLLBACK").catch(() => {});
       throw error;
     } finally { client.release(releaseError); }
