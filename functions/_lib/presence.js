@@ -8,6 +8,8 @@ export const PRESENCE_ORIGIN = "https://nishproductions.pages.dev";
 export const PRESENCE_TTL_SECONDS = 45;
 export const PRESENCE_AGGREGATE_CACHE_TTL_SECONDS = 10;
 const PRESENCE_AGGREGATE_CACHE_CONTENTION_WAIT_MS = 100;
+export const PRESENCE_REQUEST_CACHE_TTL_MS = 10_000;
+const publicPresenceRequestCache = globalThis.__nishPublicPresenceRequestCache || (globalThis.__nishPublicPresenceRequestCache = new Map());
 const PRESENCE_SNAPSHOT_READ_ATTEMPTS = 2;
 const PRESENCE_SNAPSHOT_RETRY_MAX_MS = 2_000;
 export const HEARTBEAT_INTERVAL_SECONDS = 15;
@@ -406,44 +408,89 @@ async function readCachedSnapshot(client, { waitForCache } = {}) {
 }
 
 /** Read aggregate telemetry without creating or refreshing a visitor session. */
-export async function readPresenceSnapshot({ env, trustedVercelProxy = false }, dependencies = {}) {
+export async function readPresenceSnapshot(context = {}, dependencies = {}) {
   const logger = dependencies.logger === undefined ? console : dependencies.logger;
-  try {
-    const databaseConfig = presenceDatabaseConfig(env, trustedVercelProxy);
-    if (!databaseConfig) throw presenceError("PRESENCE_DATABASE_NOT_CONFIGURED");
-    const connect = dependencies.withClient || withDatabaseClient;
-    const waitForRetry = dependencies.waitForRetry || (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
-    const random = dependencies.random || Math.random;
-    let cached;
-    for (let attempt = 0; attempt < PRESENCE_SNAPSHOT_READ_ATTEMPTS; attempt++) {
-      try {
-        cached = await connect(databaseConfig.databaseEnv, async client => {
-          await ensurePresenceSchema(client, databaseConfig.databaseUrl);
-          await client.query("BEGIN");
-          try {
-            const result = await readCachedSnapshot(client, { waitForCache: dependencies.waitForCache });
-            await client.query("COMMIT");
-            return result;
-          } catch (error) {
-            await client.query("ROLLBACK").catch(() => {});
-            throw error;
-          }
-        });
-        break;
-      } catch (error) {
-        if (!isDatabaseConnectionError(error) || attempt + 1 >= PRESENCE_SNAPSHOT_READ_ATTEMPTS) throw error;
-        logPresenceFailure(logger, "snapshot-read-retry", error, attempt + 1);
-        await waitForRetry(presenceRetryDelay(error, attempt, random));
+
+  const read = async () => {
+    try {
+      const { env, trustedVercelProxy = false } = context;
+      const databaseConfig = presenceDatabaseConfig(env, trustedVercelProxy);
+      if (!databaseConfig) throw presenceError("PRESENCE_DATABASE_NOT_CONFIGURED");
+      const connect = dependencies.withClient || withDatabaseClient;
+      const waitForRetry = dependencies.waitForRetry || (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
+      const random = dependencies.random || Math.random;
+      let cached;
+      for (let attempt = 0; attempt < PRESENCE_SNAPSHOT_READ_ATTEMPTS; attempt++) {
+        try {
+          cached = await connect(databaseConfig.databaseEnv, async client => {
+            await ensurePresenceSchema(client, databaseConfig.databaseUrl);
+            await client.query("BEGIN");
+            try {
+              const result = await readCachedSnapshot(client, { waitForCache: dependencies.waitForCache });
+              await client.query("COMMIT");
+              return result;
+            } catch (error) {
+              await client.query("ROLLBACK").catch(() => {});
+              throw error;
+            }
+          });
+          break;
+        } catch (error) {
+          if (!isDatabaseConnectionError(error) || attempt + 1 >= PRESENCE_SNAPSHOT_READ_ATTEMPTS) throw error;
+          logPresenceFailure(logger, "snapshot-read-retry", error, attempt + 1);
+          await waitForRetry(presenceRetryDelay(error, attempt, random));
+        }
       }
+      if (!Number.isSafeInteger(cached?.snapshot?.totalVisits) || cached.snapshot.totalVisits < 0) {
+        logPresenceFailure(logger, "snapshot-unavailable", presenceError("PRESENCE_SNAPSHOT_CACHE_NOT_READY"));
+      }
+      return { ...cached.snapshot, observedAt: cached.observedAt, sessionWindowSeconds: PRESENCE_TTL_SECONDS };
+    } catch (error) {
+      logPresenceFailure(logger, "snapshot-read-failed", error);
+      throw error;
     }
-    if (!Number.isSafeInteger(cached?.snapshot?.totalVisits) || cached.snapshot.totalVisits < 0) {
-      logPresenceFailure(logger, "snapshot-unavailable", presenceError("PRESENCE_SNAPSHOT_CACHE_NOT_READY"));
+  };
+
+  const databaseUrl = String(context?.env?.AIVEN_DATABASE_URL || context?.env?.DATABASE_URL || "").trim();
+  const useRequestCache = context?.trustedVercelProxy === true
+    && typeof dependencies.withClient !== "function"
+    && Boolean(databaseUrl);
+  if (!useRequestCache) return read();
+
+  // Reuse the shared aggregate result in a warm Vercel isolate and coalesce
+  // simultaneous home-page/API requests. The database's own cache remains the
+  // cross-isolate source of truth; this short cache avoids one DB connection
+  // for every public page view inside the same warm instance.
+  const key = createHash("sha256").update(databaseUrl, "utf8").digest("hex");
+  const now = Date.now();
+  const previous = publicPresenceRequestCache.get(key);
+  if (previous?.promise) return previous.promise;
+  if (previous?.value && previous.expiresAt > now) return previous.value;
+
+  const entry = { value: null, promise: null, expiresAt: 0 };
+  const promise = read();
+  entry.promise = promise;
+  publicPresenceRequestCache.set(key, entry);
+  if (publicPresenceRequestCache.size > 8) publicPresenceRequestCache.delete(publicPresenceRequestCache.keys().next().value);
+  try {
+    const snapshot = await promise;
+    entry.promise = null;
+    if (!Number.isSafeInteger(snapshot?.totalVisits) || snapshot.totalVisits < 0
+        || !Number.isSafeInteger(snapshot?.liveNow) || snapshot.liveNow < 0) {
+      if (publicPresenceRequestCache.get(key) === entry) publicPresenceRequestCache.delete(key);
+      return snapshot;
     }
-    return { ...cached.snapshot, observedAt: cached.observedAt, sessionWindowSeconds: PRESENCE_TTL_SECONDS };
+    entry.value = snapshot;
+    entry.expiresAt = Date.now() + PRESENCE_REQUEST_CACHE_TTL_MS;
+    return snapshot;
   } catch (error) {
-    logPresenceFailure(logger, "snapshot-read-failed", error);
+    if (publicPresenceRequestCache.get(key) === entry) publicPresenceRequestCache.delete(key);
     throw error;
   }
+}
+
+export function clearPresenceSnapshotRequestCacheForTests() {
+  publicPresenceRequestCache.clear();
 }
 
 async function commitWithSnapshot(client, status = 200, retryAfter = null) {

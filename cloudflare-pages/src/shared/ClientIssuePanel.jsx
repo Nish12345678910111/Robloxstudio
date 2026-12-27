@@ -9,6 +9,7 @@ import {
 import "./service-status.css";
 
 const STATUS_REQUEST_TIMEOUT_MS = 5_000;
+const STATUS_POLL_INTERVAL_MS = 30_000;
 
 function browserStorage() {
   try { return typeof window === "undefined" ? null : window.localStorage; }
@@ -41,23 +42,28 @@ export default function ClientIssuePanel({ endpoint = "/api/public-service-statu
   const [loading, setLoading] = useState(true);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const lastGoodSnapshot = useRef(null);
-  const services = useMemo(() => snapshot?.services || [], [snapshot]);
+  const issues = useMemo(() => snapshot?.issues || [], [snapshot]);
   const activeCount = snapshot?.activeCount || 0;
-  const hasUnverifiedServices = services.some(service => service.status === "unverified");
-  const hasReportedProblems = activeCount > 0 || services.some(service => ["degraded", "unavailable"].includes(service.status));
-  const hasIncompleteStatus = services.some(service => ["unverified", "not_configured"].includes(service.status));
+  const unverifiedCount = snapshot?.unverifiedCount || 0;
   const statusText = serviceStatusSummary(snapshot, snapshotSource, loading);
   const footerMessage = snapshotSource === "cached"
-    ? "Live check failed; this is the last saved result. Current health may differ."
+    ? "Live check failed; showing only last-known incidents. Current health may differ."
     : snapshotSource === "offline" && !loading
-      ? "Live status is offline; services are marked unknown and will retry."
-      : hasUnverifiedServices
-        ? "Some checks could not confirm current health; updates will retry automatically."
-        : "Updates automatically every 15 seconds.";
+      ? "Live status is offline; current production health is unknown and will retry."
+      : unverifiedCount > 0
+        ? "Only reported issues are listed; some production checks are unverified."
+        : "Showing reported issues and recent recoveries. Updates automatically every 30 seconds.";
   const updatedMessage = snapshotSource === "cached"
     ? `Last successful check ${formatTime(snapshot.checkedAt)}`
-    : snapshotSource === "offline" ? "No saved status on this device"
-      : snapshot?.checkedAt ? `Updated ${formatTime(snapshot.checkedAt)}` : "";
+    : snapshotSource === "offline" ? "No saved incident list on this device"
+      : snapshot?.checkedAt ? `Checked ${formatTime(snapshot.checkedAt)}` : "";
+  const emptyMessage = snapshotSource === "offline"
+    ? loading ? "Checking for production incidents…" : "Nish production health could not be verified; no incident list is available."
+    : snapshotSource === "cached"
+      ? "The last successful check recorded no incidents. Current health may differ."
+      : unverifiedCount > 0
+        ? "No active incidents are recorded. Some production checks are unverified."
+        : "No active incidents are recorded.";
 
   useEffect(() => {
     let mounted = true;
@@ -102,7 +108,7 @@ export default function ClientIssuePanel({ endpoint = "/api/public-service-statu
     };
 
     void load();
-    const interval = window.setInterval(load, 15_000);
+    const interval = window.setInterval(load, STATUS_POLL_INTERVAL_MS);
     const onFocus = () => { if (document.visibilityState !== "hidden") void load(); };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
@@ -115,28 +121,28 @@ export default function ClientIssuePanel({ endpoint = "/api/public-service-statu
     };
   }, [endpoint, refreshNonce]);
 
-  return <aside className={`client-issue-panel${snapshotSource !== "live" ? ` is-${snapshotSource}` : ""}`} aria-label="Production service status">
+  return <aside className={`client-issue-panel${snapshotSource !== "live" ? ` is-${snapshotSource}` : ""}`} aria-label="Production issues">
     <div className="client-issue-panel-heading">
-      <div><p>PRODUCTION STATUS <i /></p><h2>Service status</h2></div>
-      <span className={`client-issue-summary${hasReportedProblems ? " has-issues" : ""}${hasIncompleteStatus && !hasReportedProblems ? " is-incomplete" : ""}${snapshotSource !== "live" ? " is-stale" : ""}`}>
+      <div><p>PRODUCTION STATUS <i /></p><h2>Reported incidents</h2></div>
+      <span className={`client-issue-summary${activeCount ? " has-issues" : ""}${snapshotSource === "live" && !activeCount && unverifiedCount > 0 ? " is-incomplete" : ""}${snapshotSource !== "live" ? " is-stale" : ""}`}>
         <i aria-hidden="true" />{statusText}
       </span>
     </div>
-    <div className="client-issue-scroll" role="region" aria-label="Service availability details" aria-live="polite" aria-relevant="text" aria-busy={loading} tabIndex={0}>
-      {services.length ? <ol>
-        {services.map(service => <li key={service.id} className={`client-issue-row is-${service.status}`}>
+    <div className="client-issue-scroll" role="region" aria-label="Reported production incidents" aria-live="polite" aria-relevant="text" aria-busy={loading} tabIndex={0}>
+      {issues.length ? <ol>
+        {issues.map(issue => <li key={issue.id} className={`client-issue-row is-${issue.displayStatus}`}>
           <span className="client-issue-dot" aria-hidden="true" />
-          <span className="client-issue-copy"><b>{service.label}</b><small>{service.message}</small></span>
+          <span className="client-issue-copy"><b>{issue.label}</b><small>{issue.message}</small></span>
           <span className="client-issue-meta">
-            <b>{serviceStatusLabel(service.status, snapshotSource)}</b>
-            <time dateTime={isoTime(service.checkedAt)}>{formatTime(service.checkedAt)}</time>
+            <b>{serviceStatusLabel(issue.displayStatus, snapshotSource)}</b>
+            <time dateTime={isoTime(issue.updatedAt)}>{formatTime(issue.updatedAt)}</time>
           </span>
         </li>)}
-      </ol> : <p className="client-issue-empty"><span aria-hidden="true">!</span>Service health is unknown until a status check succeeds.</p>}
+      </ol> : <p className="client-issue-empty"><span aria-hidden="true">!</span>{emptyMessage}</p>}
     </div>
     <div className="client-issue-panel-foot">
       <div><p>{footerMessage}</p><span className="client-issue-updated">{updatedMessage}</span></div>
-      <button type="button" onClick={() => { setLoading(true); setRefreshNonce(current => current + 1); }} disabled={loading} aria-label="Refresh service status">{loading ? "Checking…" : "Refresh"}</button>
+      <button type="button" onClick={() => { setLoading(true); setRefreshNonce(current => current + 1); }} disabled={loading} aria-label="Refresh production issues">{loading ? "Checking…" : "Refresh"}</button>
     </div>
   </aside>;
 }

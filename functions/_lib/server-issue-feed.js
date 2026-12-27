@@ -9,6 +9,26 @@ const ISSUE_COPY = Object.freeze({
     message: "Account access could not be verified. Sign-in and account-only actions may be paused.",
     severity: "error",
   }),
+  database: Object.freeze({
+    label: "Nish Database",
+    message: "The Nish database health check failed. Database-backed account and Auto Pinger actions may be affected.",
+    severity: "error",
+  }),
+  nish_server_us: Object.freeze({
+    label: "Nish Server 1",
+    message: "The authenticated Auto Pinger health check confirmed Nish Server 1 is unavailable.",
+    severity: "error",
+  }),
+  nish_server_us_2: Object.freeze({
+    label: "Nish Server 2",
+    message: "The authenticated Auto Pinger health check confirmed Nish Server 2 is unavailable.",
+    severity: "error",
+  }),
+  nish_server_us_3: Object.freeze({
+    label: "Nish Server 3",
+    message: "The authenticated Auto Pinger health check confirmed Nish Server 3 is unavailable.",
+    severity: "error",
+  }),
   file_vault: Object.freeze({
     label: "Private file access",
     message: "Private file access is temporarily unavailable. File and memory actions are paused.",
@@ -55,7 +75,12 @@ const ISSUE_COPY = Object.freeze({
     severity: "warning",
   }),
 });
-const ALLOWED_CODES = new Set(["service_unavailable"]);
+const SPECIAL_ISSUE_CODES = new Map([
+  ["database", "database_unavailable"],
+  ["nish_server_us", "server_health_unavailable"],
+  ["nish_server_us_2", "server_health_unavailable"],
+  ["nish_server_us_3", "server_health_unavailable"],
+]);
 const ROOT = globalThis;
 const issueState = ROOT.__ncpServerIssueFeed || (ROOT.__ncpServerIssueFeed = new Map());
 const schemaTasks = ROOT.__ncpServerIssueSchemaTasks || (ROOT.__ncpServerIssueSchemaTasks = new Map());
@@ -73,8 +98,12 @@ const TABLE_SQL = `CREATE TABLE IF NOT EXISTS nish_server_issue_feed (
 )`;
 
 function validIssue(service, code) {
-  return typeof service === "string" && Object.hasOwn(ISSUE_COPY, service)
-    && typeof code === "string" && ALLOWED_CODES.has(code);
+  if (typeof service !== "string" || !Object.hasOwn(ISSUE_COPY, service) || typeof code !== "string") return false;
+  return code === (SPECIAL_ISSUE_CODES.get(service) || "service_unavailable");
+}
+
+export function isValidServerIssue(service, code) {
+  return validIssue(service, code);
 }
 
 function safeTime(value, fallback = Date.now()) {
