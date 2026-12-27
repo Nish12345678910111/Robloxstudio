@@ -1904,10 +1904,13 @@ export default function TempAIChatPage() {
         interrupted: true,
         ...(workflowState ? { workflowState } : {}),
       }));
-      if (timeoutMessage || reason?.name !== "AbortError") {
-        const failureMessage = timeoutMessage || (typeof reason?.message === "string" && reason.message.trim()
-          ? aiStreamErrorMessage({ message: reason.message })
-          : `${failureText} Please retry.`);
+      const serviceInterrupted = getClientIssuesSnapshot().some(issue => issue.id === "ai_chat:service_unavailable" && issue.status === "active");
+      if (timeoutMessage || reason?.name !== "AbortError" || serviceInterrupted) {
+        const failureMessage = timeoutMessage || (reason?.name === "AbortError"
+          ? "The request was interrupted. Continue to resume the task."
+          : typeof reason?.message === "string" && reason.message.trim()
+            ? aiStreamErrorMessage({ message: reason.message })
+            : `${failureText} Please retry.`);
         const savedHandoffResults = Array.isArray(workflowState?.clientToolResults) && workflowState.clientToolResults.length > 0;
         setError(`${failureMessage}${savedHandoffResults ? " Completed browser-tool results are saved; continue to resume the task without repeating them." : ""}`);
         await persistWorkflowState();
