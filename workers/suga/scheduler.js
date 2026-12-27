@@ -1,7 +1,21 @@
-import { createAutoPingerStore } from "./storage.js";
+import { createAutoPingerStore, isAutoPingerConnectionError } from "./storage.js";
 import { pingTarget } from "./security.js";
 import { getAutoPingerWorkerRegion, getAutoPingerWorkerRegions, isAutoPingerUsServer } from "./regions.js";
 import { createAutoPingerProcessResourceBudget } from "./processResourceBudget.js";
+
+const DATABASE_RETRY_BASE_MS = 15_000;
+const DATABASE_RETRY_MAX_MS = 60_000;
+const DATABASE_RETRY_JITTER_FRACTION = 0.2;
+
+function databaseRetryDelay(backoffAttempt, pollIntervalMs, random = Math.random) {
+  const exponent = Math.max(0, Math.min(8, backoffAttempt - 1));
+  const baseMs = Math.min(DATABASE_RETRY_MAX_MS, Math.max(DATABASE_RETRY_BASE_MS, pollIntervalMs) * (2 ** exponent));
+  const randomValue = Number(random());
+  const jitterMs = Number.isFinite(randomValue) && randomValue >= 0 && randomValue <= 1
+    ? Math.floor(baseMs * DATABASE_RETRY_JITTER_FRACTION * randomValue)
+    : 0;
+  return Math.min(DATABASE_RETRY_MAX_MS, baseMs + jitterMs);
+}
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number(value);
@@ -83,6 +97,8 @@ export function createSugaScheduler({
   let missingDatabaseLogged = false;
   let databaseConnectedLogged = false;
   let databaseFailureLogged = false;
+  let databaseRetryAttempt = 0;
+  let databaseRetryAt = 0;
   let lastResourcePressureLogged = "";
 
   async function tick() {
@@ -105,10 +121,24 @@ export function createSugaScheduler({
       if (!database) {
         databaseConnectedLogged = false;
         databaseFailureLogged = false;
+        databaseRetryAttempt = 0;
+        databaseRetryAt = 0;
         return { skipped: false, scannedDatabases: 0, claimed: 0, completed: 0 };
+      }
+      const retryRemainingMs = Number(databaseRetryAt) - Number(clock());
+      if (Number.isFinite(retryRemainingMs) && retryRemainingMs > 0) {
+        return {
+          skipped: true,
+          databaseBackoff: true,
+          retryInMs: Math.ceil(retryRemainingMs),
+          scannedDatabases: 0,
+          claimed: 0,
+          completed: 0,
+        };
       }
       let rows = [];
       let scannedDatabases = 1;
+      let retryInMs = 0;
       try {
         await store.ensureDatabaseSchema(database, true);
         rows = await store.claimDueMonitors(database, config.maxBufferedMonitors, {
@@ -120,10 +150,27 @@ export function createSugaScheduler({
         if (!databaseConnectedLogged) log("info", { event: "database-connected", databaseKey: database.key });
         databaseConnectedLogged = true;
         databaseFailureLogged = false;
+        databaseRetryAttempt = 0;
+        databaseRetryAt = 0;
       } catch (error) {
         if (!databaseFailureLogged) log("warn", { event: "database-scan-skipped", databaseKey: database.key, error });
         databaseConnectedLogged = false;
         databaseFailureLogged = true;
+        if (isAutoPingerConnectionError(error)) {
+          databaseRetryAttempt = Math.min(databaseRetryAttempt + 1, 16);
+          retryInMs = databaseRetryDelay(databaseRetryAttempt, config.pollIntervalMs, random);
+          databaseRetryAt = Number(clock()) + retryInMs;
+          log("warn", {
+            event: "database-retry-scheduled",
+            databaseKey: database.key,
+            error,
+            backoffAttempt: databaseRetryAttempt,
+            retryInMs,
+          });
+        } else {
+          databaseRetryAttempt = 0;
+          databaseRetryAt = 0;
+        }
       }
       const due = Array.from(rows || []).slice(0, config.maxBufferedMonitors);
 
@@ -154,7 +201,13 @@ export function createSugaScheduler({
           log("warn", { event: "ping-result-save-failed", error });
         }
       });
-      return { skipped: false, scannedDatabases, claimed: due.length, completed };
+      return {
+        skipped: false,
+        scannedDatabases,
+        claimed: due.length,
+        completed,
+        ...(retryInMs > 0 ? { retryInMs } : {}),
+      };
     } finally { ticking = false; }
   }
 
@@ -192,7 +245,12 @@ export function createSugaScheduler({
         if (result.claimed) log("info", { event: "batch-complete", ...result });
       }
       const elapsed = Math.max(0, Number(clock()) - startedAt);
-      await waitFor(Math.max(0, config.pollIntervalMs - elapsed), signal);
+      const cadenceWaitMs = Math.max(0, config.pollIntervalMs - elapsed);
+      const retryWaitMs = Number(result.retryInMs);
+      const waitMs = Number.isFinite(retryWaitMs) && retryWaitMs > 0
+        ? Math.min(cadenceWaitMs > 0 ? cadenceWaitMs : config.pollIntervalMs, retryWaitMs)
+        : cadenceWaitMs;
+      await waitFor(waitMs, signal);
     }
     return { stopped: true };
   }

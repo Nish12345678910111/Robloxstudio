@@ -919,17 +919,29 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
     connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
   };
   const logs = [];
+  let now = Date.UTC(2026, 11, 12, 12, 0, 0);
   let available = false;
   let claims = 0;
+  const savedResults = [];
+  const dueMonitor = {
+    id: "11111111-1111-4111-8111-111111111111",
+    targetUrl: "https://status.example/health",
+    method: "GET",
+    serverRegion: "us",
+  };
   const scheduler = createTestScheduler({
     env: {},
+    clock: () => now,
+    random: () => 0,
     store: {
       discoverDatabase: () => database,
       ensureDatabaseSchema: async () => {
         if (!available) throw Object.assign(new Error("too many PostgreSQL connections"), { code: "53300" });
       },
-      claimDueMonitors: async () => { claims++; return []; },
+      claimDueMonitors: async () => { claims++; return [dueMonitor]; },
+      recordPingResult: async (_database, id) => { savedResults.push(id); return true; },
     },
+    ping: async () => ({ result: "http_response", statusCode: 200, latencyMs: 12, checkedAt: new Date(now).toISOString() }),
     logger: {
       info: (...args) => logs.push(args),
       warn: (...args) => logs.push(args),
@@ -937,8 +949,12 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
   });
 
   await scheduler.tick();
-  await scheduler.tick();
+  now += 10_000;
+  const deferred = await scheduler.tick();
+  assert.equal(deferred.databaseBackoff, true, "capacity failures defer another connection attempt during the cooldown");
+  assert.equal(claims, 0);
   available = true;
+  now += 5_000;
   await scheduler.tick();
 
   const failures = logs.filter(args => logFields(args).event === "database-scan-skipped");
@@ -949,10 +965,134 @@ test("Suga confirms Aiven connectivity with safe logs and suppresses repeated co
     databaseKey: "AIVEN_DATABASE_URL",
     error: { name: "Error", code: "53300" },
   });
+  const retries = logs.filter(args => logFields(args).event === "database-retry-scheduled");
+  assert.deepEqual(retries.map(logFields), [{
+    event: "database-retry-scheduled",
+    databaseKey: "AIVEN_DATABASE_URL",
+    error: { name: "Error", code: "53300" },
+    backoffAttempt: 1,
+    retryInMs: 15_000,
+  }]);
   assert.deepEqual(connected.map(logFields), [{ event: "database-connected", databaseKey: "AIVEN_DATABASE_URL" }]);
   assert.ok(logs.every(args => args.length === 1 && /^\[us-auto-pinger\] \{/.test(args[0])));
   assert.equal(claims, 1);
+  assert.deepEqual(savedResults, [dueMonitor.id], "due work remains claimable and its result is saved after database recovery");
   assert.doesNotMatch(JSON.stringify(logs), /secret|account-db\.aivencloud\.com|postgres:\/\//);
+});
+
+test("Auto Pinger backs off PostgreSQL capacity failures exponentially without reconnecting on every poll", async () => {
+  const logs = [];
+  const database = { key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" };
+  let now = Date.UTC(2026, 11, 12, 12, 0, 0);
+  let connectionAttempts = 0;
+  const scheduler = createTestScheduler({
+    env: {},
+    clock: () => now,
+    random: () => 1,
+    store: {
+      discoverDatabase: () => database,
+      ensureDatabaseSchema: async () => {
+        connectionAttempts++;
+        throw Object.assign(new Error("remaining connection slots are reserved"), { code: "53300" });
+      },
+      claimDueMonitors: async () => { throw new Error("claim must not run after schema connection failure"); },
+    },
+    logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
+  });
+
+  const first = await scheduler.tick();
+  assert.equal(first.scannedDatabases, 1);
+  assert.equal(connectionAttempts, 1);
+  now += 10_000;
+  const deferred = await scheduler.tick();
+  assert.deepEqual({ databaseBackoff: deferred.databaseBackoff, retryInMs: deferred.retryInMs }, {
+    databaseBackoff: true,
+    retryInMs: 8_000,
+  });
+  assert.equal(connectionAttempts, 1, "the normal 10-second polling tick does not make another connection during cooldown");
+
+  now += 8_000;
+  await scheduler.tick();
+  now += 36_000;
+  await scheduler.tick();
+  now += 60_000;
+  await scheduler.tick();
+  assert.equal(connectionAttempts, 4);
+  assert.deepEqual(logs.filter(args => logFields(args).event === "database-retry-scheduled").map(args => logFields(args).retryInMs), [
+    18_000,
+    36_000,
+    60_000,
+    60_000,
+  ], "jitter is bounded and the cooldown never exceeds 60 seconds");
+  assert.doesNotMatch(JSON.stringify(logs), /secret|postgres:/);
+});
+
+test("transient DNS errors with incomplete codes also enter the scheduler cooldown", async () => {
+  const logs = [];
+  const scheduler = createTestScheduler({
+    env: {},
+    clock: () => Date.UTC(2026, 11, 12, 12, 0, 0),
+    random: () => 0,
+    store: {
+      discoverDatabase: () => ({ key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" }),
+      ensureDatabaseSchema: async () => { throw Object.assign(new Error("getaddrinfo EAI_AGAIN database.invalid"), { code: "unknown" }); },
+    },
+    logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) },
+  });
+
+  await scheduler.tick();
+  const retry = logs.map(logFields).find(fields => fields.event === "database-retry-scheduled");
+  assert.deepEqual(retry, {
+    event: "database-retry-scheduled",
+    databaseKey: "AIVEN_DATABASE_URL",
+    error: { name: "Error", code: "unknown" },
+    backoffAttempt: 1,
+    retryInMs: 15_000,
+  });
+  assert.doesNotMatch(JSON.stringify(logs), /secret|postgres:/);
+});
+
+test("scheduler run loop wakes at a randomized retry deadline instead of the next poll boundary", async () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const waits = [];
+  const controller = new AbortController();
+  const database = { key: "AIVEN_DATABASE_URL", connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require" };
+  let now = Date.UTC(2026, 11, 12, 12, 0, 0);
+  let schemaAttempts = 0;
+  const scheduler = createTestScheduler({
+    env: { AUTO_PINGER_POLL_INTERVAL_MS: "10000" },
+    clock: () => now,
+    random: () => 0,
+    store: {
+      discoverDatabase: () => database,
+      ensureDatabaseSchema: async () => {
+        schemaAttempts++;
+        if (schemaAttempts === 1) throw Object.assign(new Error("too many PostgreSQL connections"), { code: "53300" });
+      },
+      claimDueMonitors: async () => {
+        controller.abort();
+        return [];
+      },
+    },
+    logger: { info() {}, warn() {} },
+  });
+
+  globalThis.setTimeout = (callback, milliseconds) => {
+    waits.push(milliseconds);
+    now += milliseconds;
+    queueMicrotask(callback);
+    return { unref() {} };
+  };
+  globalThis.clearTimeout = () => {};
+  try {
+    assert.deepEqual(await scheduler.run({ signal: controller.signal }), { stopped: true });
+    assert.equal(schemaAttempts, 2);
+    assert.deepEqual(waits, [10_000, 5_000], "the second connection is attempted at 15 seconds, not rounded up to 20 seconds");
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
 });
 
 test("PostgreSQL connection exhaustion is not storage-full and failed claim clients are discarded before recovery", async () => {
@@ -1023,7 +1163,36 @@ test("PostgreSQL connection exhaustion is not storage-full and failed claim clie
   await store.close();
 });
 
-test("Suga replaces a pool after connection-limit rejection and retries schema setup once", async () => {
+test("Suga does not make an immediate second worker connection attempt after PostgreSQL reports full capacity", async () => {
+  const database = {
+    key: "AIVEN_DATABASE_URL",
+    connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
+  };
+  let poolCreations = 0;
+  let connectAttempts = 0;
+  let endedPools = 0;
+  const poolFactory = () => {
+    poolCreations++;
+    return {
+      on() {},
+      async connect() {
+        connectAttempts++;
+        throw Object.assign(new Error("too many PostgreSQL connections"), { code: "53300" });
+      },
+      async end() { endedPools++; },
+    };
+  };
+  const store = createAutoPingerStore({ poolFactory, logger: { warn() {} } });
+
+  await assert.rejects(() => store.ensureDatabaseSchema(database, true), error => error.code === "53300");
+  assert.equal(connectAttempts, 1, "the scheduler owns the longer cooldown for a worker capacity rejection");
+  assert.equal(poolCreations, 1, "a refused server connection does not churn a valid empty pool");
+  assert.equal(endedPools, 0);
+  await store.close();
+  assert.equal(endedPools, 1);
+});
+
+test("Suga replaces a pool after a transient DNS failure and retries schema setup once", async () => {
   const database = {
     key: "AIVEN_DATABASE_URL",
     connectionString: "postgres://account:secret@account-db.aivencloud.com/accounts?sslmode=require",
@@ -1038,7 +1207,7 @@ test("Suga replaces a pool after connection-limit rejection and retries schema s
       async query() { return { rows: [] }; },
       async connect() {
         connectAttempts++;
-        if (generation === 1) throw Object.assign(new Error("too many PostgreSQL connections"), { code: "53300" });
+        if (generation === 1) throw Object.assign(new Error("temporary DNS lookup failure"), { code: "ENOTFOUND" });
         return { async query() { return { rows: [] }; }, release() {} };
       },
       async end() { endedPools++; },
@@ -1092,7 +1261,7 @@ test("Suga claims only the three supported US instance lanes and filters legacy 
   assert.equal(poolOptionsSeen[0].max, 1);
   assert.equal(poolOptionsSeen[0].idleTimeoutMillis, 30_000);
   assert.equal(poolOptionsSeen[0].maxLifetimeSeconds, 5 * 60 * 60);
-  assert.equal(poolOptionsSeen[0].options, undefined);
+  assert.equal(poolOptionsSeen[0].options, "-c idle_session_timeout=60s");
   assert.ok(statements.some(item => typeof item === "object" && item.sql.includes("ADD COLUMN IF NOT EXISTS ping_region")));
   await store.close();
 });

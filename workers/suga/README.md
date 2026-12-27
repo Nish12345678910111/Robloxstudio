@@ -120,14 +120,28 @@ deleting saved targets or history. Use a role allowed to create/alter the table 
 indexes and read, insert, update, and delete rows.
 
 Each of the three worker processes keeps one process-local PostgreSQL pool capped at one
-connection, so the combined Render service uses at most three Auto Pinger worker sockets.
-Idle worker clients close after 30 seconds; the five-hour lifetime rotates a client only
-after its active query releases it. The Vercel API also caps each warm isolate at one
-shared pool for account and Auto Pinger operations. These settings keep worker usage below
-the 15-connection planning target without opening 15 sockets per process. A repository
-pool cap cannot guarantee a fleet-wide total across multiple Render replicas or Vercel
-isolates, because each process owns its own pool; verify that aggregate against provider
-connection metrics and deployment scaling before claiming a global 15-connection cap.
+connection. With one Render replica, the Auto Pinger workers therefore contribute at most
+three live sockets; each additional replica can add up to three more. Idle worker clients
+close locally after 30 seconds, with PostgreSQL's 60-second `idle_session_timeout` as a
+safety net if a process is suspended before its local timer runs. The five-hour lifetime
+rotates a client only after its active query releases it; these idle cleanup settings do
+not terminate checked-out work. The Vercel API shares one pool per warm isolate between
+account and Auto Pinger operations and closes idle clients after five seconds.
+
+When PostgreSQL rejects a worker connection for capacity (`53300`), the worker does not
+immediately open a second socket. It stops new queue claims for a jittered cooldown that
+starts at 15 seconds (or the configured polling interval if longer), grows exponentially,
+and is capped at 60 seconds. The cooldown does not cancel in-flight checks or forcibly
+close an active database query; transient DNS/connect errors also use bounded retries.
+This reduces poll-driven reconnect bursts but cannot reclaim sessions owned by other
+processes.
+
+Treat approximately 15 connections as a fleet planning budget, not a repository-enforced
+global limit. Worker usage is bounded per replica, while Vercel's pool count depends on
+warm isolates and other clients may use the same PostgreSQL service. For that budget,
+keep Render at one replica unless provider metrics justify scaling, and verify the
+aggregate using the database connection dashboard and deployment scaling before
+claiming a global cap.
 
 Telegram's durable business data can use a Render disk mounted at `/data` with
 `BUSINESS_DB_PATH=/data/nish-business.sqlite`; without persistent storage, local state
