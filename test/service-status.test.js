@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyBackendApiPath, getServerIssueCopy, readServerIssues, reportServerIssue, resolveServerIssue } from "../functions/_lib/server-issue-feed.js";
+import { classifyBackendApiPath, getServerIssueCopy, isValidServerIssue, readServerIssues, reportServerIssue, resolveServerIssue } from "../functions/_lib/server-issue-feed.js";
 import { clearServiceStatusCacheForTests, onRequestGet } from "../functions/api/service-status.js";
 import { observeAIServiceResponse } from "../app/api/service-issue-monitor.js";
 
@@ -33,7 +33,7 @@ test("service status requires the trusted Pages proxy and valid connection key",
   assert.equal(invalidKey.status, 404);
 });
 
-test("status snapshot reports fixed shared categories and excludes request, provider, and database details", async () => {
+test("status snapshot lists only real incidents, distinct database health, and fixed customer copy", async () => {
   clearServiceStatusCacheForTests();
   const now = Date.now();
   const env = {
@@ -62,18 +62,169 @@ test("status snapshot reports fixed shared categories and excludes request, prov
   assert.equal(snapshot.ok, true);
   assert.equal(snapshot.checkedAt, new Date(now).toISOString());
   assert.equal(snapshot.status, "issues");
-  assert.equal(snapshot.activeCount, 2, "degraded file-vault check and allowlisted AI issue are reported");
+  assert.equal(snapshot.activeCount, 2, "only the degraded file-vault check and allowlisted AI issue are listed");
   assert.deepEqual(snapshot.issues.map(issue => issue.service).sort(), ["ai_chat", "file_vault"]);
-  assert.equal(snapshot.services.find(service => service.id === "account").status, "available");
+  assert.equal(snapshot.services.find(service => service.id === "database").status, "available");
   assert.equal(snapshot.services.find(service => service.id === "file_vault").status, "degraded");
   assert.equal(snapshot.services.find(service => service.id === "ai_chat").status, "unavailable");
-  assert.equal(snapshot.services.find(service => service.id === "free_ai").status, "unverified");
+  assert.equal(snapshot.services.some(service => service.id === "free_ai"), false, "unverified production services are not emitted as rows");
+  assert.equal(snapshot.services.some(service => service.id === "account"), false, "the database probe is not mislabeled as account health");
   assert.doesNotMatch(text, /private-user|private-password|postgres:\/\/|db\.invalid|vault\.invalid|provider|model|request body|raw|password=|private-connection-key|raw-user-query/);
-  assert.equal(scheduled.length, 2, "only fixed account and private-file health outcomes schedule updates");
+  assert.equal(scheduled.length, 1, "only the confirmed degraded file-vault outcome is scheduled");
 });
 
-test("issue-feed fallback accepts only a fixed service/category pair and emits sanitized diagnostics", async () => {
+test("database health failures are reported without calling Nish Servers down", async () => {
+  clearServiceStatusCacheForTests();
   const now = Date.now();
+  const env = {
+    DATABASE_CONNECTION_KEY: CONNECTION_KEY,
+    DATABASE_URL: "postgres://private-user:private-password@db.invalid/nish",
+  };
+  const scheduled = [];
+  const response = await onRequestGet({
+    request: trustedStatusRequest(),
+    env,
+    now: () => now,
+    dbHealthImpl: async () => ({ ok: false }),
+    vaultHealthImpl: async () => ({ status: "not_configured" }),
+    readIssuesImpl: async () => [],
+    scheduleImpl: task => scheduled.push(task),
+  });
+  const snapshot = await response.json();
+  assert.equal(snapshot.services.find(service => service.id === "database").status, "unavailable");
+  assert.deepEqual(snapshot.issues.map(issue => [issue.service, issue.code, issue.displayStatus]), [
+    ["database", "database_unavailable", "unavailable"],
+  ]);
+  assert.match(snapshot.issues[0].message, /database health check failed/i);
+  assert.doesNotMatch(snapshot.issues[0].message, /Nish Server|Auto Pinger server is down/i);
+  assert.equal(scheduled.length, 1);
+});
+
+test("only a valid combined Auto Pinger health result confirms and names a failed Nish Server", async () => {
+  clearServiceStatusCacheForTests();
+  const now = Date.now();
+  const env = {
+    DATABASE_CONNECTION_KEY: CONNECTION_KEY,
+    DATABASE_URL: "postgres://private-user:private-password@db.invalid/nish",
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URL: "https://auto-ping.example/health/autopinger",
+    AUTO_PINGER_AUTH_KEY: "server-health-key-".padEnd(64, "a"),
+  };
+  const scheduled = [];
+  const probedRegions = [];
+  const response = await onRequestGet({
+    request: trustedStatusRequest(),
+    env,
+    now: () => now,
+    dbHealthImpl: async () => ({ ok: true }),
+    vaultHealthImpl: async () => ({ status: "not_configured" }),
+    readIssuesImpl: async () => [],
+    probeHealthImpl: async (_url, region, options) => {
+      probedRegions.push(region);
+      if (region === "us-2") {
+        options.onDiagnostic({
+          httpStatus: 200,
+          contentType: "application/json",
+          failure: "worker_unavailable",
+          identity: { serviceMatches: true, regionMatches: true },
+        });
+        return { status: "unavailable", checkedAt: new Date(now).toISOString() };
+      }
+      options.onDiagnostic({
+        httpStatus: 200,
+        contentType: "application/json",
+        accepted: true,
+        identity: { serviceMatches: true, regionMatches: true },
+      });
+      return { status: "healthy", checkedAt: new Date(now).toISOString() };
+    },
+    scheduleImpl: task => scheduled.push(task),
+  });
+  const snapshot = await response.json();
+  assert.deepEqual(probedRegions.sort(), ["us", "us-2", "us-3"]);
+  assert.equal(snapshot.services.find(service => service.id === "database").status, "available");
+  assert.equal(snapshot.services.find(service => service.id === "nish_server_us").status, "available");
+  assert.equal(snapshot.services.find(service => service.id === "nish_server_us_2").status, "unavailable");
+  assert.equal(snapshot.services.find(service => service.id === "nish_server_us_3").status, "available");
+  assert.deepEqual(snapshot.issues.map(issue => [issue.service, issue.label, issue.code, issue.displayStatus]), [
+    ["nish_server_us_2", "Nish Server 2", "server_health_unavailable", "unavailable"],
+  ]);
+  assert.match(snapshot.issues[0].message, /authenticated Auto Pinger health check confirmed Nish Server 2/i);
+  assert.doesNotMatch(JSON.stringify(snapshot), /auto-ping\.example|server-health-key|postgres:\/\/|private-password/);
+  assert.equal(scheduled.length, 1);
+});
+
+test("unavailable or misconfigured Auto Pinger checks remain unverified, not server outages", async () => {
+  clearServiceStatusCacheForTests();
+  const now = Date.now();
+  const env = {
+    DATABASE_CONNECTION_KEY: CONNECTION_KEY,
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URLS: "not-a-valid-health-url",
+    AUTO_PINGER_AUTH_KEY: "server-health-key-".padEnd(64, "a"),
+  };
+  const scheduled = [];
+  const response = await onRequestGet({
+    request: trustedStatusRequest(),
+    env,
+    now: () => now,
+    dbConfiguredImpl: () => false,
+    vaultHealthImpl: async () => ({ status: "not_configured" }),
+    readIssuesImpl: async () => [],
+    probeHealthImpl: async () => ({ status: "unavailable" }),
+    scheduleImpl: task => scheduled.push(task),
+  });
+  const snapshot = await response.json();
+  assert.equal(snapshot.activeCount, 0);
+  assert.equal(snapshot.issues.length, 0);
+  assert.equal(snapshot.unverifiedCount, 3);
+  assert.ok(snapshot.services.filter(service => service.id.startsWith("nish_server_")).every(service => service.status === "unverified"));
+  assert.equal(scheduled.length, 0);
+});
+
+test("healthy database and server checks resolve persisted incidents explicitly", async () => {
+  clearServiceStatusCacheForTests();
+  const now = Date.now();
+  const env = {
+    DATABASE_CONNECTION_KEY: CONNECTION_KEY,
+    DATABASE_URL: "postgres://private-user:private-password@db.invalid/nish",
+    AUTO_PINGER_REGIONS: "us",
+    AUTO_PINGER_HEALTH_URL: "https://auto-ping.example/health/autopinger",
+    AUTO_PINGER_AUTH_KEY: "server-health-key-".padEnd(64, "a"),
+  };
+  const scheduled = [];
+  const response = await onRequestGet({
+    request: trustedStatusRequest(),
+    env,
+    now: () => now,
+    dbHealthImpl: async () => ({ ok: true }),
+    vaultHealthImpl: async () => ({ status: "not_configured" }),
+    readIssuesImpl: async () => [
+      { service: "database", code: "database_unavailable", status: "active", firstSeenAt: now - 60_000, updatedAt: now - 10_000 },
+      { service: "nish_server_us_2", code: "server_health_unavailable", status: "active", firstSeenAt: now - 30_000, updatedAt: now - 5_000 },
+    ],
+    probeHealthImpl: async (_url, _region, options) => {
+      options.onDiagnostic({ accepted: true, httpStatus: 200, contentType: "application/json", identity: { serviceMatches: true, regionMatches: true } });
+      return { status: "healthy", checkedAt: new Date(now).toISOString() };
+    },
+    scheduleImpl: task => scheduled.push(task),
+  });
+  const snapshot = await response.json();
+  assert.equal(snapshot.activeCount, 0);
+  assert.deepEqual(snapshot.issues.map(issue => [issue.service, issue.status, issue.displayStatus]).sort(), [
+    ["database", "resolved", "recovered"],
+    ["nish_server_us_2", "resolved", "recovered"],
+  ]);
+  assert.ok(snapshot.issues.every(issue => issue.firstSeenAt < issue.updatedAt));
+  assert.equal(scheduled.length, 2);
+});
+
+test("issue-feed fallback accepts only reviewed database/server categories and emits sanitized diagnostics", async () => {
+  const now = Date.now();
+  assert.equal(isValidServerIssue("database", "database_unavailable"), true);
+  assert.equal(isValidServerIssue("database", "service_unavailable"), false);
+  assert.equal(isValidServerIssue("nish_server_us_2", "server_health_unavailable"), true);
+  assert.equal(isValidServerIssue("nish_server_us_2", "service_unavailable"), false);
   const warnings = [];
   const oldWarn = console.warn;
   console.warn = (...args) => warnings.push(args);

@@ -9,7 +9,8 @@ import { reportClientIssue, resolveClientIssue } from "./client-issue-feed.js";
 
 const CLOUDFLARE_SITE = "https://nishproductions.pages.dev";
 const PUBLIC_PRESENCE_SNAPSHOT_ENDPOINT = "/api/public-presence-snapshot";
-const PUBLIC_PRESENCE_POLL_MS = 10_000;
+const PUBLIC_PRESENCE_POLL_MS = 30_000;
+const PUBLIC_PRESENCE_REQUEST_TIMEOUT_MS = 5_000;
 const PRESENCE_SERVICE_KEYS = Object.freeze(["devtools", "aichat", "chat", "cloudphone", "productions", "nish1"]);
 
 function cloudflareHref(path, deployment) {
@@ -137,7 +138,7 @@ function normalizePresenceSnapshot(value) {
 function LiveTelemetry({ presence, deployment }) {
   const available = presence?.available === true;
   const statusLabel = available
-    ? (deployment === "vercel" ? "LIVE · EVERY 10 SECONDS" : "UPDATING EVERY 25 SECONDS")
+    ? (deployment === "vercel" ? "LIVE · EVERY 30 SECONDS" : "UPDATING EVERY 25 SECONDS")
     : presence?.status === "unavailable" ? "TELEMETRY UNAVAILABLE" : "WAITING FOR TELEMETRY";
   const metric = value => available && Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString() : "—";
   const dashboardHref = cloudflareHref(LIVE_TELEMETRY_DASHBOARD_PATH, deployment);
@@ -185,16 +186,21 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
     if (deployment !== "vercel") return undefined;
     let disposed = false;
     let inFlight = false;
+    let activeController = null;
 
     async function refreshPresence() {
       if (disposed || inFlight) return;
       inFlight = true;
+      const controller = new AbortController();
+      activeController = controller;
+      const timeout = window.setTimeout(() => controller.abort(), PUBLIC_PRESENCE_REQUEST_TIMEOUT_MS);
       try {
         const response = await fetch(PUBLIC_PRESENCE_SNAPSHOT_ENDPOINT, {
           method: "GET",
           credentials: "omit",
           referrerPolicy: "no-referrer",
           headers: { accept: "application/json" },
+          signal: controller.signal,
         });
         const data = await response.json().catch(() => null);
         const snapshot = normalizePresenceSnapshot(data);
@@ -202,13 +208,18 @@ export default function PublicHome({ deployment = "cloudflare", presence = null 
         if (!disposed) setLivePresence({ ...snapshot, available: true, status: "available" });
       } catch {
         if (!disposed) setLivePresence(current => ({ ...(current || {}), available: false, status: "unavailable" }));
-      } finally { inFlight = false; }
+      } finally {
+        window.clearTimeout(timeout);
+        if (activeController === controller) activeController = null;
+        inFlight = false;
+      }
     }
 
     if (presence?.available !== true) void refreshPresence();
     const timer = window.setInterval(() => { void refreshPresence(); }, PUBLIC_PRESENCE_POLL_MS);
     return () => {
       disposed = true;
+      activeController?.abort();
       window.clearInterval(timer);
     };
   }, [deployment]);

@@ -7,6 +7,8 @@ const pools = getPostgresPoolRegistry("server");
 const root = globalThis;
 const schemaRuns = root.__ncpPagesSchemaRuns || (root.__ncpPagesSchemaRuns = new Map());
 export const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+export const DB_POOL_IDLE_TIMEOUT_MS = 1_000;
+export const DB_SERVER_IDLE_SESSION_TIMEOUT_SECONDS = 5;
 export const MAX_USER_ACCOUNT_COUNT = 25_000;
 export const MAX_PHONE_HISTORY_ROWS_PER_USER = 50;
 export const PHONE_CREATE_COOLDOWN_SECONDS = 8;
@@ -30,11 +32,12 @@ function pool(env) {
   } catch {}
   const p = new Pool({
     connectionString, ...(ssl ? { ssl } : {}),
-    max: 1, idleTimeoutMillis: 5000, connectionTimeoutMillis: 5000,
+    max: 1, idleTimeoutMillis: DB_POOL_IDLE_TIMEOUT_MS, connectionTimeoutMillis: 5000,
     query_timeout: 12000,
-    // Workers may suspend idle timers; expire server-side sessions promptly so
-    // abandoned isolates do not accumulate idle PostgreSQL backends.
-    options: "-c idle_session_timeout=30s",
+    // The public homepage and visitors can touch this pool briefly. Close an
+    // idle socket quickly in Node, with PostgreSQL as a backstop when a warm
+    // serverless isolate is suspended before the client timer runs.
+    options: `-c idle_session_timeout=${DB_SERVER_IDLE_SESSION_TIMEOUT_SECONDS}s`,
     application_name: "nishcloudphone-pages", allowExitOnIdle: true,
   });
   // Consume idle pool errors without emitting driver or infrastructure details.
