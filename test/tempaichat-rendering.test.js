@@ -29,10 +29,9 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.match(page, /const appendBlock = block => \{/);
   assert.match(page, /appendBlock\(\{ id: makeId\(\), attemptId, type, text: "" \}\)/);
   assert.match(page, /className=\{`temp-ai-tool-group\$\{running \? " is-running" : " is-settled"\}`\}/);
-  assert.match(page, /AI activity log/);
-  assert.match(page, /visible tool/);
-  assert.match(page, /Private internal reasoning is not displayed/);
-  assert.match(page, /Commands/);
+  assert.match(page, /Steps complete/);
+  assert.match(page, /\{tools\.length\} tool \{tools\.length === 1 \? "step" : "steps"\}/);
+  assert.doesNotMatch(page, /AI activity log|visible tool|Private internal reasoning is not displayed|<h4>Commands<\/h4>/);
   assert.doesNotMatch(page, /Thinking Process|reasoningText/);
   assert.match(page, /<summary className="temp-ai-tool-group-summary">/);
   assert.match(page, /<CommandSlide tool=\{\{ \.\.\.tool, command, state \}\}/);
@@ -43,8 +42,15 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.match(styles, /\.temp-ai-answer-block\{[^}]*border:0/);
   assert.match(styles, /\.temp-ai-tool-group-summary::after\{content:"↓"/);
   assert.match(styles, /\.temp-ai-tool-group\[open\]>.temp-ai-tool-group-summary::after\{content:"↑"/);
-  assert.match(styles, /\.temp-ai-command-output\{min-height:min\(360px,50vh\);max-height:75vh;overflow:auto/);
+  assert.match(styles, /\.temp-ai-command-output\{[^}]*max-height:min\(320px,55vh\);overflow:auto/);
+  assert.doesNotMatch(styles, /\.temp-ai-command-output\{[^}]*min-height:min\(360px/);
   assert.match(styles, /\.temp-ai-command-output pre\.temp-ai-command-line\{max-height:150px;white-space:pre/);
+  assert.match(page, /const \[expanded, setExpanded\] = useState\(true\);/);
+  assert.doesNotMatch(page, /<details className="temp-ai-progress-slider"/);
+  assert.match(page, /<p className="temp-ai-progress-slider" role="status" aria-live="polite">/);
+  assert.match(styles, /\.temp-ai-chat\{[^}]*border:0[^}]*background:transparent/);
+  assert.match(styles, /\.temp-ai-composer\{[^}]*border:0[^}]*background:transparent/);
+  assert.doesNotMatch(styles, /\.temp-ai-chat\{[^}]*border-radius:20px/);
 });
 
 test("PDF artifacts open in the universal file viewer and retain styled preview metadata", () => {

@@ -600,8 +600,8 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   const page = readFileSync(new URL("../cloudflare-pages/src/shared/TempAIChatPage.jsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../cloudflare-pages/src/shared/tempaichat.css", import.meta.url), "utf8");
   assert.match(page, /className="temp-ai-progress-slider"/);
-  assert.match(page, /Progress updates and user-visible tool actions appear here/);
-  assert.match(page, /Private internal reasoning is not displayed/);
+  assert.doesNotMatch(page, /Progress updates and user-visible tool actions appear here/);
+  assert.doesNotMatch(page, /Private internal reasoning is not displayed/);
   assert.match(styles, /\.temp-ai-progress-slider/);
   assert.match(page, /event\.type === "request" \|\| event\.type === "heartbeat"/);
   assert.match(page, /className="temp-ai-request-info"/);
@@ -1364,7 +1364,8 @@ test("Nish AI Chat has a safe-area, viewport-fixed history drawer with chat-only
   assert.doesNotMatch(page, /href="\/nishdevtools(?:\/tool-documents)?"|Export transcript|temp-ai-sidebar-note|temp-ai-sidebar-nav/);
   assert.match(page, /if \(event\.key === "Escape"\) setSidebarOpen\(false\)/);
   assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar\{position:fixed[^}]*z-index:1300/);
-  assert.match(styles, /\.temp-ai-page \.temp-ai-floating-toggle\{position:fixed[^}]*z-index:1200/);
+  assert.match(styles, /\.temp-ai-page \.temp-ai-floating-toggle\{position:static/);
+  assert.doesNotMatch(styles, /\.temp-ai-page \.temp-ai-floating-toggle\{position:fixed/);
   assert.match(styles, /\.temp-ai-hamburger i\{width:17px;height:2px/);
   assert.match(styles, /\.temp-ai-page \.temp-ai-sidebar-scrim\{position:fixed[^}]*z-index:1290/);
   assert.match(styles, /env\(safe-area-inset-top/);

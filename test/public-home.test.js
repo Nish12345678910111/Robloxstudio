@@ -342,7 +342,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.doesNotMatch(aiPage, /ThinkingProcess|Thinking Process|reasoningText|reasoningActive/);
   assert.match(aiPage, /if \(event\.type === "reasoning"\) return/);
   assert.match(aiPage, /function ToolActivityGroup\(/);
-  assert.match(aiPage, /Private internal reasoning is not displayed/);
+  assert.doesNotMatch(aiPage, /Private internal reasoning is not displayed/);
   assert.match(aiStyles, /\.temp-ai-progress-slider/);
   assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
   assert.doesNotMatch(aiPage, /Trying another AI service|provider timeout and fallback/);
@@ -397,7 +397,7 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiStyles, /\.temp-ai-sidebar/);
   assert.match(aiStyles, /\.temp-ai-history-menu/);
   assert.match(aiStyles, /\.temp-ai-dialog-backdrop/);
-  assert.match(aiStyles, /@media\(max-width:840px\)/);
+  assert.match(aiStyles, /@media\(max-width:768px\)/);
   assert.match(aiStyles, /@media\(prefers-reduced-motion:reduce\)/);
   assert.match(aiLogin, /metadata = \{ title: "Sign in · Nish AI Chat"/);
   assert.match(aiSignup, /metadata = \{ title: "Create account · Nish AI Chat"/);
