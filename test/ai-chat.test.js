@@ -1168,7 +1168,7 @@ test("composer keeps Enter for newlines and sends only from click or Ctrl/Cmd+En
   assert.match(styles, /\.temp-ai-composer-actions \.temp-ai-send-button\{[^}]*margin-left:auto/);
   assert.match(styles, /\.temp-ai-composer-actions \.temp-ai-send-button\{[^}]*z-index:1[^}]*pointer-events:auto[^}]*touch-action:manipulation/);
   assert.match(styles, /@media\(min-width:1024px\)[\s\S]*?grid-template-columns:minmax\(240px,282px\) minmax\(0,1fr\)/);
-  assert.match(styles, /@media\(max-width:360px\)[\s\S]*?\.temp-ai-composer-actions \.temp-ai-send-button\{[^}]*min-width:78px/);
+  assert.match(styles, /@media\(max-width:360px\)[\s\S]*?\.temp-ai-composer-actions \.temp-ai-send-button\{[^}]*width:42px/);
   assert.doesNotMatch(page, /if \(event\.key === "Enter" && !event\.shiftKey\)/);
 });
 

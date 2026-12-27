@@ -49,7 +49,9 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.doesNotMatch(page, /<details className="temp-ai-progress-slider"/);
   assert.match(page, /<p className="temp-ai-progress-slider" role="status" aria-live="polite">/);
   assert.match(styles, /\.temp-ai-chat\{[^}]*border:0[^}]*background:transparent/);
-  assert.match(styles, /\.temp-ai-composer\{[^}]*border:1px solid var\(--ai-border\)[^}]*border-radius:18px/, "composer is an outlined surface with comfortable padding");
+  assert.match(styles, /\.temp-ai-composer\{[^}]*border:1px solid var\(--ai-border\)[^}]*border-radius:26px/, "composer is an outlined agent-style pill surface with comfortable padding");
+  assert.match(styles, /\.temp-ai-message\.user \.temp-ai-message-text\{[^}]*border-radius:20px/, "user messages render as agent-style bubbles");
+  assert.match(styles, /\.temp-ai-composer-actions \.temp-ai-send-button\{[^}]*border-radius:50%/, "send is a circular agent-style arrow button");
   assert.match(styles, /\.temp-ai-composer:focus-within\{[^}]*border-color:rgba\(150,168,220,\.45\)/);
   assert.match(styles, /\.temp-ai-page\{[^}]*height:100dvh/, "page height is viewport-locked so the history rail cannot stretch with chat content");
   assert.match(styles, /\.temp-ai-header-actions\{[^}]*margin-left:auto/, "header actions stay flush right on mobile when the center title is hidden");
