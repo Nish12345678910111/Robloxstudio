@@ -1886,7 +1886,8 @@ function selectFreeAIProviderCandidates(providers, modelSelection, randomImpl = 
   for (const publicModel of FREE_AI_MODEL_IDS) {
     const target = FREE_AI_PUBLIC_MODEL_TARGETS[publicModel];
     if (!target) continue;
-    const candidates = providers.filter(provider => provider.key === target.providerKey && provider.model === target.upstreamModel);
+    const upstreamModels = new Set(freeAIUpstreamModels(target));
+    const candidates = providers.filter(provider => provider.key === target.providerKey && upstreamModels.has(provider.model));
     if (candidates.length) candidatesByPublicModel.set(publicModel, candidates);
   }
   const selectedModels = modelSelection?.mode === "explicit"
@@ -7042,20 +7043,31 @@ export function onRequestFreeOptions({ request }) {
 }
 
 // Keep this server-side map in sync with the provider-neutral public catalog.
-// The public API exposes only free pools from its three configured sources; the
-// dynamic route remains one stable alias instead of publishing routed model names.
+// Public aliases may cover a fixed upstream pool so a route can fail over among
+// only its explicitly approved free targets without exposing those IDs.
 const FREE_AI_PUBLIC_MODEL_TARGETS = Object.freeze({
   "auto:free": Object.freeze({ providerKey: "BAZAARLINK_API_KEY", upstreamModel: "auto:free" }),
   "gpt-oss-20b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-20b" }),
   "gpt-oss-120b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-120b" }),
   "vision-27b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: GROQ_FREE_VISION_MODEL }),
   "flash-lite": Object.freeze({ providerKey: "GEMINI_API_KEY", upstreamModel: "gemini-3.1-flash-lite" }),
+  "community-free": Object.freeze({
+    providerKey: "OPENROUTER_API_KEY",
+    upstreamModel: OPENROUTER_FREE_MODELS[0],
+    upstreamModels: OPENROUTER_FREE_MODELS,
+  }),
+  "gateway-free": Object.freeze({ providerKey: "KILO_AI_GATEWAY_API_KEY", upstreamModel: "kilo-auto/free" }),
 });
+function freeAIUpstreamModels(target) {
+  return Array.isArray(target?.upstreamModels) ? target.upstreamModels : [target?.upstreamModel].filter(Boolean);
+}
 const FREE_AI_PUBLIC_MODEL_TARGETS_BY_UPSTREAM = Object.freeze(Object.fromEntries(
-  Object.values(FREE_AI_PUBLIC_MODEL_TARGETS).map(target => [`${target.providerKey}:${target.upstreamModel}`, target]),
+  Object.values(FREE_AI_PUBLIC_MODEL_TARGETS).flatMap(target => freeAIUpstreamModels(target)
+    .map(model => [`${target.providerKey}:${model}`, target])),
 ));
 const FREE_AI_PUBLIC_MODEL_ID_BY_UPSTREAM = Object.freeze(Object.fromEntries(
-  Object.entries(FREE_AI_PUBLIC_MODEL_TARGETS).map(([publicModelId, target]) => [`${target.providerKey}:${target.upstreamModel}`, publicModelId]),
+  Object.entries(FREE_AI_PUBLIC_MODEL_TARGETS).flatMap(([publicModelId, target]) => freeAIUpstreamModels(target)
+    .map(model => [`${target.providerKey}:${model}`, publicModelId])),
 ));
 const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["groq", "gemini", "bazaarlink"]);
 const FREE_AI_PROVIDER_CONFIG = Object.freeze({
@@ -7086,6 +7098,22 @@ const FREE_AI_PROVIDER_CONFIG = Object.freeze({
     defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["auto:free"].upstreamModel,
     backupPrefix: "BAZAARLINK",
     modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["auto:free"].upstreamModel]),
+  },
+  openrouter: {
+    key: "OPENROUTER_API_KEY",
+    modelKey: "OPENROUTER_MODEL",
+    modelOverrideKey: "FREE_AI_OPENROUTER_MODEL",
+    defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["community-free"].upstreamModel,
+    backupPrefix: "OPENROUTER",
+    modelAllowlist: Object.freeze([...OPENROUTER_FREE_MODELS]),
+  },
+  kilo: {
+    key: "KILO_AI_GATEWAY_API_KEY",
+    anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED",
+    modelKey: "KILO_AI_GATEWAY_MODEL",
+    defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["gateway-free"].upstreamModel,
+    backupPrefix: "KILO_AI_GATEWAY",
+    modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["gateway-free"].upstreamModel]),
   },
 });
 const FREE_AI_PROVIDER_IDS = new Set(Object.keys(FREE_AI_PROVIDER_CONFIG));
@@ -7137,9 +7165,11 @@ export function createFreeAIEnvironment(env = {}) {
   for (const provider of requestedOrder) {
     const config = FREE_AI_PROVIDER_CONFIG[provider];
     const credentials = configuredProviderApiKeys(env, config.key);
-    if (!credentials.length) continue;
+    if (!credentials.length && !config.anonymousEnabledKey) continue;
     for (const credential of credentials) freeEnv[credential.envKey] = credential.apiKey;
-    freeEnv[config.modelKey] = safeAllowedFreeModel(env?.[config.modelOverrideKey], config.defaultModel, config.modelAllowlist);
+    if (config.anonymousEnabledKey) freeEnv[config.anonymousEnabledKey] = "true";
+    const requestedModel = config.modelOverrideKey ? env?.[config.modelOverrideKey] : undefined;
+    freeEnv[config.modelKey] = safeAllowedFreeModel(requestedModel, config.defaultModel, config.modelAllowlist);
     clearProviderBackups(freeEnv, config.backupPrefix);
     freeEnv.__FREE_AI_PROVIDER_ORDER.push(config.key);
   }
@@ -7148,7 +7178,8 @@ export function createFreeAIEnvironment(env = {}) {
 }
 
 function hasConfiguredFreeAIProvider(env) {
-  return Object.values(FREE_AI_PROVIDER_CONFIG).some(config => configuredProviderApiKeys(env, config.key).length > 0);
+  return Object.values(FREE_AI_PROVIDER_CONFIG).some(config => configuredProviderApiKeys(env, config.key).length > 0
+    || (config.anonymousEnabledKey && String(env?.[config.anonymousEnabledKey] || "").trim().toLowerCase() === "true"));
 }
 
 function freeAIStatusProviderId(key) {

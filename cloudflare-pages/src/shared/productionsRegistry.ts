@@ -272,8 +272,8 @@ export function getProductionSeo(suiteSlug: string, toolSlug = "") {
     return Object.freeze({ ...browserMetadata, keywords: Object.freeze([...new Set([...browserMetadata.keywords, ...(tool?.keywords || [])])]) });
   }
   const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${tool ? getProductionPath(suite.slug, tool.slug) : getProductionPath(suite.slug)}`;
-  const title = tool ? `${tool.title} | ${suite.shortTitle} | Nish Productions` : `${suite.title} | Browser Tools`;
-  const description = tool ? tool.description : `${suite.description} Explore ${suite.tools.length} browser-based workspaces in Nish ${suite.shortTitle}.`;
+  const title = tool ? `${tool.title} | ${suite.shortTitle} | Nish Productions` : `${suite.title} | ${suite.slug === "nish1/nishonlinegames" ? "Nish Productions" : "Browser Tools"}`;
+  const description = tool ? tool.description : suite.slug === "nish1/nishonlinegames" ? suite.description : `${suite.description} Explore ${suite.tools.length} browser-based workspaces in Nish ${suite.shortTitle}.`;
   const faqItems = tool ? tool.faqs : (suite.faqs || buildProductionSuiteFaqs(suite));
   const appNode = tool
     ? { "@type": "SoftwareApplication", name: tool.title, description, url: canonical, applicationCategory: "UtilitiesApplication", operatingSystem: "Any modern web browser", browserRequirements: "JavaScript enabled", isAccessibleForFree: true, offers: { "@type": "Offer", price: "0", priceCurrency: "USD" } }

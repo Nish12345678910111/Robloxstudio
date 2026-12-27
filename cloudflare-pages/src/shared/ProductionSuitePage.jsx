@@ -8,6 +8,7 @@ import "./production-workspaces.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 
 const Nish1ProductionToolWorkspace = lazy(() => import("./Nish1ProductionToolWorkspace.jsx"));
+const NishOnlineGamesPage = lazy(() => import("./NishOnlineGamesPage.jsx"));
 
 function ProductionSuiteHub({ suite }) {
   const [search, setSearch] = useState("");
@@ -45,9 +46,12 @@ export default function ProductionSuitePage({ suiteSlug, toolSlug = "" }) {
   const metadata = useMemo(() => getProductionSeo(suiteSlug, toolSlug), [suiteSlug, toolSlug]);
   usePageMeta(metadata);
   if (!suite) return <main className="production-not-found"><h1>Production not found</h1><p>That suite is not in the production registry.</p><a href="/home/productions">Browse all productions</a></main>;
-  return <div className={`production-page${tool?.experience ? " nish1-production-page" : ""}`}>
-    {tool?.experience
-      ? <Suspense fallback={<div className="production-loading" role="status">Loading {tool.shortTitle}…</div>}><Nish1ProductionToolWorkspace suite={suite} tool={tool} /></Suspense>
-      : tool ? <ProductionToolWorkspace suite={suite} tool={tool} metadata={metadata} /> : <ProductionSuiteHub suite={suite} />}
+  const isOnlineGamesSuite = suiteSlug === "nish1/nishonlinegames";
+  return <div className={`production-page${tool?.experience || isOnlineGamesSuite ? " nish1-production-page" : ""}`}>
+    {isOnlineGamesSuite
+      ? <Suspense fallback={<div className="production-loading" role="status">Loading Nish Online Games…</div>}><NishOnlineGamesPage selectedGameId={tool?.slug || ""} /></Suspense>
+      : tool?.experience
+        ? <Suspense fallback={<div className="production-loading" role="status">Loading {tool.shortTitle}…</div>}><Nish1ProductionToolWorkspace suite={suite} tool={tool} /></Suspense>
+        : tool ? <ProductionToolWorkspace suite={suite} tool={tool} metadata={metadata} /> : <ProductionSuiteHub suite={suite} />}
   </div>;
 }

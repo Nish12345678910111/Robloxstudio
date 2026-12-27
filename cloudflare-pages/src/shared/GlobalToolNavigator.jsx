@@ -140,6 +140,8 @@ export default function GlobalToolNavigator() {
     }
   }
 
+  if (/^\/nish1\/nishonlinegames(?:\/|$)/.test(path)) return null;
+
   return <>
     <div className="nish-global-tools" aria-label="Global tool navigation">
       <button ref={openButtonRef} type="button" className="nish-global-command-trigger" onClick={openPalette} aria-label="Search all tools and pages"><span aria-hidden="true">⌕</span><b>Search tools</b><kbd>Ctrl / ⌘ K</kbd></button>

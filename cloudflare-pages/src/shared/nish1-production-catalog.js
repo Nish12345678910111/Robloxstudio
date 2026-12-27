@@ -1,5 +1,6 @@
 import { PRODUCTION_PRESENCE_DISCLOSURE } from "./production-presence-disclosure.js";
 import { getProductionNetworkDisclosure } from "./production-network-disclosures.js";
+import { NISH_ONLINE_GAMES } from "./nish-online-games-catalog.js";
 
 const EXPANSION_PREFIX = "expansion:";
 
@@ -167,4 +168,39 @@ export const NISH1_PRODUCTION_SUITES = Object.freeze([
     ["void-fill-estimator", "Package Void-Fill Volume Estimator", "Estimate theoretical unused carton volume from box dimensions and a list of rectangular item volumes.", "void-fill", ["packing void fill volume estimate"]],
     ["pallet-load-estimator", "Pallet Layer & Load Capacity Planner", "Estimate uniform carton layers and a weight-limited pallet count from user-entered sizes and limits.", "pallet-load", ["pallet carton layer calculator"]],
   ]),
+  Object.freeze({
+    slug: "nish1/nishonlinegames",
+    title: "Nish Online Games — Browser Arcade",
+    shortTitle: "Online Games",
+    description: "Play six solo browser games spanning 2D challenges and perspective-rendered 3D runs. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
+    category: "Gaming",
+    icon: "✦",
+    tools: Object.freeze(NISH_ONLINE_GAMES.map(game => {
+      const shortTitle = game.title.split(" — ")[0];
+      const dataNote = "Campaign levels, best scores, and run counts are saved only in this browser's localStorage. No account, game server, or networked multiplayer is used.";
+      return Object.freeze({
+        slug: game.id,
+        title: game.title,
+        shortTitle,
+        description: game.description,
+        kind: "browser-game",
+        keywords: Object.freeze([...new Set([game.title, shortTitle, game.id.replaceAll("-", " "), `${shortTitle} ${game.mode} game`, "free browser game", "online arcade", "solo game", "50 levels", `${game.mode} game`, "local game progress"])]),
+        guide: Object.freeze([`Open ${shortTitle} and choose any unlocked campaign level.`, game.controls, game.goal, dataNote]),
+        faqs: Object.freeze([
+          Object.freeze([`How do I play ${shortTitle}?`, `${game.description} ${game.controls}. ${game.goal}`]),
+          Object.freeze(["Is this networked multiplayer?", "No. This production offers solo games playable in your browser; it does not connect players to a multiplayer server."]),
+          Object.freeze(["Where are my game levels and scores stored?", dataNote]),
+          Object.freeze(["Does telemetry receive gameplay details?", "No. Optional production presence is aggregated separately and does not receive game inputs, state, or scores."]),
+        ]),
+        clientOnly: true,
+      });
+    })),
+    faqs: Object.freeze([
+      Object.freeze(["What games are included?", "Six solo browser games are included: Neon Dash, Crystal Breaker, Maze Escape, Star Blaster, Skyway Racer, and Orbit Runner. The collection includes 2D and perspective-rendered 3D gameplay."]),
+      Object.freeze(["How many levels can I play?", "Each game has 50 levels. Clearing a level unlocks the next campaign stage for that game."]),
+      Object.freeze(["Is Nish Online Games multiplayer?", "No. The games run in this browser as solo experiences; there is no networked multiplayer service."]),
+      Object.freeze(["Where is my progress stored?", "Levels, best scores, and run counts are stored in this browser's localStorage. The game data is not uploaded to a game server. Clearing browser site data removes these local saves."]),
+      Object.freeze(["Does production telemetry collect gameplay details?", "Optional production presence counts are aggregated separately and do not receive game inputs, state, or scores."]),
+    ]),
+  }),
 ]);

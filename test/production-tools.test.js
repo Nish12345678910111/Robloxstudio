@@ -50,16 +50,19 @@ function validateOpenSshKey(armored, expectedType) {
   assert.deepEqual([...padding], Array.from({ length: padding.length }, (_, index) => index + 1));
 }
 
-test("production registry preserves legacy routes and declares 25 Nish1 suites with 72 tools", () => {
+test("production registry preserves legacy routes and declares 26 Nish1 suites with 78 tools", () => {
   const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools);
-  const legacy = tools.filter(tool => !tool.experience);
+  const legacy = tools.filter(tool => !tool.experience && tool.kind !== "browser-game");
   const custom = tools.filter(tool => tool.experience);
-  assert.equal(PRODUCTION_SUITES.length, 32);
+  const arcadeGames = tools.filter(tool => tool.kind === "browser-game");
+  assert.equal(PRODUCTION_SUITES.length, 33);
   assert.equal(legacy.length, 74);
   assert.equal(custom.length, 72);
-  assert.equal(tools.length, 146);
+  assert.equal(arcadeGames.length, 6);
+  assert.equal(tools.length, 152);
+  assert.equal(PRODUCTION_SUITES.find(suite => suite.slug === "nish1/nishonlinegames")?.tools.length, 6);
   assert.equal(new Set(tools.map(tool => `${PRODUCTION_SUITES.find(suite => suite.tools.includes(tool)).slug}/${tool.slug}`)).size, tools.length);
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 178);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 185);
   assert.equal(new Set(PRODUCTION_ROUTE_PATHS).size, PRODUCTION_ROUTE_PATHS.length);
   assert.ok(tools.every(tool => tool.clientOnly === true));
   assert.ok(tools.every(tool => getProductionSeo(PRODUCTION_SUITES.find(suite => suite.tools.includes(tool)).slug, tool.slug)?.canonical.startsWith("https://nishproductions.pages.dev/")));
@@ -105,7 +108,7 @@ test("walkthrough wording matches each page instead of calling every page a tool
 });
 
 test("safe sample values produce a non-empty browser processor result for all non-image tools", async () => {
-  const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools).filter(tool => !tool.experience);
+  const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools).filter(tool => !tool.experience && tool.kind !== "browser-game");
   const failures = [];
   for (const tool of tools) {
     if (IMAGE_FILE_KINDS.has(tool.kind)) continue;
