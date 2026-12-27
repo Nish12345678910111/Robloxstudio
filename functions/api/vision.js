@@ -3,6 +3,7 @@ import { consumeDatabaseRateLimits, dbConfigured, ensureSchema } from "../_lib/d
 import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import { MAX_VISION_DESCRIPTION_CHARS, MAX_VISION_IMAGE_BYTES, MAX_VISION_REQUEST_BYTES, VisionInputError, clipVisionDescription, validateVideoFrames, validateVisionInput } from "../_lib/vision-image.js";
 import { formatByteLimit } from "../_lib/file-limits.js";
+import { configuredProviderApiKeys } from "../_lib/ai-provider-credentials.js";
 
 const VISION_RESPONSE_MAX_BYTES = 256 * 1024;
 const VISION_PROVIDER_TIMEOUT_MS = 22_000;
@@ -74,19 +75,20 @@ function configuredVisionModels(env, spec) {
 
 export function configuredVisionProviders(env = {}) {
   return VISION_PROVIDER_SPECS.flatMap(spec => {
-    const apiKey = String(env?.[spec.key] || "").trim();
+    const credentials = configuredProviderApiKeys(env, spec.key);
     const accountId = spec.accountIdKey ? String(env?.[spec.accountIdKey] || "").trim() : "";
-    if (!apiKey || (spec.accountIdKey && !/^[a-f0-9]{32}$/i.test(accountId))) return [];
+    if (!credentials.length || (spec.accountIdKey && !/^[a-f0-9]{32}$/i.test(accountId))) return [];
     const url = spec.urlTemplate ? spec.urlTemplate.replace("{accountId}", accountId) : String(spec.url || "");
     if (!url) return [];
-    return configuredVisionModels(env, spec).map((model, modelIndex) => ({
+    return configuredVisionModels(env, spec).flatMap((model, modelIndex) => credentials.map(credential => ({
       ...spec,
       url,
-      apiKey,
+      credentialKey: credential.envKey,
+      apiKey: credential.apiKey,
       model,
       modelIndex,
       temperature: supportsVisionTemperature(spec.name, model) ? VISION_DEFAULT_TEMPERATURE : null,
-    }));
+    })));
   });
 }
 

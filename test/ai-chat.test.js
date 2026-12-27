@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
 import { strFromU8, unzipSync } from "fflate";
 import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLETION_TOKENS, AI_MODEL, AI_PROVIDER_TOOLS, AI_SYSTEM_PROMPT, AI_TOOLS, DIRECT_API_CLIENT_TOOL_IDS, DIRECT_API_PROVIDER_TOOLS, DIRECT_API_SERVER_TOOL_IDS, DIRECT_API_SYSTEM_PROMPT, MAX_HISTORY_MESSAGES, calculate, consumeAIRateLimit, consumeAIConversationSummaryRateLimit, createAIConversationSummary as createAIConversationSummaryWithGlobalHealth, createAIStreamResponse as createAIStreamResponseWithGlobalHealth, createRequestArtifactRegistry, configuredAIProviderNames, configuredNishAIChatProviders, generateDesignedPdf, getTrustedAIProviderHealth, getAIProviderStatusSnapshot, hasConfiguredAIProvider, configuredAIProviders, mergeMemoryNotes, recallChatMemory, sanitizeSvg, searchPublicWeb, validateAIFileAttachments, validateClientToolContinuation, validateCurrentHistoryIndex, validateHistory, validateMemoryLimit, validateSavedChatsIndex } from "../functions/api/ai-chat.js";
+import { getAIProviderHealthSnapshot } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { AI_UTILITY_TOOL_IDS } from "../functions/_lib/ai-utility-tools.js";
 import { NISH_KNOWLEDGE_TOOL_IDS } from "../functions/_lib/nish-knowledge-tools.js";
@@ -5018,6 +5019,59 @@ test("configured provider priorities use the current supported provider pools an
   assert.equal(configured.find(provider => provider.key === "OPENAI_API_KEY").temperature, 0.5);
 });
 
+test("all configured AI provider adapters discover numbered credentials while route allowlists stay intact", () => {
+  const env = {
+    OPENROUTER_API_KEY: "openrouter-base",
+    OPENROUTER_API_KEY_10: "openrouter-ten",
+    OPENROUTER_API_KEY_2: "openrouter-two",
+    GROQ_API_KEY_1: "groq-one",
+    GEMINI_API_KEY_1: "gemini-one",
+    CLOUDFLARE_WORKERS_AI_API_KEY_1: "cloudflare-one",
+    CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+    OPENAI_API_KEY_1: "openai-one",
+    DEEPSEEK_API_KEY_1: "deepseek-one",
+    BAZAARLINK_API_KEY_1: "bazaarlink-one",
+    KILO_AI_GATEWAY_API_KEY_1: "kilo-one",
+    AI_HORDE_API_KEY_1: "horde-one",
+  };
+  const configured = configuredAIProviders(env, new Map(), Date.now(), () => 0);
+  const credentialsBySlot = new Map(configured.map(provider => [provider.healthKey, provider.apiKey]));
+  assert.deepEqual([...credentialsBySlot], [
+    ["OPENROUTER_API_KEY", "openrouter-base"],
+    ["OPENROUTER_API_KEY_2", "openrouter-two"],
+    ["OPENROUTER_API_KEY_10", "openrouter-ten"],
+    ["GROQ_API_KEY_1", "groq-one"],
+    ["GEMINI_API_KEY_1", "gemini-one"],
+    ["CLOUDFLARE_WORKERS_AI_API_KEY_1", "cloudflare-one"],
+    ["OPENAI_API_KEY_1", "openai-one"],
+    ["DEEPSEEK_API_KEY_1", "deepseek-one"],
+    ["BAZAARLINK_API_KEY_1", "bazaarlink-one"],
+    ["KILO_AI_GATEWAY_API_KEY_1", "kilo-one"],
+    ["AI_HORDE_API_KEY_1", "horde-one"],
+  ]);
+  const openRouterPrimaryModel = configured.filter(provider => provider.key === "OPENROUTER_API_KEY" && provider.model === "openrouter/free");
+  assert.deepEqual(openRouterPrimaryModel.map(provider => provider.healthKey), [
+    "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_2", "OPENROUTER_API_KEY_10",
+  ]);
+  assert.equal(new Set(configured.map(provider => provider.candidateId)).size, configured.length);
+
+  const mainChat = configuredNishAIChatProviders(env, new Map());
+  assert.deepEqual([...new Set(mainChat.map(provider => provider.key))], [
+    "GROQ_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "BAZAARLINK_API_KEY",
+  ]);
+  assert.equal(hasConfiguredAIProvider({ OPENROUTER_API_KEY_1: "disallowed-only" }), false);
+  assert.equal(hasConfiguredAIProvider({ GEMINI_API_KEY_2: "disallowed-only" }), false);
+  assert.equal(hasConfiguredAIProvider({ GROQ_API_KEY_2: "allowed-numbered-only" }), true);
+
+  const now = Date.now();
+  const numberedKeyCooling = getAIProviderStatusSnapshot(
+    { GROQ_API_KEY_3: "only-numbered-key" },
+    new Map([["GROQ_API_KEY_3", { cooldownUntil: now + 60_000 }]]),
+    now,
+  );
+  assert.equal(numberedKeyCooling.status, "temporarily_unavailable", "status follows cooldown state for numbered credentials");
+});
+
 test("authenticated Nish AI Chat providers are restricted to Groq, BazaarLink, and Cloudflare Workers AI", () => {
   const env = {
     OPENROUTER_API_KEY: "must-not-run-openrouter",
@@ -5064,6 +5118,59 @@ test("production chat dispatch never calls a configured non-allowlisted provider
   assert.equal(response.status, 200);
   assert.match(await response.text(), /Hello from BazaarLink/);
   assert.deepEqual(calls, [{ url: "https://bazaarlink.ai/api/v1/chat/completions", model: "auto:free" }]);
+});
+
+test("main chat tries every numbered credential for each model before provider fallback", async () => {
+  const attempts = [];
+  const providerHealthStore = new Map();
+  const env = {
+    GROQ_API_KEY: "groq-base-key",
+    GROQ_API_KEY_10: "groq-ten-key",
+    GROQ_API_KEY_2: "groq-two-key",
+    GROQ_MODEL: "openai/gpt-oss-120b",
+    BAZAARLINK_API_KEY: "bazaarlink-fallback-key",
+  };
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Return a short greeting." }],
+    env,
+    userId: "multi-provider-credential-fallback-test",
+    providerHealthStore,
+    fetchImpl: async (url, options) => {
+      const attempt = {
+        url: String(url),
+        apiKey: String(options.headers.authorization || "").replace(/^Bearer /, ""),
+        model: JSON.parse(options.body).model,
+      };
+      attempts.push(attempt);
+      if (attempt.url.includes("api.groq.com")) {
+        return new Response("private quota detail", { status: 429, headers: { "retry-after": "60" } });
+      }
+      return upstreamSse([
+        { choices: [{ delta: { content: "The provider fallback succeeded." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /The provider fallback succeeded/);
+  assert.deepEqual(attempts.map(({ apiKey, model }) => [apiKey, model]), [
+    ["groq-base-key", "openai/gpt-oss-120b"],
+    ["groq-two-key", "openai/gpt-oss-120b"],
+    ["groq-ten-key", "openai/gpt-oss-120b"],
+    ["groq-base-key", "openai/gpt-oss-20b"],
+    ["groq-two-key", "openai/gpt-oss-20b"],
+    ["groq-ten-key", "openai/gpt-oss-20b"],
+    ["bazaarlink-fallback-key", "auto:free"],
+  ]);
+  assert.equal(providerHealthStore.get("GROQ_API_KEY").lastStatus, 429);
+  assert.equal(providerHealthStore.get("GROQ_API_KEY_2").lastStatus, 429);
+  assert.equal(providerHealthStore.get("GROQ_API_KEY_10").lastStatus, 429);
+  assert.equal(providerHealthStore.get("BAZAARLINK_API_KEY").successes, 1);
+  const groqHealth = getAIProviderHealthSnapshot(providerHealthStore).find(provider => provider.key === "GROQ_API_KEY");
+  assert.equal(groqHealth.failures, 6, "the provider health summary aggregates independent key states");
+  assert.equal(groqHealth.lastStatus, 429);
+  assert.equal(getAIProviderStatusSnapshot(env, providerHealthStore).status, "available", "a successful remaining provider keeps the service available");
 });
 
 test("AI temperature uses a moderate default, clamps overrides, and omits unsupported dynamic/reasoning parameters", () => {
