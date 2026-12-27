@@ -168,7 +168,7 @@ function LiveTelemetry({ presence, deployment }) {
 }
 
 export default function PublicHome({ deployment = "cloudflare", presence = null }) {
-  const serviceStatusEndpoint = deployment === "vercel" ? "/api/public-service-status" : "/api/service-status";
+  const serviceStatusEndpoint = "/api/public-service-status";
   const featuredProjects = getFeaturedProjects(deployment);
   const publishedProjectCount = featuredProjects.filter(project => project.status === "PUBLISHED").length;
   const lockedProjectCount = featuredProjects.filter(project => project.status === "LOCKED").length;

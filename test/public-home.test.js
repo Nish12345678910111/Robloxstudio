@@ -122,7 +122,8 @@ test("shared issue panel reads fixed server status on both deployments without b
   const issueFeedModule = read("../functions/_lib/server-issue-feed.js");
   const middleware = read("../functions/_middleware.js");
   assert.match(home, /<ClientIssuePanel endpoint=\{serviceStatusEndpoint\} \/>/);
-  assert.match(home, /deployment === "vercel" \? "\/api\/public-service-status" : "\/api\/service-status"/);
+  assert.match(home, /const serviceStatusEndpoint = "\/api\/public-service-status"/);
+  assert.match(clientIssuePanel, /endpoint = "\/api\/public-service-status"/);
   assert.match(clientIssuePanel, /fetch\(endpoint/);
   assert.match(clientIssuePanel, /credentials: "omit"/);
   assert.match(clientIssuePanel, /PRODUCTION STATUS/);
@@ -154,7 +155,7 @@ test("shared issue panel reads fixed server status on both deployments without b
   assert.match(serviceStatusHandler, /cache-control.*no-store/s);
   assert.match(issueFeedModule, /ALLOWED_CODES = new Set\(\["service_unavailable"\]\)/);
   assert.match(issueFeedModule, /fixed service\/category pair/);
-  assert.match(middleware, /\["\/api\/presence\/snapshot", "\/api\/public-presence-snapshot", "\/api\/service-status"\]/);
+  assert.match(middleware, /\["\/api\/presence\/snapshot", "\/api\/public-presence-snapshot", "\/api\/service-status", "\/api\/public-service-status"\]/);
   assert.match(middleware, /if \(isReadOnlyAggregateRead\) headers\.delete\("cookie"\)/);
 });
 

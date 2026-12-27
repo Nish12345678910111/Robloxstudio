@@ -5,7 +5,7 @@ import { SPA_NAVIGATION_EVENT } from "./spa-navigation.js";
 
 export const PRESENCE_HEARTBEAT_MS = 25_000;
 const PRESENCE_ENDPOINT = "/api/presence";
-const PRESENCE_SNAPSHOT_ENDPOINT = `${PRESENCE_ENDPOINT}/snapshot`;
+const PRESENCE_SNAPSHOT_ENDPOINT = "/api/public-presence-snapshot";
 const SESSION_NONCE_KEY = "nish-presence-nonce-v1";
 const SERVICE_KEYS = Object.freeze(["devtools", "aichat", "chat", "cloudphone", "productions", "nish1"]);
 const SERVICE_VISIT_KEYS = Object.freeze(["home", ...SERVICE_KEYS]);
