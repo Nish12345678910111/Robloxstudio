@@ -114,6 +114,17 @@ test("provider failures leave completed browser handoffs resumable after reload 
   assert.match(failureFlow, /workflowState \? \{ workflowState \} : \{\}/);
   assert.match(failureFlow, /Completed browser-tool results are saved; continue to resume the task without repeating them/);
   assert.match(page, /retryActionLabel = retryRequest\?\.workflowState\?\.clientToolResults\?\.length \? "Continue" : "Retry"/);
+
+  const streamErrorStart = page.indexOf('} else if (event.type === "error") {');
+  const streamErrorEnd = page.indexOf('} else if (event.type === "done") {', streamErrorStart);
+  const streamErrorHandler = page.slice(streamErrorStart, streamErrorEnd);
+  assert.ok(streamErrorStart >= 0 && streamErrorEnd > streamErrorStart);
+  assert.match(streamErrorHandler, /streamError = aiStreamErrorMessage\(event\)/);
+  assert.doesNotMatch(streamErrorHandler, /reportClientIssue/);
+  assert.doesNotMatch(page, /reportClientIssue\("ai_chat", "service_unavailable"\)/, "one request-level provider failure must not permanently disable new chat or memory writes");
+  assert.match(page, /getClientIssuesSnapshot\(\)\.some\(issue => issue\.id === "ai_chat:service_unavailable" && issue\.status === "active"\)/, "retry checks the issue feed after synchronously clearing a stale outage flag");
+  assert.match(page, /onRetry=\{\(\) => \{\s*clearClientIssue\("ai_chat", "service_unavailable"\);\s*if \(retryRequest\) retryLastRequestRef\.current\?\.\(\);\s*else setError\(""\);\s*\}\}/);
+  assert.doesNotMatch(page, /clearClientIssue\("ai_chat", "service_unavailable"\); location\.reload\(\)/);
 });
 
 test("workflow snapshots reject mismatched, duplicate, incomplete, and oversized recovery state", () => {
