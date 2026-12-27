@@ -44,10 +44,10 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
 
   assert.equal(NISH_DEVTOOLS.length, 800);
   assert.equal(NISH_DEVTOOL_DOCUMENTS.length, 800);
-  assert.equal(PRODUCTION_SUITES.length, 32);
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 178);
+  assert.equal(PRODUCTION_SUITES.length, 33);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 185);
   assert.equal(urls.length, publicPaths.length + toolUrls.length + discordToolUrls.length + documentUrls.length + productionUrls.length + customToolUrls.length + expansionToolUrls.length);
-  assert.equal(urls.length, 1_843);
+  assert.equal(urls.length, 1_850);
   for (const protectedAppPath of ["/cloudphone", "/chat", "/cloudphone/login", "/chat/login"]) {
     assert.ok(!sitemapPaths.includes(protectedAppPath), `${protectedAppPath} stays outside the public sitemap`);
   }

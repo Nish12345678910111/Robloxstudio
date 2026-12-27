@@ -37,6 +37,20 @@ export const FREE_AI_MODEL_CATALOG = Object.freeze([
     random: true,
     vision: true,
   }),
+  Object.freeze({
+    id: "community-free",
+    label: "Community Free Pool",
+    description: "A rotating pool of free community models with built-in route fallbacks; capacity and availability can change.",
+    random: true,
+    vision: false,
+  }),
+  Object.freeze({
+    id: "gateway-free",
+    label: "Shared Free Gateway",
+    description: "A dynamic free route for general-purpose chat; current capacity and capabilities depend on the upstream route.",
+    random: true,
+    vision: false,
+  }),
 ]);
 
 export const FREE_AI_MODEL_IDS = Object.freeze(FREE_AI_MODEL_CATALOG.map(model => model.id));
