@@ -31,13 +31,13 @@ const EXPECTED_TOOLS = [
 test("the generated Nish production snapshot stays synchronized with its catalog sources", () => {
   assert.deepEqual(NISH_PRODUCTION_CATALOG, buildNishProductionCatalog());
   assert.deepEqual(NISH_PRODUCTION_CATALOG.counts, {
-    directoryEntries: 40,
-    standaloneProductions: 7,
+    directoryEntries: 41,
+    standaloneProductions: 8,
     productionSuites: 33,
-    suiteTools: 152,
+    suiteTools: 153,
     existingBrowserUtilities: 46,
     newBrowserTools: 12,
-    moreCatalogEntries: 243,
+    moreCatalogEntries: 244,
   });
 });
 
@@ -60,7 +60,7 @@ test("ten Nish knowledge tools are distinct server tools available to Telegram a
 test("the overview and catalog tools distinguish build-time production counts from live usage", async () => {
   const overview = await executeNishKnowledgeTool("nish_productions_overview", {});
   assert.equal(overview.name, "Nish Productions");
-  assert.equal(overview.counts.moreCatalogEntries, 243);
+  assert.equal(overview.counts.moreCatalogEntries, 244);
   assert.equal(overview.counts.productionSuites, 33);
   assert.match(overview.countExplanation, /not live users, visits, or production usage/i);
   assert.match(overview.catalogSnapshot, /Build-time repository catalog snapshot/);

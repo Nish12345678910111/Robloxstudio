@@ -2,13 +2,13 @@
 export const NISH_PRODUCTION_CATALOG = Object.freeze({
   "generatedFrom": "cloudflare-pages/src/shared/productionsDirectoryData.js, productionsExpansionCatalog.js, productionsRegistry.ts",
   "counts": {
-    "directoryEntries": 40,
-    "standaloneProductions": 7,
+    "directoryEntries": 41,
+    "standaloneProductions": 8,
     "productionSuites": 33,
-    "suiteTools": 152,
+    "suiteTools": 153,
     "existingBrowserUtilities": 46,
     "newBrowserTools": 12,
-    "moreCatalogEntries": 243
+    "moreCatalogEntries": 244
   },
   "directory": [
     {
@@ -22,6 +22,18 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
       "locked": false,
       "suiteSlug": "",
       "searchTerms": "uptime monitor website ping HTTP status endpoint monitor scheduled checks"
+    },
+    {
+      "name": "Nish Text Share",
+      "shortName": "Text Share",
+      "description": "Create a shareable text link with optional password protection, owner controls, and automatic deletion after 30 days.",
+      "category": "Developer & Security",
+      "path": "/nish1/text-share/",
+      "count": "30-day text links",
+      "badge": "Share",
+      "locked": false,
+      "suiteSlug": "",
+      "searchTerms": "share text online text sharing link password protected paste temporary snippet share text link copy content expire now"
     },
     {
       "name": "Nish AI Chat",
@@ -482,14 +494,14 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
     {
       "name": "Nish Online Games — Browser Arcade",
       "shortName": "Online Games",
-      "description": "Play six solo browser games spanning 2D challenges and perspective-rendered 3D runs. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
+      "description": "Play seven solo browser games spanning 2D challenges, perspective-rendered 3D runs, and a first-person walking adventure. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
       "category": "Gaming",
       "path": "/nish1/nishonlinegames",
-      "count": "6 tools",
+      "count": "7 tools",
       "badge": "Browser UI",
       "locked": false,
       "suiteSlug": "nish1/nishonlinegames",
-      "searchTerms": "Neon Dash — Rooftop Runner Neon Dash neon-dash Sprint across a glowing city, jump over hazards, and clear 50 progressively faster stages. Neon Dash — Rooftop Runner Neon Dash neon dash Neon Dash 2D game free browser game online arcade solo game 50 levels 2D game local game progress free neon dash online neon dash browser tool neon dash online without download neon dash 2d game tool online Crystal Breaker — Paddle Quest Crystal Breaker crystal-breaker Bounce a charged orb through layered crystal bricks. Every stage adds tougher layouts and extra hits. Crystal Breaker — Paddle Quest Crystal Breaker crystal breaker Crystal Breaker 2D game free browser game online arcade solo game 50 levels 2D game local game progress free crystal breaker online crystal breaker browser tool crystal breaker online without download crystal breaker 2d game tool online Maze Escape — Gem Hunt Maze Escape maze-escape Explore a fresh maze on every level, collect the crystals, and find the exit before the clock runs out. Maze Escape — Gem Hunt Maze Escape maze escape Maze Escape 2D game free browser game online arcade solo game 50 levels 2D game local game progress free maze escape online maze escape browser tool maze escape online without download maze escape 2d game tool online Star Blaster — Defense Waves Star Blaster star-blaster Pilot a small starfighter, dodge incoming drones, and survive 50 increasingly busy enemy waves. Star Blaster — Defense Waves Star Blaster star blaster Star Blaster 2D game free browser game online arcade solo game 50 levels 2D game local game progress free star blaster online star blaster browser tool star blaster online without download star blaster 2d game tool online Skyway Racer — 3D Neon Circuit Skyway Racer skyway-racer Race a perspective-rendered neon road, change lanes, and weave between traffic through 50 circuits. Skyway Racer — 3D Neon Circuit Skyway Racer skyway racer Skyway Racer 3D game free browser game online arcade solo game 50 levels 3D game local game progress free skyway racer online skyway racer browser tool skyway racer online without download skyway racer 3d game tool online Orbit Runner — 3D Star Tunnel Orbit Runner orbit-runner-3d Fly through a perspective-rendered 3D star tunnel, dodge cube gates, and clear escalating sectors. Orbit Runner — 3D Star Tunnel Orbit Runner orbit runner 3d Orbit Runner 3D game free browser game online arcade solo game 50 levels 3D game local game progress free orbit runner online orbit runner browser tool orbit runner online without download orbit runner 3d game tool online"
+      "searchTerms": "Neon Dash — Rooftop Runner Neon Dash neon-dash Sprint across a glowing city, jump over hazards, and clear 50 progressively faster stages. Neon Dash — Rooftop Runner Neon Dash neon dash Neon Dash 2D game free browser game online arcade solo game 50 levels 2D game local game progress free neon dash online neon dash browser tool neon dash online without download neon dash 2d game tool online Crystal Breaker — Paddle Quest Crystal Breaker crystal-breaker Bounce a charged orb through layered crystal bricks. Every stage adds tougher layouts and extra hits. Crystal Breaker — Paddle Quest Crystal Breaker crystal breaker Crystal Breaker 2D game free browser game online arcade solo game 50 levels 2D game local game progress free crystal breaker online crystal breaker browser tool crystal breaker online without download crystal breaker 2d game tool online Maze Escape — Gem Hunt Maze Escape maze-escape Explore a fresh maze on every level, collect the crystals, and find the exit before the clock runs out. Maze Escape — Gem Hunt Maze Escape maze escape Maze Escape 2D game free browser game online arcade solo game 50 levels 2D game local game progress free maze escape online maze escape browser tool maze escape online without download maze escape 2d game tool online Star Blaster — Defense Waves Star Blaster star-blaster Pilot a small starfighter, dodge incoming drones, and survive 50 increasingly busy enemy waves. Star Blaster — Defense Waves Star Blaster star blaster Star Blaster 2D game free browser game online arcade solo game 50 levels 2D game local game progress free star blaster online star blaster browser tool star blaster online without download star blaster 2d game tool online Skyway Racer — 3D Neon Circuit Skyway Racer skyway-racer Race a perspective-rendered neon road, change lanes, and weave between traffic through 50 circuits. Skyway Racer — 3D Neon Circuit Skyway Racer skyway racer Skyway Racer 3D game free browser game online arcade solo game 50 levels 3D game local game progress free skyway racer online skyway racer browser tool skyway racer online without download skyway racer 3d game tool online Orbit Runner — 3D Star Tunnel Orbit Runner orbit-runner-3d Fly through a perspective-rendered 3D star tunnel, dodge cube gates, and clear escalating sectors. Orbit Runner — 3D Star Tunnel Orbit Runner orbit runner 3d Orbit Runner 3D game free browser game online arcade solo game 50 levels 3D game local game progress free orbit runner online orbit runner browser tool orbit runner online without download orbit runner 3d game tool online World Walker — 3D Crystal Labyrinth World Walker world-walker-3d Walk a glowing first-person 3D maze, collect every crystal, and find the portal through 50 progressively larger levels. World Walker — 3D Crystal Labyrinth World Walker world walker 3d World Walker 3D game free browser game online arcade solo game 50 levels 3D game local game progress free world walker online world walker browser tool world walker online without download world walker 3d game tool online"
     }
   ],
   "suites": [
@@ -3496,7 +3508,7 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
       "slug": "nish1/nishonlinegames",
       "name": "Nish Online Games — Browser Arcade",
       "shortName": "Online Games",
-      "description": "Play six solo browser games spanning 2D challenges and perspective-rendered 3D runs. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
+      "description": "Play seven solo browser games spanning 2D challenges, perspective-rendered 3D runs, and a first-person walking adventure. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
       "category": "Gaming",
       "path": "/nish1/nishonlinegames",
       "tools": [
@@ -3648,6 +3660,31 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
             "orbit runner 3d game tool online"
           ],
           "path": "/nish1/nishonlinegames/orbit-runner-3d",
+          "clientOnly": true
+        },
+        {
+          "slug": "world-walker-3d",
+          "name": "World Walker — 3D Crystal Labyrinth",
+          "shortName": "World Walker",
+          "description": "Walk a glowing first-person 3D maze, collect every crystal, and find the portal through 50 progressively larger levels.",
+          "kind": "browser-game",
+          "keywords": [
+            "World Walker — 3D Crystal Labyrinth",
+            "World Walker",
+            "world walker 3d",
+            "World Walker 3D game",
+            "free browser game",
+            "online arcade",
+            "solo game",
+            "50 levels",
+            "3D game",
+            "local game progress",
+            "free world walker online",
+            "world walker browser tool",
+            "world walker online without download",
+            "world walker 3d game tool online"
+          ],
+          "path": "/nish1/nishonlinegames/world-walker-3d",
           "clientOnly": true
         }
       ]
@@ -4347,7 +4384,7 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
     {
       "name": "Nish Online Games — Browser Arcade",
       "shortName": "Online Games",
-      "description": "Play six solo browser games spanning 2D challenges and perspective-rendered 3D runs. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
+      "description": "Play seven solo browser games spanning 2D challenges, perspective-rendered 3D runs, and a first-person walking adventure. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
       "category": "Productivity",
       "path": "/nish1/nishonlinegames",
       "kind": "Production suite",
@@ -4361,7 +4398,8 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
         "Maze Escape",
         "Star Blaster",
         "Skyway Racer",
-        "Orbit Runner"
+        "Orbit Runner",
+        "World Walker"
       ],
       "suite": "nish1",
       "isNew": false,
@@ -7797,6 +7835,35 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
         "orbit runner browser tool",
         "orbit runner online without download",
         "orbit runner 3d game tool online",
+        "Online Games",
+        "Gaming"
+      ],
+      "suite": "nish1",
+      "isNew": false,
+      "clientOnly": true
+    },
+    {
+      "name": "World Walker — 3D Crystal Labyrinth",
+      "shortName": "World Walker",
+      "description": "Walk a glowing first-person 3D maze, collect every crystal, and find the portal through 50 progressively larger levels.",
+      "category": "Productivity",
+      "path": "/nish1/nishonlinegames/world-walker-3d",
+      "kind": "Online Games tool",
+      "keywords": [
+        "World Walker — 3D Crystal Labyrinth",
+        "World Walker",
+        "world walker 3d",
+        "World Walker 3D game",
+        "free browser game",
+        "online arcade",
+        "solo game",
+        "50 levels",
+        "3D game",
+        "local game progress",
+        "free world walker online",
+        "world walker browser tool",
+        "world walker online without download",
+        "world walker 3d game tool online",
         "Online Games",
         "Gaming"
       ],

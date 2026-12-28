@@ -2,6 +2,7 @@ import { NISH_ONLINE_GAMES } from "./nish-online-games-catalog.js";
 
 export const GAME_WIDTH = 960;
 export const GAME_HEIGHT = 540;
+export const WALKER_CELL_SIZE = 4;
 const GAME_IDS = new Set(NISH_ONLINE_GAMES.map(game => game.id));
 const DIRECTIONS = [
   { dx: 0, dy: -1, wall: "north", opposite: "south" },
@@ -189,8 +190,21 @@ function createOrbit(base) {
   };
 }
 
+function createWalker3D(base) {
+  const { player: _mazeStart, moveCooldown: _moveCooldown, timeLeft: _timeLeft, ...maze } = createMaze(base);
+  const worldOrigin = -((maze.mazeSize - 1) * WALKER_CELL_SIZE) / 2;
+  return {
+    ...maze,
+    worldOrigin,
+    cellSize: WALKER_CELL_SIZE,
+    player: { x: worldOrigin, z: worldOrigin, yaw: Math.PI / 4, pitch: -0.04 },
+    distance: 0,
+    walkDistance: 0,
+  };
+}
+
 export function createGameState(gameId, level = 1, seed = Date.now()) {
-  if (!GAME_IDS.has(gameId)) throw new RangeError("Choose one of the six Nish Online Games.");
+  if (!GAME_IDS.has(gameId)) throw new RangeError("Choose one of the seven Nish Online Games.");
   const base = makeBase(gameId, level, seed);
   switch (gameId) {
     case "neon-dash": return createRunner(base);
@@ -199,6 +213,7 @@ export function createGameState(gameId, level = 1, seed = Date.now()) {
     case "star-blaster": return createBlaster(base);
     case "skyway-racer": return createSkyway(base);
     case "orbit-runner-3d": return createOrbit(base);
+    case "world-walker-3d": return createWalker3D(base);
     default: throw new RangeError("This game is not registered.");
   }
 }
@@ -416,6 +431,60 @@ function stepOrbit(state, input, dt) {
   if (state.distance >= state.targetDistance && state.status === "playing") state.status = "won";
 }
 
+function walkerCellIndex(state, coordinate) {
+  return Math.floor((coordinate - state.worldOrigin) / state.cellSize + 0.5);
+}
+
+function walkerMoveIsOpen(state, fromX, fromZ, toX, toZ, axis) {
+  const cellX = walkerCellIndex(state, fromX);
+  const cellY = walkerCellIndex(state, fromZ);
+  const nextCellX = walkerCellIndex(state, toX);
+  const nextCellY = walkerCellIndex(state, toZ);
+  if (cellX < 0 || cellY < 0 || cellX >= state.mazeSize || cellY >= state.mazeSize
+    || nextCellX < 0 || nextCellY < 0 || nextCellX >= state.mazeSize || nextCellY >= state.mazeSize) return false;
+  if (nextCellX === cellX && nextCellY === cellY) return true;
+  if (axis === "x" && nextCellY === cellY && Math.abs(nextCellX - cellX) === 1) {
+    return !state.grid[cellY][cellX].walls[nextCellX > cellX ? "east" : "west"];
+  }
+  if (axis === "z" && nextCellX === cellX && Math.abs(nextCellY - cellY) === 1) {
+    return !state.grid[cellY][cellX].walls[nextCellY > cellY ? "south" : "north"];
+  }
+  return false;
+}
+
+function stepWalker3D(state, input, dt) {
+  state.elapsed += dt;
+  const forward = Number(Boolean(input.up)) - Number(Boolean(input.down));
+  const strafe = Number(Boolean(input.right)) - Number(Boolean(input.left));
+  const magnitude = Math.hypot(forward, strafe);
+  if (magnitude > 0) {
+    const normalizedForward = forward / Math.max(1, magnitude);
+    const normalizedStrafe = strafe / Math.max(1, magnitude);
+    const speed = (input.sprint ? 7.2 : 4.8) + Math.min(0.8, state.level * 0.015);
+    const yaw = state.player.yaw;
+    const deltaX = (Math.sin(yaw) * normalizedForward - Math.cos(yaw) * normalizedStrafe) * speed * dt;
+    const deltaZ = (Math.cos(yaw) * normalizedForward + Math.sin(yaw) * normalizedStrafe) * speed * dt;
+    const nextX = state.player.x + deltaX;
+    if (walkerMoveIsOpen(state, state.player.x, state.player.z, nextX, state.player.z, "x")) state.player.x = nextX;
+    const nextZ = state.player.z + deltaZ;
+    if (walkerMoveIsOpen(state, state.player.x, state.player.z, state.player.x, nextZ, "z")) state.player.z = nextZ;
+    state.walkDistance += Math.hypot(state.player.x - (nextX - deltaX), state.player.z - (nextZ - deltaZ));
+  }
+  const cellX = walkerCellIndex(state, state.player.x);
+  const cellY = walkerCellIndex(state, state.player.z);
+  const gemIndex = state.gems.findIndex(gem => gem.x === cellX && gem.y === cellY);
+  if (gemIndex >= 0) {
+    state.gems.splice(gemIndex, 1);
+    state.gemsCollected++;
+  }
+  state.distance = state.walkDistance;
+  state.score = state.gemsCollected * 100 + Math.floor(state.walkDistance * 10);
+  if (state.gems.length === 0 && cellX === state.exit.x && cellY === state.exit.y) {
+    state.score += 500 + state.level * 25;
+    state.status = "won";
+  }
+}
+
 export function stepGame(state, input = {}, deltaSeconds = 1 / 60) {
   if (!state || state.status !== "playing") return state;
   const dt = clamp(Number.isFinite(deltaSeconds) ? deltaSeconds : 1 / 60, 0, 0.05);
@@ -426,6 +495,7 @@ export function stepGame(state, input = {}, deltaSeconds = 1 / 60) {
     case "star-blaster": stepBlaster(state, input, dt); break;
     case "skyway-racer": stepSkyway(state, input, dt); break;
     case "orbit-runner-3d": stepOrbit(state, input, dt); break;
+    case "world-walker-3d": stepWalker3D(state, input, dt); break;
     default: state.status = "lost";
   }
   return state;

@@ -1005,7 +1005,7 @@ async function runCurlOrWget(command, tokens, files, context) {
       outputPath = argumentsList[++index];
     } else if (token.startsWith("--output-document=")) outputPath = token.slice("--output-document=".length);
     else if (["-s", "--silent", "-q", "--quiet"].includes(token)) continue;
-    else if (token.startsWith("-")) throw new Error("Only one public GET URL and an optional -o/-O output path are supported; redirects, headers, credentials, and other curl/wget flags are disabled.");
+    else if (token.startsWith("-")) throw new Error("Only one public GET URL and an optional -o/-O output path are supported; redirects (including -L), headers, credentials, and other curl/wget flags are disabled.");
     else if (!url) url = token;
     else rest.push(token);
   }
@@ -1749,7 +1749,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     output = String(result || "");
     summary = "Lua virtual-workspace script completed";
   } else if (command === "help") {
-    output = "Browser virtual CLI only operates on this chat's virtual workspace. It supports safe pipelines (|), sequential && and ;, and workspace-file output redirects (> and >>); shell expansion, background jobs, input redirects, and host/device shell access are blocked. In-memory commands include pwd, cd, ls, cat, head, tail, wc, literal grep, safe awk field filters/statistics, limited sed, sort, uniq, find, mkdir, rm, cp, mv, touch, echo, printf, date, whoami, uname, base64, sha256sum, jq, zip, unzip, public curl/wget, and read-only public GitHub clone. Python/python3 scripts run in isolated Pyodide with standard-library file I/O confined to this workspace; JavaScript and Lua use isolated Workers, while node/npm/npx use a browser WebContainer only when supported. apt/apk/brew are simulations and do not install host packages. No device files, shell, credentials, or API keys are available.";
+    output = "Browser virtual CLI only operates on this chat's virtual workspace. It supports safe pipelines (|), sequential && and ;, and workspace-file output redirects (> and >>); shell expansion, background jobs, input redirects, and host/device shell access are blocked. In-memory commands include pwd, cd, ls, cat, head, tail, wc, literal grep, safe awk field filters/statistics, limited sed, sort, uniq, find, mkdir, rm, cp, mv, touch, echo, printf, date, whoami, uname, base64, sha256sum, jq, zip, unzip, public curl/wget (one GET URL and optional -o/-O output path only; no -L or other request flags), and read-only public GitHub clone. Python/python3 scripts run in isolated Pyodide with standard-library file I/O confined to this workspace; JavaScript and Lua use isolated Workers, while node/npm/npx use a browser WebContainer only when supported. apt/apk/brew are simulations and do not install host packages. No device files, shell, credentials, or API keys are available.";
     summary = "Virtual CLI help";
   } else {
     throw new Error(`Unsupported virtual command ${JSON.stringify(tokens[0])}. Try help; the virtual CLI never accesses the host shell or device files.`);

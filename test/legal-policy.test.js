@@ -22,7 +22,7 @@ test("one shared Terms and Privacy policy covers every Nish Productions product"
   assert.match(sharedLinks, /href="\/terms">Terms of Service/);
   assert.match(sharedLinks, /href="\/privacy">Privacy Policy/);
   assert.match(legalPage, /Nish Productions/);
-  assert.match(legalPage, /Cloud Phone, Nish Chat, Nish AI Chat, Nish DevTools, Nish Discord Tools, BloxForge, PDF Studio/);
+  assert.match(legalPage, /Cloud Phone, Nish Chat, Nish AI Chat, Nish Text Share, Nish DevTools, Nish Discord Tools, BloxForge, PDF Studio/);
   assert.match(legalPage, /Nish AI Chat and AI features/);
   assert.match(legalPage, /Browser tools and external services/);
   assert.match(legalPage, /Cloud Phone and community features/);

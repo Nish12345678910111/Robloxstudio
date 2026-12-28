@@ -3,5 +3,13 @@
   "name": "nishproductions",
   "pages_build_output_dir": "./cloudflare-pages-dist",
   "compatibility_date": "2026-11-07",
-  "compatibility_flags": ["nodejs_compat"]
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "free-text-share-db-nishproductions",
+      "database_id": "7f1a279b-fb39-4a13-ae78-3763ccd64930",
+      "migrations_dir": "migrations/text-share"
+    }
+  ]
 }

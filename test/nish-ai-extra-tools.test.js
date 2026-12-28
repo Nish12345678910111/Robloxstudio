@@ -53,6 +53,9 @@ test("HTTP, DNS, TLS-header, and webpage-link tools use bounded safe public requ
   const curl = await runExtraBrowserTool("run_curl", { url: "https://example.com/api", method: "GET" }, deps);
   assert.match(curl.content, /HTTP 200/);
   assert.equal(requests.at(-1).options.credentials, "omit");
+  await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://example.com/api", method: "GET" }, baseDeps({
+    fetchImpl: async () => { throw new TypeError("Failed to fetch"); },
+  })), /request was blocked by the browser or the public service did not permit cross-origin access/);
   await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://example.com/post", method: "POST", body: "{}" }, deps), /POST is allowed only/);
   await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://example.com:8443/api" }, deps), /standard port/);
   await assert.rejects(runExtraBrowserTool("run_curl", { url: "https://example.com/api?access_token=private" }, deps), /secret parameters/);

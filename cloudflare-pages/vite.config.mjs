@@ -14,6 +14,7 @@ import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
 import { AUTO_PINGER_PAGE_META } from "./src/shared/autopinger-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./src/shared/autopinger-routes.js";
+import { TEXT_SHARE_PAGE_META, TEXT_SHARE_PAGE_PATH } from "./src/shared/text-share-seo.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./src/shared/liveTelemetryRoutes.js";
 import { LIVE_TELEMETRY_PAGE_META } from "./src/shared/live-telemetry-seo.js";
 import { getProductionPath, getProductionSeo, PRODUCTION_SUITES } from "./src/shared/productionsRegistry.ts";
@@ -89,6 +90,7 @@ function expectedSeoMetadataByPath() {
     FREE_AI_DOCUMENTS_META,
     FREE_AI_MODELS_META,
     AUTO_PINGER_PAGE_META,
+    TEXT_SHARE_PAGE_META,
     LIVE_TELEMETRY_PAGE_META,
     getLegalSeo(false),
     getLegalSeo(true),
@@ -115,6 +117,7 @@ function getStaticSeoToolRoutes() {
     ...PRODUCTIONS_MORE_TOOLS.map(tool => tool.path),
     ...BROWSER_TOOL_ROUTES.filter(route => route.family !== "nishdiscordtools").map(route => new URL(getBrowserToolSeo(route).canonical).pathname),
     AUTO_PINGER_PAGE_PATH,
+    TEXT_SHARE_PAGE_PATH,
   ];
   return new Set(paths);
 }
@@ -389,6 +392,11 @@ function staticToolSeoPages() {
       const autoPingerHtml = renderSeoHead(template, AUTO_PINGER_PAGE_META)
         .replace('<div id="root"></div>', `<div id="root"></div>${renderAutoPingerFallback()}`);
       await writeFile(autoPingerPath, autoPingerHtml, "utf8");
+      const textShareDirectory = path.join(outputDirectory, TEXT_SHARE_PAGE_PATH.slice(1));
+      await mkdir(textShareDirectory, { recursive: true });
+      const textShareHtml = renderSeoHead(template, TEXT_SHARE_PAGE_META)
+        .replace('<div id="root"></div>', '<div id="root"></div><noscript><main><h1>Nish Text Share</h1><p>Create a shareable text link with an optional password. Shared text expires and is automatically deleted after 30 days.</p><p><a href="/home/productions">Browse all Productions</a></p></main></noscript>');
+      await writeFile(path.join(textShareDirectory, "index.html"), textShareHtml, "utf8");
       const hubPath = path.join(outputDirectory, "nishdevtools", "index.html");
       await mkdir(path.dirname(hubPath), { recursive: true });
       await writeFile(hubPath, renderSeoHead(template, getNishDevToolSeo()), "utf8");

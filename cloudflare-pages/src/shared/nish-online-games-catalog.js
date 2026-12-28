@@ -59,4 +59,14 @@ export const NISH_ONLINE_GAMES = Object.freeze([
     goal: "Pass the sector gate while keeping at least one hull point.",
     maxLevels: 50,
   }),
+  Object.freeze({
+    id: "world-walker-3d",
+    title: "World Walker — 3D Crystal Labyrinth",
+    description: "Walk a glowing first-person 3D maze, collect every crystal, and find the portal through 50 progressively larger levels.",
+    mode: "3D",
+    accent: "#64e8d0",
+    controls: "W/A/S/D or arrows to walk · Shift to sprint · drag the game view to look · mobile direction pad",
+    goal: "Collect every crystal, then walk through the exit portal.",
+    maxLevels: 50,
+  }),
 ]);

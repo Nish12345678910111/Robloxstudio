@@ -7,6 +7,7 @@ const COLORS = {
   "star-blaster": "#ff7896",
   "skyway-racer": "#56b9ff",
   "orbit-runner-3d": "#f59dff",
+  "world-walker-3d": "#64e8d0",
 };
 
 const roundedRect = (ctx, x, y, width, height, radius = 10) => {
@@ -55,9 +56,10 @@ function drawHud(ctx, state, game) {
   const score = String(Math.max(0, state.score)).padStart(5, "0");
   ctx.fillText(`SCORE ${score}`, 165, 50);
   ctx.textAlign = "right";
-  const lives = game.id === "crystal-breaker" ? state.ballsRemaining : state.lives;
+  const lives = game.id === "crystal-breaker" ? state.ballsRemaining : game.id === "world-walker-3d" ? state.gems.length : state.lives;
+  const label = game.id === "crystal-breaker" ? "ORB" : game.id === "world-walker-3d" ? "GEMS" : "HULL";
   ctx.fillStyle = lives <= 1 ? "#ff7f93" : "#f0efff";
-  ctx.fillText(`${game.id === "crystal-breaker" ? "ORB" : "HULL"} ${lives}`, 915, 50);
+  ctx.fillText(`${label} ${lives}`, 915, 50);
   ctx.restore();
 }
 
@@ -293,6 +295,58 @@ function drawOrbit(ctx, state, game) {
   drawHud(ctx, state, game);
 }
 
+function drawWalkerFallback(ctx, state, game) {
+  drawSky(ctx, COLORS[game.id], state.elapsed);
+  const size = state.mazeSize;
+  const cell = Math.min(38, 428 / size);
+  const left = (GAME_WIDTH - cell * size) / 2;
+  const top = 91;
+  ctx.save();
+  ctx.fillStyle = "rgba(12,21,36,.9)";
+  roundedRect(ctx, left - 14, top - 10, cell * size + 28, cell * size + 28, 16);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(100,232,208,.62)";
+  ctx.lineWidth = 2;
+  ctx.lineCap = "round";
+  for (const row of state.grid) for (const mazeCell of row) {
+    const x = left + mazeCell.x * cell;
+    const y = top + mazeCell.y * cell;
+    if (mazeCell.walls.north) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + cell, y); ctx.stroke(); }
+    if (mazeCell.walls.west) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + cell); ctx.stroke(); }
+    if (mazeCell.y === size - 1 && mazeCell.walls.south) { ctx.beginPath(); ctx.moveTo(x, y + cell); ctx.lineTo(x + cell, y + cell); ctx.stroke(); }
+    if (mazeCell.x === size - 1 && mazeCell.walls.east) { ctx.beginPath(); ctx.moveTo(x + cell, y); ctx.lineTo(x + cell, y + cell); ctx.stroke(); }
+  }
+  state.gems.forEach(gem => {
+    const x = left + (gem.x + 0.5) * cell;
+    const y = top + (gem.y + 0.5) * cell;
+    ctx.fillStyle = "#8effe1";
+    ctx.shadowBlur = 12;
+    ctx.shadowColor = "#8effe1";
+    ctx.beginPath(); ctx.arc(x, y, Math.max(3.5, cell * 0.12), 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "#ffd98a";
+  ctx.beginPath(); ctx.arc(left + (state.exit.x + 0.5) * cell, top + (state.exit.y + 0.5) * cell, Math.max(5, cell * 0.18), 0, Math.PI * 2); ctx.fill();
+  const playerX = Math.floor((state.player.x - state.worldOrigin) / state.cellSize + 0.5);
+  const playerY = Math.floor((state.player.z - state.worldOrigin) / state.cellSize + 0.5);
+  const x = left + (playerX + 0.5) * cell;
+  const y = top + (playerY + 0.5) * cell;
+  ctx.fillStyle = "#f1ffff";
+  ctx.shadowBlur = 16;
+  ctx.shadowColor = "#64e8d0";
+  ctx.beginPath(); ctx.arc(x, y, Math.max(5, cell * 0.18), 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = "#f1ffff";
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(state.player.yaw) * cell * 0.38, y + Math.cos(state.player.yaw) * cell * 0.38); ctx.stroke();
+  ctx.fillStyle = "#acb8d2";
+  ctx.font = "700 11px ui-monospace,monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("3D graphics unavailable · top-down map fallback", GAME_WIDTH / 2, 522);
+  ctx.restore();
+  drawHud(ctx, state, game);
+}
+
 export function drawGameFrame(ctx, state, game) {
   if (!ctx || !state || !game) return;
   switch (game.id) {
@@ -302,6 +356,7 @@ export function drawGameFrame(ctx, state, game) {
     case "star-blaster": drawBlaster(ctx, state, game); break;
     case "skyway-racer": drawSkyway(ctx, state, game); break;
     case "orbit-runner-3d": drawOrbit(ctx, state, game); break;
+    case "world-walker-3d": drawWalkerFallback(ctx, state, game); break;
     default: drawSky(ctx, "#fff");
   }
 }

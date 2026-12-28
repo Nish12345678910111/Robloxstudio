@@ -6,6 +6,7 @@ import { getNishDiscordToolPath, NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT } f
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "./free-ai-models.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./autopinger-routes.js";
+import { TEXT_SHARE_PAGE_PATH } from "./text-share-seo.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS } from "./productionsRegistry.ts";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./liveTelemetryRoutes.js";
 import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "./productionsExpansionCatalog.js";
@@ -22,6 +23,7 @@ const STATIC_PAGES = Object.freeze([
   [FREE_AI_DOCUMENTS_PATH, "0.75"],
   [FREE_AI_MODEL_DOCUMENT_PATH, "0.7"],
   [AUTO_PINGER_PAGE_PATH, "0.75"],
+  [TEXT_SHARE_PAGE_PATH, "0.8"],
   ["/terms", "0.3"],
   ["/privacy", "0.3"],
 ]);

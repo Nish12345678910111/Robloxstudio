@@ -24,10 +24,10 @@ function findRoute(path) {
   return PRODUCTION_ROUTE_PATHS.includes(path);
 }
 
-test("Nish Online Games registers six distinct 50-level solo games across 2D and 3D", () => {
-  assert.equal(NISH_ONLINE_GAMES.length, 6);
-  assert.equal(new Set(NISH_ONLINE_GAMES.map(game => game.id)).size, 6);
-  assert.deepEqual(NISH_ONLINE_GAMES.map(game => game.mode).sort(), ["2D", "2D", "2D", "2D", "3D", "3D"]);
+test("Nish Online Games registers seven distinct 50-level solo games across 2D and 3D", () => {
+  assert.equal(NISH_ONLINE_GAMES.length, 7);
+  assert.equal(new Set(NISH_ONLINE_GAMES.map(game => game.id)).size, 7);
+  assert.deepEqual(NISH_ONLINE_GAMES.map(game => game.mode).sort(), ["2D", "2D", "2D", "2D", "3D", "3D", "3D"]);
   assert.ok(NISH_ONLINE_GAMES.every(game => game.maxLevels === 50 && game.controls && game.goal));
   assert.ok(NISH_ONLINE_GAMES.every(game => game.description.length > 40));
 });
@@ -38,7 +38,7 @@ test("the arcade suite, game routes, directory entry, SEO canonicals, and live p
   assert.equal(getProductionPath(suite.slug), "/nish1/nishonlinegames");
   assert.ok(findRoute("/nish1/nishonlinegames"));
   assert.equal(resolveProductionRoute("/nish1/nishonlinegames")?.suite.slug, suite.slug);
-  assert.equal(suite.tools.length, 6);
+  assert.equal(suite.tools.length, 7);
   const directoryCard = DIRECTORY_ITEMS.find(item => item.suiteSlug === suite.slug);
   assert.equal(directoryCard?.href, "/nish1/nishonlinegames");
   assert.equal(directoryCard?.category, "Gaming");
@@ -46,7 +46,7 @@ test("the arcade suite, game routes, directory entry, SEO canonicals, and live p
   assert.deepEqual(getProductionPresenceIdentity("/nish1/nishonlinegames/orbit-runner-3d?from=arcade"), { service: "nish1", productionSlug: suite.slug });
   assert.equal(getProductionSeo(suite.slug).canonical, "https://nishproductions.pages.dev/nish1/nishonlinegames");
   assert.equal(getProductionSeo(suite.slug).title, "Nish Online Games — Browser Arcade | Nish Productions");
-  assert.match(getProductionSeo(suite.slug).description, /six solo browser games/i);
+  assert.match(getProductionSeo(suite.slug).description, /seven solo browser games/i);
 
   for (const game of NISH_ONLINE_GAMES) {
     const path = `/nish1/nishonlinegames/${game.id}`;
@@ -71,7 +71,7 @@ test("every game initializes repeatable, bounded gameplay state and accepts fixe
     assert.ok(first.elapsed > 0);
     assert.ok(first.elapsed <= 0.05);
   }
-  assert.throws(() => createGameState("not-a-game"), /six Nish Online Games/);
+  assert.throws(() => createGameState("not-a-game"), /seven Nish Online Games/);
 });
 
 test("Neon Dash jump input lifts the runner and Crystal Breaker scores crystal collisions", () => {
@@ -135,10 +135,48 @@ test("Star Blaster, Skyway Racer, and Orbit Runner respond to attacks, lanes, ha
   assert.equal(orbit.obstacles[0].resolved, true);
 });
 
+test("World Walker 3D supports walkable maze links, wall collisions, crystal collection, and portal completion", () => {
+  const walker = createGameState("world-walker-3d", 4, 2026);
+  assert.equal(walker.mazeSize, walker.grid.length);
+  assert.equal(walker.cellSize, 4);
+  assert.equal(walker.player.x, walker.worldOrigin);
+  assert.equal(walker.player.z, walker.worldOrigin);
+  assert.ok(walker.gems.length >= 2);
+
+  walker.player.x = walker.worldOrigin + walker.cellSize / 2 - 0.12;
+  walker.player.z = walker.worldOrigin;
+  walker.player.yaw = Math.PI / 2;
+  walker.grid[0][0].walls.east = true;
+  const blockedX = walker.player.x;
+  stepGame(walker, { up: true }, 0.05);
+  assert.equal(walker.player.x, blockedX, "solid 3D maze walls stop walking through closed passages");
+
+  walker.grid[0][0].walls.east = false;
+  walker.grid[0][1].walls.west = false;
+  stepGame(walker, { up: true }, 0.05);
+  assert.ok(walker.player.x > blockedX, "an open corridor can be walked through");
+  assert.ok(walker.walkDistance > 0);
+
+  const gem = walker.gems[0];
+  walker.player.x = walker.worldOrigin + gem.x * walker.cellSize;
+  walker.player.z = walker.worldOrigin + gem.y * walker.cellSize;
+  const gemsBefore = walker.gems.length;
+  stepGame(walker, {}, 1 / 60);
+  assert.equal(walker.gems.length, gemsBefore - 1);
+  assert.equal(walker.gemsCollected, 1);
+
+  walker.gems = [];
+  walker.player.x = walker.worldOrigin + walker.exit.x * walker.cellSize;
+  walker.player.z = walker.worldOrigin + walker.exit.y * walker.cellSize;
+  stepGame(walker, {}, 1 / 60);
+  assert.equal(walker.status, "won", "the portal completes the level after every crystal is collected");
+  assert.ok(walker.score >= 500 + walker.level * 25);
+});
+
 test("per-game campaign progress saves and restores safely through browser-local storage", () => {
   const storage = memoryStorage();
   let progress = createEmptyGameProgress();
-  assert.equal(Object.keys(progress).length, 6);
+  assert.equal(Object.keys(progress).length, 7);
   assert.equal(progress["neon-dash"].unlockedLevel, 1);
   progress = recordGameStart(progress, "neon-dash", 1);
   progress = recordGameOutcome(progress, "neon-dash", { level: 1, score: 745, won: true });
@@ -191,14 +229,21 @@ test("the dedicated arcade workspace provides accessible controls, back/close na
   assert.match(workspace, /selectedGameId/);
   assert.match(workspace, /localStorage/);
   assert.match(workspace, /aria-label="Close Nish Online Games/);
-  assert.match(workspace, /Back to all six games/);
+  assert.match(workspace, /aria-label="Close game and return to its menu"/);
+  assert.match(workspace, /Back to all seven games/);
   assert.match(workspace, /Touch game controls/);
+  assert.match(workspace, /requestFullscreen/);
+  assert.match(workspace, /nish-games-fullscreen-toggle/);
   assert.match(workspace, /canvas/);
   assert.match(workspace, /not networked multiplayer/);
   assert.match(styles, /\.nish-games-touch-controls/);
+  assert.match(styles, /\.nish-games-play-panel\.is-fullscreen-mode/);
+  assert.match(styles, /controls-world-walker-3d/);
   assert.match(styles, /prefers-reduced-motion/);
   assert.match(workspace, /createNish3DRenderer/);
+  assert.match(workspace, /pointerLookRef/);
   assert.match(webgl, /getContext\("webgl2"/);
+  assert.match(webgl, /drawWorldWalkerMesh/);
   assert.match(webgl, /gl\.drawArrays\(gl\.TRIANGLES/);
   assert.match(webgl, /dispose\(\)/);
   assert.match(workspace, /const exitGame = useCallback/);
