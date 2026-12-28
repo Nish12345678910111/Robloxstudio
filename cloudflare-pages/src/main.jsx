@@ -163,7 +163,7 @@ function RouteContent() {
   }
   const productionsMoreTool = getProductionsMoreToolByPath(path);
   if (productionsMoreTool) return <BrowserToolErrorBoundary key={productionsMoreTool.path} title={productionsMoreTool.title}><Suspense fallback={<Loading text={`Loading ${productionsMoreTool.shortTitle}…`} />}><ProductionsExpansionTool pathname={productionsMoreTool.path} /></Suspense></BrowserToolErrorBoundary>;
-  if (path === HOME_PRODUCTIONS_PATH) return <Suspense fallback={<Loading text="Loading all Productions…" />}><ProductionsDirectoryPage /></Suspense>;
+  if (path === HOME_PRODUCTIONS_PATH) return <BrowserToolErrorBoundary key={HOME_PRODUCTIONS_PATH} title="All Productions"><Suspense fallback={<Loading text="Loading all Productions…" />}><ProductionsDirectoryPage /></Suspense></BrowserToolErrorBoundary>;
   const autoPingerRedirect = getAutoPingerCanonicalRedirect(path, window.location.search, window.location.hash);
   if (autoPingerRedirect) return <RouteRedirect to={autoPingerRedirect} text="Opening the canonical Auto Pinger dashboard…" />;
   if (lowerPath === AUTO_PINGER_PAGE_PATH) return <Suspense fallback={<Loading text="Loading Auto Pinger…" />}><AutoPingerPage /></Suspense>;
@@ -254,4 +254,6 @@ function App() {
   return <><SiteAccessibilityFrame><RouteContent /></SiteAccessibilityFrame><GlobalToolNavigator /></>;
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+const rootElement = document.getElementById("root");
+if (rootElement?.querySelector("[data-static-route-fallback]")) rootElement.replaceChildren();
+createRoot(rootElement).render(<App />);
