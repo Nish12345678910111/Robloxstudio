@@ -50,16 +50,13 @@ function readShareListCache(identity, now = Date.now()) {
 }
 
 function writeShareListCache(identity, shares, savedAt = Date.now()) {
-  if (shares.some(share => share.burnAfterRead)) {
-    try { sessionStorage.removeItem(SHARE_LIST_CACHE_KEY); } catch {}
-    return false;
-  }
   const previewOnlyShares = shares.map(share => ({
     id: share.id,
     createdAt: share.createdAt,
     expiresAt: share.expiresAt,
     updatedAt: share.updatedAt,
     requiresPassword: Boolean(share.requiresPassword),
+    burnAfterRead: Boolean(share.burnAfterRead),
     preview: String(share.preview || ""),
     previewTruncated: Boolean(share.previewTruncated),
     ownerKind: share.ownerKind,
@@ -76,6 +73,12 @@ function shareUrl(id) {
 
 function bytesOf(text) {
   return new TextEncoder().encode(String(text || "")).byteLength;
+}
+
+function unavailableReadStatus(code) {
+  if (code === "TEXT_SHARE_BURNED") return "burned";
+  if (code === "TEXT_SHARE_ALREADY_READ") return "already-read";
+  return "expired";
 }
 
 function expiryLabel(expiresAt, now = Date.now()) {
@@ -395,7 +398,7 @@ function TextShareWorkspace() {
         </div>
         <aside className="text-share-retention-card" aria-label="Automatic deletion notice">
           <span className="text-share-retention-icon" aria-hidden="true">◷</span>
-          <div><b>Automatic expiry</b><p>Choose a 1, 7, or 30-day deadline, or burn a link after its first successful read.</p></div>
+          <div><b>Automatic expiry</b><p>Choose 1, 7, or 30 days; optionally allow one successful read per recipient.</p></div>
         </aside>
       </section>
 
@@ -417,7 +420,7 @@ function TextShareWorkspace() {
           <div className={`text-share-size${byteCount > MAX_TEXT_BYTES ? " is-over" : ""}`} id="text-share-size-note"><span>{byteCount.toLocaleString()} / {MAX_TEXT_BYTES.toLocaleString()} UTF-8 bytes</span><span>Text only · 50 KiB maximum</span></div>
           <label className="text-share-field text-share-password-field"><span>{editingId ? "Change password (optional)" : "Password (optional)"}</span><input type="password" value={password} onChange={event => setPassword(event.target.value)} minLength={8} maxLength={256} autoComplete="new-password" placeholder={editingId ? "Leave blank to keep the current password" : "At least 8 characters"} /><small>{editingId ? "Leave blank to keep the existing password." : "Password-protected shares ask readers to enter this before viewing."}</small></label>
           {!editingId && <label className="text-share-field text-share-expiry-field"><span>Automatic expiry</span><select value={expiresInDays} onChange={event => setExpiresInDays(Number(event.target.value))}>{SHARE_EXPIRY_OPTIONS.map(option => <option key={option.days} value={option.days}>{option.label}</option>)}</select><small>The text is automatically deleted at the end of this period.</small></label>}
-          <label className="text-share-check text-share-burn-check"><input type="checkbox" checked={burnAfterRead} onChange={event => setBurnAfterRead(event.target.checked)} /><span>Burn after the first successful read by someone else<small>Your own owner link does not consume it. After a recipient opens the text, the stored content is deleted and the link stops working.</small></span></label>
+          <label className="text-share-check text-share-burn-check"><input type="checkbox" checked={burnAfterRead} onChange={event => setBurnAfterRead(event.target.checked)} /><span>One successful read per recipient<small>Your owner preview does not count. Each signed-in account can read once; anonymous readers are recognized by a browser cookie. The share stays available to other recipients until it expires or you remove it.</small></span></label>
           {editingId && editingShare?.requiresPassword && <label className="text-share-check"><input type="checkbox" checked={clearPassword} onChange={event => setClearPassword(event.target.checked)} />Remove the current password</label>}
           <div className="text-share-form-actions"><button className="text-share-primary" type="submit" disabled={busy || !content.trim() || byteCount > MAX_TEXT_BYTES}>{busy ? "Saving…" : editingId ? "Save changes" : "Create share link"}</button><button className="text-share-secondary" type="button" disabled={busy} onClick={() => { setFormOpen(false); setEditingId(""); setError(""); }}>Cancel</button></div>
         </form>
@@ -427,7 +430,7 @@ function TextShareWorkspace() {
         <div className="text-share-section-heading"><div><p className="text-share-eyebrow">YOUR TEXT LINKS</p><h2 id="text-share-list-title">{account.status === "signed-in" ? "Your shares" : "Saved in this browser"}</h2><p>{account.status === "signed-in" ? "Account shares are available wherever you sign in. Recent lists are briefly cached to reduce database reads." : "Anonymous shares can be managed from the browser that created them. Recent lists are briefly cached to reduce database reads."}</p></div><button className="text-share-secondary text-share-refresh" type="button" onClick={() => void refresh({ force: true })} disabled={loading}>{loading ? "Refreshing…" : "Refresh list"}</button></div>
         {loading ? <div className="text-share-empty" role="status"><span className="text-share-spinner" aria-hidden="true" /><b>Loading your shares…</b><p>Your text is not included in page analytics or search metadata.</p></div>
           : shares.length ? <div className="text-share-list">{shares.map(share => <article className="text-share-card" key={share.id}>
-            <div className="text-share-card-top"><div><span className="text-share-card-kicker">{share.ownerKind === "account" ? "ACCOUNT SHARE" : "BROWSER SHARE"} · {share.id}</span><h3>Shared text</h3></div><div className="text-share-card-badges"><span className={`text-share-status${share.requiresPassword ? " is-protected" : ""}`}><i aria-hidden="true">{share.requiresPassword ? "◆" : "↗"}</i>{share.requiresPassword ? "Password protected" : "Link access"}</span>{share.burnAfterRead && <span className="text-share-status is-one-time"><i aria-hidden="true">⌁</i>Burn after read</span>}</div></div>
+            <div className="text-share-card-top"><div><span className="text-share-card-kicker">{share.ownerKind === "account" ? "ACCOUNT SHARE" : "BROWSER SHARE"} · {share.id}</span><h3>Shared text</h3></div><div className="text-share-card-badges"><span className={`text-share-status${share.requiresPassword ? " is-protected" : ""}`}><i aria-hidden="true">{share.requiresPassword ? "◆" : "↗"}</i>{share.requiresPassword ? "Password protected" : "Link access"}</span>{share.burnAfterRead && <span className="text-share-status is-one-time"><i aria-hidden="true">⌁</i>One read per recipient</span>}</div></div>
             <pre className="text-share-preview" aria-label="Share preview, up to the first 60 lines">{share.preview || ""}{share.previewTruncated ? "\n…" : ""}</pre>
             <div className="text-share-card-meta"><span>{expiryLabel(share.expiresAt)}</span><time dateTime={share.expiresAt}>Deletes {dateLabel(share.expiresAt)}</time><span>Updated {dateLabel(share.updatedAt)}</span></div>
             <div className="text-share-card-actions">
@@ -443,7 +446,7 @@ function TextShareWorkspace() {
 
       <section className="text-share-faq" aria-labelledby="text-share-faq-title">
         <p className="text-share-eyebrow">GOOD TO KNOW</p><h2 id="text-share-faq-title">A few details before you share</h2>
-        <div className="text-share-faq-grid"><details><summary>How long do links work?</summary><p>Choose a 1, 7, or 30-day expiry when you create a link. Expiry is checked whenever it is opened, and cleanup removes expired text from storage.</p></details><details><summary>What does burn after read do?</summary><p>The first successful non-owner read receives the text, then its stored contents and owner key are deleted. Password-protected links burn only after the correct password is entered; the creator can still preview their own link.</p></details><details><summary>Can I edit or remove a share?</summary><p>Yes. Use the owner controls above to edit text, copy its link or content, expire it now, or delete it. Editing does not extend the original deadline.</p></details><details><summary>How do anonymous owner controls work?</summary><p>A private edit key is kept in this browser; only its one-way verification hash is kept with the share. Do not clear this browser's site data if you want to keep managing anonymous links.</p></details></div>
+        <div className="text-share-faq-grid"><details><summary>How long do links work?</summary><p>Choose a 1, 7, or 30-day expiry when you create a link. Expiry is checked whenever it is opened, and cleanup removes expired text from storage.</p></details><details><summary>What does one read per recipient do?</summary><p>Each signed-in account gets one successful read across devices. Anonymous readers are recognized by a first-party browser cookie, so clearing it can create a new anonymous reader identity. Password-protected links count a read only after the correct password. The share remains available to other recipients until it expires or its owner removes it; the creator's preview never counts. Editing the link does not reset a recipient's used read.</p></details><details><summary>Can I edit or remove a share?</summary><p>Yes. Use the owner controls above to edit text, copy its link or content, expire it now, or delete it. Editing does not extend the original deadline.</p></details><details><summary>How do anonymous owner controls work?</summary><p>A private edit key is kept in this browser; only its one-way verification hash is kept with the share. Do not clear this browser's site data if you want to keep managing anonymous links.</p></details></div>
       </section>
     </main>
     <footer className="text-share-footer"><a href="/home/productions">← All Productions</a><span>Text Share · 1, 7, or 30-day expiry</span><LegalPolicyLinks /></footer>
@@ -475,7 +478,7 @@ function PublicTextShare({ shareId }) {
         const editToken = readOwnerTokens()[shareId] || "";
         const { response, data } = await apiRequest(`${API}/${encodeURIComponent(shareId)}`, { editToken });
         if (!live) return;
-        if (response.status === 410) { setState({ status: data.code === "TEXT_SHARE_BURNED" ? "burned" : "expired", share: null, error: data.error || "This text share is no longer available." }); return; }
+        if (response.status === 410) { setState({ status: unavailableReadStatus(data.code), share: null, error: data.error || "This text share is no longer available." }); return; }
         if (response.status === 404) { setState({ status: "missing", share: null, error: data.error || "This text link is not available." }); return; }
         if (!response.ok || !data.share) throw new Error(data.error || "This text link could not be loaded right now.");
         setState({ status: data.share.requiresPassword && typeof data.share.content !== "string" ? "locked" : "ready", share: data.share, error: "", owner: Boolean(data.owner) });
@@ -493,7 +496,7 @@ function PublicTextShare({ shareId }) {
     setState(current => ({ ...current, error: "" }));
     try {
       const { response, data } = await apiRequest(`${API}/${encodeURIComponent(shareId)}/unlock`, { method: "POST", body: { password } });
-      if (response.status === 410) { setState({ status: data.code === "TEXT_SHARE_BURNED" ? "burned" : "expired", share: null, error: data.error || "This text share is no longer available." }); return; }
+      if (response.status === 410) { setState({ status: unavailableReadStatus(data.code), share: null, error: data.error || "This text share is no longer available." }); return; }
       if (!response.ok || !data.share) throw new Error(data.error || "The text could not be unlocked.");
       setState({ status: "ready", share: data.share, error: "", owner: false });
       setPassword("");
@@ -516,15 +519,16 @@ function PublicTextShare({ shareId }) {
         <p className="text-share-eyebrow">NISH TEXT SHARE · PUBLIC LINK</p>
         {state.status === "loading" && <div className="text-share-empty" role="status"><span className="text-share-spinner" aria-hidden="true" /><b>Opening shared text…</b></div>}
         {state.status === "unavailable" && <div className="text-share-public-state"><span className="text-share-state-icon" aria-hidden="true">!</span><h1>Text is temporarily unavailable</h1><p>{state.error}</p><button className="text-share-secondary" type="button" onClick={() => window.location.reload()}>Try again</button></div>}
-        {state.status === "burned" && <div className="text-share-public-state"><span className="text-share-state-icon" aria-hidden="true">⌁</span><h1>This one-time link was used</h1><p>{state.error || "The text was deleted after its first successful read."}</p><a className="text-share-primary text-share-link-button" href="/nish1/text-share/">Create a new text share</a></div>}
+        {state.status === "already-read" && <div className="text-share-public-state"><span className="text-share-state-icon" aria-hidden="true">⌁</span><h1>You have already opened this text</h1><p>{state.error || "This signed-in account or browser has used its one successful read. Other recipients can still open the share until it expires or its owner removes it."}</p><a className="text-share-primary text-share-link-button" href="/nish1/text-share/">Open Text Share</a></div>}
+        {state.status === "burned" && <div className="text-share-public-state"><span className="text-share-state-icon" aria-hidden="true">⌁</span><h1>This one-time link is no longer available</h1><p>{state.error || "Its contents are no longer available."}</p><a className="text-share-primary text-share-link-button" href="/nish1/text-share/">Create a new text share</a></div>}
         {(state.status === "expired" || state.status === "missing") && <div className="text-share-public-state"><span className="text-share-state-icon" aria-hidden="true">◷</span><h1>{state.status === "expired" ? "This text link has expired" : "This text link is unavailable"}</h1><p>{state.error}</p><a className="text-share-primary text-share-link-button" href="/nish1/text-share/">Create a new text share</a></div>}
-        {state.status === "locked" && <div className="text-share-locked-state"><span className="text-share-lock-icon" aria-hidden="true">◆</span><h1>Password protected</h1><p>Enter the password provided by the person who shared this text.{state.share?.burnAfterRead ? " This one-time link is deleted after the first correct unlock." : ""}</p>{state.share?.expiresAt && <div className="text-share-locked-expiry"><span className="text-share-expiry-pill">{expiryLabel(state.share.expiresAt)}</span><time dateTime={state.share.expiresAt}>Expires {dateLabel(state.share.expiresAt)}</time></div>}<form onSubmit={unlock}><label className="text-share-field"><span>Password</span><input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" maxLength={256} required autoFocus /></label>{state.error && <p className="text-share-message is-error" role="alert">{state.error}</p>}<button className="text-share-primary" type="submit" disabled={busy || !password}>{busy ? "Checking…" : "Unlock text"}</button></form></div>}
+        {state.status === "locked" && <div className="text-share-locked-state"><span className="text-share-lock-icon" aria-hidden="true">◆</span><h1>Password protected</h1><p>Enter the password provided by the person who shared this text.{state.share?.burnAfterRead ? " Each recipient gets one successful read after entering the correct password." : ""}</p>{state.share?.expiresAt && <div className="text-share-locked-expiry"><span className="text-share-expiry-pill">{expiryLabel(state.share.expiresAt)}</span><time dateTime={state.share.expiresAt}>Expires {dateLabel(state.share.expiresAt)}</time></div>}<form onSubmit={unlock}><label className="text-share-field"><span>Password</span><input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" maxLength={256} required autoFocus /></label>{state.error && <p className="text-share-message is-error" role="alert">{state.error}</p>}<button className="text-share-primary" type="submit" disabled={busy || !password}>{busy ? "Checking…" : "Unlock text"}</button></form></div>}
         {hasContent && <>
-          <div className="text-share-public-heading"><div><div className="text-share-card-badges"><span className="text-share-status"><i aria-hidden="true">{share.requiresPassword ? "◆" : "↗"}</i>{share.requiresPassword ? "Password protected" : "Shared text"}</span>{share.burnAfterRead && <span className="text-share-status is-one-time"><i aria-hidden="true">⌁</i>One-time link</span>}</div><h1>Shared text</h1></div><span className="text-share-expiry-pill">{expiryLabel(share.expiresAt)}</span></div>
+          <div className="text-share-public-heading"><div><div className="text-share-card-badges"><span className="text-share-status"><i aria-hidden="true">{share.requiresPassword ? "◆" : "↗"}</i>{share.requiresPassword ? "Password protected" : "Shared text"}</span>{share.burnAfterRead && <span className="text-share-status is-one-time"><i aria-hidden="true">⌁</i>One read per recipient</span>}</div><h1>Shared text</h1></div><span className="text-share-expiry-pill">{expiryLabel(share.expiresAt)}</span></div>
           <pre className="text-share-content">{share.content}</pre>
           <div className="text-share-public-meta"><span>Created {dateLabel(share.createdAt)}</span><time dateTime={share.expiresAt}>Expires {dateLabel(share.expiresAt)}</time></div>
           <div className="text-share-public-actions"><button className="text-share-primary" type="button" onClick={() => void copy(share.content, "content")}>{copyState === "content" ? "Copied text" : "Copy text"}</button><button className="text-share-secondary" type="button" onClick={() => void copy(window.location.href, "link")}>{copyState === "link" ? "Copied link" : "Copy link"}</button></div>
-          <p className="text-share-public-note">{share.burnAfterRead ? state.owner ? "Your owner preview does not use the one-time read. The first successful recipient read deletes the stored text; keep this page open if you need to manage the link." : "This one-time link has now been burned: its stored text was deleted after this successful read. Keep this page open if you still need to copy it." : "This link is temporary and expires automatically. Only share it with people you trust."}</p>
+          <p className="text-share-public-note">{share.burnAfterRead ? state.owner ? "Your owner preview does not use a recipient read. Other recipients can each open this share once until it expires or you remove it." : "Your one successful read for this account or browser has been used. The share remains available to other recipients until it expires or its owner removes it; keep this page open if you still need to copy the text." : "This link is temporary and expires automatically. Only share it with people you trust."}</p>
         </>}
       </section>
     </main>

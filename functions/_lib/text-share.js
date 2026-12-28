@@ -40,6 +40,17 @@ const SCHEMA = [
     BEGIN
       DELETE FROM shared_text_metadata WHERE id = OLD.id AND burned_at IS NULL;
     END`,
+  `CREATE TABLE IF NOT EXISTS shared_text_recipient_reads (
+    share_id TEXT NOT NULL CHECK (length(share_id) = 12),
+    recipient_hash TEXT NOT NULL CHECK (length(recipient_hash) = 64),
+    consumed_at TEXT NOT NULL,
+    PRIMARY KEY (share_id, recipient_hash)
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS shared_text_recipient_reads_cleanup
+    AFTER DELETE ON shared_texts
+    BEGIN
+      DELETE FROM shared_text_recipient_reads WHERE share_id = OLD.id;
+    END`,
   `CREATE TABLE IF NOT EXISTS shared_text_rate_limits (
     bucket_hash TEXT PRIMARY KEY CHECK (length(bucket_hash) = 64),
     window_started_at INTEGER NOT NULL,
@@ -67,6 +78,20 @@ export function makeTextShareId(randomBytesImpl = randomBytes) {
 
 export function makeTextShareEditToken(randomBytesImpl = randomBytes) {
   return randomBytesImpl(32).toString("base64url");
+}
+
+export function makeTextShareRecipientToken(randomBytesImpl = randomBytes) {
+  return randomBytesImpl(32).toString("base64url");
+}
+
+export function hashTextShareRecipient(kind, recipientId, shareId) {
+  const identityKind = kind === "account" ? "account" : kind === "browser" ? "browser" : "";
+  const id = String(shareId || "");
+  const value = String(recipientId || "");
+  if (!identityKind || !TEXT_SHARE_ID_RE.test(id) || !value) throw new TypeError("Text Share recipient identity is invalid.");
+  return createHash("sha256")
+    .update(`nish-text-share-recipient-v1:${identityKind}:${id}:${value}`, "utf8")
+    .digest("hex");
 }
 
 export function isTextShareEditToken(value) {
@@ -242,28 +267,38 @@ export async function updateTextShare(id, { content, passwordHash, updatedAt, no
   return getTextShare(id, env);
 }
 
-export async function consumeBurnAfterReadTextShare(id, nowIso, env, expectedUpdatedAt = "") {
-  const binding = database(env);
-  const results = await binding.batch([
-    binding.prepare(`
-      UPDATE shared_text_metadata
-      SET burned_at = ?, burn_after_read = 0, preview = '', preview_truncated = 0
+export async function consumeTextShareRecipientRead(id, recipientHash, nowIso, env, expectedUpdatedAt = "") {
+  const shareId = String(id || "");
+  const hash = String(recipientHash || "");
+  if (!TEXT_SHARE_ID_RE.test(shareId) || !/^[a-f0-9]{64}$/i.test(hash)) {
+    throw new TypeError("Text Share recipient read identity is invalid.");
+  }
+  const result = await database(env).prepare(`
+    INSERT INTO shared_text_recipient_reads (share_id, recipient_hash, consumed_at)
+    SELECT ?, ?, ?
+    WHERE EXISTS (
+      SELECT 1 FROM shared_text_metadata
       WHERE id = ? AND burn_after_read = 1 AND burned_at IS NULL
-        AND EXISTS (
-          SELECT 1 FROM shared_texts
-          WHERE id = ? AND expires_at > ? AND updated_at = ?
-        )
-      RETURNING id
-    `).bind(nowIso, id, id, nowIso, expectedUpdatedAt),
-    binding.prepare(`
-      DELETE FROM shared_texts
-      WHERE id = ? AND changes() > 0 AND EXISTS (
-        SELECT 1 FROM shared_text_metadata WHERE id = ? AND burned_at = ?
-      )
-      RETURNING id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at
-    `).bind(id, id, nowIso),
-  ]);
-  return rowsFrom(results?.[1])[0] || null;
+    ) AND EXISTS (
+      SELECT 1 FROM shared_texts
+      WHERE id = ? AND expires_at > ? AND updated_at = ?
+    )
+    ON CONFLICT(share_id, recipient_hash) DO NOTHING
+    RETURNING share_id
+  `).bind(shareId, hash, nowIso, shareId, shareId, nowIso, expectedUpdatedAt).first();
+  return String(result?.share_id || "") === shareId;
+}
+
+export async function hasTextShareRecipientRead(id, recipientHash, env) {
+  const shareId = String(id || "");
+  const hash = String(recipientHash || "");
+  if (!TEXT_SHARE_ID_RE.test(shareId) || !/^[a-f0-9]{64}$/i.test(hash)) return false;
+  const result = await database(env).prepare(`
+    SELECT 1 AS already_read FROM shared_text_recipient_reads
+    WHERE share_id = ? AND recipient_hash = ?
+    LIMIT 1
+  `).bind(shareId, hash).first();
+  return Boolean(result);
 }
 
 export async function pruneBurnedTextShareMetadata(olderThanIso, env) {
@@ -347,7 +382,8 @@ export const textShareRepository = Object.freeze({
   listByIds: listTextSharesByIds,
   listOwnedPreviewsByIds: listOwnedTextSharePreviewsByIds,
   update: updateTextShare,
-  consumeBurnAfterRead: consumeBurnAfterReadTextShare,
+  consumeRecipientRead: consumeTextShareRecipientRead,
+  hasRecipientRead: hasTextShareRecipientRead,
   expire: expireTextShare,
   delete: deleteTextShare,
   expiredIds: listExpiredTextShareIds,

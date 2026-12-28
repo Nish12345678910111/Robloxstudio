@@ -7,7 +7,7 @@ import {
   removeTextShareIds,
 } from "../_lib/db.js";
 import { hashPassword, verifyPassword } from "../_lib/passwords.js";
-import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
+import { clientIp, cookieValue, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import {
   TEXT_SHARE_CREATE_LIMIT,
   TEXT_SHARE_CREATE_WINDOW_MS,
@@ -20,10 +20,12 @@ import {
   TEXT_SHARE_UNLOCK_LIMIT,
   TEXT_SHARE_UNLOCK_WINDOW_MS,
   hashTextShareEditToken,
+  hashTextShareRecipient,
   isTextShareEditToken,
   makeTextSharePreview,
   makeTextShareEditToken,
   makeTextShareId,
+  makeTextShareRecipientToken,
   textShareRepository,
   textShareUtf8Bytes,
 } from "../_lib/text-share.js";
@@ -36,6 +38,9 @@ const SHARE_TTL_DAY_MS = 24 * 60 * 60 * 1_000;
 const SHARE_TTL_OPTIONS_DAYS = Object.freeze([1, 7, TEXT_SHARE_TTL_MS / SHARE_TTL_DAY_MS]);
 const MAX_IDS_PER_CLEANUP = 100;
 const CLEANUP_INTERVAL_MS = 15 * 60 * 1_000;
+const TEXT_SHARE_READER_COOKIE = "__Secure-nish_text_share_reader";
+const TEXT_SHARE_READER_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const TEXT_SHARE_READER_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const cleanupScheduledAtByDatabase = new WeakMap();
 
 function errorResponse(message, status = 503, code = "TEXT_SHARE_UNAVAILABLE", headers = {}) {
@@ -43,7 +48,16 @@ function errorResponse(message, status = 503, code = "TEXT_SHARE_UNAVAILABLE", h
 }
 
 function burnedResponse() {
-  return errorResponse("This one-time text link has already been opened and its contents were deleted.", 410, "TEXT_SHARE_BURNED");
+  return errorResponse("This one-time text link has already been opened and is no longer available.", 410, "TEXT_SHARE_BURNED");
+}
+
+function recipientAlreadyReadResponse(headers = {}) {
+  return errorResponse(
+    "This reader has already opened the one-time text. Each signed-in account gets one successful read; anonymous readers are recognized by this browser.",
+    410,
+    "TEXT_SHARE_ALREADY_READ",
+    headers,
+  );
 }
 
 function requestAllowed(request) {
@@ -104,6 +118,24 @@ function safeTokenHashEquals(token, expectedHash) {
   const actual = Buffer.from(hashTextShareEditToken(token), "hex");
   const expected = Buffer.from(String(expectedHash), "hex");
   return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function shareReaderIdentity(request, user, shareId) {
+  if (user?.id) {
+    return { recipientHash: hashTextShareRecipient("account", user.id, shareId), headers: {} };
+  }
+
+  const savedToken = cookieValue(request, TEXT_SHARE_READER_COOKIE);
+  const token = TEXT_SHARE_READER_TOKEN_RE.test(String(savedToken || ""))
+    ? String(savedToken)
+    : makeTextShareRecipientToken();
+  if (!TEXT_SHARE_READER_TOKEN_RE.test(token)) throw new Error("A reader identity could not be created.");
+  return {
+    recipientHash: hashTextShareRecipient("browser", token, shareId),
+    headers: {
+      "set-cookie": `${TEXT_SHARE_READER_COOKIE}=${encodeURIComponent(token)}; Max-Age=${TEXT_SHARE_READER_COOKIE_MAX_AGE_SECONDS}; Path=/api/text-share; HttpOnly; Secure; SameSite=Lax`,
+    },
+  };
 }
 
 function parseContent(value) {
@@ -247,7 +279,7 @@ export function createTextShareHandlers({
         return tokenOwner ? { owner: true, accountOwned: false, user: null } : { unavailable: true };
       }
     }
-    return tokenOwner ? { owner: true, accountOwned: false, user: null } : { owner: false };
+    return tokenOwner ? { owner: true, accountOwned: false, user: null } : { owner: false, user: account.user || null };
   }
 
   async function purgeOneExpired(id, env, nowMs = nowImpl()) {
@@ -265,15 +297,31 @@ export function createTextShareHandlers({
     return repository.get(id, env, new Date(nowImpl()).toISOString());
   }
 
-  async function consumeForRecipient(id, record, env, nowMs) {
-    if (typeof repository.consumeBurnAfterRead !== "function") {
+  async function consumeForRecipient(id, record, env, nowMs, identity) {
+    if (typeof repository.consumeRecipientRead !== "function") {
       return { response: errorResponse("One-time text sharing is temporarily unavailable.") };
     }
     try {
-      const consumed = await repository.consumeBurnAfterRead(id, new Date(nowMs).toISOString(), env, record.updated_at);
-      if (!consumed) return { response: burnedResponse() };
-      try { await accountReferences.remove([id], env); } catch { /* The account list prunes this missing share on its next refresh. */ }
-      return { record: { ...consumed, burn_after_read: 1 } };
+      const consumed = await repository.consumeRecipientRead(
+        id,
+        identity.recipientHash,
+        new Date(nowMs).toISOString(),
+        env,
+        record.updated_at,
+      );
+      if (!consumed) {
+        const alreadyRead = typeof repository.hasRecipientRead === "function"
+          && await repository.hasRecipientRead(id, identity.recipientHash, env);
+        if (alreadyRead) return { response: recipientAlreadyReadResponse(identity.headers) };
+        const current = await getRecord(id, env);
+        if (!current || current.is_burned || current.burned_at) return { response: burnedResponse() };
+        if (expired(current, nowMs)) return { response: errorResponse("This text share has expired.", 410, "TEXT_SHARE_EXPIRED") };
+        if (current.updated_at !== record.updated_at || !Number(current.burn_after_read)) {
+          return { response: errorResponse("This text changed while it was being opened. Reload the page and try again.", 409, "TEXT_SHARE_CHANGED", identity.headers) };
+        }
+        return { response: errorResponse("This text could not be reserved for this reader. Please reload and try again.", 503, "TEXT_SHARE_READ_UNAVAILABLE", identity.headers) };
+      }
+      return { record: { ...record, burn_after_read: 1 }, headers: identity.headers };
     } catch { return { response: errorResponse("This one-time text could not be opened right now.") }; }
   }
 
@@ -327,9 +375,12 @@ export function createTextShareHandlers({
     if (owner.owner) return json({ ok: true, owner: true, share: publicShare(record, true) });
     if (record.password_hash) return json({ ok: true, owner: false, share: publicShare(record, false) });
     if (Number(record.burn_after_read)) {
-      const consumed = await consumeForRecipient(id, record, env, nowMs);
+      let identity;
+      try { identity = shareReaderIdentity(request, owner.user, id); }
+      catch { return errorResponse("A reader identity could not be created right now."); }
+      const consumed = await consumeForRecipient(id, record, env, nowMs, identity);
       if (consumed.response) return consumed.response;
-      return json({ ok: true, owner: false, share: publicShare(consumed.record, true) });
+      return json({ ok: true, owner: false, share: publicShare(consumed.record, true) }, 200, consumed.headers);
     }
     return json({ ok: true, owner: false, share: publicShare(record, true) });
   }
@@ -595,9 +646,12 @@ export function createTextShareHandlers({
     const passwordMatches = !record.password_hash || await verifyPasswordImpl(password, record.password_hash).catch(() => false);
     if (!passwordMatches) return errorResponse("That password is not correct.", 401, "TEXT_SHARE_PASSWORD_INCORRECT");
     if (Number(record.burn_after_read)) {
-      const consumed = await consumeForRecipient(id, record, env, nowMs);
+      let identity;
+      try { identity = shareReaderIdentity(request, owner.user, id); }
+      catch { return errorResponse("A reader identity could not be created right now."); }
+      const consumed = await consumeForRecipient(id, record, env, nowMs, identity);
       if (consumed.response) return consumed.response;
-      return json({ ok: true, share: publicShare(consumed.record, true) });
+      return json({ ok: true, share: publicShare(consumed.record, true) }, 200, consumed.headers);
     }
     return json({ ok: true, share: publicShare(record, true) });
   }
