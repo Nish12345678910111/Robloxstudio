@@ -18,6 +18,8 @@ import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versi
 import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, getSelectedAIDatabase, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 import { MAX_VISION_IMAGE_BYTES, MAX_VISION_SOURCE_BYTES, formatByteLimit } from "../../../functions/_lib/file-limits.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-models.js";
+import { NISH_AI_CHAT_META } from "./nish-ai-seo.js";
+import { usePageMeta } from "./usePageMeta.js";
 import { NISH_AI_PROMPT_HANDOFF_HASH_PREFIX, buildNishPromptHandoffLoginNext, readNishPromptHandoff } from "./nish-ai-prompt-handoff.js";
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
@@ -811,6 +813,7 @@ async function svgArtifactToPng(artifact) {
 }
 
 export default function TempAIChatPage() {
+  usePageMeta(NISH_AI_CHAT_META);
   const clientIssues = useSyncExternalStore(subscribeToClientIssues, getClientIssuesSnapshot, getClientIssuesServerSnapshot);
   const aiServiceUnavailable = clientIssues.some(issue => issue.id === "ai_chat:service_unavailable" && issue.status === "active");
   const aiMemoryUnavailable = clientIssues.some(issue => issue.id === "ai_chat:memory_unavailable" && issue.status === "active");

@@ -5,6 +5,10 @@ export const TEXT_SHARE_MAX_BYTES = 50 * 1_024;
 export const TEXT_SHARE_MAX_ACCOUNT_SHARES = 100;
 export const TEXT_SHARE_CREATE_LIMIT = 5;
 export const TEXT_SHARE_CREATE_WINDOW_MS = 15 * 60 * 1_000;
+export const TEXT_SHARE_LIST_LIMIT = 30;
+export const TEXT_SHARE_LIST_WINDOW_MS = 15 * 60 * 1_000;
+export const TEXT_SHARE_PREVIEW_MAX_LINES = 60;
+export const TEXT_SHARE_PREVIEW_MAX_CHARS = 4_096;
 export const TEXT_SHARE_UNLOCK_LIMIT = 10;
 export const TEXT_SHARE_UNLOCK_WINDOW_MS = 10 * 60 * 1_000;
 export const TEXT_SHARE_ID_RE = /^[A-Za-z0-9_-]{12}$/;
@@ -23,6 +27,19 @@ const SCHEMA = [
     updated_at TEXT NOT NULL
   )`,
   "CREATE INDEX IF NOT EXISTS shared_texts_expiry_idx ON shared_texts(expires_at, id)",
+  `CREATE TABLE IF NOT EXISTS shared_text_metadata (
+    id TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL,
+    preview TEXT NOT NULL DEFAULT '',
+    preview_truncated INTEGER NOT NULL DEFAULT 0 CHECK (preview_truncated IN (0, 1)),
+    burn_after_read INTEGER NOT NULL DEFAULT 0 CHECK (burn_after_read IN (0, 1)),
+    burned_at TEXT
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS shared_text_metadata_cleanup
+    AFTER DELETE ON shared_texts
+    BEGIN
+      DELETE FROM shared_text_metadata WHERE id = OLD.id AND burned_at IS NULL;
+    END`,
   `CREATE TABLE IF NOT EXISTS shared_text_rate_limits (
     bucket_hash TEXT PRIMARY KEY CHECK (length(bucket_hash) = 64),
     window_started_at INTEGER NOT NULL,
@@ -68,6 +85,22 @@ export function textShareUtf8Bytes(value) {
   return new TextEncoder().encode(String(value ?? "")).byteLength;
 }
 
+export function makeTextSharePreview(value) {
+  const lines = String(value ?? "").replace(/\r\n?/g, "\n").split("\n");
+  let preview = lines.slice(0, TEXT_SHARE_PREVIEW_MAX_LINES).join("\n");
+  let truncated = lines.length > TEXT_SHARE_PREVIEW_MAX_LINES;
+  const characters = Array.from(preview);
+  if (characters.length > TEXT_SHARE_PREVIEW_MAX_CHARS) {
+    preview = characters.slice(0, TEXT_SHARE_PREVIEW_MAX_CHARS).join("");
+    truncated = true;
+  }
+  return { preview, preview_truncated: truncated ? 1 : 0 };
+}
+
+function validTextShareIds(ids, maximum = TEXT_SHARE_MAX_ACCOUNT_SHARES) {
+  return [...new Set((Array.isArray(ids) ? ids : []).filter(id => TEXT_SHARE_ID_RE.test(String(id || ""))))].slice(0, maximum);
+}
+
 export async function ensureTextShareSchema(env) {
   const binding = database(env);
   const existing = schemaPromises.get(binding);
@@ -84,49 +117,159 @@ export async function ensureTextShareSchema(env) {
 }
 
 export async function insertTextShare(record, env) {
-  const result = await database(env).prepare(`
-    INSERT OR IGNORE INTO shared_texts
-      (id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).bind(
-    record.id,
-    record.content,
-    record.created_at,
-    record.expires_at,
-    record.password_hash ?? null,
-    record.edit_token_hash ?? null,
-    record.updated_at,
-  ).run();
-  return Number(result?.meta?.changes ?? 0) > 0;
+  const binding = database(env);
+  const preview = makeTextSharePreview(record.content);
+  const statements = [
+    binding.prepare(`
+      INSERT OR IGNORE INTO shared_texts
+        (id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      RETURNING id
+    `).bind(
+      record.id,
+      record.content,
+      record.created_at,
+      record.expires_at,
+      record.password_hash ?? null,
+      record.edit_token_hash ?? null,
+      record.updated_at,
+    ),
+    binding.prepare(`
+      INSERT INTO shared_text_metadata (id, expires_at, preview, preview_truncated, burn_after_read)
+      SELECT ?, ?, ?, ?, ? WHERE changes() > 0
+      ON CONFLICT(id) DO NOTHING
+    `).bind(record.id, record.expires_at, preview.preview, preview.preview_truncated, record.burn_after_read ? 1 : 0),
+  ];
+  const results = await binding.batch(statements);
+  return rowsFrom(results?.[0]).length > 0 || Number(results?.[0]?.meta?.changes ?? 0) > 0;
 }
 
-export async function getTextShare(id, env) {
+export async function getTextShare(id, env, nowIso = new Date().toISOString()) {
   return database(env).prepare(`
-    SELECT id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at
-    FROM shared_texts WHERE id = ? LIMIT 1
-  `).bind(id).first();
+    SELECT
+      share.id,
+      share.content,
+      COALESCE(metadata.preview, '') AS preview,
+      COALESCE(metadata.preview_truncated, 0) AS preview_truncated,
+      COALESCE(metadata.burn_after_read, 0) AS burn_after_read,
+      COALESCE(metadata.burned_at, '') AS burned_at,
+      share.created_at,
+      share.expires_at,
+      share.password_hash,
+      share.edit_token_hash,
+      share.updated_at,
+      0 AS is_burned
+    FROM shared_texts AS share
+    LEFT JOIN shared_text_metadata AS metadata ON metadata.id = share.id
+    WHERE share.id = ?
+    UNION ALL
+    SELECT id, '' AS content, preview, preview_truncated, burn_after_read, burned_at,
+      '' AS created_at, expires_at, NULL AS password_hash, NULL AS edit_token_hash,
+      burned_at AS updated_at, 1 AS is_burned
+    FROM shared_text_metadata
+    WHERE id = ? AND burned_at IS NOT NULL AND expires_at > ?
+    LIMIT 1
+  `).bind(id, id, nowIso).first();
+}
+
+function ownerPreviewSelect({ includeEditToken = false } = {}) {
+  return `
+    SELECT
+      share.id,
+      CASE WHEN metadata.id IS NULL THEN share.content ELSE metadata.preview END AS preview,
+      COALESCE(metadata.preview_truncated, 0) AS preview_truncated,
+      COALESCE(metadata.burn_after_read, 0) AS burn_after_read,
+      share.created_at,
+      share.expires_at,
+      share.password_hash,
+      ${includeEditToken ? "share.edit_token_hash," : ""}
+      share.updated_at
+    FROM shared_texts AS share
+    LEFT JOIN shared_text_metadata AS metadata ON metadata.id = share.id
+  `;
 }
 
 export async function listTextSharesByIds(ids, nowIso, env) {
-  const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(id => TEXT_SHARE_ID_RE.test(String(id || ""))))].slice(0, TEXT_SHARE_MAX_ACCOUNT_SHARES);
+  const uniqueIds = validTextShareIds(ids);
   if (!uniqueIds.length) return [];
   const placeholders = uniqueIds.map(() => "?").join(",");
   const result = await database(env).prepare(`
-    SELECT id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at
-    FROM shared_texts
-    WHERE id IN (${placeholders}) AND expires_at > ?
-    ORDER BY created_at DESC, id DESC
+    ${ownerPreviewSelect()}
+    WHERE share.id IN (${placeholders}) AND share.expires_at > ?
+      AND COALESCE(metadata.burned_at, '') = ''
+    ORDER BY share.created_at DESC, share.id DESC
   `).bind(...uniqueIds, nowIso).all();
   return rowsFrom(result);
 }
 
-export async function updateTextShare(id, { content, passwordHash, updatedAt, nowIso }, env) {
+export async function listOwnedTextSharePreviewsByIds(ids, nowIso, env) {
+  const uniqueIds = validTextShareIds(ids);
+  if (!uniqueIds.length) return [];
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  const result = await database(env).prepare(`
+    ${ownerPreviewSelect({ includeEditToken: true })}
+    WHERE share.id IN (${placeholders}) AND share.expires_at > ?
+      AND COALESCE(metadata.burned_at, '') = ''
+    ORDER BY share.created_at DESC, share.id DESC
+  `).bind(...uniqueIds, nowIso).all();
+  return rowsFrom(result);
+}
+
+export async function updateTextShare(id, { content, passwordHash, updatedAt, nowIso, burnAfterRead = false }, env) {
+  const binding = database(env);
+  const preview = makeTextSharePreview(content);
+  const results = await binding.batch([
+    binding.prepare(`
+      UPDATE shared_texts
+      SET content = ?, password_hash = ?, updated_at = ?
+      WHERE id = ? AND expires_at > ?
+        AND NOT EXISTS (SELECT 1 FROM shared_text_metadata WHERE id = ? AND burned_at IS NOT NULL)
+      RETURNING id
+    `).bind(content, passwordHash ?? null, updatedAt, id, nowIso, id),
+    binding.prepare(`
+      INSERT INTO shared_text_metadata (id, expires_at, preview, preview_truncated, burn_after_read)
+      SELECT ?, (SELECT expires_at FROM shared_texts WHERE id = ?), ?, ?, ? WHERE changes() > 0
+      ON CONFLICT(id) DO UPDATE SET
+        expires_at = excluded.expires_at,
+        preview = excluded.preview,
+        preview_truncated = excluded.preview_truncated,
+        burn_after_read = excluded.burn_after_read
+    `).bind(id, id, preview.preview, preview.preview_truncated, burnAfterRead ? 1 : 0),
+  ]);
+  const updated = rowsFrom(results?.[0])[0];
+  const changed = Number(results?.[0]?.meta?.changes ?? 0) > 0;
+  if (!updated && !changed) return null;
+  return getTextShare(id, env);
+}
+
+export async function consumeBurnAfterReadTextShare(id, nowIso, env, expectedUpdatedAt = "") {
+  const binding = database(env);
+  const results = await binding.batch([
+    binding.prepare(`
+      UPDATE shared_text_metadata
+      SET burned_at = ?, burn_after_read = 0, preview = '', preview_truncated = 0
+      WHERE id = ? AND burn_after_read = 1 AND burned_at IS NULL
+        AND EXISTS (
+          SELECT 1 FROM shared_texts
+          WHERE id = ? AND expires_at > ? AND updated_at = ?
+        )
+      RETURNING id
+    `).bind(nowIso, id, id, nowIso, expectedUpdatedAt),
+    binding.prepare(`
+      DELETE FROM shared_texts
+      WHERE id = ? AND changes() > 0 AND EXISTS (
+        SELECT 1 FROM shared_text_metadata WHERE id = ? AND burned_at = ?
+      )
+      RETURNING id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at
+    `).bind(id, id, nowIso),
+  ]);
+  return rowsFrom(results?.[1])[0] || null;
+}
+
+export async function pruneBurnedTextShareMetadata(olderThanIso, env) {
   return database(env).prepare(`
-    UPDATE shared_texts
-    SET content = ?, password_hash = ?, updated_at = ?
-    WHERE id = ? AND expires_at > ?
-    RETURNING id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at
-  `).bind(content, passwordHash ?? null, updatedAt, id, nowIso).first();
+    DELETE FROM shared_text_metadata WHERE burned_at IS NOT NULL AND expires_at <= ?
+  `).bind(olderThanIso).run();
 }
 
 export async function expireTextShare(id, nowIso, env) {
@@ -202,12 +345,15 @@ export const textShareRepository = Object.freeze({
   insert: insertTextShare,
   get: getTextShare,
   listByIds: listTextSharesByIds,
+  listOwnedPreviewsByIds: listOwnedTextSharePreviewsByIds,
   update: updateTextShare,
+  consumeBurnAfterRead: consumeBurnAfterReadTextShare,
   expire: expireTextShare,
   delete: deleteTextShare,
   expiredIds: listExpiredTextShareIds,
   deleteExpired: deleteExpiredTextShares,
   consumeRateLimit: consumeTextShareRateLimit,
   pruneRateLimits: pruneTextShareRateLimits,
+  pruneBurnedMetadata: pruneBurnedTextShareMetadata,
   rateLimitRetentionMs: RATE_LIMIT_RETENTION_MS,
 });

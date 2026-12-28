@@ -53,9 +53,9 @@
 .text-share-refresh{min-height:34px;padding:7px 10px;font-size:8px;white-space:nowrap}
 .text-share-field{display:grid;gap:7px;color:#d5dceb;font-size:10px;font-weight:780}
 .text-share-field>span{display:flex;align-items:center;gap:6px}
-.text-share-field textarea,.text-share-field input{width:100%;min-width:0;min-height:41px;padding:10px 11px;border:1px solid rgba(155,176,218,.19);border-radius:10px;outline:none;background:#080e18;color:#e8edf7;font-size:10px;line-height:1.6}
+.text-share-field textarea,.text-share-field input,.text-share-field select{width:100%;min-width:0;min-height:41px;padding:10px 11px;border:1px solid rgba(155,176,218,.19);border-radius:10px;outline:none;background:#080e18;color:#e8edf7;font-size:10px;line-height:1.6}
 .text-share-field textarea{min-height:240px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-.text-share-field textarea:focus,.text-share-field input:focus{border-color:rgba(169,157,255,.56);box-shadow:0 0 0 3px rgba(132,116,224,.1)}
+.text-share-field textarea:focus,.text-share-field input:focus,.text-share-field select:focus{border-color:rgba(169,157,255,.56);box-shadow:0 0 0 3px rgba(132,116,224,.1)}
 .text-share-field input::placeholder,.text-share-field textarea::placeholder{color:#647189}
 .text-share-field small{color:#8795ae;font-size:8px;font-weight:500;line-height:1.6}
 .text-share-size{display:flex;justify-content:space-between;gap:10px;margin:7px 0 15px;color:#8f9db5;font-size:8px}
@@ -63,6 +63,10 @@
 .text-share-password-field{max-width:520px;margin-top:10px}
 .text-share-check{display:flex;align-items:center;gap:8px;margin-top:11px;color:#bec9da;font-size:9px;cursor:pointer}
 .text-share-check input{width:15px;height:15px;accent-color:#9489f4}
+.text-share-check>span{display:grid;gap:4px}
+.text-share-check small{color:#8795ae;font-size:8px;font-weight:500;line-height:1.6}
+.text-share-burn-check{align-items:flex-start;max-width:640px}
+.text-share-expiry-field{max-width:520px;margin-top:12px}
 .text-share-form-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
 .text-share-list-section{margin-top:18px}
 .text-share-list{display:grid;gap:11px}
@@ -74,6 +78,9 @@
 .text-share-status i{color:#b5abff;font-size:7px;font-style:normal}
 .text-share-status.is-protected{border-color:rgba(178,155,255,.25);background:rgba(97,78,171,.12);color:#d6cfff}
 .text-share-status.is-protected i{color:#c0adff}
+.text-share-status.is-one-time{border-color:rgba(255,183,119,.25);background:rgba(142,81,38,.12);color:#ffd0a5}
+.text-share-status.is-one-time i{color:#ffc28c}
+.text-share-card-badges{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px}
 .text-share-preview{max-height:190px;overflow:auto;margin:12px 0;padding:11px;border:1px solid rgba(155,176,218,.1);border-radius:9px;background:#060b13;color:#cbd6e7;font:9px/1.7 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .text-share-card-meta,.text-share-public-meta{display:flex;flex-wrap:wrap;gap:6px 13px;color:#8997ae;font-size:8px}
 .text-share-card-meta>span:first-child{color:#9fe1d1;font-weight:800}
