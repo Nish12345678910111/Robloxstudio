@@ -202,6 +202,15 @@ test("public home and All Productions do not show an unrelated guided-tour widge
   assert.match(directory, /focused workspace, clear instructions, helpful examples/);
 });
 
+test("All Productions stays visible when its client bundle fails and recovers gracefully from chunk errors", () => {
+  const viteConfig = read("../cloudflare-pages/vite.config.mjs");
+  assert.match(viteConfig, /data-static-route-fallback="productions-directory"/);
+  assert.match(viteConfig, /production-directory-grid/);
+  assert.ok(viteConfig.includes('`<div id="root">${renderProductionsDirectoryFallback()}</div>`'));
+  assert.match(cloudflareRoutes, /if \(path === HOME_PRODUCTIONS_PATH\) return <BrowserToolErrorBoundary key=\{HOME_PRODUCTIONS_PATH\} title="All Productions">/);
+  assert.match(cloudflareRoutes, /rootElement\?\.querySelector\("\[data-static-route-fallback\]"\)\) rootElement\.replaceChildren\(\)/);
+});
+
 test("Cloudflare homepage has SEO metadata, static HTML output, and a valid Google verification tag", () => {
   const seo = CLOUDFLARE_HOME_SEO;
   const seoModule = read("../cloudflare-pages/src/shared/public-home-seo.js");

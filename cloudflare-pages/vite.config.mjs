@@ -314,8 +314,14 @@ function renderBrowserToolFallback(route) {
 }
 
 function renderProductionsDirectoryFallback() {
-  const cards = DIRECTORY_ITEMS.map(item => `<li><a href="${escapeHtml(item.href)}">${escapeHtml(item.name)}</a> · ${escapeHtml(item.category)} · ${escapeHtml(item.count)} — ${escapeHtml(item.description)}</li>`).join("");
-  return `<noscript><main><p>Nish Productions · Suite directory</p><h1>All Nish Productions</h1><p>Browse ${DIRECTORY_ITEMS.length} productions and apps. Choose a category or search in the interactive directory. Browser-only suites run locally without a Nish API, backend proxy, or database.</p><p><a href="/home/productions/more/all">More Productions</a> · <a href="/home">Nish Productions</a> · <a href="/nishdevtools">Nish DevTools</a> · <a href="${NISH_DISCORD_TOOLS_ROOT}">Nish Discord Tools</a></p><ul>${cards}</ul><h2>Frequently asked questions</h2><section><h3>Do browser tools require an account?</h3><p>Most listed utilities work directly in your browser. Product cards note where an account-based app is needed.</p></section><section><h2>How do I find a production?</h2><p>Use the live search field or choose a category filter, then open a suite card to launch its tools.</p></section></main></noscript>`;
+  const cards = DIRECTORY_ITEMS.map(item => {
+    const badgeClass = `production-card-badge${item.locked ? " is-locked" : ""}`;
+    const launchClass = `production-launch${item.locked ? " is-locked" : ""}`;
+    const launchLabel = item.locked ? "Locked" : "Launch";
+    const ariaLabel = item.locked ? `Open ${item.shortName}; administrator access required` : `Launch ${item.shortName}`;
+    return `<article class="production-card"><div class="production-card-top"><span class="production-card-icon" aria-hidden="true">${escapeHtml(item.icon)}</span><span class="${badgeClass}">${escapeHtml(item.badge)}</span></div><p class="production-card-category">${escapeHtml(item.category)}</p><h2>${escapeHtml(item.name)}</h2><p class="production-card-description">${escapeHtml(item.description)}</p><div class="production-card-bottom"><span class="production-tool-count">${escapeHtml(item.count)}</span><a class="${launchClass}" href="${escapeHtml(item.href)}" aria-label="${escapeHtml(ariaLabel)}">${launchLabel} <b aria-hidden="true">↗</b></a></div></article>`;
+  }).join("");
+  return `<div class="production-page production-directory-page" data-static-route-fallback="productions-directory"><header class="production-topbar"><a class="production-brand" href="/home"><span aria-hidden="true">n</span><b>Nish Productions</b></a><nav aria-label="Breadcrumb"><a href="/home">Home</a><i>/</i><span>All Productions</span></nav><a class="production-home-link" href="/home/productions/more/all">More Productions ↗</a></header><main class="production-main"><section class="production-directory-hero"><p class="production-eyebrow">NISH PRODUCTIONS · SUITE DIRECTORY</p><h1>Everything you can make.<br /><em>One launchpad.</em></h1><p>The interactive directory did not start, but you can still open any suite below. Enable JavaScript or reload to use search and filters.</p><div class="production-proof-pills"><span>${DIRECTORY_ITEMS.length} suites &amp; apps</span><span>Browser &amp; connected workflows</span><span>Tool-specific data notes</span></div></section><p class="production-count">All <b>${DIRECTORY_ITEMS.length}</b> productions and suites</p><div class="production-directory-grid">${cards}</div><section class="production-directory-note"><b>Open a suite</b><p>Each suite has focused workspaces, clear instructions, examples, and answers to common questions.</p></section></main><footer class="production-footer"><a href="/home">← Nish Productions</a><span>Browser tools, account-backed apps, and direct connections are labeled by product</span><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></footer></div>`;
 }
 
 function renderProductionSuiteFallback(suite, metadata) {
@@ -349,7 +355,7 @@ function staticToolSeoPages() {
       const productionsDirectoryPath = path.join(outputDirectory, `${HOME_PRODUCTIONS_PATH.slice(1)}.html`);
       await mkdir(path.dirname(productionsDirectoryPath), { recursive: true });
       const productionsDirectoryHtml = renderSeoHead(template, getProductionsDirectorySeo());
-      await writeFile(productionsDirectoryPath, productionsDirectoryHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderProductionsDirectoryFallback()}`), "utf8");
+      await writeFile(productionsDirectoryPath, productionsDirectoryHtml.replace('<div id="root"></div>', `<div id="root">${renderProductionsDirectoryFallback()}</div>`), "utf8");
       const liveTelemetryPath = path.join(outputDirectory, `${LIVE_TELEMETRY_DASHBOARD_PATH.slice(1)}.html`);
       await mkdir(path.dirname(liveTelemetryPath), { recursive: true });
       const liveTelemetryHtml = renderSeoHead(template, LIVE_TELEMETRY_PAGE_META)
