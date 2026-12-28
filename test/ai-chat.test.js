@@ -511,6 +511,12 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.match(AI_SYSTEM_PROMPT, /Never use Pollinations/);
   assert.match(AI_SYSTEM_PROMPT, /Automatically call recall_chat_memory whenever the user references past conversations, earlier messages in this chat, or asks what they said or what you talked about before/);
   assert.match(AI_SYSTEM_PROMPT, /full current-chat history and compact saved-chat index arrive from the browser for this request only/);
+  assert.match(AI_SYSTEM_PROMPT, /For an explicit request to fetch, read, or summarize a specific public URL, use browse_public_page rather than search_web/);
+  assert.match(AI_SYSTEM_PROMPT, /Virtual CLI curl\/wget support only one public GET URL and an optional -o\/-O output path plus quiet flags/);
+  assert.match(AI_SYSTEM_PROMPT, /-L, headers, credentials, redirects, and other request flags are unsupported\. Never suggest unsupported curl flags/);
+  const websiteVirtualCli = AI_PROVIDER_TOOLS.find(tool => tool.function.name === "run_virtual_cli");
+  assert.match(websiteVirtualCli.function.description, /public curl\/wget \(one public GET URL, an optional -o\/-O output path, and quiet flags only/);
+  assert.match(websiteVirtualCli.function.description, /-L and other request flags are unsupported/);
   assert.match(AI_SYSTEM_PROMPT, /create_svg_image to create and emit one original, self-contained SVG artifact/);
   assert.match(AI_SYSTEM_PROMPT, /Image-generation quality: create finished, original artwork that unmistakably depicts the user's exact requested subject/);
   assert.match(AI_SYSTEM_PROMPT, /avoid vast empty areas, placeholder art, a single line, swoosh, or wave/);
@@ -568,6 +574,9 @@ test("direct API tools are scoped to server tools plus client-owned virtual CLI 
   assert.ok(!DIRECT_API_PROVIDER_TOOLS.some(tool => tool.function.name === "create_workspace_file"));
   const cli = DIRECT_API_PROVIDER_TOOLS.find(tool => tool.function.name === "run_virtual_cli");
   assert.match(cli.function.description, /client handoff; the Nish AI API does not execute commands/);
+  assert.match(cli.function.description, /Virtual curl\/wget accept only one public GET URL, an optional -o\/-O output path, and quiet flags/);
+  assert.match(cli.function.parameters.properties.command.description, /-L and other request flags are unsupported/);
+  assert.match(DIRECT_API_SYSTEM_PROMPT, /If using virtual curl\/wget, use only one public GET URL with an optional -o\/-O output path/);
   assert.match(cli.function.parameters.properties.command.description, /No shell expansion, chaining, pipes, redirection/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /never infer execution from tool status events alone/);
   assert.match(DIRECT_API_SYSTEM_PROMPT, /caller owns any per-user\/per-chat RAM state/);
@@ -1768,12 +1777,13 @@ test("Nish site routes resolve from the internal map for official and current or
   assert.equal(result.artifacts[0].mediaType, "text/markdown");
 });
 
-test("external Markdown fetches use a seven-second browser request and fall back to Jina on 403, 429, or timeout", async () => {
+test("external Markdown fetches use a seven-second browser request and fall back to Jina on 403, 429, timeout, or CORS failure", async () => {
   assert.equal(NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, 7_000);
   for (const firstResult of [
     { status: 403 },
     { status: 429 },
     { error: new Error("The request timed out.") },
+    { error: new TypeError("Failed to fetch") },
   ]) {
     const requests = [];
     const fetched = await runBrowserTool("fetch_url_markdown", { url: "https://external.example/report" }, {
@@ -2052,6 +2062,16 @@ test("virtual CLI simulates apt installs and supports curl, command chains, and 
   assert.equal(fetchRequest.options.credentials, "omit");
   assert.notEqual(downloaded.ok, false);
   assert.equal(workspaceFiles.find(file => file.filename === "data/result.json").content, '{"ok":true}');
+
+  const unsupportedRedirectFlag = await runNishAIClientTool("run_virtual_cli", {
+    command: "curl -L https://nishproductions.pages.dev -o nishproductions.html",
+  }, {
+    workspaceId: "virtual-cli-unsupported-curl-flag-test",
+    fetchImpl: async () => assert.fail("unsupported curl flags must be rejected before network access"),
+  });
+  assert.equal(unsupportedRedirectFlag.ok, false);
+  assert.match(unsupportedRedirectFlag.error, /Only one public GET URL/);
+  assert.match(unsupportedRedirectFlag.error, /redirects \(including -L\).*disabled/);
 
   const failedChain = await runNishAIClientTool("run_virtual_cli", {
     command: "cat missing.txt && echo must-not-run ; echo recovery",
@@ -2444,6 +2464,7 @@ test("direct API hands off bounded run_curl calls and validates their public-onl
 
   const clientResult = { id: "direct-curl-call-1", name: "run_curl", ok: true, content: "HTTP 200 OK status=ready", summary: "HTTP 200 · GET" };
   let resumedProviderRequest;
+  let finalSynthesisCalls = 0;
   const resumed = await createAIStreamResponse({
     messages,
     continuation: handoff.continuation,
@@ -2451,17 +2472,26 @@ test("direct API hands off bounded run_curl calls and validates their public-onl
     directApiClient: true,
     env: { BAZAARLINK_API_KEY: "direct-curl-test-key" },
     fetchImpl: async (_url, options) => {
+      finalSynthesisCalls++;
       resumedProviderRequest = JSON.parse(options.body);
       const resultMessage = resumedProviderRequest.messages.find(message => message.role === "tool" && message.tool_call_id === clientResult.id);
       assert.match(JSON.parse(resultMessage.content).content, /HTTP 200 OK/);
+      if (finalSynthesisCalls === 1) return upstreamSse([
+        { choices: [{ delta: { content: "The public endpoint returned a successful " }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "length" }] },
+      ]);
+      assert.ok(resumedProviderRequest.messages.some(message => message.role === "user" && /Continue the previous answer/.test(message.content)));
       return upstreamSse([
-        { choices: [{ delta: { content: "The public endpoint returned a successful response." }, finish_reason: null }] },
+        { choices: [{ delta: { content: "response, confirmed by HTTP 200." }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
       ]);
     },
   });
   const resumedEvents = serverEvents(await resumed.text());
-  assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("successful response")));
+  assert.equal(finalSynthesisCalls, 2);
+  assert.match(resumedEvents.filter(event => event.type === "content").map(event => event.delta).join(""), /successful response, confirmed by HTTP 200/);
+  assert.equal(resumedEvents.some(event => event.type === "incomplete"), false);
+  assert.equal(resumedEvents.at(-1).type, "done");
   assert.deepEqual(resumedEvents.at(-1).toolsUsed.map(({ name, status }) => [name, status]), [["run_curl", "complete"]]);
   assert.deepEqual(resumedProviderRequest.tools.map(tool => tool.function.name), DIRECT_API_TEMPORARY_TOOL_NAMES);
 });
@@ -2535,12 +2565,14 @@ test("direct API availability diagnostics never disclose configured vendors, mod
   assert.doesNotMatch(JSON.stringify(events), /groq|provider-status-test-secret|rate.?limit|quota|model pool/i);
 });
 
-test("direct API renders a public page with its request-scoped headless browser and reports a successful tool trace", async () => {
+test("an explicit public-page fetch forces the supplied URL through the headless browser instead of web search", async () => {
   let providerCalls = 0;
   let browserCalls = 0;
   let firstProviderTools = [];
+  let followupProviderTools = [];
+  let firstToolChoice;
   const response = await createAIStreamResponse({
-    messages: [{ role: "user", content: "Read the public article and summarize it." }],
+    messages: [{ role: "user", content: "Fetch and summarize this public page: https://example.com/article" }],
     directApiClient: true,
     browserImpl: async (args, { signal }) => {
       browserCalls++;
@@ -2554,12 +2586,14 @@ test("direct API renders a public page with its request-scoped headless browser 
       const request = JSON.parse(options.body);
       if (providerCalls === 1) {
         firstProviderTools = request.tools.map(tool => tool.function.name);
+        firstToolChoice = request.tool_choice;
         return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
           id: "direct-browser-call-1",
           type: "function",
           function: { name: "browse_public_page", arguments: JSON.stringify({ url: "https://example.com/article", maxCharacters: 700 }) },
         }] } }] }), { headers: { "content-type": "application/json" } });
       }
+      followupProviderTools = request.tools.map(tool => tool.function.name);
       const result = JSON.parse(request.messages.find(message => message.role === "tool" && message.tool_call_id === "direct-browser-call-1").content);
       assert.equal(result.ok, true);
       assert.equal(result.title, "Example article");
@@ -2573,12 +2607,38 @@ test("direct API renders a public page with its request-scoped headless browser 
   const events = serverEvents(await response.text());
   assert.equal(browserCalls, 1);
   assert.equal(providerCalls, 2);
+  assert.deepEqual(firstToolChoice, { type: "function", function: { name: "browse_public_page" } });
   assert.ok(firstProviderTools.includes("browse_public_page"));
+  assert.equal(firstProviderTools.includes("search_web"), false);
+  assert.equal(firstProviderTools.includes("web_search"), false);
+  assert.equal(followupProviderTools.includes("search_web"), false);
+  assert.equal(followupProviderTools.includes("web_search"), false);
   assert.equal(events.some(event => event.type === "handoff"), false);
   const browserStatus = events.find(event => event.type === "tool" && event.name === "browse_public_page" && event.state === "complete");
   assert.equal(browserStatus.state, "complete");
   assert.match(browserStatus.summary, /Rendered Example article/);
   assert.deepEqual(events.at(-1).toolsUsed.map(({ callId, name, status }) => [callId, name, status]), [["direct-browser-call-1", "browse_public_page", "complete"]]);
+});
+
+test("explicit page reads use the browser Markdown handoff only when the server reader is unavailable", async () => {
+  let providerRequest;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Fetch and summarize https://example.com/article" }],
+    env: { BAZAARLINK_API_KEY: "browser-markdown-fallback-test-key" },
+    fetchImpl: async (_url, options) => {
+      providerRequest = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "page-markdown-fallback",
+        type: "function",
+        function: { name: "fetch_url_markdown", arguments: JSON.stringify({ url: "https://example.com/article" }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const events = serverEvents(await response.text());
+  const handoff = events.find(event => event.type === "handoff");
+  assert.deepEqual(providerRequest.tool_choice, { type: "function", function: { name: "fetch_url_markdown" } });
+  assert.equal(providerRequest.tools.some(tool => ["search_web", "web_search"].includes(tool.function.name)), false);
+  assert.deepEqual(handoff.calls.map(call => [call.name, call.args.url]), [["fetch_url_markdown", "https://example.com/article"]]);
 });
 
 test("direct API reports headless browser failures in its tool trace", async () => {
@@ -3356,9 +3416,9 @@ test("regenerated assistant answers stay visible but are omitted from the next v
   assert.deepEqual(afterInterruptedReply, [{ role: "user", content: "First question\n\nFollow-up" }]);
 });
 
-test("general web search combines Wikipedia and DuckDuckGo Instant Answer JSON into safe bounded results", async () => {
+test("general web search uses relevant encyclopedia and instant-answer fallbacks when organic results are empty", async () => {
   const requests = [];
-  const results = await searchPublicWeb("current web query", async (input, options) => {
+  const results = await searchPublicWeb("Example topic current web query", async (input, options) => {
     const url = new URL(input);
     requests.push({ url, options });
     if (url.hostname === "en.wikipedia.org") return new Response(JSON.stringify({ query: { pages: {
@@ -3369,9 +3429,9 @@ test("general web search combines Wikipedia and DuckDuckGo Instant Answer JSON i
     }), { headers: { "content-type": "application/json" } });
     assert.fail(`unexpected search host ${url.hostname}`);
   });
-  assert.deepEqual(requests.map(request => request.url.hostname).sort(), ["api.duckduckgo.com", "en.wikipedia.org"]);
+  assert.deepEqual(requests.map(request => request.url.hostname).sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com"]);
   assert.ok(requests.every(request => request.options.redirect === "error" && request.options.signal instanceof AbortSignal));
-  assert.equal(requests.find(request => request.url.hostname === "api.duckduckgo.com").url.searchParams.get("q"), "current web query");
+  assert.equal(requests.find(request => request.url.hostname === "api.duckduckgo.com").url.searchParams.get("q"), "Example topic current web query");
   assert.deepEqual(results.map(({ title, url, snippet, provider }) => ({ title, url, snippet, provider })), [
     { title: "Example topic", url: "https://en.wikipedia.org/wiki/Example_topic", snippet: "A useful Wikipedia excerpt.", provider: "Wikipedia" },
     { title: "Example topic", url: "https://example.test/docs", snippet: "A useful DuckDuckGo excerpt.", provider: "DuckDuckGo" },
@@ -3379,9 +3439,41 @@ test("general web search combines Wikipedia and DuckDuckGo Instant Answer JSON i
   await assert.rejects(searchPublicWeb("large page", async () => new Response("x".repeat(420_001))), /temporarily unavailable/);
 });
 
+test("general web search uses organic results before encyclopedia and instant-answer fallbacks", async () => {
+  const hosts = [];
+  const markup = `
+    <div class="result results_links results_links_deep">
+      <h2><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fnishproductions.pages.dev%2F&amp;rut=example">Nish Productions Official Site</a></h2>
+      <a class="result__snippet" href="https://nishproductions.pages.dev/">Official website for Nish Productions and its products.</a>
+    </div>
+    <div class="result results_links results_links_deep">
+      <h2><a class="result__a" href="javascript:alert(1)">Unsafe result</a></h2>
+      <a class="result__snippet">This destination must not be returned.</a>
+    </div>`;
+  const results = await searchPublicWeb("Nish Productions", async input => {
+    const url = new URL(input);
+    hosts.push(url.hostname);
+    if (url.hostname === "html.duckduckgo.com") return new Response(markup, { headers: { "content-type": "text/html" } });
+    if (url.hostname === "en.wikipedia.org") return jsonApiResponse({ query: { pages: {
+      1: { index: 1, title: "Niš", fullurl: "https://en.wikipedia.org/wiki/Ni%C5%A1", extract: "A city in Serbia." },
+    } } });
+    if (url.hostname === "api.duckduckgo.com") return jsonApiResponse({
+      Heading: "Niš, Serbia", AbstractURL: "https://example.test/nis", AbstractText: "An unrelated geographic result.",
+    });
+    assert.fail(`unexpected search host ${url.hostname}`);
+  });
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com"]);
+  assert.deepEqual(results, [{
+    title: "Nish Productions Official Site",
+    url: "https://nishproductions.pages.dev/",
+    snippet: "Official website for Nish Productions and its products.",
+    provider: "DuckDuckGo",
+  }]);
+});
+
 test("web search prefers a configured Tavily API and sanitizes its results", async () => {
   let request;
-  const results = await searchPublicWeb("current web query", {
+  const results = await searchPublicWeb("useful result", {
     env: { TAVILY_API_KEY: "tavily-private-key" },
     fetchImpl: async (input, options) => {
       request = { url: new URL(input), options, body: JSON.parse(options.body) };
@@ -3396,7 +3488,7 @@ test("web search prefers a configured Tavily API and sanitizes its results", asy
   assert.equal(request.options.method, "POST");
   assert.equal(request.options.redirect, "error");
   assert.equal(request.body.api_key, "tavily-private-key");
-  assert.equal(request.body.query, "current web query");
+  assert.equal(request.body.query, "useful result");
   assert.equal(request.body.max_results, 6);
   assert.deepEqual(results, [{ title: "Useful result", url: "https://example.test/docs", snippet: "A useful excerpt.", provider: "Tavily" }]);
 });
@@ -3413,7 +3505,7 @@ test("Wikipedia and DuckDuckGo searches run in parallel with bounded abort signa
     assert.doesNotMatch(error.message, /private upstream failure details/);
     return true;
   });
-  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org"]);
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com"]);
 });
 
 test("a latest-version query uses general JSON sources rather than the news RSS feed", async () => {
@@ -3426,7 +3518,7 @@ test("a latest-version query uses general JSON sources rather than the news RSS 
     } } }));
     return new Response(JSON.stringify({}));
   });
-  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org"]);
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com"]);
   assert.equal(results[0].title, "Node.js");
 });
 
@@ -3479,7 +3571,7 @@ test("public JSON search sources reject redirects and never request the redirect
     assert.equal(options.redirect, "error");
     return new Response(null, { status: 302, headers: { location: "https://evil.example/search" } });
   }), /temporarily unavailable/);
-  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org"]);
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com"]);
 });
 
 test("safe calculator rejects code and evaluates ordinary arithmetic", () => {

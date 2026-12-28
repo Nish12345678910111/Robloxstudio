@@ -6,7 +6,7 @@ import { getLegalSeo } from "./legal-seo.js";
 import { PRESENCE_DATA_FLOW_DISCLOSURE } from "./production-presence-disclosure.js";
 import { CLOUD_PHONE_DATA_FLOW_DISCLOSURE } from "./phone-data-disclosure.js";
 
-const PRODUCTS = "Cloud Phone, Nish Chat, Nish AI Chat, Nish DevTools, Nish Discord Tools, BloxForge, PDF Studio, production suites, and browser-based tools";
+const PRODUCTS = "Cloud Phone, Nish Chat, Nish AI Chat, Nish Text Share, Nish DevTools, Nish Discord Tools, BloxForge, PDF Studio, production suites, and browser-based tools";
 
 export default function LegalRoute({ privacy = false }) {
   const title = privacy ? "Privacy Policy" : "Terms of Service";
@@ -30,6 +30,8 @@ export default function LegalRoute({ privacy = false }) {
         <p>Saved chat history, chat names, and workspace files are stored in your browser on this device by default. The messages and context you submit are sent to the service to generate a response and may be processed by external AI services. If one service cannot complete a request, another may be used. Clearing browser data removes local saved history but cannot retract information already sent for processing. Do not submit passwords, payment details, or confidential information.</p>
         <h2>Browser tools and external services</h2>
         <p>Many production tools run in your browser. If a feature you choose needs an external service, the relevant query, URL, file, or other input may be sent to that service to complete the request. Each external service has its own privacy practices and retention rules. Review its notice before sending information, and avoid using external features with sensitive content.</p>
+        <h2>Text Share</h2>
+        <p>When you create a text share, the text and any password-verification hash are kept so the link can work. An optional password is checked before protected text is shown. Shares expire and are automatically deleted 30 days after creation; you can delete or expire them earlier. Anyone with an unprotected share link can read its text. Anonymous owner controls are kept in the browser that created the share, while signed-in accounts keep only share IDs in account data.</p>
         <h2>Cookies, advertising, and storage</h2>
         <p>Essential browser storage is used for sign-in, preferences, and features you request. Some account areas may display third-party advertising, which may process technical information under its own policies. Advertising is not shown on the public home page or phone-screen viewer.</p>
         <h2>Retention and your choices</h2>

@@ -1,4 +1,4 @@
-import { GAME_HEIGHT, GAME_WIDTH } from "./nish-online-games-engine.js";
+import { GAME_HEIGHT, GAME_WIDTH, WALKER_CELL_SIZE } from "./nish-online-games-engine.js";
 
 const VERTEX_SHADER = `
 attribute vec3 aPosition;
@@ -155,6 +155,26 @@ function addBox(mesh, x, y, z, width, height, depth, hex, glowShade = 1) {
   }
 }
 
+function addOctahedron(mesh, x, y, z, size, hex, rotation = 0) {
+  const rotate = ([pointX, pointY, pointZ]) => [
+    x + pointX * Math.cos(rotation) - pointZ * Math.sin(rotation),
+    y + pointY,
+    z + pointX * Math.sin(rotation) + pointZ * Math.cos(rotation),
+  ];
+  const top = rotate([0, size, 0]);
+  const bottom = rotate([0, -size, 0]);
+  const ring = [
+    rotate([size * 0.72, 0, 0]), rotate([0, 0, size * 0.72]),
+    rotate([-size * 0.72, 0, 0]), rotate([0, 0, -size * 0.72]),
+  ];
+  const color = parseColor(hex);
+  for (let index = 0; index < ring.length; index++) {
+    const next = ring[(index + 1) % ring.length];
+    addTriangle(mesh, top, ring[index], next, color, index % 2 ? 0.78 : 1.12);
+    addTriangle(mesh, bottom, next, ring[index], color, index % 2 ? 0.58 : 0.9);
+  }
+}
+
 function roadHalfWidth(z) {
   const amount = clamp(1 - (z - 40) / 1_430, 0.04, 1);
   return 14 + amount * 88;
@@ -193,6 +213,54 @@ function drawSkywayMesh(mesh, state) {
   addBox(mesh, playerX, 1, playerZ, 17, 6, 24, "#56b9ff", 1.14);
   addBox(mesh, playerX, 5, playerZ + 1, 9, 4, 9, "#d2f4ff", 0.9);
   addBox(mesh, playerX, -2.5, playerZ - 8, 5, 1.4, 3, "#fff4c2", 1.2);
+}
+
+function drawWorldWalkerMesh(mesh, state) {
+  const unit = state.cellSize || WALKER_CELL_SIZE;
+  const half = unit / 2;
+  const size = state.mazeSize;
+  const origin = state.worldOrigin;
+  const wallHeight = 3.25;
+  const wallThickness = 0.18;
+  const min = origin - half;
+  const max = origin + (size - 1) * unit + half;
+
+  addQuad(mesh, [min, 0, min], [max, 0, min], [max, 0, max], [min, 0, max], parseColor("#18263a"), 0.92);
+  for (let row = 0; row < size; row++) {
+    for (let column = 0; column < size; column++) {
+      const cell = state.grid[row][column];
+      const x = origin + column * unit;
+      const z = origin + row * unit;
+      const floorColor = (row + column) % 2 ? "#1c3042" : "#20374a";
+      addQuad(mesh, [x - half, 0.025, z - half], [x + half, 0.025, z - half], [x + half, 0.025, z + half], [x - half, 0.025, z + half], parseColor(floorColor), 0.82);
+      const wallColor = (row * 3 + column) % 4 === 0 ? "#365773" : "#2b435b";
+      if (cell.walls.north) addBox(mesh, x, wallHeight / 2, z - half, unit + wallThickness, wallHeight, wallThickness, wallColor, 1.02);
+      if (cell.walls.west) addBox(mesh, x - half, wallHeight / 2, z, wallThickness, wallHeight, unit + wallThickness, wallColor, 0.94);
+      if (row === size - 1 && cell.walls.south) addBox(mesh, x, wallHeight / 2, z + half, unit + wallThickness, wallHeight, wallThickness, wallColor, 1.02);
+      if (column === size - 1 && cell.walls.east) addBox(mesh, x + half, wallHeight / 2, z, wallThickness, wallHeight, unit + wallThickness, wallColor, 0.94);
+
+      if (row === 0 && column === 0) {
+        addBox(mesh, x, 0.07, z, 1.3, 0.06, 1.3, "#398e90", 0.75);
+        addOctahedron(mesh, x, 0.33, z, 0.17, "#8effdf", state.elapsed * 0.5);
+      }
+    }
+  }
+
+  state.gems.forEach((gem, index) => {
+    const x = origin + gem.x * unit;
+    const z = origin + gem.y * unit;
+    const bob = Math.sin(state.elapsed * 2.1 + index * 1.7) * 0.12;
+    addBox(mesh, x, 0.13, z, 0.94, 0.13, 0.94, "#28717c", 0.8);
+    addOctahedron(mesh, x, 0.78 + bob, z, 0.48, index % 2 ? "#86ffe8" : "#65d9ff", state.elapsed * 0.9 + index);
+    addOctahedron(mesh, x, 0.78 + bob, z, 0.22, "#ecfffb", -state.elapsed * 0.7 - index);
+  });
+
+  const exitX = origin + state.exit.x * unit;
+  const exitZ = origin + state.exit.y * unit;
+  addBox(mesh, exitX - 0.87, 1.47, exitZ, 0.2, 2.94, 0.26, "#61ead0", 1.18);
+  addBox(mesh, exitX + 0.87, 1.47, exitZ, 0.2, 2.94, 0.26, "#61ead0", 1.08);
+  addBox(mesh, exitX, 2.91, exitZ, 1.94, 0.22, 0.28, "#a3fff0", 1.12);
+  addOctahedron(mesh, exitX, 1.38 + Math.sin(state.elapsed * 1.6) * 0.14, exitZ, 0.5, "#9cffeb", state.elapsed * 0.55);
 }
 
 function drawOrbitMesh(mesh, state) {
@@ -261,7 +329,7 @@ export function createNish3DRenderer(canvas) {
   if (position < 0 || color < 0 || !matrix) return null;
   const projection = perspectiveMatrix(1.12, GAME_WIDTH / GAME_HEIGHT, 0.1, 2_100);
   const view = lookAtMatrix([0, 16, 0], [0, 0, 220], [0, 1, 0]);
-  const mvp = multiplyMatrices(projection, view);
+  const defaultMvp = multiplyMatrices(projection, view);
   gl.enable(gl.DEPTH_TEST);
   gl.depthFunc(gl.LEQUAL);
   gl.disable(gl.CULL_FACE);
@@ -274,9 +342,19 @@ export function createNish3DRenderer(canvas) {
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const mesh = createMesh();
+      let mvp = defaultMvp;
       if (game.id === "skyway-racer") drawSkywayMesh(mesh, state);
       else if (game.id === "orbit-runner-3d") drawOrbitMesh(mesh, state);
-      else return;
+      else if (game.id === "world-walker-3d") {
+        drawWorldWalkerMesh(mesh, state);
+        const eye = [state.player.x, 1.62, state.player.z];
+        const pitch = clamp(state.player.pitch || 0, -0.52, 0.44);
+        const yaw = Number.isFinite(state.player.yaw) ? state.player.yaw : 0;
+        const forward = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
+        const target = [eye[0] + forward[0], eye[1] + forward[1], eye[2] + forward[2]];
+        const walkerProjection = perspectiveMatrix(1.18, canvas.width / canvas.height, 0.1, Math.max(130, state.mazeSize * WALKER_CELL_SIZE * 3));
+        mvp = multiplyMatrices(walkerProjection, lookAtMatrix(eye, target, [0, 1, 0]));
+      } else return;
       gl.useProgram(program);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.vertices), gl.DYNAMIC_DRAW);

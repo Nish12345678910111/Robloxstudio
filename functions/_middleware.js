@@ -112,6 +112,7 @@ function isPublicIndexablePage(pathname) {
     || path === "/nishdevtools/tool-documents"
     || path === "/nishdiscordtools"
     || path === "/home/productions"
+    || path === "/nish1/text-share"
     || path === LIVE_TELEMETRY_DASHBOARD_PATH
     || path === PRODUCTIONS_MORE_HUB_PATH
     || PUBLIC_BROWSER_TOOL_PATHS.has(path)
@@ -377,6 +378,10 @@ export async function onRequest(context) {
     });
   } else if (requestUrl.pathname === ISOLATED_SANDBOX_PATH) {
     response = await isolatedSandboxResponse(request);
+  } else if (/^\/api\/text-share(?:\/|$)/.test(requestUrl.pathname)) {
+    // Text Share needs the Cloudflare Pages D1 binding and stays in the Pages
+    // Functions runtime instead of crossing the Vercel account/API relay.
+    response = await next();
   } else if (isProductionApiRequest(request, env)) {
     const proxyCredentialConfigured = Boolean(String(env?.DATABASE_CONNECTION_KEY || "").trim());
     try {

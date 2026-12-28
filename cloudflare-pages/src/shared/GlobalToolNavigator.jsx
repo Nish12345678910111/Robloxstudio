@@ -11,6 +11,7 @@ const QUICK_LINKS = [
   { title: "All Productions", href: HOME_PRODUCTIONS_PATH, category: "Nish Productions", description: "Search and filter every production, app, and suite." },
   { title: "Nish AI Chat", href: "/nishaichat", category: "Nish Productions", description: "Open Nish AI Chat." },
   { title: "Nish PDF Studio", href: "/nishaichat/pdf-studio", category: "Nish Productions", description: "Open the PDF workspace." },
+  { title: "Nish Text Share", href: "/nish1/text-share/", category: "Nish Productions", description: "Create, manage, and share text links with optional passwords and automatic expiry." },
   { title: "Nish Chat", href: "/chat", category: "Nish Productions", description: "Open community chat." },
   { title: "Nish DevTools", href: "/nishdevtools", category: "DevTools", description: "Browse the complete browser utilities library." },
   { title: "Nish DevTools guides", href: "/nishdevtools/tool-documents", category: "DevTools", description: "Search tool guides and usage notes." },

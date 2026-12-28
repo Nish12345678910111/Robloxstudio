@@ -131,6 +131,7 @@ const DDL = [
       session_version INTEGER NOT NULL DEFAULT 1,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login_at TIMESTAMPTZ, last_seen_at TIMESTAMPTZ)`,
   `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE users_cloudphone ADD COLUMN IF NOT EXISTS text_share_ids TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[]`,
   `CREATE UNIQUE INDEX IF NOT EXISTS users_cloudphone_username_lower_idx ON users_cloudphone (lower(username))`,
   `CREATE TABLE IF NOT EXISTS phones_cloudphone (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(), phone_id TEXT NOT NULL UNIQUE,
@@ -518,6 +519,66 @@ export async function findUserById(id, env) {
   // bounded lookup is enough; callers fail closed and can safely retry later.
   const { rows } = await query(env, `SELECT id,numeric_id,name,username,role,last_seen_at,session_version FROM users_cloudphone WHERE id=$1 LIMIT 1`, [id], { attempts: 1, timeoutMs: 4_000 });
   return rows[0] || null;
+}
+
+export async function listTextShareIds(userId, env) {
+  const { rows } = await query(env, "SELECT text_share_ids FROM users_cloudphone WHERE id=$1 LIMIT 1", [userId]);
+  return Array.isArray(rows[0]?.text_share_ids)
+    ? [...new Set(rows[0].text_share_ids.filter(id => typeof id === "string" && /^[A-Za-z0-9_-]{12}$/.test(id)))].slice(0, 100)
+    : [];
+}
+
+export async function addTextShareId(userId, shareId, env, maxShares = 100) {
+  if (!/^[A-Za-z0-9_-]{12}$/.test(String(shareId || ""))) throw new TypeError("The shared text ID is invalid.");
+  const limit = Number(maxShares);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError("The shared text account limit is invalid.");
+  const client = await pool(env).connect();
+  let inTransaction = false;
+  let releaseError;
+  try {
+    await client.query("BEGIN");
+    inTransaction = true;
+    const { rows } = await client.query("SELECT text_share_ids FROM users_cloudphone WHERE id=$1 FOR UPDATE", [userId]);
+    if (!rows[0]) {
+      await client.query("ROLLBACK");
+      inTransaction = false;
+      return null;
+    }
+    const current = Array.isArray(rows[0].text_share_ids)
+      ? [...new Set(rows[0].text_share_ids.filter(id => typeof id === "string" && /^[A-Za-z0-9_-]{12}$/.test(id)))]
+      : [];
+    if (current.includes(shareId)) {
+      await client.query("COMMIT");
+      inTransaction = false;
+      return current;
+    }
+    if (current.length >= limit) {
+      const error = new Error("This account has reached the active shared-text limit.");
+      error.code = "TEXT_SHARE_ACCOUNT_LIMIT";
+      throw error;
+    }
+    current.push(shareId);
+    await client.query("UPDATE users_cloudphone SET text_share_ids=$2::text[] WHERE id=$1", [userId, current]);
+    await client.query("COMMIT");
+    inTransaction = false;
+    return current;
+  } catch (error) {
+    if (isConnectionError(error)) releaseError = error;
+    if (inTransaction) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(releaseError); }
+}
+
+export async function removeTextShareIds(shareIds, env) {
+  const ids = [...new Set((Array.isArray(shareIds) ? shareIds : [shareIds])
+    .filter(id => typeof id === "string" && /^[A-Za-z0-9_-]{12}$/.test(id)))].slice(0, 100);
+  if (!ids.length) return { rowCount: 0 };
+  return query(env, `UPDATE users_cloudphone
+    SET text_share_ids = ARRAY(
+      SELECT existing_id FROM unnest(text_share_ids) AS existing(existing_id)
+      WHERE NOT (existing_id = ANY($1::text[]))
+    )
+    WHERE text_share_ids && $1::text[]`, [ids]);
 }
 
 export async function updateUserAccount(id, { name, username, passwordHash = null }, env) {
