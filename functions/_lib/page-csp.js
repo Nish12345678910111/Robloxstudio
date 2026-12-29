@@ -39,23 +39,38 @@ export function isCloudPhonePath(pathname) {
 }
 
 export function isHilltopAdPath(pathname) {
-  const path = String(pathname || "");
+  const path = String(pathname || "").replace(/\/+$/, "") || "/";
   return path === "/home/account"
     || ["/home/account/login", "/home/account/signup", "/home/account/register"].includes(path)
     || path === "/cloudphone"
     || /^\/user\/\d+\/chat$/.test(path);
 }
 
+export function isTurnstilePagePath(pathname) {
+  const path = String(pathname || "").replace(/\/+$/, "") || "/";
+  return [
+    "/home/account", "/home/account/login", "/home/account/signup", "/home/account/register",
+    "/cloudphone/login", "/cloudphone/signup",
+    "/chat/login", "/chat/signup",
+    "/nishaichat/login", "/nishaichat/signup",
+  ].includes(path);
+}
+
 function directivesForPath(pathname, { nonce = "", development = false, includeHilltopAds = false } = {}) {
   const scripts = ["'self'", ...(nonce ? [`'nonce-${nonce}'`, "'strict-dynamic'"] : [])];
   if (development) scripts.push("'unsafe-eval'");
   if (includeHilltopAds && isHilltopAdPath(pathname)) scripts.push("https://juvenilechoice.com");
+  if (isTurnstilePagePath(pathname)) scripts.push("https://challenges.cloudflare.com");
   const connects = [...TRUSTED_CONNECT_SOURCES];
   const frames = ["'self'", "blob:"];
   if (isExternalRequestToolPath(pathname)) connects.push("https:");
   if (isCloudPhonePath(pathname)) {
     connects.push("https://*.trycloudflare.com");
     frames.push("https://*.trycloudflare.com");
+  }
+  if (isTurnstilePagePath(pathname)) {
+    connects.push("https://challenges.cloudflare.com");
+    frames.push("https://challenges.cloudflare.com");
   }
   if (includeHilltopAds && isHilltopAdPath(pathname)) {
     connects.push("https://juvenilechoice.com");

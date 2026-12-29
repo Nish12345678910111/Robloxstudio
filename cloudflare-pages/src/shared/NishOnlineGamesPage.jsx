@@ -28,6 +28,8 @@ function controlList(gameId) {
     case "crystal-breaker": return [{ code: "ArrowLeft", label: "LEFT" }, { code: "Space", label: "LAUNCH" }, { code: "ArrowRight", label: "RIGHT" }];
     case "maze-escape": case "orbit-runner-3d": return [{ code: "ArrowUp", label: "UP" }, { code: "ArrowLeft", label: "LEFT" }, { code: "ArrowDown", label: "DOWN" }, { code: "ArrowRight", label: "RIGHT" }];
     case "star-blaster": return [{ code: "ArrowUp", label: "UP" }, { code: "ArrowLeft", label: "LEFT" }, { code: "Space", label: "FIRE" }, { code: "ArrowRight", label: "RIGHT" }, { code: "ArrowDown", label: "DOWN" }];
+    case "neon-snake": return [{ code: "ArrowUp", label: "UP" }, { code: "ArrowLeft", label: "LEFT" }, { code: "ArrowDown", label: "DOWN" }, { code: "ArrowRight", label: "RIGHT" }];
+    case "flap-flight": return [{ code: "Space", label: "FLAP" }];
     case "skyway-racer": return [{ code: "ArrowLeft", label: "LEFT" }, { code: "ArrowRight", label: "RIGHT" }];
     case "world-walker-3d": return [{ code: "ArrowUp", label: "UP" }, { code: "ArrowLeft", label: "LEFT" }, { code: "ArrowDown", label: "DOWN" }, { code: "ArrowRight", label: "RIGHT" }];
     default: return [];
@@ -44,7 +46,7 @@ function KeyButton({ code, label, onPress, onRelease }) {
     event.preventDefault();
     onRelease(code);
   };
-  return <button className={`nish-games-key${label === "FIRE" || label === "JUMP" ? " is-action" : ""}`} type="button" aria-label={label} onPointerDown={press} onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release} onContextMenu={event => event.preventDefault()}>{label === "UP" ? "↑" : label === "DOWN" ? "↓" : label === "LEFT" ? "←" : label === "RIGHT" ? "→" : label}</button>;
+  return <button className={`nish-games-key${label === "FIRE" || label === "JUMP" || label === "FLAP" ? " is-action" : ""}`} type="button" aria-label={label} onPointerDown={press} onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release} onContextMenu={event => event.preventDefault()}>{label === "UP" ? "↑" : label === "DOWN" ? "↓" : label === "LEFT" ? "←" : label === "RIGHT" ? "→" : label}</button>;
 }
 
 function GameCard({ game, progress, index }) {
@@ -149,7 +151,7 @@ export default function NishOnlineGamesPage({ selectedGameId = "" }) {
     pointerLookRef.current = null;
     outcomeSavedRef.current = false;
     setOutcome(null);
-    setHud({ score: 0, lives: game.id === "world-walker-3d" ? gameStateRef.current.gems.length : 3, distance: 0 });
+    setHud({ score: 0, lives: game.id === "crystal-breaker" ? gameStateRef.current.ballsRemaining : game.id === "world-walker-3d" ? gameStateRef.current.gems.length : gameStateRef.current.lives, distance: 0 });
     setMode("playing");
   }, [game, persistProgress]);
 
@@ -222,6 +224,7 @@ export default function NishOnlineGamesPage({ selectedGameId = "" }) {
         up: pressed("ArrowUp") || pressed("KeyW"),
         down: pressed("ArrowDown") || pressed("KeyS"),
         jump: pressed("Space") || pressed("ArrowUp"),
+        flap: pressed("Space") || pressed("ArrowUp"),
         fire: pressed("Space"),
         launch: pressed("Space"),
         sprint: pressed("ShiftLeft") || pressed("ShiftRight"),
@@ -284,7 +287,7 @@ export default function NishOnlineGamesPage({ selectedGameId = "" }) {
   const pressControl = useCallback(code => keysRef.current.add(code), []);
   const releaseControl = useCallback(code => keysRef.current.delete(code), []);
   const resetProgress = () => {
-    if (!window.confirm("Clear all seven games' saved levels and best scores from this browser?")) return;
+    if (!window.confirm("Clear all nine games' saved levels and best scores from this browser?")) return;
     const empty = createEmptyGameProgress();
     progressRef.current = empty;
     setProgress(empty);
@@ -305,7 +308,7 @@ export default function NishOnlineGamesPage({ selectedGameId = "" }) {
     </header>
 
     {!game ? <main className="nish-games-main nish-games-lobby">
-      <section className="nish-games-hero"><div className="nish-games-hero-copy"><p className="nish-games-kicker"><i /> NISH ONLINE GAMES <span>·</span> BROWSER ARCADE</p><h1>Pick a game.<br /><em>Chase a new high.</em></h1><p>Seven solo browser games span fast 2D challenges, neon 3D runs, and a first-person walking adventure. Each game has a 50-level campaign, and your unlocks and best scores stay in this browser.</p><div className="nish-games-hero-pills"><span>07 GAMES</span><span>350 CAMPAIGN LEVELS</span><span>LOCAL SAVES</span></div></div><div className="nish-games-hero-art" aria-hidden="true"><span className="nish-games-planet planet-one" /><span className="nish-games-planet planet-two" /><i className="nish-games-orbit orbit-one" /><i className="nish-games-orbit orbit-two" /><b>PLAY<br />LOCAL</b></div><span className="nish-games-hero-index">N° 07 <i /> 2D / 3D</span></section>
+      <section className="nish-games-hero"><div className="nish-games-hero-copy"><p className="nish-games-kicker"><i /> NISH ONLINE GAMES <span>·</span> BROWSER ARCADE</p><h1>Pick a game.<br /><em>Chase a new high.</em></h1><p>Nine solo browser games span fast 2D challenges, neon 3D runs, and a first-person walking adventure. Each game has a 50-level campaign, and your unlocks and best scores stay in this browser.</p><div className="nish-games-hero-pills"><span>09 GAMES</span><span>450 CAMPAIGN LEVELS</span><span>LOCAL SAVES</span></div></div><div className="nish-games-hero-art" aria-hidden="true"><span className="nish-games-planet planet-one" /><span className="nish-games-planet planet-two" /><i className="nish-games-orbit orbit-one" /><i className="nish-games-orbit orbit-two" /><b>PLAY<br />LOCAL</b></div><span className="nish-games-hero-index">N° 09 <i /> 2D / 3D</span></section>
       <section className="nish-games-lobby-heading"><div><p>THE ARCADE <i /></p><h2>Choose your next run</h2></div><span>Saved on this device <b>↗</b></span></section>
       <div className="nish-games-grid">{NISH_ONLINE_GAMES.map((item, index) => <GameCard key={item.id} game={item} progress={progress} index={index} />)}</div>
       <section className="nish-games-local-note"><span aria-hidden="true">◉</span><p><b>Solo play · local saves.</b> These browser-playable games are not networked multiplayer. Levels and scores stay in this browser's localStorage; separate aggregate production presence never receives game inputs or scores. No account is needed. Clearing site data resets local progress.</p><button type="button" onClick={resetProgress}>Reset local progress</button></section>
@@ -324,10 +327,10 @@ export default function NishOnlineGamesPage({ selectedGameId = "" }) {
         {fullscreenError && <p className="nish-games-fullscreen-error" role="status">{fullscreenError}</p>}
         <div className={`nish-games-touch-controls controls-${game.id}`} aria-label="Touch game controls">{controlList(game.id).map(control => <KeyButton key={control.code + control.label} {...control} onPress={pressControl} onRelease={releaseControl} />)}</div>
       </section> : <section className="nish-games-ready-panel"><div className="nish-games-ready-copy"><p>READY WHEN YOU ARE <i /></p><h2>Set your stage.</h2><p>{game.goal} Clear a level to unlock the next one, then keep building your local campaign.</p><div className="nish-games-level-picker"><label htmlFor="nish-games-level">Choose unlocked level</label><select id="nish-games-level" value={levelChoice} onChange={event => setLevelChoice(Number(event.target.value))}>{Array.from({ length: currentProgress?.unlockedLevel || 1 }, (_, index) => <option key={index + 1} value={index + 1}>Level {String(index + 1).padStart(2, "0")}</option>)}</select><span>of {game.maxLevels}</span></div><button type="button" className="nish-games-primary nish-games-start" onClick={() => startGame(levelChoice)}>{currentProgress?.starts ? "Continue campaign" : "Start level 01"}<b>→</b></button></div><div className="nish-games-ready-side"><span className="nish-games-ready-icon" aria-hidden="true">{game.mode === "3D" ? "◉" : "✦"}</span><small>HOW TO PLAY</small><h3>{game.controls}</h3><p>{game.goal}</p><div className="nish-games-ready-level"><span>LEVEL SELECT</span><b>{String(levelChoice).padStart(2, "0")} <i>/ {game.maxLevels}</i></b></div></div></section>}
-      <section className="nish-games-detail-footer"><a href={ARCADE_PATH}>← Back to all seven games</a><span>Progress saves locally on this device.</span><a href="/home/productions">Close arcade ×</a></section>
+      <section className="nish-games-detail-footer"><a href={ARCADE_PATH}>← Back to all nine games</a><span>Progress saves locally on this device.</span><a href="/home/productions">Close arcade ×</a></section>
     </main>}
 
-    <footer className="nish-games-footer"><a href="/home">Nish Productions</a><span>BUILT FOR THE NEXT HIGH SCORE <i /> SEVEN GAMES · 350 LEVELS</span><a href="/privacy">Privacy</a></footer>
+    <footer className="nish-games-footer"><a href="/home">Nish Productions</a><span>BUILT FOR THE NEXT HIGH SCORE <i /> NINE GAMES · 450 LEVELS</span><a href="/privacy">Privacy</a></footer>
     {!storageAvailable && <p className="nish-games-storage-warning" role="status">This browser blocked localStorage, so progress will not survive a refresh.</p>}
   </div>;
 }

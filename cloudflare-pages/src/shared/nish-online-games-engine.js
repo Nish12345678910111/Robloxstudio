@@ -148,6 +148,77 @@ function createBlaster(base) {
   };
 }
 
+function placeSnakeFood(state) {
+  const occupied = new Set(state.snake.map(segment => `${segment.x},${segment.y}`));
+  const openCells = [];
+  for (let y = 0; y < state.gridHeight; y++) {
+    for (let x = 0; x < state.gridWidth; x++) {
+      if (!occupied.has(`${x},${y}`)) openCells.push({ x, y });
+    }
+  }
+  return openCells.length ? openCells[randomInt(state, 0, openCells.length - 1)] : null;
+}
+
+function createSnake(base) {
+  const gridWidth = 24;
+  const gridHeight = 14;
+  const headX = Math.floor(gridWidth / 2);
+  const middleY = Math.floor(gridHeight / 2);
+  const state = {
+    ...base,
+    gridWidth,
+    gridHeight,
+    snake: [{ x: headX, y: middleY }, { x: headX - 1, y: middleY }, { x: headX - 2, y: middleY }],
+    direction: { x: 1, y: 0 },
+    nextDirection: null,
+    moveElapsed: 0,
+    moveInterval: Math.max(0.075, 0.16 - base.level * 0.0015),
+    targetFood: 3 + Math.floor((base.level - 1) / 8),
+    foodEaten: 0,
+    food: null,
+    lives: 1,
+  };
+  state.food = placeSnakeFood(state);
+  return state;
+}
+
+export const FLIGHT_TOP = 98;
+export const FLIGHT_BOTTOM = 496;
+export const FLIGHT_PLAYER_X = 250;
+export const FLIGHT_PLAYER_RADIUS = 15;
+export const FLIGHT_GATE_WIDTH = 70;
+
+function createFlapFlight(base) {
+  const gapHeight = Math.max(116, 188 - base.level * 1.2);
+  const targetGates = 5 + Math.floor((base.level - 1) / 5);
+  const gates = [];
+  const minCenter = Math.ceil(FLIGHT_TOP + gapHeight / 2 + FLIGHT_PLAYER_RADIUS + 7);
+  const maxCenter = Math.floor(FLIGHT_BOTTOM - gapHeight / 2 - FLIGHT_PLAYER_RADIUS - 7);
+  for (let index = 0; index < targetGates; index++) {
+    const centerY = randomInt(base, minCenter, maxCenter);
+    gates.push({
+      distance: 520 + index * 340,
+      centerY,
+      gapHeight,
+      width: FLIGHT_GATE_WIDTH,
+      passed: false,
+    });
+  }
+  return {
+    ...base,
+    player: { x: FLIGHT_PLAYER_X, y: 286, velocityY: 0, radius: FLIGHT_PLAYER_RADIUS },
+    gravity: 1_150 + Math.min(450, base.level * 8),
+    flapVelocity: -(440 + Math.min(80, base.level)),
+    speed: 204 + Math.min(105, base.level * 2.1),
+    flapWasDown: false,
+    distance: 0,
+    targetGates,
+    passedGates: 0,
+    gates,
+    lives: 1,
+  };
+}
+
 function makeRoadObstacles(base, targetDistance) {
   const obstacles = [];
   let distance = 340;
@@ -204,13 +275,15 @@ function createWalker3D(base) {
 }
 
 export function createGameState(gameId, level = 1, seed = Date.now()) {
-  if (!GAME_IDS.has(gameId)) throw new RangeError("Choose one of the seven Nish Online Games.");
+  if (!GAME_IDS.has(gameId)) throw new RangeError("Choose one of the registered Nish Online Games.");
   const base = makeBase(gameId, level, seed);
   switch (gameId) {
     case "neon-dash": return createRunner(base);
     case "crystal-breaker": return createBreaker(base);
     case "maze-escape": return createMaze(base);
     case "star-blaster": return createBlaster(base);
+    case "neon-snake": return createSnake(base);
+    case "flap-flight": return createFlapFlight(base);
     case "skyway-racer": return createSkyway(base);
     case "orbit-runner-3d": return createOrbit(base);
     case "world-walker-3d": return createWalker3D(base);
@@ -383,6 +456,86 @@ function stepBlaster(state, input, dt) {
   else if (state.spawned >= state.spawnLimit && state.enemies.length === 0 && state.kills < state.targetKills) state.status = "lost";
 }
 
+function stepSnake(state, input, dt) {
+  state.elapsed += dt;
+  const horizontal = moveAxis(input);
+  const vertical = verticalAxis(input);
+  const requestedDirection = vertical
+    ? { x: 0, y: vertical }
+    : horizontal ? { x: horizontal, y: 0 } : null;
+  if (requestedDirection && (requestedDirection.x !== -state.direction.x || requestedDirection.y !== -state.direction.y)) {
+    state.nextDirection = requestedDirection;
+  }
+
+  state.moveElapsed += dt;
+  while (state.moveElapsed >= state.moveInterval && state.status === "playing") {
+    state.moveElapsed -= state.moveInterval;
+    const direction = state.nextDirection || state.direction;
+    if (direction.x !== -state.direction.x || direction.y !== -state.direction.y) state.direction = direction;
+    state.nextDirection = null;
+    const head = state.snake[0];
+    const nextHead = { x: head.x + state.direction.x, y: head.y + state.direction.y };
+    const eating = Boolean(state.food && nextHead.x === state.food.x && nextHead.y === state.food.y);
+    const bodyToCheck = eating ? state.snake : state.snake.slice(0, -1);
+    const hitWall = nextHead.x < 0 || nextHead.y < 0 || nextHead.x >= state.gridWidth || nextHead.y >= state.gridHeight;
+    const hitTail = bodyToCheck.some(segment => segment.x === nextHead.x && segment.y === nextHead.y);
+    if (hitWall || hitTail) {
+      state.lives = 0;
+      state.status = "lost";
+      break;
+    }
+    state.snake.unshift(nextHead);
+    if (eating) {
+      state.foodEaten++;
+      state.score = state.foodEaten * (100 + state.level * 5);
+      if (state.foodEaten >= state.targetFood) {
+        state.food = null;
+        state.status = "won";
+        break;
+      }
+      state.food = placeSnakeFood(state);
+    } else state.snake.pop();
+  }
+}
+
+function stepFlapFlight(state, input, dt) {
+  state.elapsed += dt;
+  const flapDown = Boolean(input.flap || input.jump || input.up);
+  if (flapDown && !state.flapWasDown) state.player.velocityY = state.flapVelocity;
+  state.flapWasDown = flapDown;
+  state.player.velocityY += state.gravity * dt;
+  state.player.y += state.player.velocityY * dt;
+  state.distance += state.speed * dt;
+  state.score = state.passedGates * 150 + Math.floor(state.elapsed * 4);
+
+  if (state.player.y - state.player.radius < FLIGHT_TOP || state.player.y + state.player.radius > FLIGHT_BOTTOM) {
+    state.lives = 0;
+    state.status = "lost";
+    return;
+  }
+
+  for (const gate of state.gates) {
+    if (gate.passed) continue;
+    const offset = gate.distance - state.distance;
+    const halfWidth = gate.width / 2;
+    if (Math.abs(offset) <= halfWidth + state.player.radius) {
+      const gapTop = gate.centerY - gate.gapHeight / 2;
+      const gapBottom = gate.centerY + gate.gapHeight / 2;
+      if (state.player.y - state.player.radius < gapTop || state.player.y + state.player.radius > gapBottom) {
+        state.lives = 0;
+        state.status = "lost";
+        return;
+      }
+    }
+    if (offset < -(halfWidth + state.player.radius)) {
+      gate.passed = true;
+      state.passedGates++;
+      state.score = state.passedGates * 150 + Math.floor(state.elapsed * 4);
+    }
+  }
+  if (state.passedGates >= state.targetGates) state.status = "won";
+}
+
 function handleLaneChange(state, input, dt) {
   state.laneCooldown = Math.max(0, state.laneCooldown - dt);
   if (state.laneCooldown === 0) {
@@ -493,6 +646,8 @@ export function stepGame(state, input = {}, deltaSeconds = 1 / 60) {
     case "crystal-breaker": stepBreaker(state, input, dt); break;
     case "maze-escape": stepMaze(state, input, dt); break;
     case "star-blaster": stepBlaster(state, input, dt); break;
+    case "neon-snake": stepSnake(state, input, dt); break;
+    case "flap-flight": stepFlapFlight(state, input, dt); break;
     case "skyway-racer": stepSkyway(state, input, dt); break;
     case "orbit-runner-3d": stepOrbit(state, input, dt); break;
     case "world-walker-3d": stepWalker3D(state, input, dt); break;

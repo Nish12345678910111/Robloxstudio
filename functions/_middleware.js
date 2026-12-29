@@ -113,6 +113,8 @@ function isPublicIndexablePage(pathname) {
     || path === "/nishdiscordtools"
     || path === "/home/productions"
     || path === "/nish1/text-share"
+    || path === "/nishaichat"
+    || path === "/nishaichat/pdf-studio"
     || path === LIVE_TELEMETRY_DASHBOARD_PATH
     || path === PRODUCTIONS_MORE_HUB_PATH
     || PUBLIC_BROWSER_TOOL_PATHS.has(path)

@@ -12,6 +12,7 @@ import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js"
 import { getNishSitemapEntries, renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
 import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./src/shared/free-ai-models.js";
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
+import { NISH_AI_CHAT_META, NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_META, NISH_AI_PDF_STUDIO_PATH } from "./src/shared/nish-ai-seo.js";
 import { AUTO_PINGER_PAGE_META } from "./src/shared/autopinger-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./src/shared/autopinger-routes.js";
 import { TEXT_SHARE_PAGE_META, TEXT_SHARE_PAGE_PATH } from "./src/shared/text-share-seo.js";
@@ -87,6 +88,8 @@ function expectedSeoMetadataByPath() {
     getNishDevToolDocumentSeo(),
     getNishDiscordToolSeo(),
     FREE_AI_PAGE_META,
+    NISH_AI_CHAT_META,
+    NISH_AI_PDF_STUDIO_META,
     FREE_AI_DOCUMENTS_META,
     FREE_AI_MODELS_META,
     AUTO_PINGER_PAGE_META,
@@ -116,6 +119,8 @@ function getStaticSeoToolRoutes() {
     ...PRODUCTION_SUITES.flatMap(suite => suite.tools.map(tool => new URL(getProductionSeo(suite.slug, tool.slug).canonical).pathname)),
     ...PRODUCTIONS_MORE_TOOLS.map(tool => tool.path),
     ...BROWSER_TOOL_ROUTES.filter(route => route.family !== "nishdiscordtools").map(route => new URL(getBrowserToolSeo(route).canonical).pathname),
+    NISH_AI_CHAT_PATH,
+    NISH_AI_PDF_STUDIO_PATH,
     AUTO_PINGER_PAGE_PATH,
     TEXT_SHARE_PAGE_PATH,
   ];
@@ -378,6 +383,15 @@ function staticToolSeoPages() {
         const legalHtml = renderSeoHead(template, getLegalSeo(privacy));
         await writeFile(legalPath, legalHtml.replace('<div id="root"></div>', `<div id="root"></div>${renderLegalFallback(privacy)}`), "utf8");
       }
+      const nishAIChatPath = path.join(outputDirectory, `${NISH_AI_CHAT_PATH.slice(1)}.html`);
+      const nishAIChatHtml = renderSeoHead(template, NISH_AI_CHAT_META)
+        .replace('<div id="root"></div>', '<div id="root"></div><noscript><main><h1>Nish AI Chat</h1><p>Use the Nish Productions AI workspace for conversational help, public-web research, browser-based tools, and file tasks.</p><p><a href="/home/productions">Browse all Productions</a></p></main></noscript>');
+      await writeFile(nishAIChatPath, nishAIChatHtml, "utf8");
+      const nishAIPdfStudioPath = path.join(outputDirectory, `${NISH_AI_PDF_STUDIO_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(nishAIPdfStudioPath), { recursive: true });
+      const nishAIPdfStudioHtml = renderSeoHead(template, NISH_AI_PDF_STUDIO_META)
+        .replace('<div id="root"></div>', '<div id="root"></div><noscript><main><h1>Nish AI PDF Studio</h1><p>Review, organize, edit, and export PDF files in your browser, with optional Nish AI assistance for document workflows.</p><p><a href="/nishaichat">Open Nish AI Chat</a> · <a href="/home/productions">Browse all Productions</a></p></main></noscript>');
+      await writeFile(nishAIPdfStudioPath, nishAIPdfStudioHtml, "utf8");
       const freeAIPath = path.join(outputDirectory, `${FREE_AI_PAGE_PATH.slice(1)}.html`);
       await mkdir(path.dirname(freeAIPath), { recursive: true });
       const freeAIHtml = renderSeoHead(template, FREE_AI_PAGE_META)

@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { hashPassword } from "./passwords.js";
 import { getPostgresPoolRegistry } from "./postgres-pools.js";
+import { createNishProductionsDataRepository, createNishProductionsDataSchemaEnsurer } from "./nish-productions-data.js";
 
 const pools = getPostgresPoolRegistry("server");
 const root = globalThis;
 const schemaRuns = root.__ncpPagesSchemaRuns || (root.__ncpPagesSchemaRuns = new Map());
+const nishProductionsDataSchemaRuns = root.__ncpNishProductionsDataSchemaRuns || (root.__ncpNishProductionsDataSchemaRuns = new Map());
 export const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
 export const DB_POOL_IDLE_TIMEOUT_MS = 1_000;
 export const DB_SERVER_IDLE_SESSION_TIMEOUT_SECONDS = 5;
@@ -277,6 +279,25 @@ export async function ensureSchema(env) {
   }
   return ready;
 }
+
+/** Create only the additive shared JSONB table, without running other DDL. */
+export const ensureNishProductionsDataSchema = createNishProductionsDataSchemaEnsurer({
+  execute: (env, sql) => query(env, sql),
+  databaseKey: dbUrl,
+  retry: (operation, env) => retryConnectionOnce(operation, () => resetPool(env)),
+  schemaRuns: nishProductionsDataSchemaRuns,
+});
+
+const nishProductionsDataRepository = createNishProductionsDataRepository({
+  execute: (env, sql, params) => query(env, sql, params),
+  ensureSchema: ensureNishProductionsDataSchema,
+});
+
+/** Store/update one production-owned JSON document using its namespaced key. */
+export const upsertNishProductionData = nishProductionsDataRepository.upsert;
+
+/** Read one JSON document without querying or touching any other table. */
+export const getNishProductionData = nishProductionsDataRepository.get;
 
 // Keep login and registration throttles durable across serverless isolates.
 // The opaque key and per-key advisory lock follow the Postgres authentication

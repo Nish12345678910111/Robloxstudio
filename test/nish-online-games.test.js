@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { NISH_ONLINE_GAMES } from "../cloudflare-pages/src/shared/nish-online-games-catalog.js";
 import { createGameState, GAME_HEIGHT, GAME_WIDTH, stepGame } from "../cloudflare-pages/src/shared/nish-online-games-engine.js";
+import { drawGameFrame } from "../cloudflare-pages/src/shared/nish-online-games-renderer.js";
 import { clearGameProgress, createEmptyGameProgress, getGameProgressSummary, loadGameProgress, NISH_ONLINE_GAMES_STORAGE_KEY, normalizeGameProgress, recordGameOutcome, recordGameStart, saveGameProgress } from "../cloudflare-pages/src/shared/nish-online-games-storage.js";
 import { DIRECTORY_ITEMS } from "../cloudflare-pages/src/shared/productionsDirectoryData.js";
 import { PRODUCTION_PRESENCE_SLUGS, getProductionPresenceIdentity } from "../cloudflare-pages/src/shared/production-presence-registry.js";
@@ -24,10 +25,10 @@ function findRoute(path) {
   return PRODUCTION_ROUTE_PATHS.includes(path);
 }
 
-test("Nish Online Games registers seven distinct 50-level solo games across 2D and 3D", () => {
-  assert.equal(NISH_ONLINE_GAMES.length, 7);
-  assert.equal(new Set(NISH_ONLINE_GAMES.map(game => game.id)).size, 7);
-  assert.deepEqual(NISH_ONLINE_GAMES.map(game => game.mode).sort(), ["2D", "2D", "2D", "2D", "3D", "3D", "3D"]);
+test("Nish Online Games registers nine distinct 50-level solo games across 2D and 3D", () => {
+  assert.equal(NISH_ONLINE_GAMES.length, 9);
+  assert.equal(new Set(NISH_ONLINE_GAMES.map(game => game.id)).size, 9);
+  assert.deepEqual(NISH_ONLINE_GAMES.map(game => game.mode).sort(), ["2D", "2D", "2D", "2D", "2D", "2D", "3D", "3D", "3D"]);
   assert.ok(NISH_ONLINE_GAMES.every(game => game.maxLevels === 50 && game.controls && game.goal));
   assert.ok(NISH_ONLINE_GAMES.every(game => game.description.length > 40));
 });
@@ -38,7 +39,7 @@ test("the arcade suite, game routes, directory entry, SEO canonicals, and live p
   assert.equal(getProductionPath(suite.slug), "/nish1/nishonlinegames");
   assert.ok(findRoute("/nish1/nishonlinegames"));
   assert.equal(resolveProductionRoute("/nish1/nishonlinegames")?.suite.slug, suite.slug);
-  assert.equal(suite.tools.length, 7);
+  assert.equal(suite.tools.length, 9);
   const directoryCard = DIRECTORY_ITEMS.find(item => item.suiteSlug === suite.slug);
   assert.equal(directoryCard?.href, "/nish1/nishonlinegames");
   assert.equal(directoryCard?.category, "Gaming");
@@ -46,7 +47,7 @@ test("the arcade suite, game routes, directory entry, SEO canonicals, and live p
   assert.deepEqual(getProductionPresenceIdentity("/nish1/nishonlinegames/orbit-runner-3d?from=arcade"), { service: "nish1", productionSlug: suite.slug });
   assert.equal(getProductionSeo(suite.slug).canonical, "https://nishproductions.pages.dev/nish1/nishonlinegames");
   assert.equal(getProductionSeo(suite.slug).title, "Nish Online Games — Browser Arcade | Nish Productions");
-  assert.match(getProductionSeo(suite.slug).description, /seven solo browser games/i);
+  assert.match(getProductionSeo(suite.slug).description, /nine solo browser games/i);
 
   for (const game of NISH_ONLINE_GAMES) {
     const path = `/nish1/nishonlinegames/${game.id}`;
@@ -71,7 +72,7 @@ test("every game initializes repeatable, bounded gameplay state and accepts fixe
     assert.ok(first.elapsed > 0);
     assert.ok(first.elapsed <= 0.05);
   }
-  assert.throws(() => createGameState("not-a-game"), /seven Nish Online Games/);
+  assert.throws(() => createGameState("not-a-game"), /registered Nish Online Games/);
 });
 
 test("Neon Dash jump input lifts the runner and Crystal Breaker scores crystal collisions", () => {
@@ -135,6 +136,85 @@ test("Star Blaster, Skyway Racer, and Orbit Runner respond to attacks, lanes, ha
   assert.equal(orbit.obstacles[0].resolved, true);
 });
 
+test("Neon Snake grows toward its level goal and ends cleanly when the head hits a wall or its body", () => {
+  const snake = createGameState("neon-snake", 1, 15);
+  assert.equal(snake.gridWidth, 24);
+  assert.equal(snake.gridHeight, 14);
+  assert.equal(snake.snake.length, 3);
+  snake.snake = [{ x: 21, y: 7 }, { x: 20, y: 7 }, { x: 19, y: 7 }];
+  snake.direction = { x: 1, y: 0 };
+  snake.food = { x: 22, y: 7 };
+  snake.targetFood = 1;
+  for (let tick = 0; tick < 4; tick++) stepGame(snake, { right: true }, 0.05);
+  assert.equal(snake.status, "won");
+  assert.equal(snake.foodEaten, 1);
+  assert.equal(snake.score, 105);
+  assert.equal(snake.snake.length, 4);
+
+  const wallHit = createGameState("neon-snake", 1, 16);
+  wallHit.snake = [{ x: wallHit.gridWidth - 1, y: 5 }, { x: wallHit.gridWidth - 2, y: 5 }];
+  wallHit.direction = { x: 1, y: 0 };
+  wallHit.moveElapsed = wallHit.moveInterval;
+  stepGame(wallHit, {}, 0);
+  assert.equal(wallHit.status, "lost");
+  assert.equal(wallHit.lives, 0);
+
+  const tailHit = createGameState("neon-snake", 1, 17);
+  tailHit.snake = [{ x: 3, y: 2 }, { x: 2, y: 2 }, { x: 2, y: 1 }, { x: 3, y: 1 }, { x: 4, y: 1 }];
+  tailHit.direction = { x: 1, y: 0 };
+  tailHit.food = { x: 15, y: 10 };
+  tailHit.moveElapsed = tailHit.moveInterval;
+  stepGame(tailHit, { up: true }, 0);
+  assert.equal(tailHit.status, "lost", "the head cannot cross its own occupied body segment");
+});
+
+test("Flap Flight responds to a flap edge, validates gate clearance, and awards a clean finish", () => {
+  const flight = createGameState("flap-flight", 1, 18);
+  const firstGate = flight.gates[0];
+  const startingY = flight.player.y;
+  stepGame(flight, { flap: true }, 0.05);
+  assert.ok(flight.player.y < startingY, "a flap impulse sends the pilot upward");
+  const firstVelocity = flight.player.velocityY;
+  stepGame(flight, { flap: true }, 0.05);
+  assert.ok(flight.player.velocityY > firstVelocity, "holding the flap button does not retrigger its impulse every frame");
+
+  const safePass = createGameState("flap-flight", 1, 19);
+  const safeLastGate = safePass.gates.at(-1);
+  safePass.gates.forEach(gate => { gate.passed = true; });
+  safePass.passedGates = safePass.targetGates - 1;
+  safeLastGate.passed = false;
+  safePass.distance = safeLastGate.distance + safeLastGate.width / 2 + safePass.player.radius + 2;
+  safePass.player.y = safeLastGate.centerY;
+  safePass.player.velocityY = 0;
+  stepGame(safePass, {}, 0.01);
+  assert.equal(safePass.status, "won");
+  assert.equal(safePass.passedGates, safePass.targetGates);
+
+  const collision = createGameState("flap-flight", 1, 20);
+  const gate = collision.gates[0];
+  collision.distance = gate.distance;
+  collision.player.y = 470;
+  collision.player.velocityY = 0;
+  stepGame(collision, {}, 0.01);
+  assert.equal(collision.status, "lost");
+  assert.equal(collision.lives, 0);
+  assert.ok(firstGate.gapHeight > 0);
+});
+
+test("Neon Snake and Flap Flight both render a complete 2D frame", () => {
+  const noop = () => {};
+  const gradient = { addColorStop: noop };
+  const context = new Proxy({ createLinearGradient: () => gradient }, {
+    get(target, property) { return property in target ? target[property] : noop; },
+    set(target, property, value) { target[property] = value; return true; },
+  });
+  for (const gameId of ["neon-snake", "flap-flight"]) {
+    const game = NISH_ONLINE_GAMES.find(item => item.id === gameId);
+    assert.ok(game);
+    assert.doesNotThrow(() => drawGameFrame(context, createGameState(gameId, 1, 21), game));
+  }
+});
+
 test("World Walker 3D supports walkable maze links, wall collisions, crystal collection, and portal completion", () => {
   const walker = createGameState("world-walker-3d", 4, 2026);
   assert.equal(walker.mazeSize, walker.grid.length);
@@ -176,7 +256,7 @@ test("World Walker 3D supports walkable maze links, wall collisions, crystal col
 test("per-game campaign progress saves and restores safely through browser-local storage", () => {
   const storage = memoryStorage();
   let progress = createEmptyGameProgress();
-  assert.equal(Object.keys(progress).length, 7);
+  assert.equal(Object.keys(progress).length, 9);
   assert.equal(progress["neon-dash"].unlockedLevel, 1);
   progress = recordGameStart(progress, "neon-dash", 1);
   progress = recordGameOutcome(progress, "neon-dash", { level: 1, score: 745, won: true });
@@ -230,7 +310,7 @@ test("the dedicated arcade workspace provides accessible controls, back/close na
   assert.match(workspace, /localStorage/);
   assert.match(workspace, /aria-label="Close Nish Online Games/);
   assert.match(workspace, /aria-label="Close game and return to its menu"/);
-  assert.match(workspace, /Back to all seven games/);
+  assert.match(workspace, /Back to all nine games/);
   assert.match(workspace, /Touch game controls/);
   assert.match(workspace, /requestFullscreen/);
   assert.match(workspace, /nish-games-fullscreen-toggle/);

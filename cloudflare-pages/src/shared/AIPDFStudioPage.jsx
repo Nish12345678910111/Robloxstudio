@@ -8,6 +8,8 @@ import "./ai-pdf-studio.css";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
 import { FREE_AI_PAGE_PATH } from "./free-ai-models.js";
+import { NISH_AI_PDF_STUDIO_META } from "./nish-ai-seo.js";
+import { usePageMeta } from "./usePageMeta.js";
 import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 
 const PDF_STUDIO_CHAT_URL = "/api/ai-chat";
@@ -75,6 +77,7 @@ function fileSizeLabel(size) {
 }
 
 export default function AIPDFStudioPage() {
+  usePageMeta(NISH_AI_PDF_STUDIO_META);
   const clientIssues = useSyncExternalStore(subscribeToClientIssues, getClientIssuesSnapshot, getClientIssuesServerSnapshot);
   const aiActionsAvailable = clientIssues.every(issue => !["ai_chat:service_unavailable", "pdf_studio:ai_unavailable"].includes(issue.id) || issue.status !== "active");
   const aiArtifactsUnavailable = clientIssues.some(issue => issue.id === "ai_artifacts:service_unavailable" && issue.status === "active");

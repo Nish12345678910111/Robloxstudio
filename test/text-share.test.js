@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { onRequest as pagesMiddleware } from "../functions/_middleware.js";
 import { createTextShareHandlers } from "../functions/api/text-share.js";
@@ -10,15 +11,21 @@ import {
   TEXT_SHARE_CREATE_LIMIT,
   TEXT_SHARE_CREATE_WINDOW_MS,
   TEXT_SHARE_ID_RE,
+  TEXT_SHARE_LIST_LIMIT,
+  TEXT_SHARE_LIST_WINDOW_MS,
   TEXT_SHARE_MAX_BYTES,
+  TEXT_SHARE_PREVIEW_MAX_CHARS,
+  TEXT_SHARE_PREVIEW_MAX_LINES,
   TEXT_SHARE_TTL_MS,
   ensureTextShareSchema,
   getTextShare,
   insertTextShare,
   listExpiredTextShareIds,
+  listOwnedTextSharePreviewsByIds,
   listTextSharesByIds,
   makeTextShareEditToken,
   makeTextShareId,
+  makeTextSharePreview,
   textShareRepository,
   updateTextShare,
 } from "../functions/_lib/text-share.js";
@@ -38,8 +45,29 @@ class LocalD1Statement {
 }
 
 class LocalD1 {
-  constructor() { this.sqlite = new DatabaseSync(":memory:"); }
-  prepare(sql) { return new LocalD1Statement(this, sql); }
+  constructor() { this.sqlite = new DatabaseSync(":memory:"); this.queries = []; }
+  prepare(sql) { this.queries.push(String(sql)); return new LocalD1Statement(this, sql); }
+  async batch(statements) {
+    this.sqlite.exec("SAVEPOINT d1_batch");
+    try {
+      const results = statements.map(statement => {
+        const prepared = this.sqlite.prepare(statement.sql);
+        if (/\bRETURNING\b/i.test(statement.sql) || /^\s*SELECT\b/i.test(statement.sql)) {
+          const rows = prepared.all(...statement.values);
+          const changes = Number(this.sqlite.prepare("SELECT changes() AS changes").get().changes || 0);
+          return { success: true, results: rows, meta: { changes } };
+        }
+        const result = prepared.run(...statement.values);
+        return { success: true, meta: { changes: Number(result.changes || 0) } };
+      });
+      this.sqlite.exec("RELEASE SAVEPOINT d1_batch");
+      return results;
+    } catch (error) {
+      this.sqlite.exec("ROLLBACK TO SAVEPOINT d1_batch");
+      this.sqlite.exec("RELEASE SAVEPOINT d1_batch");
+      throw error;
+    }
+  }
   close() { this.sqlite.close(); }
 }
 
@@ -99,8 +127,29 @@ function context(req, env, params = {}) { return { request: req, env, params }; 
 
 async function jsonResponse(response) { return response.json(); }
 
+function readerCookieFrom(response) {
+  const header = String(response.headers.get("set-cookie") || "");
+  assert.match(header, /; HttpOnly; Secure; SameSite=Lax/i);
+  assert.match(header, /; Path=\/api\/text-share(?:;|$)/i);
+  const cookie = header.split(";", 1)[0];
+  assert.match(cookie, /^__Secure-nish_text_share_reader=[A-Za-z0-9_-]{43}$/);
+  return cookie;
+}
+
 function newRecord(id, createdAt, expiresAt, content = "text") {
-  return { id, content, created_at: createdAt, expires_at: expiresAt, password_hash: null, edit_token_hash: null, updated_at: createdAt };
+  return {
+    id,
+    content,
+    ...makeTextSharePreview(content),
+    created_at: createdAt,
+    expires_at: expiresAt,
+    password_hash: null,
+    edit_token_hash: null,
+    burn_after_read: 0,
+    burned_at: "",
+    is_burned: 0,
+    updated_at: createdAt,
+  };
 }
 
 test("Text Share IDs are 12-character URL-safe cryptographic values with practical uniqueness", () => {
@@ -124,7 +173,18 @@ test("D1 shared text roundtrip supports insert, read, account listing, edit, and
     assert.equal(await insertTextShare(row, env), true);
     assert.equal(await insertTextShare(row, env), false, "duplicate IDs do not overwrite existing content");
     assert.deepEqual({ ...(await getTextShare(id, env)) }, row);
-    assert.deepEqual((await listTextSharesByIds([id], createdAt, env)).map(value => ({ ...value })), [row]);
+    const listed = await listTextSharesByIds([id], createdAt, env);
+    assert.deepEqual(listed.map(value => ({ ...value })), [{
+      id,
+      preview: row.preview,
+      preview_truncated: row.preview_truncated,
+      burn_after_read: 0,
+      created_at: row.created_at,
+      expires_at: row.expires_at,
+      password_hash: row.password_hash,
+      updated_at: row.updated_at,
+    }]);
+    assert.equal(listed[0].content, undefined, "the share-list query does not read full text content");
     assert.equal((await listExpiredTextShareIds(new Date(Date.parse(expiresAt) - 1).toISOString(), env)).length, 0);
     assert.deepEqual(await listExpiredTextShareIds(expiresAt, env), [id]);
 
@@ -136,11 +196,100 @@ test("D1 shared text roundtrip supports insert, read, account listing, edit, and
       nowIso: updatedAt,
     }, env);
     assert.equal(updated.content, "Edited text");
+    assert.equal(updated.preview, "Edited text");
+    assert.equal(updated.preview_truncated, 0);
     assert.equal(updated.password_hash, "scrypt$hash-placeholder");
     assert.equal(updated.expires_at, expiresAt, "editing does not extend the original expiry");
     assert.equal(updated.updated_at, updatedAt);
     assert.deepEqual(await listTextSharesByIds([id], expiresAt, env), [], "expired text is excluded from account listings");
   } finally { d1.close(); }
+});
+
+test("share-list previews persist at most 60 lines and 4,096 Unicode characters", () => {
+  const sixtyLines = Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join("\r\n");
+  const preview = makeTextSharePreview(`${sixtyLines}\r\nline 61`);
+  assert.equal(preview.preview.split("\n").length, TEXT_SHARE_PREVIEW_MAX_LINES);
+  assert.equal(preview.preview.split("\n")[59], "line 60");
+  assert.equal(preview.preview_truncated, 1);
+  assert.equal(TEXT_SHARE_PREVIEW_MAX_LINES, 60);
+
+  const longUnicode = makeTextSharePreview("🙂".repeat(TEXT_SHARE_PREVIEW_MAX_CHARS + 10));
+  assert.equal(Array.from(longUnicode.preview).length, TEXT_SHARE_PREVIEW_MAX_CHARS);
+  assert.equal(longUnicode.preview_truncated, 1);
+  assert.equal(Array.from(makeTextSharePreview("short text").preview).length, 10);
+});
+
+test("additive D1 migrations backfill previews and clean up recipient read receipts", () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    sqlite.exec(`CREATE TABLE shared_texts (
+      id TEXT PRIMARY KEY,
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      password_hash TEXT,
+      edit_token_hash TEXT,
+      updated_at TEXT NOT NULL
+    )`);
+    const insert = sqlite.prepare("INSERT INTO shared_texts (id, content, created_at, expires_at, updated_at) VALUES (?, ?, ?, ?, ?)");
+    const lines = Array.from({ length: 62 }, (_, index) => `line ${index + 1}`);
+    insert.run("legacy-lines", lines.join("\n"), "2026-12-12T12:00:00.000Z", "2027-01-11T12:00:00.000Z", "2026-12-12T12:00:00.000Z");
+    insert.run("legacy-unicode", "🙂".repeat(TEXT_SHARE_PREVIEW_MAX_CHARS + 10), "2026-12-12T12:00:00.000Z", "2027-01-11T12:00:00.000Z", "2026-12-12T12:00:00.000Z");
+
+    const migration = readFileSync(new URL("../migrations/text-share/0002_shared_text_previews.sql", import.meta.url), "utf8");
+    sqlite.exec(migration);
+
+    const migratedLines = sqlite.prepare("SELECT preview, preview_truncated, burn_after_read, burned_at FROM shared_text_metadata WHERE id = ?").get("legacy-lines");
+    assert.equal(migratedLines.preview, lines.slice(0, TEXT_SHARE_PREVIEW_MAX_LINES).join("\n"));
+    assert.equal(migratedLines.preview_truncated, 1);
+    assert.equal(migratedLines.burn_after_read, 0);
+    assert.equal(migratedLines.burned_at, null);
+    const migratedUnicode = sqlite.prepare("SELECT preview, preview_truncated FROM shared_text_metadata WHERE id = ?").get("legacy-unicode");
+    assert.equal(Array.from(migratedUnicode.preview).length, TEXT_SHARE_PREVIEW_MAX_CHARS);
+    assert.equal(migratedUnicode.preview_truncated, 1);
+
+    const recipientMigration = readFileSync(new URL("../migrations/text-share/0003_per_recipient_reads.sql", import.meta.url), "utf8");
+    sqlite.exec(recipientMigration);
+    sqlite.prepare("INSERT INTO shared_text_recipient_reads (share_id, recipient_hash, consumed_at) VALUES (?, ?, ?)")
+      .run("legacy-lines", "a".repeat(64), "2026-12-12T12:00:00.000Z");
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM shared_text_recipient_reads WHERE share_id = ?").get("legacy-lines").count, 1);
+    sqlite.prepare("DELETE FROM shared_texts WHERE id = ?").run("legacy-lines");
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM shared_text_recipient_reads WHERE share_id = ?").get("legacy-lines").count, 0, "deleting a share also removes its per-recipient read receipts");
+  } finally { sqlite.close(); }
+});
+
+test("runtime schema bootstrap safely fills in missing 0002/0003 structures after a 0001-only D1 migration", async () => {
+  const harness = makeHarness();
+  try {
+    const baseMigration = readFileSync(new URL("../migrations/text-share/0001_shared_texts.sql", import.meta.url), "utf8");
+    harness.env.DB.sqlite.exec(baseMigration);
+    const nowIso = new Date(harness.config.now).toISOString();
+    const legacyId = makeTextShareId();
+    const legacyContent = "Legacy share without a preview backfill";
+    harness.env.DB.sqlite.prepare(`
+      INSERT INTO shared_texts (id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at)
+      VALUES (?, ?, ?, ?, NULL, NULL, ?)
+    `).run(legacyId, legacyContent, nowIso, new Date(harness.config.now + TEXT_SHARE_TTL_MS).toISOString(), nowIso);
+
+    const created = await harness.handlers.create(context(request("/api/text-share", {
+      method: "POST", body: { content: "Schema recovery one-time read", burnAfterRead: true },
+    }), harness.env));
+    assert.equal(created.status, 201, "request initialization adds the metadata and rate-limit structures");
+    const oneTimeShare = (await jsonResponse(created)).share;
+    const createdTables = new Set(harness.env.DB.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
+    assert.ok(createdTables.has("shared_text_metadata"));
+    assert.ok(createdTables.has("shared_text_recipient_reads"), "the per-recipient receipt table is created before the feature uses it");
+
+    const legacyPreview = await listOwnedTextSharePreviewsByIds([legacyId], nowIso, harness.env);
+    assert.equal(legacyPreview[0]?.preview, legacyContent, "a missing 0002 backfill uses the explicit content fallback instead of returning an empty preview");
+
+    const firstRead = await harness.handlers.get(context(request(`/api/text-share/${oneTimeShare.id}`), harness.env, { id: oneTimeShare.id }));
+    assert.equal(firstRead.status, 200, "one-time reads work without manually running 0003 first");
+    const cookie = readerCookieFrom(firstRead);
+    const repeatedRead = await harness.handlers.get(context(request(`/api/text-share/${oneTimeShare.id}`, { headers: { cookie } }), harness.env, { id: oneTimeShare.id }));
+    assert.equal(repeatedRead.status, 410);
+    assert.equal((await jsonResponse(repeatedRead)).code, "TEXT_SHARE_ALREADY_READ");
+  } finally { harness.close(); }
 });
 
 test("optional share passwords use the existing scrypt helpers; public unlock rejects wrong passwords and owners can edit", async () => {
@@ -195,6 +344,141 @@ test("optional share passwords use the existing scrypt helpers; public unlock re
       method: "PATCH", body: { content: "Unauthorized change" },
     }), harness.env, { id }));
     assert.equal(deniedEdit.status, 404);
+  } finally { harness.close(); }
+});
+
+test("one-time shares allow one read per recipient while owners retain previews and content stays for others", async () => {
+  const harness = makeHarness();
+  try {
+    const created = await harness.handlers.create(context(request("/api/text-share", {
+      method: "POST",
+      body: { content: "Read once per recipient", burnAfterRead: true, expiresInDays: 7 },
+    }), harness.env));
+    assert.equal(created.status, 201);
+    const share = (await jsonResponse(created)).share;
+    assert.equal(share.burnAfterRead, true);
+    assert.equal(Date.parse(share.expiresAt) - Date.parse(share.createdAt), 7 * 24 * 60 * 60 * 1_000);
+
+    const ownerPreview = await harness.handlers.get(context(request(`/api/text-share/${share.id}`, { editToken: share.editToken }), harness.env, { id: share.id }));
+    assert.equal(ownerPreview.status, 200);
+    assert.equal((await jsonResponse(ownerPreview)).share.content, "Read once per recipient");
+
+    const firstRead = await harness.handlers.get(context(request(`/api/text-share/${share.id}`), harness.env, { id: share.id }));
+    assert.equal(firstRead.status, 200);
+    assert.equal((await jsonResponse(firstRead)).share.content, "Read once per recipient");
+    const firstReaderCookie = readerCookieFrom(firstRead);
+
+    const firstReaderRepeat = await harness.handlers.get(context(request(`/api/text-share/${share.id}`, { headers: { cookie: firstReaderCookie } }), harness.env, { id: share.id }));
+    assert.equal(firstReaderRepeat.status, 410);
+    assert.equal((await jsonResponse(firstReaderRepeat)).code, "TEXT_SHARE_ALREADY_READ");
+    assert.equal(readerCookieFrom(firstReaderRepeat), firstReaderCookie, "repeat visits retain the same anonymous reader identity");
+
+    const secondRead = await harness.handlers.get(context(request(`/api/text-share/${share.id}`), harness.env, { id: share.id }));
+    assert.equal(secondRead.status, 200, "a different anonymous browser may read the same share once");
+    assert.equal((await jsonResponse(secondRead)).share.content, "Read once per recipient");
+    const secondReaderCookie = readerCookieFrom(secondRead);
+    assert.notEqual(secondReaderCookie, firstReaderCookie);
+
+    const secondReaderRepeat = await harness.handlers.get(context(request(`/api/text-share/${share.id}`, { headers: { cookie: secondReaderCookie } }), harness.env, { id: share.id }));
+    assert.equal(secondReaderRepeat.status, 410);
+    assert.equal((await jsonResponse(secondReaderRepeat)).code, "TEXT_SHARE_ALREADY_READ");
+
+    const stillStored = await getTextShare(share.id, harness.env, new Date(harness.config.now).toISOString());
+    assert.equal(stillStored.is_burned, 0);
+    assert.equal(stillStored.burn_after_read, 1);
+    assert.equal(stillStored.content, "Read once per recipient", "a read is consumed for its recipient, not deleted for everyone");
+    assert.equal(stillStored.burned_at, "");
+    assert.ok(stillStored.edit_token_hash, "owner controls remain available until expiry or deletion");
+
+    const ownerList = await harness.handlers.listBrowser(context(request("/api/text-share/list", {
+      method: "POST", body: { shares: [{ id: share.id, editToken: share.editToken }] },
+    }), harness.env));
+    const ownerListBody = await jsonResponse(ownerList);
+    assert.deepEqual(ownerListBody.shares.map(item => item.id), [share.id]);
+    assert.deepEqual(ownerListBody.missingIds, []);
+  } finally { harness.close(); }
+});
+
+test("password-protected one-time shares count a reader only after a correct unlock", async () => {
+  const harness = makeHarness();
+  try {
+    const created = await harness.handlers.create(context(request("/api/text-share", {
+      method: "POST",
+      body: { content: "Password then read", password: "one-time-secret", burnAfterRead: true },
+    }), harness.env));
+    const share = (await jsonResponse(created)).share;
+
+    const locked = await harness.handlers.get(context(request(`/api/text-share/${share.id}`), harness.env, { id: share.id }));
+    const lockedBody = await jsonResponse(locked);
+    assert.equal(locked.status, 200);
+    assert.equal(lockedBody.share.content, undefined);
+    assert.equal(lockedBody.share.burnAfterRead, true);
+    assert.equal((await getTextShare(share.id, harness.env, new Date(harness.config.now).toISOString())).content, "Password then read");
+
+    const incorrect = await harness.handlers.unlock(context(request(`/api/text-share/${share.id}/unlock`, {
+      method: "POST", body: { password: "not-the-secret" },
+    }), harness.env, { id: share.id }));
+    assert.equal(incorrect.status, 401);
+    assert.equal((await getTextShare(share.id, harness.env, new Date(harness.config.now).toISOString())).content, "Password then read", "a wrong password must not consume a read");
+
+    const unlocked = await harness.handlers.unlock(context(request(`/api/text-share/${share.id}/unlock`, {
+      method: "POST", body: { password: "one-time-secret" },
+    }), harness.env, { id: share.id }));
+    assert.equal(unlocked.status, 200);
+    assert.equal((await jsonResponse(unlocked)).share.content, "Password then read");
+    const readerCookie = readerCookieFrom(unlocked);
+
+    const repeat = await harness.handlers.unlock(context(request(`/api/text-share/${share.id}/unlock`, {
+      method: "POST", body: { password: "one-time-secret" }, headers: { cookie: readerCookie },
+    }), harness.env, { id: share.id }));
+    assert.equal(repeat.status, 410);
+    assert.equal((await jsonResponse(repeat)).code, "TEXT_SHARE_ALREADY_READ");
+
+    const otherReader = await harness.handlers.unlock(context(request(`/api/text-share/${share.id}/unlock`, {
+      method: "POST", body: { password: "one-time-secret" },
+    }), harness.env, { id: share.id }));
+    assert.equal(otherReader.status, 200, "a second anonymous browser can unlock its own one-time read");
+    assert.equal((await jsonResponse(otherReader)).share.content, "Password then read");
+  } finally { harness.close(); }
+});
+
+test("signed-in recipients get one read per account across devices, with concurrent requests consumed atomically", async () => {
+  const harness = makeHarness({ user: OWNER, accountStore: true });
+  try {
+    const created = await harness.handlers.create(context(request("/api/text-share", {
+      method: "POST", body: { content: "Account-level read receipt", burnAfterRead: true },
+    }), harness.env));
+    const share = (await jsonResponse(created)).share;
+    const firstAccount = { id: "reader-one", username: "reader_one", role: "user" };
+    const secondAccount = { id: "reader-two", username: "reader_two", role: "user" };
+    harness.config.user = firstAccount;
+
+    const concurrent = await Promise.all([1, 2].map(() => harness.handlers.get(context(request(`/api/text-share/${share.id}`), harness.env, { id: share.id }))));
+    assert.deepEqual(concurrent.map(response => response.status).sort(), [200, 410]);
+    const success = concurrent.find(response => response.status === 200);
+    assert.equal((await jsonResponse(success)).share.content, "Account-level read receipt");
+    assert.equal(success.headers.get("set-cookie"), null, "authenticated read receipts do not rely on a browser cookie");
+    const denied = concurrent.find(response => response.status === 410);
+    assert.equal((await jsonResponse(denied)).code, "TEXT_SHARE_ALREADY_READ");
+    const storedReceipt = harness.env.DB.sqlite.prepare("SELECT recipient_hash FROM shared_text_recipient_reads WHERE share_id = ?").get(share.id);
+    assert.match(storedReceipt.recipient_hash, /^[a-f0-9]{64}$/);
+    assert.equal(storedReceipt.recipient_hash.includes(firstAccount.id), false, "the database stores a per-share hash rather than a raw account ID");
+
+    harness.config.user = secondAccount;
+    const otherAccountRead = await harness.handlers.get(context(request(`/api/text-share/${share.id}`), harness.env, { id: share.id }));
+    assert.equal(otherAccountRead.status, 200, "a different account can read the same link");
+    assert.equal((await jsonResponse(otherAccountRead)).share.content, "Account-level read receipt");
+
+    harness.config.user = OWNER;
+    const edited = await harness.handlers.update(context(request(`/api/text-share/${share.id}`, {
+      method: "PATCH", body: { content: "Edited after the first reader used their view" },
+    }), harness.env, { id: share.id }));
+    assert.equal(edited.status, 200);
+
+    harness.config.user = firstAccount;
+    const anotherDeviceRead = await harness.handlers.get(context(request(`/api/text-share/${share.id}`), harness.env, { id: share.id }));
+    assert.equal(anotherDeviceRead.status, 410, "the account read receipt follows the account across devices");
+    assert.equal((await jsonResponse(anotherDeviceRead)).code, "TEXT_SHARE_ALREADY_READ");
   } finally { harness.close(); }
 });
 
@@ -260,6 +544,149 @@ test("account-owned deletes remove the ID from the signed-in account list", asyn
     assert.deepEqual(await harness.accountReferences.list(OWNER.id), []);
     assert.equal(await getTextShare(id, harness.env), null);
   } finally { harness.close(); }
+});
+
+test("account share lists return bounded previews without exposing full text", async () => {
+  const harness = makeHarness({ user: OWNER, accountStore: true });
+  try {
+    const content = Array.from({ length: 62 }, (_, index) => `account line ${index + 1}`).join("\n");
+    const created = await harness.handlers.create(context(request("/api/text-share", { method: "POST", body: { content } }), harness.env));
+    assert.equal(created.status, 201);
+    const listResponse = await harness.handlers.list(context(request("/api/text-share"), harness.env));
+    assert.equal(listResponse.status, 200);
+    const body = await jsonResponse(listResponse);
+    assert.equal(body.shares.length, 1);
+    assert.equal(body.shares[0].preview, Array.from({ length: 60 }, (_, index) => `account line ${index + 1}`).join("\n"));
+    assert.equal(body.shares[0].previewTruncated, true);
+    assert.equal(body.shares[0].content, undefined);
+    const listQuery = harness.env.DB.queries.find(sql => /FROM shared_texts AS share/i.test(sql) && /metadata\.preview/i.test(sql));
+    assert.ok(listQuery, "the account list uses the persisted preview projection");
+    assert.match(listQuery, /CASE WHEN metadata\.id IS NULL THEN share\.content ELSE metadata\.preview END AS preview/i, "pre-migration rows keep a safe preview fallback");
+  } finally { harness.close(); }
+});
+
+test("existing D1 databases can list legacy shares before the optional preview backfill runs", async () => {
+  const harness = makeHarness({ user: OWNER, accountStore: true });
+  try {
+    harness.env.DB.sqlite.exec(`CREATE TABLE shared_texts (
+      id TEXT PRIMARY KEY,
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      password_hash TEXT,
+      edit_token_hash TEXT,
+      updated_at TEXT NOT NULL
+    )`);
+    const id = makeTextShareId();
+    const nowIso = new Date(harness.config.now).toISOString();
+    const expiresAt = new Date(harness.config.now + TEXT_SHARE_TTL_MS).toISOString();
+    const content = Array.from({ length: 61 }, (_, index) => `legacy line ${index + 1}`).join("\n");
+    harness.env.DB.sqlite.prepare(`
+      INSERT INTO shared_texts (id, content, created_at, expires_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(id, content, nowIso, expiresAt, nowIso);
+    harness.accountReferences.byUser.set(OWNER.id, [id]);
+
+    const response = await harness.handlers.list(context(request("/api/text-share"), harness.env));
+    assert.equal(response.status, 200);
+    const body = await jsonResponse(response);
+    assert.equal(body.shares.length, 1);
+    assert.equal(body.shares[0].preview, Array.from({ length: 60 }, (_, index) => `legacy line ${index + 1}`).join("\n"));
+    assert.equal(body.shares[0].previewTruncated, true);
+    assert.equal(body.shares[0].content, undefined, "legacy full text is used only to build the bounded preview");
+  } finally { harness.close(); }
+});
+
+test("anonymous browser shares are listed in one owner-key-verified preview batch", async () => {
+  const harness = makeHarness();
+  try {
+    const createdShares = [];
+    for (const content of ["first private text\nsecond line", "another browser share"]) {
+      const response = await harness.handlers.create(context(request("/api/text-share", { method: "POST", body: { content } }), harness.env));
+      createdShares.push((await jsonResponse(response)).share);
+    }
+    const wrongToken = "A".repeat(43);
+    const listed = await harness.handlers.listBrowser(context(request("/api/text-share/list", {
+      method: "POST",
+      body: { shares: [
+        { id: createdShares[0].id, editToken: createdShares[0].editToken },
+        { id: createdShares[1].id, editToken: wrongToken },
+      ] },
+    }), harness.env));
+    assert.equal(listed.status, 200);
+    const body = await jsonResponse(listed);
+    assert.deepEqual(body.shares.map(share => share.id), [createdShares[0].id]);
+    assert.equal(body.shares[0].preview, "first private text\nsecond line");
+    assert.equal(body.shares[0].previewTruncated, false);
+    assert.equal(body.shares[0].content, undefined);
+    assert.deepEqual(body.missingIds, [createdShares[1].id], "invalid owner keys do not reveal the share preview");
+    const previewQueries = harness.env.DB.queries.filter(sql => /FROM shared_texts AS share/i.test(sql) && /share\.edit_token_hash/i.test(sql));
+    assert.equal(previewQueries.length, 1, "one batched D1 read serves all browser-owned IDs");
+    assert.match(previewQueries[0], /metadata\.preview/i);
+  } finally { harness.close(); }
+});
+
+test("share-list endpoints enforce account and browser refresh cooldown limits", async () => {
+  const accountHarness = makeHarness({ user: OWNER, accountStore: true });
+  try {
+    const created = await accountHarness.handlers.create(context(request("/api/text-share", {
+      method: "POST", body: { content: "account list rate-limit test" },
+    }), accountHarness.env));
+    assert.equal(created.status, 201);
+    const statuses = [];
+    let limitedResponse;
+    for (let index = 0; index < TEXT_SHARE_LIST_LIMIT + 1; index++) {
+      const response = await accountHarness.handlers.list(context(request("/api/text-share"), accountHarness.env));
+      statuses.push(response.status);
+      if (response.status === 429) limitedResponse = response;
+    }
+    assert.deepEqual(statuses, [...Array(TEXT_SHARE_LIST_LIMIT).fill(200), 429]);
+    assert.ok(Number(limitedResponse.headers.get("retry-after")) > 0);
+    assert.equal((await jsonResponse(limitedResponse)).code, "TEXT_SHARE_LIST_RATE_LIMITED");
+    assert.ok(TEXT_SHARE_LIST_WINDOW_MS > 0);
+  } finally { accountHarness.close(); }
+
+  const browserHarness = makeHarness();
+  try {
+    const created = await browserHarness.handlers.create(context(request("/api/text-share", {
+      method: "POST", body: { content: "browser list rate-limit test" },
+    }), browserHarness.env));
+    const share = (await jsonResponse(created)).share;
+    const body = { shares: [{ id: share.id, editToken: share.editToken }] };
+    const statuses = [];
+    for (let index = 0; index < TEXT_SHARE_LIST_LIMIT + 1; index++) {
+      const response = await browserHarness.handlers.listBrowser(context(request("/api/text-share/list", { method: "POST", body }), browserHarness.env));
+      statuses.push(response.status);
+    }
+    assert.deepEqual(statuses, [...Array(TEXT_SHARE_LIST_LIMIT).fill(200), 429]);
+  } finally { browserHarness.close(); }
+});
+
+test("opportunistic expiry cleanup is scheduled once per D1 binding per cooldown", async () => {
+  let now = Date.parse("2026-12-12T12:00:00.000Z");
+  let expiredReads = 0;
+  let pruneCalls = 0;
+  const repository = {
+    async ensure() {},
+    async expiredIds() { expiredReads++; return []; },
+    async pruneRateLimits() { pruneCalls++; },
+  };
+  const handlers = createTextShareHandlers({ getUserImpl: async () => null, repository, accountStoreConfigured: () => false, nowImpl: () => now });
+  const env = { DB: {} };
+  const waiting = [];
+  const invoke = async () => {
+    const response = await handlers.list({ request: request("/api/text-share"), env, waitUntil: task => waiting.push(task) });
+    assert.equal(response.status, 200);
+    await Promise.all(waiting.splice(0));
+  };
+  await invoke();
+  await invoke();
+  assert.equal(expiredReads, 1);
+  assert.equal(pruneCalls, 1);
+  now += 15 * 60 * 1_000;
+  await invoke();
+  assert.equal(expiredReads, 2);
+  assert.equal(pruneCalls, 2);
 });
 
 test("expired links are inaccessible before cleanup and stale reads remove their account references", async () => {
@@ -396,6 +823,20 @@ test("share content has a clear UTF-8 size ceiling and oversized requests are re
     }), harness.env));
     assert.equal(withinLimit.status, 201, "the limit is measured by encoded bytes, not JavaScript character count");
   } finally { harness.close(); }
+});
+
+test("the manager caches bounded previews for five minutes, including per-recipient shares", () => {
+  const page = readFileSync(new URL("../cloudflare-pages/src/shared/TextSharePage.jsx", import.meta.url), "utf8");
+  assert.match(page, /SHARE_LIST_CACHE_TTL_MS = 5 \* 60 \* 1_000/);
+  assert.match(page, /onClick=\{\(\) => void refresh\(\{ force: true \}\)\}/, "manual refresh bypasses the session cache");
+  assert.match(page, /burnAfterRead: Boolean\(share\.burnAfterRead\)/, "cached previews retain the per-recipient badge");
+  assert.doesNotMatch(page, /shares\.some\(share => share\.burnAfterRead\)/, "one-read-per-recipient previews are safe to cache");
+  assert.doesNotMatch(page, /sessionStorage\.removeItem\(SHARE_LIST_CACHE_KEY\)/);
+  assert.match(page, /expiresInDays/);
+  assert.match(page, /burnAfterRead/);
+  assert.match(page, /One successful read per recipient/);
+  assert.match(page, /TEXT_SHARE_ALREADY_READ/);
+  assert.match(page, /anonymous readers are recognized by a browser cookie/i);
 });
 
 test("the Pages middleware keeps Text Share API calls in Functions for the D1 binding", async () => {

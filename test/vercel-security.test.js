@@ -35,6 +35,27 @@ test("Vercel HTML CSP uses a fresh nonce, strict-dynamic scripts and restrictive
   assert.throws(() => buildPageContentSecurityPolicy("not a valid nonce"), /valid base64 CSP nonce/);
 });
 
+test("Turnstile origins are allowed on every shared sign-in and sign-up page only", () => {
+  for (const pathname of [
+    "/home/account", "/home/account/login", "/home/account/signup", "/home/account/register",
+    "/cloudphone/login", "/cloudphone/signup", "/chat/login", "/chat/signup",
+    "/nishaichat/login", "/nishaichat/signup",
+  ]) {
+    const policy = buildPageContentSecurityPolicy(createPageCspNonce(), { pathname });
+    const directives = new Map(policy.split(";").map(part => {
+      const [name, ...sources] = part.trim().split(/\s+/);
+      return [name, sources];
+    }));
+    for (const directive of ["script-src", "connect-src", "frame-src"]) {
+      assert.ok(directives.get(directive).includes("https://challenges.cloudflare.com"), `${directive} allows Turnstile on ${pathname}`);
+    }
+  }
+  for (const pathname of ["/home", "/cloudphone", "/chat", "/nishaichat"]) {
+    const publicPolicy = buildPageContentSecurityPolicy(createPageCspNonce(), { pathname });
+    assert.doesNotMatch(publicPolicy, /challenges\.cloudflare\.com/, `${pathname} does not receive Turnstile CSP sources`);
+  }
+});
+
 test("development CSP relaxes eval only for Next's development runtime", () => {
   const policy = buildPageContentSecurityPolicy(createPageCspNonce(), { development: true });
   const script = policy.split(";").find(part => part.trim().startsWith("script-src"));

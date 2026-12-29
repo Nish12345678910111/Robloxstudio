@@ -172,7 +172,7 @@ export const NISH1_PRODUCTION_SUITES = Object.freeze([
     slug: "nish1/nishonlinegames",
     title: "Nish Online Games — Browser Arcade",
     shortTitle: "Online Games",
-    description: "Play seven solo browser games spanning 2D challenges, perspective-rendered 3D runs, and a first-person walking adventure. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
+    description: "Play nine solo browser games spanning quick 2D challenges, perspective-rendered 3D runs, and a first-person walking adventure. Each game features a 50-level campaign, keyboard and touch controls, and progress saved locally in this browser.",
     category: "Gaming",
     icon: "✦",
     tools: Object.freeze(NISH_ONLINE_GAMES.map(game => {
@@ -196,7 +196,7 @@ export const NISH1_PRODUCTION_SUITES = Object.freeze([
       });
     })),
     faqs: Object.freeze([
-      Object.freeze(["What games are included?", "Seven solo browser games are included: Neon Dash, Crystal Breaker, Maze Escape, Star Blaster, Skyway Racer, Orbit Runner, and World Walker. The collection includes 2D challenges, perspective-rendered 3D runs, and a first-person walking maze."]),
+      Object.freeze(["What games are included?", "Nine solo browser games are included: Neon Dash, Crystal Breaker, Maze Escape, Star Blaster, Neon Snake, Flap Flight, Skyway Racer, Orbit Runner, and World Walker. The collection includes quick 2D challenges, perspective-rendered 3D runs, and a first-person walking maze."]),
       Object.freeze(["How many levels can I play?", "Each game has 50 levels. Clearing a level unlocks the next campaign stage for that game."]),
       Object.freeze(["Is Nish Online Games multiplayer?", "No. The games run in this browser as solo experiences; there is no networked multiplayer service."]),
       Object.freeze(["Where is my progress stored?", "Levels, best scores, and run counts are stored in this browser's localStorage. The game data is not uploaded to a game server. Clearing browser site data removes these local saves."]),
