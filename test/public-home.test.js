@@ -119,7 +119,8 @@ test("Vercel public home sends apps to their canonical deployments while Cloudfl
   assert.doesNotMatch(cloudflareShell, /GitHub|Cloudflare|Vercel|pages\.dev/i);
   assert.match(readmeLead, /project directory lives at `\/home`/);
   assert.match(readmeLead, /Cloud Phone opens from the Vercel site root/);
-  assert.doesNotMatch(legalPage, /GitHub|Cloudflare|Vercel|pages\.dev/i);
+  assert.match(legalPage, /Cloudflare Turnstile/);
+  assert.doesNotMatch(legalPage, /GitHub|Vercel|pages\.dev/i);
 });
 
 test("shared issue panel reads fixed server status on both deployments without browser error collection", () => {

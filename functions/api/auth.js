@@ -2,6 +2,7 @@ import { makeSession, sessionSecretConfigured } from "../_lib/auth.js";
 import { createUser, dbConfigured, ensureSchema, findUser, recordAuthRateLimitAttempt, saveLastIp, touchLogin } from "../_lib/db.js";
 import { verifyPassword } from "../_lib/passwords.js";
 import { appendSessionCookie, clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
+import { verifyTurnstileToken } from "../_lib/turnstile.js";
 
 const AUTH_BUSY = "Login is temporarily unavailable. Please try again shortly.";
 const SESSION_SETUP = "Secure sign-in is temporarily unavailable. Please try again later or contact support.";
@@ -25,7 +26,7 @@ async function sessionResponse(user, env) {
   return appendSessionCookie(json({ ok: true, user: pub }, 200), token);
 }
 
-export async function onRequestPost({ request, env }) {
+export async function onRequestPost({ request, env, fetchImpl = globalThis.fetch }) {
   if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   if (!dbConfigured(env)) return json({ error: "Service setup is in progress. Please try again shortly." }, 503);
   if (!sessionSecretConfigured(env)) return json({ error: SESSION_SETUP }, 503);
@@ -42,6 +43,19 @@ export async function onRequestPost({ request, env }) {
   }
   const mode = body.mode === "register" ? "register" : "login";
   const ip = clientIp(request, env).slice(0, 128);
+  const challenge = await verifyTurnstileToken({
+    token: body["cf-turnstile-response"],
+    action: mode === "register" ? "signup" : "login",
+    remoteIp: ip,
+    env,
+    fetchImpl,
+  });
+  if (challenge.unavailable) {
+    return json({ error: "Security verification is temporarily unavailable. Please try again shortly.", code: "TURNSTILE_UNAVAILABLE" }, 503);
+  }
+  if (!challenge.ok) {
+    return json({ error: "Please complete security verification and try again.", code: "TURNSTILE_INVALID" }, 403);
+  }
   try { await ensureSchema(env); } catch {
     logAuthFailure();
     return json({ error: AUTH_BUSY }, 503);

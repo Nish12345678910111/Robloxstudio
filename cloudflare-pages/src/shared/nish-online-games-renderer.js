@@ -1,10 +1,12 @@
-import { GAME_HEIGHT, GAME_WIDTH } from "./nish-online-games-engine.js";
+import { FLIGHT_BOTTOM, FLIGHT_PLAYER_X, FLIGHT_TOP, GAME_HEIGHT, GAME_WIDTH } from "./nish-online-games-engine.js";
 
 const COLORS = {
   "neon-dash": "#55e6c1",
   "crystal-breaker": "#a78bfa",
   "maze-escape": "#ffca70",
   "star-blaster": "#ff7896",
+  "neon-snake": "#91e96d",
+  "flap-flight": "#ffc772",
   "skyway-racer": "#56b9ff",
   "orbit-runner-3d": "#f59dff",
   "world-walker-3d": "#64e8d0",
@@ -196,6 +198,136 @@ function drawBlaster(ctx, state, game) {
   drawHud(ctx, state, game);
 }
 
+function drawSnake(ctx, state, game) {
+  drawSky(ctx, COLORS[game.id], state.elapsed);
+  const cell = Math.min(29, (GAME_WIDTH - 112) / state.gridWidth, (GAME_HEIGHT - 150) / state.gridHeight);
+  const width = cell * state.gridWidth;
+  const height = cell * state.gridHeight;
+  const left = (GAME_WIDTH - width) / 2;
+  const top = 105;
+  ctx.save();
+  ctx.fillStyle = "rgba(10,19,27,.92)";
+  roundedRect(ctx, left - 18, top - 14, width + 36, height + 28, 17);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(145,233,109,.34)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = "rgba(126,209,100,.035)";
+  ctx.fillRect(left, top, width, height);
+  ctx.strokeStyle = "rgba(137,192,129,.075)";
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= state.gridWidth; x++) {
+    ctx.beginPath(); ctx.moveTo(left + x * cell, top); ctx.lineTo(left + x * cell, top + height); ctx.stroke();
+  }
+  for (let y = 0; y <= state.gridHeight; y++) {
+    ctx.beginPath(); ctx.moveTo(left, top + y * cell); ctx.lineTo(left + width, top + y * cell); ctx.stroke();
+  }
+  if (state.food) {
+    const foodX = left + (state.food.x + 0.5) * cell;
+    const foodY = top + (state.food.y + 0.5) * cell;
+    ctx.save(); ctx.translate(foodX, foodY); ctx.rotate(Math.PI / 4 + Math.sin(state.elapsed * 4) * 0.12);
+    ctx.shadowBlur = 18; ctx.shadowColor = "#ffe786"; ctx.fillStyle = "#ffe786";
+    roundedRect(ctx, -cell * 0.25, -cell * 0.25, cell * 0.5, cell * 0.5, 4); ctx.fill();
+    ctx.restore();
+  }
+  state.snake.forEach((segment, index) => {
+    const padding = index === 0 ? 2 : 3;
+    const x = left + segment.x * cell + padding;
+    const y = top + segment.y * cell + padding;
+    const inset = cell - padding * 2;
+    const shade = Math.max(0, 1 - index / (state.snake.length * 1.7));
+    ctx.save();
+    ctx.shadowBlur = index === 0 ? 16 : 7;
+    ctx.shadowColor = COLORS[game.id];
+    ctx.fillStyle = index === 0 ? "#d4ffad" : `rgba(103,218,103,${0.45 + shade * 0.42})`;
+    roundedRect(ctx, x, y, inset, inset, index === 0 ? 7 : 5);
+    ctx.fill();
+    ctx.restore();
+  });
+  const head = state.snake[0];
+  if (head) {
+    const eyeX = left + (head.x + 0.5) * cell;
+    const eyeY = top + (head.y + 0.5) * cell;
+    const eyeOffsetX = state.direction.x ? state.direction.x * cell * 0.21 : cell * 0.17;
+    const eyeOffsetY = state.direction.y ? state.direction.y * cell * 0.21 : -cell * 0.17;
+    ctx.fillStyle = "#17321e";
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.arc(eyeX + eyeOffsetX * (state.direction.y ? side : 1), eyeY + eyeOffsetY * (state.direction.x ? side : 1), 1.7, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.fillStyle = "#c6d6bd";
+  ctx.font = "700 12px ui-monospace,monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(`SPARKS ${state.foodEaten} / ${state.targetFood} · KEEP GROWING`, GAME_WIDTH / 2, 523);
+  ctx.restore();
+  drawHud(ctx, state, game);
+}
+
+function drawFlapFlight(ctx, state, game) {
+  drawSky(ctx, COLORS[game.id], state.elapsed);
+  ctx.save();
+  const horizon = 146;
+  for (let index = 0; index < 19; index++) {
+    const x = index * 56 - (state.distance * 0.16 % 56);
+    const height = 18 + (index * 37) % 54;
+    ctx.fillStyle = index % 3 === 0 ? "rgba(59,79,119,.32)" : "rgba(32,53,91,.36)";
+    ctx.fillRect(x, horizon - height, 42, height);
+    ctx.fillStyle = "rgba(255,199,114,.2)";
+    for (let row = 0; row < Math.floor(height / 14); row++) ctx.fillRect(x + 8, horizon - height + 8 + row * 13, 3, 3);
+  }
+  ctx.fillStyle = "rgba(4,10,22,.7)";
+  ctx.fillRect(0, FLIGHT_TOP - 5, GAME_WIDTH, 5);
+  ctx.fillRect(0, FLIGHT_BOTTOM, GAME_WIDTH, GAME_HEIGHT - FLIGHT_BOTTOM);
+  ctx.strokeStyle = "rgba(255,199,114,.38)";
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, FLIGHT_TOP); ctx.lineTo(GAME_WIDTH, FLIGHT_TOP); ctx.moveTo(0, FLIGHT_BOTTOM); ctx.lineTo(GAME_WIDTH, FLIGHT_BOTTOM); ctx.stroke();
+
+  for (const gate of state.gates) {
+    const x = FLIGHT_PLAYER_X + gate.distance - state.distance;
+    if (x < -gate.width - 8 || x > GAME_WIDTH + gate.width + 8) continue;
+    const gapTop = gate.centerY - gate.gapHeight / 2;
+    const gapBottom = gate.centerY + gate.gapHeight / 2;
+    const cap = 15;
+    ctx.save();
+    ctx.shadowBlur = 18; ctx.shadowColor = "#79b9ff"; ctx.fillStyle = "#3a71a5";
+    roundedRect(ctx, x - gate.width / 2, FLIGHT_TOP, gate.width, Math.max(0, gapTop - FLIGHT_TOP), 8); ctx.fill();
+    roundedRect(ctx, x - gate.width / 2, gapBottom, gate.width, Math.max(0, FLIGHT_BOTTOM - gapBottom), 8); ctx.fill();
+    ctx.shadowBlur = 0; ctx.fillStyle = "#71baff";
+    roundedRect(ctx, x - gate.width / 2 - 7, gapTop - cap, gate.width + 14, cap, 5); ctx.fill();
+    roundedRect(ctx, x - gate.width / 2 - 7, gapBottom, gate.width + 14, cap, 5); ctx.fill();
+    ctx.fillStyle = "rgba(229,248,255,.28)";
+    ctx.fillRect(x - gate.width / 2 + 9, FLIGHT_TOP + 8, 5, Math.max(0, gapTop - FLIGHT_TOP - 24));
+    ctx.fillRect(x - gate.width / 2 + 9, gapBottom + 20, 5, Math.max(0, FLIGHT_BOTTOM - gapBottom - 28));
+    ctx.restore();
+  }
+
+  const player = state.player;
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.rotate(Math.max(-0.48, Math.min(0.72, player.velocityY / 700)));
+  ctx.shadowBlur = 22; ctx.shadowColor = "#ffc772";
+  ctx.fillStyle = "#ffd486";
+  ctx.beginPath(); ctx.ellipse(0, 0, 23, 16, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "#e6a449";
+  ctx.beginPath(); ctx.ellipse(-3, 5 + Math.sin(state.elapsed * 15) * 2, 12, 6, -0.25, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#fff4dc";
+  ctx.beginPath(); ctx.arc(8, -5, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#293652";
+  ctx.beginPath(); ctx.arc(10, -5, 2.1, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#ff8f69";
+  ctx.beginPath(); ctx.moveTo(19, -1); ctx.lineTo(31, 3); ctx.lineTo(19, 7); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = "#dce5fa";
+  ctx.font = "700 12px ui-monospace,monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(`GATES ${state.passedGates} / ${state.targetGates} · TAP TO FLAP`, GAME_WIDTH / 2, 518);
+  ctx.fillStyle = "rgba(255,255,255,.13)"; roundedRect(ctx, 276, 528, 408, 5, 3); ctx.fill();
+  ctx.fillStyle = "#ffc772"; roundedRect(ctx, 276, 528, 408 * (state.passedGates / state.targetGates), 5, 3); ctx.fill();
+  ctx.restore();
+  drawHud(ctx, state, game);
+}
+
 function projectRoad(distance, lane) {
   const depth = Math.max(0, Math.min(1, 1 - distance / 1_350));
   const y = 133 + depth * 373;
@@ -354,6 +486,8 @@ export function drawGameFrame(ctx, state, game) {
     case "crystal-breaker": drawBreaker(ctx, state, game); break;
     case "maze-escape": drawMaze(ctx, state, game); break;
     case "star-blaster": drawBlaster(ctx, state, game); break;
+    case "neon-snake": drawSnake(ctx, state, game); break;
+    case "flap-flight": drawFlapFlight(ctx, state, game); break;
     case "skyway-racer": drawSkyway(ctx, state, game); break;
     case "orbit-runner-3d": drawOrbit(ctx, state, game); break;
     case "world-walker-3d": drawWalkerFallback(ctx, state, game); break;

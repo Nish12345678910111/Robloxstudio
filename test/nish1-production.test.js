@@ -22,8 +22,8 @@ test("the 26 Nish1 suites and their tool routes use only the /nish1/ family", ()
   const suites = PRODUCTION_SUITES.filter(suite => suite.slug.startsWith("nish1/"));
   const tools = suites.flatMap(suite => suite.tools);
   assert.equal(suites.length, 26);
-  assert.equal(tools.length, 79);
-  assert.equal(suites.find(suite => suite.slug === "nish1/nishonlinegames")?.tools.length, 7);
+  assert.equal(tools.length, 81);
+  assert.equal(suites.find(suite => suite.slug === "nish1/nishonlinegames")?.tools.length, 9);
   assert.deepEqual(suites.filter(suite => ["circuit-studio", "garden-studio", "team-ops", "interior-planner", "shipping-studio"].some(slug => suite.slug === `nish1/${slug}`)).map(suite => suite.slug), ["nish1/circuit-studio", "nish1/garden-studio", "nish1/team-ops", "nish1/interior-planner", "nish1/shipping-studio"]);
   assert.ok(tools.every(tool => tool.clientOnly === true));
   assert.ok(suites.every(suite => getProductionPath(suite.slug) === `/${suite.slug}`));
@@ -33,7 +33,7 @@ test("the 26 Nish1 suites and their tool routes use only the /nish1/ family", ()
   assert.equal(getProductionSeo("nish1/document-studio", "pdf-workbench").canonical, "https://nishproductions.pages.dev/nish1/document-studio/pdf-workbench");
   assert.ok(PRODUCTION_ROUTE_PATHS.includes("/bloxforge/luau-formatter"), "existing production URLs remain unchanged");
   assert.ok(!PRODUCTION_ROUTE_PATHS.includes("/nish1/bloxforge/luau-formatter"), "legacy suites are not migrated into the new family");
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 186);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 188);
 });
 
 test("directory, suite, and global navigation can find individual tool names", () => {
@@ -51,13 +51,13 @@ test("directory, suite, and global navigation can find individual tool names", (
   assert.match(globalSearch, /suite\.tools\.map\(tool => \(\{ title: tool\.title, href: getProductionPath\(suite\.slug, tool\.slug\)/);
 });
 
-test("636 unique search-intent keywords are distributed across relevant production metadata", () => {
+test("644 unique search-intent keywords are distributed across relevant production metadata", () => {
   const keywordSet = new Set(PRODUCTION_SEARCH_INTENT_KEYWORDS);
   const allKeywords = [...PRODUCTION_SEARCH_INTENT_KEYWORDS, ...PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS];
-  assert.equal(PRODUCTION_SEARCH_INTENT_KEYWORDS.length, 153 * 4);
+  assert.equal(PRODUCTION_SEARCH_INTENT_KEYWORDS.length, 155 * 4);
   assert.equal(PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS.length, 24);
-  assert.equal(allKeywords.length, 636);
-  assert.equal(new Set(allKeywords).size, 636);
+  assert.equal(allKeywords.length, 644);
+  assert.equal(new Set(allKeywords).size, 644);
 
   for (const suite of PRODUCTION_SUITES) {
     for (const tool of suite.tools) {
@@ -75,7 +75,7 @@ test("all 71 custom experience IDs are registered exactly once and route to a pr
   const tools = NISH1_PRODUCTION_SUITES.flatMap(suite => suite.tools);
   const ids = [...new Set(tools.map(tool => tool.experience).filter(Boolean))];
   const gameTools = tools.filter(tool => tool.kind === "browser-game");
-  assert.equal(gameTools.length, 7);
+  assert.equal(gameTools.length, 9);
   assert.ok(gameTools.every(tool => !tool.experience), "the dedicated arcade workspace is routed without generic tool processing");
   assert.equal(ids.length, 71);
   assert.deepEqual(ids.filter(id => !NISH1_EXPERIENCES.includes(id)), []);
@@ -230,7 +230,7 @@ test("all added suites render their client-side workspace with local samples, pr
 
 test("Nish1 suite and tool pages are runtime-indexable through security middleware", async () => {
   const routes = NISH1_PRODUCTION_SUITES.flatMap(suite => [`/${suite.slug}`, ...suite.tools.map(tool => `/${suite.slug}/${tool.slug}`)]);
-  assert.equal(routes.length, 105);
+  assert.equal(routes.length, 107);
   for (const path of routes) {
     const response = await onRequest({
       request: new Request(`https://nishproductions.pages.dev${path}`),

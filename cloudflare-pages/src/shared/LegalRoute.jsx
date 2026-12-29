@@ -22,6 +22,8 @@ export default function LegalRoute({ privacy = false }) {
         <p>We process account details such as your name and username, authentication and security information, and the content you choose to submit. When you use community features, we process friend connections, requests, blocks, group membership, and messages needed to provide those features.</p>
         <h2>Service and security information</h2>
         <p>Our services may process network and device information, such as an IP address, browser details, timestamps, and feature activity, to keep accounts secure, prevent abuse, troubleshoot problems, and operate the services. We do not sell personal information.</p>
+        <h2>Cloudflare Turnstile verification</h2>
+        <p>We use Cloudflare Turnstile, including invisible verification, on account sign-in and account-creation requests to help detect automated abuse. When you use those forms, your browser contacts Cloudflare and we send the one-time verification token and client IP address to Cloudflare's Siteverify service for server-side validation. Cloudflare may also process technical information such as browser or device signals and challenge interactions. See <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noreferrer">Cloudflare's Privacy Policy</a> and <a href="https://www.cloudflare.com/terms/" target="_blank" rel="noreferrer">Terms of Service</a> for Cloudflare's own processing.</p>
         <h2>Presence and visit counts</h2>
         <p>{PRESENCE_DATA_FLOW_DISCLOSURE}</p>
         <h2>Cloud Phone and community features</h2>
@@ -55,6 +57,8 @@ export default function LegalRoute({ privacy = false }) {
         <p>We may limit or end access when needed to protect users, respond to abuse, or maintain the services. You may stop using a product at any time and can request account deletion through your account settings.</p>
         <h2>8. General notice</h2>
         <p>To the extent permitted by law, the services are provided without warranties and are not a substitute for professional advice. These terms do not limit rights that cannot legally be waived.</p>
+        <h2>9. Cloudflare Turnstile verification</h2>
+        <p>We use Cloudflare Turnstile, including invisible verification, on account sign-in and account-creation requests to help detect automated abuse. Your browser contacts Cloudflare and we send the one-time verification token and client IP address to Cloudflare's Siteverify service for server-side validation. Cloudflare may process browser or device signals and challenge interactions for this purpose. Use of these forms is subject to <a href="https://www.cloudflare.com/terms/" target="_blank" rel="noreferrer">Cloudflare's Terms of Service</a> and <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noreferrer">Privacy Policy</a>.</p>
       </>}
       <LegalPolicyLinks className="legal-page-links" />
       <p><a className="btnLink" href="/home">← Back to Nish Productions</a></p>

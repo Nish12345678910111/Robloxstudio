@@ -258,6 +258,40 @@ test("additive D1 migrations backfill previews and clean up recipient read recei
   } finally { sqlite.close(); }
 });
 
+test("runtime schema bootstrap safely fills in missing 0002/0003 structures after a 0001-only D1 migration", async () => {
+  const harness = makeHarness();
+  try {
+    const baseMigration = readFileSync(new URL("../migrations/text-share/0001_shared_texts.sql", import.meta.url), "utf8");
+    harness.env.DB.sqlite.exec(baseMigration);
+    const nowIso = new Date(harness.config.now).toISOString();
+    const legacyId = makeTextShareId();
+    const legacyContent = "Legacy share without a preview backfill";
+    harness.env.DB.sqlite.prepare(`
+      INSERT INTO shared_texts (id, content, created_at, expires_at, password_hash, edit_token_hash, updated_at)
+      VALUES (?, ?, ?, ?, NULL, NULL, ?)
+    `).run(legacyId, legacyContent, nowIso, new Date(harness.config.now + TEXT_SHARE_TTL_MS).toISOString(), nowIso);
+
+    const created = await harness.handlers.create(context(request("/api/text-share", {
+      method: "POST", body: { content: "Schema recovery one-time read", burnAfterRead: true },
+    }), harness.env));
+    assert.equal(created.status, 201, "request initialization adds the metadata and rate-limit structures");
+    const oneTimeShare = (await jsonResponse(created)).share;
+    const createdTables = new Set(harness.env.DB.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
+    assert.ok(createdTables.has("shared_text_metadata"));
+    assert.ok(createdTables.has("shared_text_recipient_reads"), "the per-recipient receipt table is created before the feature uses it");
+
+    const legacyPreview = await listOwnedTextSharePreviewsByIds([legacyId], nowIso, harness.env);
+    assert.equal(legacyPreview[0]?.preview, legacyContent, "a missing 0002 backfill uses the explicit content fallback instead of returning an empty preview");
+
+    const firstRead = await harness.handlers.get(context(request(`/api/text-share/${oneTimeShare.id}`), harness.env, { id: oneTimeShare.id }));
+    assert.equal(firstRead.status, 200, "one-time reads work without manually running 0003 first");
+    const cookie = readerCookieFrom(firstRead);
+    const repeatedRead = await harness.handlers.get(context(request(`/api/text-share/${oneTimeShare.id}`, { headers: { cookie } }), harness.env, { id: oneTimeShare.id }));
+    assert.equal(repeatedRead.status, 410);
+    assert.equal((await jsonResponse(repeatedRead)).code, "TEXT_SHARE_ALREADY_READ");
+  } finally { harness.close(); }
+});
+
 test("optional share passwords use the existing scrypt helpers; public unlock rejects wrong passwords and owners can edit", async () => {
   const harness = makeHarness();
   try {

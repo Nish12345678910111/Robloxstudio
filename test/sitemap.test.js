@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { NISH_DEVTOOLS } from "../cloudflare-pages/src/shared/nish-devtools-catalog.js";
+import { NISH_ONLINE_GAMES } from "../cloudflare-pages/src/shared/nish-online-games-catalog.js";
 import { NISH_DEVTOOL_DOCUMENTS } from "../cloudflare-pages/src/shared/nish-devtools-documents.js";
 import { NISH_DEVTOOLS_SITE_ORIGIN } from "../cloudflare-pages/src/shared/nish-devtools-seo.js";
 import { FREE_AI_API_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/free-ai-models.js";
@@ -47,9 +48,9 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
   assert.equal(NISH_DEVTOOLS.length, 800);
   assert.equal(NISH_DEVTOOL_DOCUMENTS.length, 800);
   assert.equal(PRODUCTION_SUITES.length, 33);
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 186);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 188);
   assert.equal(urls.length, publicPaths.length + toolUrls.length + discordToolUrls.length + documentUrls.length + productionUrls.length + customToolUrls.length + expansionToolUrls.length);
-  assert.equal(urls.length, 1_854);
+  assert.equal(urls.length, 1_856);
   for (const protectedAppPath of ["/cloudphone", "/chat", "/cloudphone/login", "/chat/login"]) {
     assert.ok(!sitemapPaths.includes(protectedAppPath), `${protectedAppPath} stays outside the public sitemap`);
   }
@@ -59,6 +60,10 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
     const directoryUrl = `${NISH_DEVTOOLS_SITE_ORIGIN}${item.href}`;
     if (item.locked) assert.ok(!urls.includes(directoryUrl), `${item.name} stays listed but its administrator-only page is not indexed`);
     else assert.ok(urls.includes(directoryUrl), `${item.name} is included in the canonical sitemap`);
+  }
+  for (const game of NISH_ONLINE_GAMES) {
+    const gameUrl = `${NISH_DEVTOOLS_SITE_ORIGIN}/nish1/nishonlinegames/${game.id}`;
+    assert.ok(urls.includes(gameUrl), `${game.title} has a canonical sitemap URL`);
   }
   assert.equal(NISH_AI_CHAT_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_AI_CHAT_PATH}`);
   assert.equal(NISH_AI_PDF_STUDIO_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_AI_PDF_STUDIO_PATH}`);
@@ -70,6 +75,7 @@ test("Cloudflare sitemap lists canonical public routes exactly once", () => {
   assert.doesNotMatch(`${freeAIPage}${documentsHub}${modelDocument}`, /Groq|OpenRouter|Cloudflare|BazaarLink|AI Horde|Kilo|Gemini|Providers &amp; capabilities/);
   assert.doesNotMatch(freeAIPage, /providerStatus|providerOrder|CONFIGURATION SNAPSHOT/);
   assert.ok(robots.includes("Allow: /\n"));
+  assert.ok(robots.includes(`Sitemap: ${NISH_DEVTOOLS_SITE_ORIGIN}/sitemap.xml`), "robots.txt advertises the canonical sitemap for webmaster submissions");
   assert.ok(robots.includes(`Disallow: ${FREE_AI_API_PATH}`));
   assert.doesNotMatch(robots, /Disallow: \/nishaichat\s*$/m, "the public Nish AI Chat path is not blocked wholesale");
   assert.ok(urls.includes(`${NISH_DEVTOOLS_SITE_ORIGIN}${FREE_AI_PAGE_PATH}`));

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { onRequest } from "../functions/_middleware.js";
-import { buildCloudflarePageContentSecurityPolicy, isCloudPhonePath, isExternalRequestToolPath, isHilltopAdPath } from "../functions/_lib/page-csp.js";
+import { buildCloudflarePageContentSecurityPolicy, isCloudPhonePath, isExternalRequestToolPath, isHilltopAdPath, isTurnstilePagePath } from "../functions/_lib/page-csp.js";
 
 const ORIGIN = "https://nishproductions.pages.dev";
 const sitemap = readFileSync(new URL("../cloudflare-pages/public/sitemap.xml", import.meta.url), "utf8");
@@ -43,12 +43,15 @@ test("the required site-wide CSP is present on every sitemap and application pag
     const directives = cspDirectives(header);
     assert.equal(header, buildCloudflarePageContentSecurityPolicy(pathname), `Functions policy is scoped to the page that needs it: ${pathname}`);
     assert.deepEqual(directives.get("default-src"), ["'self'"], pathname);
-    assert.deepEqual(directives.get("script-src"), isHilltopAdPath(pathname) ? ["'self'", "https://juvenilechoice.com"] : ["'self'"], pathname);
+    const scriptSources = ["'self'"];
+    if (isHilltopAdPath(pathname)) scriptSources.push("https://juvenilechoice.com");
+    if (isTurnstilePagePath(pathname)) scriptSources.push("https://challenges.cloudflare.com");
+    assert.deepEqual(directives.get("script-src"), scriptSources, pathname);
     assert.deepEqual(directives.get("script-src-attr"), ["'none'"], pathname);
     assert.deepEqual(directives.get("style-src"), ["'self'"], pathname);
     assert.deepEqual(directives.get("style-src-attr"), ["'unsafe-inline'"], pathname);
     assert.ok(directives.has("upgrade-insecure-requests"), pathname);
-    if (!isHilltopAdPath(pathname) && !isCloudPhonePath(pathname) && !isExternalRequestToolPath(pathname)) {
+    if (!isHilltopAdPath(pathname) && !isCloudPhonePath(pathname) && !isExternalRequestToolPath(pathname) && !isTurnstilePagePath(pathname)) {
       assert.equal(header, staticCloudflareCsp, `the strict static default matches ordinary public page ${pathname}`);
     }
     assert.deepEqual(directives.get("img-src"), ["'self'", "data:", "blob:", "https://img.youtube.com", "https://cdn.discordapp.com"], pathname);
@@ -59,11 +62,13 @@ test("the required site-wide CSP is present on every sitemap and application pag
     assert.deepEqual(directives.get("object-src"), ["'none'"], pathname);
     const frameSources = ["'self'", "blob:"];
     if (isCloudPhonePath(pathname)) frameSources.push("https://*.trycloudflare.com");
+    if (isTurnstilePagePath(pathname)) frameSources.push("https://challenges.cloudflare.com");
     if (isHilltopAdPath(pathname)) frameSources.push("https://juvenilechoice.com");
     assert.deepEqual(directives.get("frame-src"), frameSources, pathname);
     const connectSources = ["'self'", "https://api.github.com", "https://cloudflare-dns.com", "https://discord.com", "https://discordapp.com", "https://noembed.com", "https://www.youtube.com"];
     if (isCloudPhonePath(pathname)) connectSources.push("https://*.trycloudflare.com");
     if (isExternalRequestToolPath(pathname)) connectSources.push("https:");
+    if (isTurnstilePagePath(pathname)) connectSources.push("https://challenges.cloudflare.com");
     if (isHilltopAdPath(pathname)) connectSources.push("https://juvenilechoice.com");
     assert.deepEqual(directives.get("connect-src"), connectSources, pathname);
     assert.deepEqual(directives.get("base-uri"), ["'self'"], pathname);
@@ -76,6 +81,12 @@ test("the required site-wide CSP is present on every sitemap and application pag
     ["/home/account/login", "/home/account/login"],
     ["/home/account/signup", "/home/account/signup"],
     ["/home/account/register", "/home/account/register"],
+    ["/cloudphone/login", "/cloudphone/login"],
+    ["/cloudphone/signup", "/cloudphone/signup"],
+    ["/chat/login", "/chat/login"],
+    ["/chat/signup", "/chat/signup"],
+    ["/nishaichat/login", "/nishaichat/login"],
+    ["/nishaichat/signup", "/nishaichat/signup"],
     ["/cloudphone", "/cloudphone"],
     ["/cloudphone/*", "/cloudphone/phone-id"],
     ["/user/*/chat", "/user/1000000/chat"],
@@ -86,7 +97,7 @@ test("the required site-wide CSP is present on every sitemap and application pag
     ["/nishdiscordtools/og-debugger", "/nishdiscordtools/og-debugger"],
   ]) {
     const expected = `${rule}\n  Content-Security-Policy: ${buildCloudflarePageContentSecurityPolicy(pathname)}`;
-    assert.ok(staticCloudflareHeaders.includes(expected), `static CSP grants the ad script only for ${rule}`);
+    assert.ok(staticCloudflareHeaders.includes(expected), `static CSP matches the scoped policy for ${rule}`);
   }
   assert.doesNotMatch(staticCloudflareCsp, /juvenilechoice\.com|(?:^|;\s*)connect-src[^;]*\shttps:(?:\s|;|$)/i, "static default CSP excludes the third-party ad and broad HTTPS access");
 });

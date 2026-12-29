@@ -50,7 +50,7 @@ function validateOpenSshKey(armored, expectedType) {
   assert.deepEqual([...padding], Array.from({ length: padding.length }, (_, index) => index + 1));
 }
 
-test("production registry preserves legacy routes and declares 26 Nish1 suites with 79 tools", () => {
+test("production registry preserves legacy routes and declares 26 Nish1 suites with 81 tools", () => {
   const tools = PRODUCTION_SUITES.flatMap(suite => suite.tools);
   const legacy = tools.filter(tool => !tool.experience && tool.kind !== "browser-game");
   const custom = tools.filter(tool => tool.experience);
@@ -58,11 +58,11 @@ test("production registry preserves legacy routes and declares 26 Nish1 suites w
   assert.equal(PRODUCTION_SUITES.length, 33);
   assert.equal(legacy.length, 74);
   assert.equal(custom.length, 72);
-  assert.equal(arcadeGames.length, 7);
-  assert.equal(tools.length, 153);
-  assert.equal(PRODUCTION_SUITES.find(suite => suite.slug === "nish1/nishonlinegames")?.tools.length, 7);
+  assert.equal(arcadeGames.length, 9);
+  assert.equal(tools.length, 155);
+  assert.equal(PRODUCTION_SUITES.find(suite => suite.slug === "nish1/nishonlinegames")?.tools.length, 9);
   assert.equal(new Set(tools.map(tool => `${PRODUCTION_SUITES.find(suite => suite.tools.includes(tool)).slug}/${tool.slug}`)).size, tools.length);
-  assert.equal(PRODUCTION_ROUTE_PATHS.length, 186);
+  assert.equal(PRODUCTION_ROUTE_PATHS.length, 188);
   assert.equal(new Set(PRODUCTION_ROUTE_PATHS).size, PRODUCTION_ROUTE_PATHS.length);
   assert.ok(tools.every(tool => tool.clientOnly === true));
   assert.ok(tools.every(tool => getProductionSeo(PRODUCTION_SUITES.find(suite => suite.tools.includes(tool)).slug, tool.slug)?.canonical.startsWith("https://nishproductions.pages.dev/")));
