@@ -463,9 +463,19 @@ async function main(args = process.argv.slice(2), env = process.env) {
     const report = await runAivenProductionDataMigration({ args, env });
     const serializedReport = JSON.stringify(report, null, 2);
     console.log(serializedReport);
-    if (env?.GITHUB_ACTIONS === "true" && env.GITHUB_STEP_SUMMARY) {
-      const heading = report.mode === "dry-run" ? "Aiven read-only preflight report" : "Aiven copy verification report";
-      await appendFile(env.GITHUB_STEP_SUMMARY, `## ${heading}\n\n${serializedReport}\n`).catch(() => {});
+    if (env?.GITHUB_ACTIONS === "true") {
+      const tableDetails = report.mode === "dry-run"
+        ? report.tables.map(table => `${table.table} rows ${table.estimatedRows} bytes ${table.sourceRelationBytes}`)
+        : report.tables.map(table => `${table.table} rows ${table.sourceRows} verified ${table.mismatchedRows}${table.binaryChecksumsVerified ? " checksums " + table.binaryChecksumsVerified : ""}`);
+      const workflowDiagnostic = report.mode === "dry-run"
+        ? [`estimated source bytes ${report.estimatedSourceBytes}`, `target exists ${report.target.exists}`, `target compatible ${report.target.compatible}`, ...tableDetails].join("; ")
+        : tableDetails.join("; ");
+      const annotation = workflowDiagnostic.replace(/[^A-Za-z0-9 .,;_()/-]/g, " ").replace(/\s+/g, " ").slice(0, 5_000);
+      console.log(`::notice title=Aiven migration report::${annotation}`);
+      if (env.GITHUB_STEP_SUMMARY) {
+        const heading = report.mode === "dry-run" ? "Aiven read-only preflight report" : "Aiven copy verification report";
+        await appendFile(env.GITHUB_STEP_SUMMARY, `## ${heading}\n\n${serializedReport}\n`).catch(() => {});
+      }
     }
   } catch (error) {
     const failure = safeFailure(error);
