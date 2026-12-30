@@ -264,9 +264,31 @@ async function isolatedSandboxResponse(request) {
   });
 }
 
+async function proxyGitHubWebhookRequest(request, env, sourceUrl) {
+  if (request.method.toUpperCase() !== "POST" || sourceUrl.search || sourceUrl.pathname !== "/api/github/webhook") {
+    return json({ ok: false, error: "Not found." }, 404, { "cache-control": "no-store" });
+  }
+  const connectionKey = String(env?.DATABASE_CONNECTION_KEY || "").trim();
+  if (!connectionKey) return json({ ok: false, error: "Service temporarily unavailable. Please try again shortly." }, 503);
+  let body;
+  try { body = await readLimitedArrayBuffer(request, 1_000_000); }
+  catch (error) {
+    const tooLarge = error instanceof RangeError;
+    return json({ ok: false, error: tooLarge ? "GitHub webhook payload is too large." : "Invalid GitHub webhook payload." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+  }
+  const headers = await cleanProxyHeaders(request, connectionKey, { includeClientIp: false });
+  headers.delete("cookie");
+  headers.delete("origin");
+  headers.set("x-ncp-api-proxy", "cloudflare-pages");
+  headers.set("x-database-connection-key", connectionKey);
+  const upstreamUrl = new URL(sourceUrl.pathname, VERCEL_API_ORIGIN);
+  return fetch(new Request(upstreamUrl, { method: "POST", headers, body, redirect: "manual" }));
+}
+
 async function proxyApiRequest(request, env) {
-  if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   const sourceUrl = new URL(request.url);
+  if (sourceUrl.pathname === "/api/github/webhook") return proxyGitHubWebhookRequest(request, env, sourceUrl);
+  if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   if (/^\/api\/files(?:\/|$)/.test(sourceUrl.pathname)) {
     return json({ error: "Not found." }, 404, { "cache-control": "no-store" });
   }
