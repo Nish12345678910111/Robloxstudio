@@ -212,6 +212,7 @@ test("dry-run inspects only schema/storage metadata and performs no database wri
   assert.equal(report.tables.length, 21);
   assert.equal(report.estimatedSourceBytes, "2520");
   assert.ok(fake.statements.every(({ sql }) => /^\s*SELECT\b/i.test(sql)));
+  assert.ok(fake.statements.some(({ sql }) => sql.includes("array_agg(kcu.column_name::text ORDER BY kcu.ordinal_position)")));
 });
 
 test("preflight requires the artifact SHA-256 source column before any copy can run", async () => {

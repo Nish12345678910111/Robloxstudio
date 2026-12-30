@@ -130,8 +130,8 @@ const SOURCE_INVENTORY_SQL = `
 `;
 
 const SOURCE_PRIMARY_KEYS_SQL = `
-  SELECT tc.table_name,
-    array_agg(kcu.column_name ORDER BY kcu.ordinal_position) AS primary_key_columns
+  SELECT tc.table_name::text AS table_name,
+    array_agg(kcu.column_name::text ORDER BY kcu.ordinal_position) AS primary_key_columns
   FROM information_schema.table_constraints AS tc
   JOIN information_schema.key_column_usage AS kcu
     ON kcu.constraint_catalog = tc.constraint_catalog
@@ -164,7 +164,7 @@ const TARGET_COLUMNS_SQL = `
 `;
 
 const TARGET_PRIMARY_KEY_SQL = `
-  SELECT array_agg(kcu.column_name ORDER BY kcu.ordinal_position) AS primary_key_columns
+  SELECT array_agg(kcu.column_name::text ORDER BY kcu.ordinal_position) AS primary_key_columns
   FROM information_schema.table_constraints AS tc
   JOIN information_schema.key_column_usage AS kcu
     ON kcu.constraint_catalog = tc.constraint_catalog
