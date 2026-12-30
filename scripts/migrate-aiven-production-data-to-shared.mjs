@@ -461,7 +461,12 @@ function safeFailure(error) {
 async function main(args = process.argv.slice(2), env = process.env) {
   try {
     const report = await runAivenProductionDataMigration({ args, env });
-    console.log(JSON.stringify(report, null, 2));
+    const serializedReport = JSON.stringify(report, null, 2);
+    console.log(serializedReport);
+    if (env?.GITHUB_ACTIONS === "true" && env.GITHUB_STEP_SUMMARY) {
+      const heading = report.mode === "dry-run" ? "Aiven read-only preflight report" : "Aiven copy verification report";
+      await appendFile(env.GITHUB_STEP_SUMMARY, `## ${heading}\n\n${serializedReport}\n`).catch(() => {});
+    }
   } catch (error) {
     const failure = safeFailure(error);
     console.error(`[Aiven production data copy] ${failure}`);
