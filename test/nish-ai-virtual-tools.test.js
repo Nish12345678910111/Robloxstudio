@@ -2,8 +2,191 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runNishAIClientTool, safeVirtualPath, validateJsonSchemaSubset } from "../cloudflare-pages/src/shared/nish-ai-virtual-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
+import { AI_CLIENT_TOOLS } from "../functions/_lib/ai-client-tools.js";
 
 const mapFiles = files => Object.fromEntries(files.map(file => [file.filename, file.content]));
+
+test("virtual CLI tool contract discloses one-time approval and lifecycle-script restrictions", () => {
+  const definition = AI_CLIENT_TOOLS.find(tool => tool.function.name === "run_virtual_cli");
+  assert.match(definition.function.description, /npm package installs and npx downloads require explicit in-chat user approval/i);
+  assert.match(definition.function.description, /npm lifecycle scripts are disabled/i);
+});
+
+test("project tools save, inspect, read dependencies, and clone safe virtual files", async () => {
+  let savedFiles = [];
+  const save = await runNishAIClientTool("project_save", {
+    directory: "demo",
+    files: { "package.json": JSON.stringify({ dependencies: { react: "^19.0.0" }, scripts: { build: "vite build", test: "vitest run" } }), "src/index.js": "export const answer = 42;" },
+  }, { workspaceId: "project-tools-basic", saveWorkspace: async files => { savedFiles = structuredClone(files); } });
+  assert.match(save.content, /Saved 2 project files/);
+  assert.equal(savedFiles.length, 2);
+  assert.equal(savedFiles[0].filename, "demo/package.json");
+  await assert.rejects(runNishAIClientTool("project_save", {
+    files: { "blocked": "file", "blocked/child.js": "nested" },
+  }, { workspaceFiles: savedFiles }), /already a file/);
+  await assert.rejects(runNishAIClientTool("project_save", {
+    files: { "binary.zip": "base64:UEs=" },
+  }, { workspaceFiles: savedFiles }), /UTF-8 text only/);
+
+  const tree = await runNishAIClientTool("project_structure", { directory: "demo" }, { workspaceFiles: savedFiles, workspaceId: "project-tools-basic" });
+  assert.match(tree.content, /demo\/Workspace tree/);
+  assert.match(tree.content, /src\/index\.js/);
+  assert.doesNotMatch(tree.content, /answer = 42/);
+
+  const dependencies = await runNishAIClientTool("project_dependencies", { directory: "demo" }, { workspaceFiles: savedFiles });
+  assert.match(dependencies.content, /react \^19\.0\.0/);
+  assert.match(dependencies.content, /read-only; no packages installed/);
+  const pythonDependencies = await runNishAIClientTool("project_dependencies", {}, {
+    workspaceFiles: [{ filename: "pyproject.toml", content: [
+      "[build-system]", "requires = [", "  'setuptools>=70',", "]", "[project]", "dependencies = [", "  'httpx>=0.27',", "]", "[project.optional-dependencies]", "test = ['pytest>=8']",
+    ].join(String.fromCharCode(10)) }],
+  });
+  assert.match(pythonDependencies.content, /httpx>=0\.27/);
+  assert.match(pythonDependencies.content, /pytest>=8/);
+
+  const cloned = await runNishAIClientTool("project_clone", { sourceDirectory: "demo", destinationDirectory: "copy" }, {
+    workspaceFiles: savedFiles,
+    saveWorkspace: async files => { savedFiles = structuredClone(files); },
+  });
+  assert.match(cloned.content, /Cloned 2 virtual project text files/);
+  assert.equal(savedFiles.find(file => file.filename === "copy/src/index.js").content, "export const answer = 42;");
+  await assert.rejects(runNishAIClientTool("project_clone", { sourceDirectory: "demo", destinationDirectory: "demo" }, { workspaceFiles: savedFiles }), /distinct destination/);
+});
+
+test("project ZIP export omits binary files, import preserves conflicts, and unsafe ZIP paths are rejected", async () => {
+  const workspaceFiles = [
+    { filename: "web/index.html", content: "<h1>Project</h1>" },
+    { filename: "web/asset.png", content: "base64:UEs=" },
+    { filename: "web/style.css", content: "h1 { color: teal; }" },
+  ];
+  let zipped;
+  const exported = await runNishAIClientTool("project_export", { directory: "web", filename: "website" }, {
+    workspaceFiles,
+    runTool: async (name, args) => {
+      zipped = { name, filename: args.filename, files: JSON.parse(args.files) };
+      return { content: "ZIP prepared", artifacts: [{ filename: args.filename, mediaType: "application/zip", content: "UEs=" }] };
+    },
+  });
+  assert.equal(zipped.name, "zip");
+  assert.equal(zipped.filename, "website.zip");
+  assert.deepEqual(Object.keys(zipped.files).sort(), ["index.html", "style.css"]);
+  assert.equal(exported.artifacts[0].filename, "website.zip");
+
+  let savedFiles = [];
+  const imported = await runNishAIClientTool("project_import", { archivePath: "incoming.zip", destinationDirectory: "imported" }, {
+    workspaceFiles: [...workspaceFiles, { filename: "incoming.zip", content: "base64:UEs=" }],
+    unzipArchive: async () => [["src/app.js", "console.log('imported')"], ["README.md", "Imported text only."]],
+    saveWorkspace: async files => { savedFiles = structuredClone(files); },
+  });
+  assert.match(imported.content, /No imported code was run/);
+  assert.equal(savedFiles.find(file => file.filename === "imported/src/app.js").content, "console.log('imported')");
+
+  await assert.rejects(runNishAIClientTool("project_import", { archivePath: "incoming.zip" }, {
+    workspaceFiles: [{ filename: "incoming.zip", content: "base64:UEs=" }],
+    unzipArchive: async () => [["../escape.js", "bad"]],
+  }), /cannot escape/);
+});
+
+test("project and one-off previews use the existing isolated HTML sandbox", async () => {
+  let previews = [];
+  const options = {
+    workspaceFiles: [
+      { filename: "site/index.html", content: "<main>saved page</main>" },
+      { filename: "site/style.css", content: "main { color: teal; }" },
+      { filename: "site/script.js", content: "console.log('preview')" },
+      { filename: "site/pages/detail.html", content: "<main>nested page</main>" },
+      { filename: "site/pages/style.css", content: "main { color: purple; }" },
+    ],
+    runTool: async (name, args) => {
+      previews.push({ name, args });
+      return { content: "sandbox ready", artifacts: [{ filename: "live-component.html", content: "<!doctype html>" }] };
+    },
+  };
+  const project = await runNishAIClientTool("project_preview", { directory: "site" }, options);
+  assert.equal(project.openPreview, true);
+  assert.equal(previews[0].name, "html_sandbox");
+  assert.match(previews[0].args.html, /saved page/);
+  assert.match(previews[0].args.css, /color: teal/);
+  assert.match(previews[0].args.javascript, /preview/);
+
+  const custom = await runNishAIClientTool("html_preview", { html: "<h1>custom</h1>" }, options);
+  assert.equal(custom.openPreview, true);
+  assert.match(previews[1].args.html, /custom/);
+
+  const nested = await runNishAIClientTool("project_preview", { directory: "site", htmlPath: "pages/detail.html" }, options);
+  assert.equal(nested.query, "site/pages/detail.html");
+  assert.match(previews[2].args.html, /nested page/);
+  assert.match(previews[2].args.css, /color: purple/);
+});
+
+test("project build and npm install run only in the approved browser WebContainer", async () => {
+  const workspaceFiles = [{ filename: "app/package.json", content: JSON.stringify({ scripts: { build: "vite build", test: "vitest run" } }) }];
+  let execution;
+  const baseOptions = {
+    workspaceFiles,
+    workspaceId: "project-webcontainer-test",
+    webContainerSupported: () => true,
+    runWebContainer: async (command, args, options) => {
+      execution = { command, args, options };
+      return { exitCode: 0, output: "command complete" };
+    },
+  };
+  const build = await runNishAIClientTool("project_build", { directory: "app" }, baseOptions);
+  assert.equal(build.exitCode, 0);
+  assert.equal(execution.command, "npm");
+  assert.ok(execution.args.includes("--prefix"));
+  assert.ok(execution.args.includes("app"));
+  assert.ok(execution.args.includes("run"));
+  assert.ok(execution.args.includes("build"));
+  await assert.rejects(runNishAIClientTool("build_run", { script: "toString" }, {
+    workspaceFiles: [{ filename: "package.json", content: '{"scripts":{}}' }],
+  }), /No existing npm script named toString/);
+  await assert.rejects(runNishAIClientTool("npm_install", { packages: ["lodash@^"] }, {
+    requestNpmInstallApproval: async () => { throw new Error("validation should fail before approval"); },
+  }), /registry package names/);
+
+  let approval;
+  let webContainerCalls = 0;
+  const denied = await runNishAIClientTool("npm_install", { directory: "app", packages: ["vite@6.2.0"] }, {
+    ...baseOptions,
+    requestNpmInstallApproval: async request => { approval = request; return false; },
+    runWebContainer: async () => { webContainerCalls++; return { exitCode: 0, output: "unexpected" }; },
+  });
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /declined/i);
+  assert.deepEqual(approval.operations, [{ operation: "install", command: "npm --prefix app install vite@6.2.0" }]);
+  assert.equal(webContainerCalls, 0);
+
+  const installed = await runNishAIClientTool("npm_install", { packages: ["vite@6.2.0"] }, {
+    ...baseOptions,
+    requestNpmInstallApproval: async () => true,
+    runWebContainer: async (command, args, options) => {
+      execution = { command, args, options };
+      return { exitCode: 0, output: "added vite" };
+    },
+  });
+  assert.equal(installed.exitCode, 0);
+  assert.ok(execution.args.includes("--ignore-scripts"));
+});
+
+test("script runners dispatch to isolated workers and terminal aliases stay virtual", async () => {
+  let jsCode = "";
+  let pythonCode = "";
+  const js = await runNishAIClientTool("javascript_run", { code: "console.log(40 + 2)" }, {
+    workspaceId: "project-js-worker-test",
+    runJavaScript: async code => { jsCode = code; return "42"; },
+  });
+  assert.match(js.content, /42/);
+  assert.match(jsCode, /40 \+ 2/);
+  const python = await runNishAIClientTool("python_run", { code: "print(6 * 7)" }, {
+    workspaceId: "project-python-worker-test",
+    runPython: async code => { pythonCode = code; return "42"; },
+  });
+  assert.match(python.content, /42/);
+  assert.match(pythonCode, /6 \* 7/);
+  const terminal = await runNishAIClientTool("terminal_execute", { command: "echo virtual-only" });
+  assert.match(terminal.content, /virtual-only/);
+});
 
 test("virtual CLI adds and lists browser files, and reads only named workspace paths", async () => {
   let savedFiles = [];
@@ -25,6 +208,72 @@ test("virtual CLI adds and lists browser files, and reads only named workspace p
   const chained = await runNishAIClientTool("run_virtual_cli", { command: "ls; cat README.md" }, { workspaceFiles: savedFiles });
   assert.notEqual(chained.ok, false);
   assert.match(chained.content, /A browser-only project/);
+});
+
+test("npm package downloads fail closed without approval and a declined approval runs no sequence commands", async () => {
+  let webContainerCalled = false;
+  const denied = await runNishAIClientTool("run_virtual_cli", { command: "echo before; npm install lodash; echo after" }, {
+    workspaceId: "npm-install-no-approval-test",
+    webContainerSupported: () => true,
+    runWebContainer: async () => { webContainerCalled = true; return { exitCode: 0, output: "unexpected" }; },
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.exitCode, 1);
+  assert.match(denied.error, /explicit browser-chat approval/i);
+  assert.match(denied.content, /no virtual CLI commands were run/i);
+  assert.equal(webContainerCalled, false);
+
+  let approvalRequest;
+  const declined = await runNishAIClientTool("run_virtual_cli", { command: "echo before; npx --yes cowsay hello; echo after" }, {
+    workspaceId: "npm-install-declined-test",
+    requestNpmInstallApproval: async request => { approvalRequest = request; return false; },
+    webContainerSupported: () => true,
+    runWebContainer: async () => { webContainerCalled = true; return { exitCode: 0, output: "unexpected" }; },
+  });
+  assert.equal(declined.ok, false);
+  assert.match(declined.error, /declined/i);
+  assert.deepEqual(approvalRequest.operations, [{ operation: "npx", command: "npx --yes cowsay hello" }]);
+  assert.equal(webContainerCalled, false);
+});
+
+test("approved npm installs run only in WebContainer with lifecycle scripts disabled", async () => {
+  let approvalRequest;
+  let execution;
+  const result = await runNishAIClientTool("run_virtual_cli", { command: "npm --prefix app install lodash" }, {
+    workspaceId: "npm-install-approved-test",
+    requestNpmInstallApproval: async request => { approvalRequest = request; return true; },
+    webContainerSupported: () => true,
+    runWebContainer: async (command, args, options) => {
+      execution = { command, args, options };
+      return { exitCode: 0, output: "added lodash", files: options.files };
+    },
+  });
+  assert.notEqual(result.ok, false);
+  assert.deepEqual(approvalRequest.operations, [{ operation: "install", command: "npm --prefix app install lodash" }]);
+  assert.equal(execution.command, "npm");
+  assert.ok(execution.args.includes("--ignore-scripts"));
+  assert.equal(execution.options.timeoutMs, 120_000);
+});
+
+test("npm lifecycle-script flags cannot opt back in and local npm run commands remain available", async () => {
+  let webContainerCalled = false;
+  const unsafe = await runNishAIClientTool("run_virtual_cli", { command: "npm install lodash --ignore-scripts=false" }, {
+    workspaceId: "npm-ignore-scripts-test",
+    requestNpmInstallApproval: async () => true,
+    webContainerSupported: () => true,
+    runWebContainer: async () => { webContainerCalled = true; return { exitCode: 0, output: "unexpected" }; },
+  });
+  assert.equal(unsafe.ok, false);
+  assert.match(unsafe.error, /lifecycle scripts/i);
+  assert.equal(webContainerCalled, false);
+
+  const local = await runNishAIClientTool("run_virtual_cli", { command: "npm run test" }, {
+    workspaceId: "npm-run-no-approval-test",
+    webContainerSupported: () => true,
+    runWebContainer: async (command, args) => { webContainerCalled = true; assert.equal(command, "npm"); assert.deepEqual(args, ["run", "test"]); return { exitCode: 0, output: "tests passed" }; },
+  });
+  assert.notEqual(local.ok, false);
+  assert.equal(webContainerCalled, true);
 });
 
 test("path aliases resolve nested text and binary artifacts for CLI, sandbox, read, and verify", async () => {

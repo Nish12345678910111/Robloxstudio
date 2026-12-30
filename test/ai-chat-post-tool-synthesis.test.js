@@ -57,6 +57,7 @@ function makeProviderFetch({ attempts, userRequest }) {
     const serializedMessages = JSON.stringify(body.messages);
     const containsRawMarkup = /<a\s+href|<font\s+co/i.test(serializedMessages);
     attempts.push({ url: String(url), body, containsRawMarkup });
+    assert.equal(body.tools.some(tool => tool.function.name === "web_search"), false, "all chat surfaces use server-side search_web instead of the failing browser search endpoint");
 
     // This models the original post-search provider failure: reject tool-result
     // contexts that still carry markup, including truncated tags, with HTTP 413.
@@ -195,9 +196,11 @@ for (const surface of SURFACES) {
     const searchResultMessage = result.attempts[1].body.messages.find(message => message.role === "tool");
     assert.ok(searchResultMessage);
     assert.equal(JSON.parse(searchResultMessage.content).results[0].snippet, "Read today's report and a cut-off fragment");
+    assert.equal(JSON.parse(searchResultMessage.content).results[0].sourceUrl, "https://example.com/");
     assert.ok(result.events.some(event => event.type === "tool" && event.name === "search_web" && event.state === "complete"));
     const activityResult = result.events.find(event => event.type === "tool_result" && event.name === "search_web");
     assert.equal(activityResult.results[0].snippet, "Read today's report and a cut-off fragment");
+    assert.equal(activityResult.results[0].sourceUrl, "https://example.com/");
     assert.ok(result.events.some(event => event.type === "tool" && event.name === "create_text_file" && event.state === "complete"));
     assert.ok(result.events.some(event => event.type === "artifact" && event.artifact?.filename === "latest-delhi-news.txt"));
     assert.ok(result.events.some(event => event.type === "content" && /saved the result to latest-delhi-news\.txt/.test(event.delta)));

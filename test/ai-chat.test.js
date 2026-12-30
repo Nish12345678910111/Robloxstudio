@@ -590,6 +590,9 @@ test("direct API tools are scoped to server tools plus client-owned virtual CLI 
   assert.match(curl.function.parameters.properties.url.description, /public HTTPS URL only/i);
   assert.deepEqual(curl.function.parameters.properties.method.enum, ["GET", "HEAD", "POST"]);
   assert.match(AI_SYSTEM_PROMPT, /browser-only isolated virtual workspace with a constrained CLI/);
+  assert.match(AI_SYSTEM_PROMPT, /project_import extracts only safe text from a ZIP already saved in that workspace/);
+  assert.match(AI_SYSTEM_PROMPT, /project_build, test_run, and build_run execute only an existing npm script in the isolated browser WebContainer/);
+  assert.match(AI_SYSTEM_PROMPT, /npm_install requests explicit browser approval/);
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "run_js_sandbox"), "website chat retains its original browser tool set");
 });
 
@@ -740,7 +743,7 @@ test("virtual CLI details preserve exact command, stdout, stderr, exit status, a
   assert.equal(result.ok, false);
 
   const commandBlock = page.slice(page.indexOf("function CommandSlide("), page.indexOf("function ToolActivityGroup("));
-  assert.match(page, /tool\.name === "run_virtual_cli" && <CommandSlide/);
+  assert.match(page, /COMMAND_CLIENT_TOOL_IDS\.has\(tool\.name\) && <CommandSlide/);
   assert.match(commandBlock, /const \[expanded, setExpanded\] = useState\(running\)/);
   assert.match(commandBlock, /if \(running\) setExpanded\(true\)/);
   assert.match(commandBlock, /else if \(wasRunningRef\.current\) setExpanded\(false\)/);
@@ -754,6 +757,14 @@ test("virtual CLI details preserve exact command, stdout, stderr, exit status, a
   assert.match(page, /stderr: String\(result\?\.stderr \|\| result\?\.error/);
   assert.match(styles, /\.temp-ai-command-slide/);
   assert.match(styles, /\.temp-ai-command-output pre\.temp-ai-command-line\{[^}]*white-space:pre/);
+  const activityGroup = page.slice(page.indexOf("function ToolActivityGroup("), page.indexOf("function MessageBubble"));
+  assert.match(activityGroup, /const \[expanded, setExpanded\] = useState\(running\)/);
+  assert.match(activityGroup, /else if \(wasRunningRef\.current\) setExpanded\(false\)/);
+  assert.match(page, /project_save: "Save project files"/);
+  assert.match(page, /project_save: "Saving project files…"/);
+  assert.match(page, /"project_save", "project_export", "project_import", "project_clone", "project_preview", "project_build"/);
+  assert.match(page, /const commandForActivity =/);
+  assert.match(page, /COMMAND_CLIENT_TOOL_IDS\.has\(toolName\)/);
 });
 
 test("message attachment cards accept only pinned turn files and explicitly pinned artifacts", () => {
@@ -1459,6 +1470,21 @@ test("every assistant-callable browser tool has bounded argument normalization",
     verify_output: { content: "hello world", checks: [{ kind: "contains", value: "hello" }] },
     queue_agent_steps: { steps: [{ action: "write", filename: "hello.txt", content: "hello" }] },
     pin_files_to_context: { action: "list" },
+    project_save: { files: { "src/index.js": "console.log('hello')" } },
+    project_export: { directory: "src", filename: "source.zip" },
+    project_import: { archivePath: "source.zip", destinationDirectory: "imported" },
+    project_clone: { sourceDirectory: "src", destinationDirectory: "copy" },
+    project_preview: { directory: "web" },
+    project_build: { directory: "web" },
+    project_structure: { directory: "src" },
+    project_dependencies: { directory: "web" },
+    terminal_execute: { command: "pwd" },
+    javascript_run: { code: "console.log(2 + 2)" },
+    python_run: { code: "print(2 + 2)" },
+    html_preview: { html: "<h1>Hello</h1>" },
+    npm_install: { packages: ["prettier@3.5.0"] },
+    test_run: { directory: "web", script: "unit" },
+    build_run: { directory: "web" },
   };
   assert.deepEqual(Object.keys(samples), AI_CLIENT_TOOL_IDS.filter(id => id !== "image_generate"));
   for (const [name, args] of Object.entries(samples)) {
@@ -1466,6 +1492,14 @@ test("every assistant-callable browser tool has bounded argument normalization",
     const normalized = normalizeAIClientToolArguments(name, { ...args, unexpected: true });
     assert.equal(Object.hasOwn(normalized, "unexpected"), false, `${name} discards unsupported fields`);
   }
+  assert.throws(() => normalizeAIClientToolArguments("project_save", { files: { "../escape.js": "no" } }), /cannot escape/);
+  assert.throws(() => normalizeAIClientToolArguments("project_import", { archivePath: "../outside.zip" }), /cannot escape/);
+  assert.throws(() => normalizeAIClientToolArguments("project_clone", { sourceDirectory: "src", destinationDirectory: "../copy" }), /cannot escape/);
+  assert.throws(() => normalizeAIClientToolArguments("npm_install", { packages: ["https://evil.example/package.tgz"] }), /registry package names/);
+  assert.throws(() => normalizeAIClientToolArguments("npm_install", { packages: ["lodash@^"] }), /registry package names/);
+  const protoName = normalizeAIClientToolArguments("project_save", { files: JSON.parse('{"__proto__":"text"}') });
+  assert.equal(Object.getPrototypeOf(protoName.files), null);
+  assert.equal(protoName.files.__proto__, "text");
 });
 
 test("browser-tool argument sanitization strips strict-schema extras and maps common file aliases", () => {
@@ -2254,6 +2288,59 @@ test("assistant browser-tool calls hand off to the client and resume with bounde
   assert.equal(resumedEvents.at(-1).type, "done");
 });
 
+test("project workspace tool calls stay available to providers and resume after the browser saves files", async () => {
+  const messages = [{ role: "user", content: "Save a tiny website project in my browser workspace." }];
+  const files = { "index.html": "<h1>Saved in this chat</h1>", "style.css": "h1 { color: teal; }" };
+  let firstRequest;
+  const first = await createAIStreamResponse({
+    messages,
+    currentUserRequest: messages[0].content,
+    env: { BAZAARLINK_API_KEY: "project-handoff-test-key" },
+    fetchImpl: async (_url, options) => {
+      firstRequest = JSON.parse(options.body);
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+        id: "project-save-call", type: "function", function: { name: "project_save", arguments: JSON.stringify({ directory: "site", files }) },
+      }] } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const firstEvents = serverEvents(await first.text());
+  const handoff = firstEvents.find(event => event.type === "handoff");
+  assert.ok(handoff);
+  assert.ok(firstRequest.tools.some(tool => tool.function.name === "project_save"));
+  assert.equal(handoff.calls[0].name, "project_save");
+  assert.deepEqual(handoff.calls[0].args, { directory: "site", files, overwrite: false });
+
+  let savedWorkspace = [];
+  const clientArgs = sanitizeClientToolArguments(handoff.calls[0].name, handoff.calls[0].args, AI_CLIENT_TOOL_DEFINITIONS);
+  const result = await runNishAIClientTool(handoff.calls[0].name, clientArgs, {
+    workspaceId: "project-handoff-test",
+    saveWorkspace: async next => { savedWorkspace = structuredClone(next); },
+  });
+  assert.equal(savedWorkspace.find(file => file.filename === "site/index.html")?.content, files["index.html"]);
+  assert.match(result.content, /temporary browser workspace/);
+
+  let resumedRequest;
+  const resumed = await createAIStreamResponse({
+    messages,
+    currentUserRequest: messages[0].content,
+    continuation: handoff.continuation,
+    clientToolResults: [{ id: handoff.calls[0].callId, name: handoff.calls[0].name, ok: true, content: result.content, summary: result.summary }],
+    env: { BAZAARLINK_API_KEY: "project-handoff-test-key" },
+    fetchImpl: async (_url, options) => {
+      resumedRequest = JSON.parse(options.body);
+      return upstreamSse([
+        { choices: [{ delta: { content: "Saved `site/index.html` and `site/style.css` in this chat's browser workspace." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const resumedEvents = serverEvents(await resumed.text());
+  const toolMessage = resumedRequest.messages.find(message => message.role === "tool" && message.tool_call_id === handoff.calls[0].callId);
+  assert.equal(JSON.parse(toolMessage.content).ok, true);
+  assert.ok(resumedEvents.some(event => event.type === "content" && event.delta.includes("site/index.html")));
+  assert.equal(resumedEvents.at(-1).type, "done");
+});
+
 test("browser tool handoffs encrypt provider reasoning and restore it server-side on continuation", async () => {
   const env = { BAZAARLINK_API_KEY: "handoff-reasoning-test-key" };
   const messages = [{ role: "user", content: "Run pwd in the browser workspace." }];
@@ -2891,25 +2978,45 @@ test("a repeated first chunk cannot overwrite an unfinished code file", async ()
   assert.equal(events.some(event => event.type === "tool" && event.state === "failed"), true);
 });
 
-test("long streamed answers continue automatically when a provider hits its token limit", async () => {
+test("long streamed answers continue automatically inside one response for the bounded continuation budget", async () => {
   const requests = [];
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Write a long, complete answer." }],
     env: { BAZAARLINK_API_KEY: "test-key" },
     fetchImpl: async (_url, options) => {
       requests.push(JSON.parse(options.body));
-      return requests.length === 1
-        ? upstreamSse([{ choices: [{ delta: { content: "First complete section. " }, finish_reason: "length" }] }])
-        : upstreamSse([{ choices: [{ delta: { content: "The continuation completes the answer." }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }]);
+      if (requests.length <= 3) return upstreamSse([{ choices: [{ delta: { content: `Section ${requests.length} complete. ` }, finish_reason: "length" }] }]);
+      return upstreamSse([{ choices: [{ delta: { content: "The final continuation completes the answer." }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }]);
     },
   });
   const events = serverEvents(await response.text());
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 4, "three automatic continuations are allowed without exposing a separate user Continue turn");
   assert.equal(requests[0].max_tokens, AI_MAX_COMPLETION_TOKENS);
-  assert.ok(requests[1].messages.some(message => message.role === "assistant" && message.content === "First complete section. "));
-  assert.ok(requests[1].messages.some(message => message.role === "user" && /Continue the previous answer/.test(message.content)));
-  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "First complete section. The continuation completes the answer.");
+  assert.ok(requests[1].messages.some(message => message.role === "assistant" && message.content === "Section 1 complete. "));
+  assert.equal(requests[1].messages.filter(message => message.role === "user" && /Continue the previous answer/.test(message.content)).length, 1);
+  assert.ok(requests[2].messages.some(message => message.role === "assistant" && message.content === "Section 2 complete. "));
+  assert.equal(requests[2].messages.filter(message => message.role === "user" && /Continue the previous answer/.test(message.content)).length, 2);
+  assert.ok(requests[3].messages.some(message => message.role === "assistant" && message.content === "Section 3 complete. "));
+  assert.equal(requests[3].messages.filter(message => message.role === "user" && /Continue the previous answer/.test(message.content)).length, 3);
+  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Section 1 complete. Section 2 complete. Section 3 complete. The final continuation completes the answer.");
   assert.equal(events.some(event => event.type === "incomplete"), false);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("output continuation stops at the configured bound and marks the response honestly incomplete", async () => {
+  let requests = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Write a very long answer." }],
+    env: { BAZAARLINK_API_KEY: "bounded-output-test-key" },
+    fetchImpl: async () => {
+      requests++;
+      return upstreamSse([{ choices: [{ delta: { content: `Section ${requests}. ` }, finish_reason: "length" }] }]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(requests, 4);
+  assert.equal(events.filter(event => event.type === "content").map(event => event.delta).join(""), "Section 1. Section 2. Section 3. Section 4. ");
+  assert.deepEqual(events.filter(event => event.type === "incomplete").map(event => event.reason), ["output_limit"]);
   assert.equal(events.at(-1).type, "done");
 });
 
@@ -3467,6 +3574,7 @@ test("general web search uses organic results before encyclopedia and instant-an
     title: "Nish Productions Official Site",
     url: "https://nishproductions.pages.dev/",
     snippet: "Official website for Nish Productions and its products.",
+    source: "nishproductions.pages.dev",
     provider: "DuckDuckGo",
   }]);
 });
@@ -3478,8 +3586,9 @@ test("web search prefers a configured Tavily API and sanitizes its results", asy
     fetchImpl: async (input, options) => {
       request = { url: new URL(input), options, body: JSON.parse(options.body) };
       return new Response(JSON.stringify({ results: [
-        { title: "Useful <b>result</b>", url: "https://example.test/docs", content: "A <script>bad()</script> useful excerpt." },
+        { title: "Useful <b>result</b>", url: "https://example.test/docs", content: "A <script>bad()</script> useful excerpt.", published_date: "2026-12-12T08:30:00Z", sourceUrl: "http://127.0.0.1/private" },
         { title: "Unsafe link", url: "javascript:alert(1)", content: "Must be ignored." },
+        { title: "Private host", url: "http://127.0.0.1/admin", content: "Must be ignored." },
       ] }), { headers: { "content-type": "application/json" } });
     },
   });
@@ -3490,14 +3599,15 @@ test("web search prefers a configured Tavily API and sanitizes its results", asy
   assert.equal(request.body.api_key, "tavily-private-key");
   assert.equal(request.body.query, "useful result");
   assert.equal(request.body.max_results, 6);
-  assert.deepEqual(results, [{ title: "Useful result", url: "https://example.test/docs", snippet: "A useful excerpt.", provider: "Tavily" }]);
+  assert.deepEqual(results, [{ title: "Useful result", url: "https://example.test/docs", snippet: "A useful excerpt.", source: "example.test", publishedAt: "2026-12-12T08:30:00.000Z", provider: "Tavily" }]);
 });
 
 test("Wikipedia and DuckDuckGo searches run in parallel with bounded abort signals", async () => {
   const hosts = [];
   await assert.rejects(searchPublicWeb("search timeout test", async (input, options) => {
-    hosts.push(new URL(input).hostname);
-    assert.equal(options.redirect, "error");
+    const host = new URL(input).hostname;
+    hosts.push(host);
+    assert.equal(options.redirect, host === "www.bing.com" ? "manual" : "error");
     assert.ok(options.signal instanceof AbortSignal);
     throw new Error("private upstream failure details");
   }), error => {
@@ -3505,7 +3615,7 @@ test("Wikipedia and DuckDuckGo searches run in parallel with bounded abort signa
     assert.doesNotMatch(error.message, /private upstream failure details/);
     return true;
   });
-  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com"]);
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com", "www.bing.com"]);
 });
 
 test("a latest-version query uses general JSON sources rather than the news RSS feed", async () => {
@@ -3522,12 +3632,44 @@ test("a latest-version query uses general JSON sources rather than the news RSS 
   assert.equal(results[0].title, "Node.js");
 });
 
+test("general server-side web search falls back to bounded Bing RSS and removes duplicate stories", async () => {
+  const hosts = [];
+  const feed = `<rss><channel>
+    <item><title>Free keyless AI API providers - Open Dev Guide</title><link>https://example.test/keyless-ai-providers</link><source>Open Dev Guide</source><description>A comparison of free keyless AI API providers.</description></item>
+    <item><title>Free keyless AI API providers - Open Dev Guide</title><link>https://example.test/keyless-ai-providers?source=duplicate</link><source>Open Dev Guide</source><description>A repeated result with another tracker URL.</description></item>
+    <item><title>Local weather forecast and sunrise times</title><link>https://weather.example/forecast</link><source>Weather Desk</source><description>Daily weather information.</description></item>
+  </channel></rss>`;
+  const results = await searchPublicWeb("free keyless AI API providers", async (input, options) => {
+    const url = new URL(input);
+    hosts.push(url.hostname);
+    if (url.hostname === "www.bing.com") {
+      assert.equal(options.redirect, "manual");
+      assert.equal(url.pathname, "/search");
+      assert.equal(url.searchParams.get("format"), "rss");
+      assert.equal(url.searchParams.get("q"), "free keyless AI API providers");
+      return new Response(feed, { headers: { "content-type": "application/rss+xml" } });
+    }
+    assert.equal(options.redirect, "error");
+    if (url.hostname === "en.wikipedia.org") return new Response(JSON.stringify({ query: { pages: {} } }));
+    return new Response(JSON.stringify({}));
+  });
+  assert.ok(hosts.includes("html.duckduckgo.com"));
+  assert.ok(hosts.includes("en.wikipedia.org"));
+  assert.ok(hosts.includes("api.duckduckgo.com"));
+  assert.equal(hosts.at(-1), "www.bing.com");
+  assert.equal(results.length, 1);
+  assert.equal(results[0].title, "Free keyless AI API providers");
+  assert.equal(results[0].provider, "Bing Web Search");
+});
+
 test("current-news searches use dated, source-attributed Google News RSS results ordered newest first", async () => {
   const now = Date.now();
   const newestPublished = new Date(now - 60 * 60 * 1000);
   const feed = `<?xml version="1.0"?><rss><channel>
     <item><title>Earlier safety coverage - Research Daily</title><link>https://news.google.com/rss/articles/older?oc=5&amp;hl=en</link><pubDate>${new Date(now - 5 * 60 * 60 * 1000).toUTCString()}</pubDate><source url="https://research-daily.example">Research Daily</source><description><![CDATA[An older, still-recent update.]]></description></item>
     <item><title>New safety report - Policy Journal</title><link>https://news.google.com/rss/articles/newest?oc=5&amp;hl=en</link><pubDate>${newestPublished.toUTCString()}</pubDate><source url="https://policy-journal.example">Policy Journal</source><description><![CDATA[The new report includes <b>independent evaluation</b>.]]></description></item>
+    <item><title>New safety report - Another Journal</title><link>https://news.google.com/rss/articles/same-story?utm_source=feed</link><pubDate>${new Date(now - 3 * 60 * 60 * 1000).toUTCString()}</pubDate><source url="https://another-journal.example">Another Journal</source><description><![CDATA[Another publisher covered the same report.]]></description></item>
+    <item><title>AI safety local browser trap</title><link>http://127.0.0.1/admin</link><pubDate>${new Date(now - 30 * 60 * 1000).toUTCString()}</pubDate><source url="http://localhost/">Local Source</source><description><![CDATA[An invalid private result.]]></description></item>
   </channel></rss>`;
   let requestedUrl;
   const results = await searchPublicWeb("Search the web for the latest news about AI safety", async (url, options) => {
@@ -3546,13 +3688,44 @@ test("current-news searches use dated, source-attributed Google News RSS results
   assert.equal(results[0].publishedAt, new Date(newestPublished.toUTCString()).toISOString());
 });
 
-test("news search uses one dated feed and does not follow an unsafe redirect to another provider", async () => {
+test("news search rejects undated and stale configured-provider results before falling back to dated RSS", async () => {
+  const hosts = [];
+  const published = new Date(Date.now() - 8 * 60_000);
+  const stale = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const feed = `<rss><channel><item><title>Current AI safety report - Research Desk</title><link>https://research.example/current-report</link><pubDate>${published.toUTCString()}</pubDate><source url="https://research.example/">Research Desk</source><description>A dated report published today.</description></item></channel></rss>`;
+  const results = await searchPublicWeb("Search today's news about AI safety", {
+    env: { TAVILY_API_KEY: "test-search-key" },
+    fetchImpl: async (input, options) => {
+      const url = new URL(input);
+      hosts.push(url.hostname);
+      if (url.hostname === "api.tavily.com") {
+        assert.equal(options.method, "POST");
+        const body = JSON.parse(options.body);
+        assert.match(body.query, /today.*news/i);
+        return new Response(JSON.stringify({ results: [
+          { title: "Undated AI safety claim", url: "https://undated.example/story", content: "An undated report about AI safety." },
+          { title: "Stale AI safety result", url: "https://stale.example/story", published_date: stale, content: "An older report about AI safety." },
+        ] }), { headers: { "content-type": "application/json" } });
+      }
+      assert.equal(url.hostname, "news.google.com");
+      assert.match(url.searchParams.get("q"), /when:1d/);
+      assert.equal(options.redirect, "manual");
+      return new Response(feed, { headers: { "content-type": "application/rss+xml" } });
+    },
+  });
+  assert.deepEqual(hosts, ["api.tavily.com", "news.google.com"]);
+  assert.deepEqual(results.map(result => result.title), ["Current AI safety report"]);
+  assert.equal(results[0].publishedAt, new Date(published.toUTCString()).toISOString());
+  assert.equal(results[0].sourceUrl, "https://research.example/");
+});
+
+test("news search checks each feed's redirect policy and falls back past stale results", async () => {
   const hosts = [];
   await assert.rejects(searchPublicWeb("latest AI safety news", async url => {
     hosts.push(new URL(url).hostname);
     return new Response(null, { status: 302, headers: { location: "https://evil.example/fake-rss" } });
   }), /temporarily unavailable/);
-  assert.deepEqual(hosts, ["news.google.com"]);
+  assert.deepEqual(hosts, ["news.google.com", "www.bing.com"]);
 
   const staleFeed = `<rss><channel><item><title>Old safety story - Safety Desk</title><link>https://safety-desk.example/old-report</link><pubDate>${new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toUTCString()}</pubDate><source>Safety Desk</source><description>Outdated coverage.</description></item></channel></rss>`;
   const emptyHosts = [];
@@ -3560,18 +3733,42 @@ test("news search uses one dated feed and does not follow an unsafe redirect to 
     emptyHosts.push(new URL(url).hostname);
     return new Response(staleFeed);
   });
-  assert.deepEqual(emptyHosts, ["news.google.com"]);
+  assert.deepEqual(emptyHosts, ["news.google.com", "www.bing.com"]);
   assert.deepEqual(empty, []);
 });
 
-test("public JSON search sources reject redirects and never request the redirect destination", async () => {
+test("current-news search falls back to dated Bing News RSS when Google News is unavailable", async () => {
+  const hosts = [];
+  const published = new Date(Date.now() - 12 * 60 * 1000);
+  const feed = `<rss><channel><item><title>Open source AI update - Research Desk</title><link>https://research-desk.example/open-source-ai</link><pubDate>${published.toUTCString()}</pubDate><source url="https://research-desk.example">Research Desk</source><description><![CDATA[A current report about open source AI.]]></description></item></channel></rss>`;
+  const results = await searchPublicWeb("Search today's news about open source AI", async (input, options) => {
+    const url = new URL(input);
+    hosts.push(url.hostname);
+    assert.equal(options.redirect, "manual");
+    if (url.hostname === "news.google.com") return new Response("unavailable", { status: 503 });
+    assert.equal(url.hostname, "www.bing.com");
+    assert.equal(url.pathname, "/news/search");
+    assert.equal(url.searchParams.get("format"), "rss");
+    return new Response(feed, { headers: { "content-type": "application/rss+xml" } });
+  });
+  assert.deepEqual(hosts, ["news.google.com", "www.bing.com"]);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].provider, "Bing News");
+  assert.equal(results[0].source, "Research Desk");
+  assert.equal(results[0].publishedAt, new Date(published.toUTCString()).toISOString());
+});
+
+test("public JSON and Bing RSS search fallbacks reject or stop redirects before reaching the destination", async () => {
   const hosts = [];
   await assert.rejects(searchPublicWeb("redirect test", async (input, options) => {
-    hosts.push(new URL(input).hostname);
-    assert.equal(options.redirect, "error");
+    const host = new URL(input).hostname;
+    hosts.push(host);
+    if (host === "www.bing.com") assert.equal(options.redirect, "manual");
+    else assert.equal(options.redirect, "error");
     return new Response(null, { status: 302, headers: { location: "https://evil.example/search" } });
   }), /temporarily unavailable/);
-  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com"]);
+  assert.deepEqual(hosts.sort(), ["api.duckduckgo.com", "en.wikipedia.org", "html.duckduckgo.com", "www.bing.com"]);
+  assert.equal(hosts.includes("evil.example"), false);
 });
 
 test("safe calculator rejects code and evaluates ordinary arithmetic", () => {
@@ -4277,6 +4474,7 @@ test("first-turn current-news survives stale-title-history provider rejection an
         assert.deepEqual(body.tool_choice, { type: "function", function: { name: "search_web" } });
         assert.equal(titleHistoryRemains, false, "metadata-only title calls must not be replayed to providers during follow-up generation");
         assert.ok(body.tools.some(tool => tool.function.name === "search_web"));
+        assert.equal(body.tools.some(tool => tool.function.name === "web_search"), false, "chat news searches must use the server-side search tool, not the flaky Jina browser handoff");
         assert.equal(body.tools.some(tool => tool.function.name === "set_chat_title"), false);
         return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
           id: "news-search-call", type: "function", function: { name: "search_web", arguments: JSON.stringify({ query: "today's top news headlines news today" }) },
@@ -4284,13 +4482,15 @@ test("first-turn current-news survives stale-title-history provider rejection an
       }
       assert.equal(body.tool_choice, "auto");
       assert.ok(body.tools.some(tool => tool.function.name === "calculate"));
+      assert.equal(body.tools.some(tool => tool.function.name === "web_search"), false);
       const searchToolResult = body.messages.find(message => message.role === "tool" && message.tool_call_id === "news-search-call");
       assert.ok(searchToolResult, "final synthesis must receive the search_web result");
       const results = JSON.parse(searchToolResult.content).results;
       assert.equal(results[0].url, "https://news.example.com/story");
+      assert.equal(results[0].sourceUrl, "https://news.example.com/");
       assert.equal(results[0].publishedAt, "2026-12-12T08:30:00.000Z");
       return upstreamSse([
-        { choices: [{ delta: { content: "Approach: I checked recent dated reports. The top report is today's lead story from Example News, published at 08:30 UTC: https://news.example.com/story" }, finish_reason: null }] },
+        { choices: [{ delta: { content: "I checked recent dated reports. The top report is [today's lead story](https://news.example.com/story) from Example News, published at 08:30 UTC. [Publisher site](https://news.example.com/)" }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
       ]);
     },
@@ -4301,6 +4501,7 @@ test("first-turn current-news survives stale-title-history provider rejection an
         url: "https://news.example.com/story",
         snippet: "A dated report from today.",
         source: "Example News",
+        sourceUrl: "https://news.example.com/",
         provider: "Google News",
         publishedAt: "2026-12-12T08:30:00.000Z",
       }];
@@ -4321,9 +4522,60 @@ test("first-turn current-news survives stale-title-history provider rejection an
   assert.ok(events.some(event => event.type === "tool" && event.name === "search_web" && event.state === "complete"));
   const searchResult = events.find(event => event.type === "tool_result" && event.name === "search_web");
   assert.equal(searchResult.results[0].source, "Example News");
+  assert.equal(searchResult.results[0].sourceUrl, "https://news.example.com/");
   assert.match(finalText, /published at 08:30 UTC/);
-  assert.match(finalText, /https:\/\/news\.example\.com\/story/);
+  assert.match(finalText, /\[today's lead story\]\(https:\/\/news\.example\.com\/story\)/);
+  assert.match(finalText, /\[Publisher site\]\(https:\/\/news\.example\.com\/\)/);
   assert.doesNotMatch(finalText, /couldn't generate a final answer after the tool calls/i);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("legacy browser web_search calls are normalized to the server-side search tool", async () => {
+  const requests = [];
+  const searches = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Search today's top headlines and include source links." }],
+    env: { BAZAARLINK_API_KEY: "legacy-web-search-alias-key" },
+    searchImpl: async (query, options) => {
+      searches.push({ query, signal: options.signal });
+      return [{
+        title: "Today's verified headline",
+        url: "https://publisher.example/news/story",
+        source: "Publisher News",
+        sourceUrl: "https://publisher.example/",
+        publishedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+      }];
+    },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      assert.equal(body.tools.some(tool => tool.function.name === "web_search"), false);
+      if (requests.length === 1) {
+        assert.deepEqual(body.tool_choice, { type: "function", function: { name: "search_web" } });
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{
+          id: "legacy-web-search-call", type: "function", function: { name: "web_search", arguments: JSON.stringify({ query: "today's top headlines" }) },
+        }] } }] }), { headers: { "content-type": "application/json" } });
+      }
+      const searchMessage = body.messages.find(message => message.role === "tool" && message.tool_call_id === "legacy-web-search-call");
+      assert.ok(searchMessage, "legacy tool output is recorded under the normalized server-side call id");
+      const searchResult = JSON.parse(searchMessage.content).results[0];
+      assert.equal(searchResult.url, "https://publisher.example/news/story");
+      assert.equal(searchResult.sourceUrl, "https://publisher.example/");
+      return upstreamSse([
+        { choices: [{ delta: { content: "[Today's verified headline](https://publisher.example/news/story) — [Publisher News](https://publisher.example/)." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(requests.length, 2);
+  assert.equal(searches.length, 1);
+  assert.ok(searches[0].signal instanceof AbortSignal);
+  assert.equal(events.some(event => event.type === "handoff"), false, "search does not depend on browser CORS or a Jina client handoff");
+  assert.ok(events.some(event => event.type === "tool" && event.name === "search_web" && event.state === "complete"));
+  assert.ok(events.some(event => event.type === "tool_result" && event.name === "search_web" && event.results[0]?.sourceUrl === "https://publisher.example/"));
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Publisher News/);
   assert.equal(events.at(-1).type, "done");
 });
 
@@ -4605,7 +4857,7 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   assert.equal(requestBody.tool_choice, "auto");
   assert.equal(requestBody.tools.length, 100, "the provider receives at most 100 tools while retaining selected utility slots");
   assert.ok(!requestBody.tools.some(tool => ["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image", ...AI_UTILITY_TOOL_IDS].includes(tool.function.name)));
-  assert.ok(["create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "summarize_readability_stats", "search_workspace_files", "github_repo_info", "npm_pypi_package_lookup"].every(name => requestBody.tools.some(tool => tool.function.name === name)));
+  assert.ok(["create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "project_save", "project_export", "project_import", "project_clone", "project_preview", "project_build", "project_structure", "project_dependencies", "terminal_execute", "javascript_run", "python_run", "html_preview", "npm_install", "test_run", "build_run", "summarize_readability_stats", "search_workspace_files", "github_repo_info", "npm_pypi_package_lookup"].every(name => requestBody.tools.some(tool => tool.function.name === name)), "new project tools remain inside the 100-tool provider selection limit");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "set_chat_title"), "existing chats may request a title change");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "zip"));

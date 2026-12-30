@@ -1192,14 +1192,82 @@ async function runPythonCommand(tokens, args, files, context) {
   return { content: `Python (Pyodide) ran in an isolated browser Worker.\n\n${displayText(displayOutput)}`, rawOutput: output, stdout: output, stderr, exitCode: 0, summary: "Python virtual-workspace script completed", query: path || "Python command" };
 }
 
+const NPM_PACKAGE_FETCH_SUBCOMMANDS = new Set(["install", "i", "add", "ci", "update", "up", "upgrade", "exec", "install-test", "install-ci-test", "pack", "dedupe"]);
+const NPM_OPTIONS_WITH_VALUES = new Set(["--workspace", "-w", "--prefix", "--location", "--registry", "--cache", "--userconfig", "--globalconfig", "--script-shell", "--scope", "--loglevel", "--before", "--tag", "--otp", "--fetch-timeout", "--fetch-retries"]);
+
+function npmPackageFetchSubcommand(tokens) {
+  const command = String(tokens?.[0] || "").toLowerCase();
+  if (command === "npx") return tokens.slice(1).some(token => !String(token).startsWith("-") && !["--version", "--help"].includes(String(token).toLowerCase())) ? "npx" : "";
+  if (command !== "npm") return "";
+  const protectedOperationAt = index => {
+    const subcommand = String(tokens[index] || "").toLowerCase();
+    const next = String(tokens[index + 1] || "").toLowerCase();
+    if (subcommand === "audit" && next === "fix") return "audit fix";
+    if (subcommand === "cache" && next === "add") return "cache add";
+    return NPM_PACKAGE_FETCH_SUBCOMMANDS.has(subcommand) ? subcommand : "";
+  };
+  for (let index = 1; index < tokens.length; index++) {
+    const token = String(tokens[index]);
+    if (token === "--") return protectedOperationAt(index + 1);
+    if (!token.startsWith("-")) return protectedOperationAt(index);
+    const option = token.split("=", 1)[0];
+    if (NPM_OPTIONS_WITH_VALUES.has(option) && !token.includes("=")) index++;
+  }
+  return "";
+}
+
+function npmPackageFetchRequests(segments) {
+  const requests = [];
+  for (const segment of segments) {
+    for (const tokens of segment.commands) {
+      const operation = npmPackageFetchSubcommand(tokens);
+      if (!operation) continue;
+      const command = tokens.join(" ");
+      rejectSecretBearingCode(command);
+      requests.push({ operation, command: redactCredentialContext(command).slice(0, 500) });
+    }
+  }
+  return requests;
+}
+
+function npmInstallApprovalFailure(commands, reason) {
+  const detail = reason || "npm package installation was not approved.";
+  return {
+    ok: false,
+    error: detail,
+    content: `No virtual CLI commands were run. ${detail}`,
+    rawOutput: "",
+    stdout: "",
+    stderr: detail,
+    exitCode: 1,
+    summary: "npm installation not approved",
+    query: commands.map(item => item.command).join("; ").slice(0, 240),
+    artifacts: [],
+  };
+}
+
 async function runWebContainerCommand(command, tokens, args, files, context, environment) {
   let commandArgs = tokens.slice(1);
+  const installSubcommand = npmPackageFetchSubcommand([command, ...commandArgs]);
+  const separatorIndex = commandArgs.indexOf("--");
+  const npmOptions = separatorIndex < 0 ? commandArgs : commandArgs.slice(0, separatorIndex);
+  if (installSubcommand && npmOptions.some(token => /^--ignore-scripts=(?:0|false|no|off)$/i.test(String(token)))) {
+    throw new Error("npm lifecycle scripts must remain disabled for browser package downloads.");
+  }
+  const ignoreScriptsEnabled = npmOptions.some(token => String(token) === "--ignore-scripts" || /^--ignore-scripts=(?:1|true|yes|on)$/i.test(String(token)));
+  if (installSubcommand && !ignoreScriptsEnabled) {
+    if (command === "npx") commandArgs.unshift("--ignore-scripts");
+    else {
+      const subcommandIndex = commandArgs.findIndex(token => String(token).toLowerCase() === installSubcommand);
+      commandArgs.splice(subcommandIndex < 0 ? (separatorIndex < 0 ? commandArgs.length : separatorIndex) : subcommandIndex + 1, 0, "--ignore-scripts");
+    }
+  }
   const sourcePath = args.path || "";
   if (command === "node" && sourcePath && !commandArgs.length) commandArgs = [resolveWorkingFile(sourcePath, files, context)];
   else if (command === "node" && commandArgs[0] && !commandArgs[0].startsWith("-")) commandArgs[0] = resolveWorkingFile(commandArgs[0], files, context);
   const result = await context.runWebContainer(command, commandArgs, {
     files, workspaceId: context.workspaceId, environment: Object.fromEntries(environment), signal: context.signal,
-    timeoutMs: command === "npm" && ["install", "i", "ci"].includes(commandArgs[0]) ? 120_000 : 30_000,
+    timeoutMs: installSubcommand ? 120_000 : 30_000,
   });
   if (result?.files instanceof Map) {
     assertWorkspaceMap(result.files);
@@ -1711,7 +1779,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
   } else if (["npm", "npx"].includes(command) || command === "node" && webContainerSupported() && !args.code && !["-e", "--eval"].includes(tokens[1])) {
     rejectSecretBearingCode(tokens.join(" "));
     rejectSecretBearingWorkspace(files);
-    if (!webContainerSupported()) throw new Error(`${command} needs the lazy in-browser WebContainer, which this browser does not support. Use safe in-memory commands and the isolated JavaScript/Python Worker fallbacks where available; no host shell is invoked.`);
+    if (!(context.webContainerSupported?.() ?? webContainerSupported())) throw new Error(`${command} needs the lazy in-browser WebContainer, which this browser does not support. Use safe in-memory commands and the isolated JavaScript/Python Worker fallbacks where available; no host shell is invoked.`);
     try {
       const result = await runWebContainerCommand(command, tokens, args, files, context, environment);
       output = String(result.rawOutput ?? "");
@@ -1749,7 +1817,7 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
     output = String(result || "");
     summary = "Lua virtual-workspace script completed";
   } else if (command === "help") {
-    output = "Browser virtual CLI only operates on this chat's virtual workspace. It supports safe pipelines (|), sequential && and ;, and workspace-file output redirects (> and >>); shell expansion, background jobs, input redirects, and host/device shell access are blocked. In-memory commands include pwd, cd, ls, cat, head, tail, wc, literal grep, safe awk field filters/statistics, limited sed, sort, uniq, find, mkdir, rm, cp, mv, touch, echo, printf, date, whoami, uname, base64, sha256sum, jq, zip, unzip, public curl/wget (one GET URL and optional -o/-O output path only; no -L or other request flags), and read-only public GitHub clone. Python/python3 scripts run in isolated Pyodide with standard-library file I/O confined to this workspace; JavaScript and Lua use isolated Workers, while node/npm/npx use a browser WebContainer only when supported. apt/apk/brew are simulations and do not install host packages. No device files, shell, credentials, or API keys are available.";
+    output = "Browser virtual CLI only operates on this chat's virtual workspace. It supports safe pipelines (|), sequential && and ;, and workspace-file output redirects (> and >>); shell expansion, background jobs, input redirects, and host/device shell access are blocked. In-memory commands include pwd, cd, ls, cat, head, tail, wc, literal grep, safe awk field filters/statistics, limited sed, sort, uniq, find, mkdir, rm, cp, mv, touch, echo, printf, date, whoami, uname, base64, sha256sum, jq, zip, unzip, public curl/wget (one GET URL and optional -o/-O output path only; no -L or other request flags), and read-only public GitHub clone. Python/python3 scripts run in isolated Pyodide with standard-library file I/O confined to this workspace; JavaScript and Lua use isolated Workers, while node/npm/npx use a browser WebContainer only when supported. npm installs and npx package downloads require explicit approval in chat; npm lifecycle scripts are disabled. apt/apk/brew are simulations and do not install host packages. No device files, shell, credentials, or API keys are available.";
     summary = "Virtual CLI help";
   } else {
     throw new Error(`Unsupported virtual command ${JSON.stringify(tokens[0])}. Try help; the virtual CLI never accesses the host shell or device files.`);
@@ -1767,6 +1835,16 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
 
 async function runVirtualCli(args, context) {
   const segments = parseVirtualCommand(args.command);
+  const packageFetchRequests = npmPackageFetchRequests(segments);
+  if (packageFetchRequests.length) {
+    if (context.signal?.aborted) return npmInstallApprovalFailure(packageFetchRequests, "The request was cancelled before npm approval; no commands ran.");
+    if (typeof context.requestNpmInstallApproval !== "function") {
+      return npmInstallApprovalFailure(packageFetchRequests, "npm package installation requires explicit browser-chat approval; no commands ran.");
+    }
+    let approved = false;
+    try { approved = await context.requestNpmInstallApproval({ operations: packageFetchRequests, workspaceId: String(context.workspaceId || "default").slice(0, 160) }) === true; } catch {}
+    if (!approved) return npmInstallApprovalFailure(packageFetchRequests, "The npm installation request was declined or could not be approved; no commands ran.");
+  }
   const sharedContext = {
     ...context,
     workspaceFiles: [...normalizeVirtualFiles(context.workspaceFiles)].map(([filename, content]) => ({ filename, content })),
@@ -2057,6 +2135,285 @@ async function pinFiles(args, context) {
   return { content: `Pinned ${[...fileArguments.keys()].join(", ")} to this conversation. The files will be included as untrusted context in future turns.`, summary: `${fileArguments.size} file${fileArguments.size === 1 ? "" : "s"} pinned`, query: "Pinned chat context" };
 }
 
+const MAX_PROJECT_WORKSPACE_FILES = 50;
+const MAX_PROJECT_WORKSPACE_CHARS = 24_000;
+
+function assertProjectWorkspaceBounds(files) {
+  if (files.size > MAX_PROJECT_WORKSPACE_FILES) throw new Error(`A browser project workspace is limited to ${MAX_PROJECT_WORKSPACE_FILES} files.`);
+  let total = 0;
+  for (const content of files.values()) {
+    const text = String(content);
+    if (!text.startsWith("base64:")) total += text.length;
+    if (total > MAX_PROJECT_WORKSPACE_CHARS) throw new Error(`The browser project workspace is limited to ${MAX_PROJECT_WORKSPACE_CHARS.toLocaleString()} text characters.`);
+  }
+  assertWorkspaceMap(files);
+  const paths = new Set(files.keys());
+  for (const filename of paths) {
+    const parts = filename.split("/");
+    for (let index = 1; index < parts.length; index++) {
+      const parent = parts.slice(0, index).join("/");
+      if (paths.has(parent)) throw new Error(`Project path conflict: ${parent} is already a file and cannot contain ${filename}.`);
+    }
+  }
+}
+
+function projectDirectory(value) {
+  return value ? safeVirtualPath(value) : "";
+}
+
+function projectFilePath(directory, filename) {
+  return safeVirtualPath(directory ? `${directory}/${filename}` : filename);
+}
+
+function projectZipFilename(value) {
+  let filename = String(value || "project.zip").trim().split(/[\\/]/).at(-1) || "project.zip";
+  filename = filename.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-.]+/, "").slice(0, 100) || "project.zip";
+  return filename.toLowerCase().endsWith(".zip") ? filename : `${filename}.zip`;
+}
+
+async function saveProjectFiles(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const incoming = parseFileMap(args.files, "Project files");
+  if (incoming.size > MAX_PROJECT_WORKSPACE_FILES) throw new Error(`Save no more than ${MAX_PROJECT_WORKSPACE_FILES} project files at once.`);
+  let incomingCharacters = 0;
+  for (const [filename, content] of incoming) {
+    if (content.startsWith("base64:")) throw new Error(`Project save accepts UTF-8 text only; binary content is not allowed in ${filename}.`);
+    incomingCharacters += content.length;
+    if (incomingCharacters > MAX_PROJECT_WORKSPACE_CHARS) throw new Error(`Project file contents are limited to ${MAX_PROJECT_WORKSPACE_CHARS.toLocaleString()} characters total.`);
+  }
+  if (!incoming.size) throw new Error("Save at least one project file.");
+  const directory = projectDirectory(args.directory);
+  const overwrite = args.overwrite === true;
+  const updates = [...incoming].map(([filename, content]) => [directory ? projectFilePath(directory, filename) : filename, content]);
+  for (const [filename] of updates) if (!overwrite && files.has(filename)) throw new Error(`Project save would overwrite ${filename}; no files were changed.`);
+  const next = new Map(files);
+  for (const [filename, content] of updates) next.set(filename, content);
+  assertProjectWorkspaceBounds(next);
+  workspaceDirectorySet(context, next);
+  await saveVirtualWorkspace(next, context);
+  return { content: `Saved ${updates.length} project file${updates.length === 1 ? "" : "s"} to this chat's temporary browser workspace.`, summary: `${updates.length} project file${updates.length === 1 ? "" : "s"} saved`, query: directory || "Project workspace" };
+}
+
+async function exportProject(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const directory = projectDirectory(args.directory);
+  const prefix = directory ? `${directory}/` : "";
+  const selected = new Map([...files]
+    .filter(([filename, content]) => filename.startsWith(prefix) && !content.startsWith("base64:"))
+    .map(([filename, content]) => [directory ? filename.slice(prefix.length) : filename, content]));
+  if (directory && ![...files.keys()].some(filename => filename.startsWith(prefix))) throw new Error(`Project folder not found: ${directory}`);
+  if (!selected.size) throw new Error("There are no exportable UTF-8 project files in that folder.");
+  const filename = projectZipFilename(args.filename);
+  const zipped = await makeZip(selected, filename, context);
+  const artifacts = Array.isArray(zipped.artifacts) ? zipped.artifacts : [];
+  if (!artifacts.length) throw new Error("The project ZIP could not be prepared for download.");
+  return { content: zipped.content || `Prepared ${selected.size} text project files as ${filename}.`, summary: `${filename} ready`, query: directory || "Whole project", artifacts };
+}
+
+async function importProject(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const archivePath = resolveVirtualPath(args.archivePath, files);
+  const archive = files.get(archivePath);
+  if (!archivePath.toLowerCase().endsWith(".zip") || !archive?.startsWith("base64:")) throw new Error("Choose a base64 ZIP artifact saved in this browser workspace.");
+  if (typeof context.unzipArchive !== "function") throw new Error("Safe ZIP extraction is unavailable in this browser.");
+  const extracted = await context.unzipArchive(archive, { signal: context.signal });
+  if (!Array.isArray(extracted) || !extracted.length || extracted.length > MAX_PROJECT_WORKSPACE_FILES) throw new Error("The ZIP contained no supported project files or exceeded the 50-file limit.");
+  const destination = projectDirectory(args.destinationDirectory);
+  const incoming = new Map();
+  for (const entry of extracted) {
+    if (!Array.isArray(entry) || entry.length < 2 || typeof entry[1] !== "string") continue;
+    const sourcePath = safeVirtualPath(entry[0]);
+    if (entry[1].startsWith("base64:")) throw new Error(`ZIP import accepted only UTF-8 text; ${sourcePath} uses a reserved binary marker.`);
+    const targetPath = destination ? projectFilePath(destination, sourcePath) : sourcePath;
+    if (incoming.has(targetPath)) throw new Error(`The ZIP contains duplicate project path ${targetPath}.`);
+    incoming.set(targetPath, entry[1]);
+  }
+  if (!incoming.size) throw new Error("The ZIP contained no safe UTF-8 text files.");
+  if (args.overwrite !== true) {
+    const conflict = [...incoming.keys()].find(filename => files.has(filename));
+    if (conflict) throw new Error(`Project import would overwrite ${conflict}; choose a new destination or explicitly allow overwrite.`);
+  }
+  const next = new Map(files);
+  for (const [filename, content] of incoming) next.set(filename, content);
+  assertProjectWorkspaceBounds(next);
+  workspaceDirectorySet(context, next);
+  await saveVirtualWorkspace(next, context);
+  return { content: `Imported ${incoming.size} safe UTF-8 project file${incoming.size === 1 ? "" : "s"} into the temporary browser workspace. No imported code was run.`, summary: `${incoming.size} project file${incoming.size === 1 ? "" : "s"} imported`, query: destination || archivePath };
+}
+
+async function cloneProject(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const sourceDirectory = projectDirectory(args.sourceDirectory);
+  const destinationDirectory = projectDirectory(args.destinationDirectory);
+  if (destinationDirectory === sourceDirectory || sourceDirectory && destinationDirectory.startsWith(`${sourceDirectory}/`)) {
+    throw new Error("Choose a distinct destination outside the source project folder.");
+  }
+  const prefix = sourceDirectory ? `${sourceDirectory}/` : "";
+  const sourceEntries = [...files].filter(([filename]) => filename.startsWith(prefix));
+  if (!sourceEntries.length) throw new Error(sourceDirectory ? `Project folder not found: ${sourceDirectory}` : "The browser project workspace is empty.");
+  const binaryCount = sourceEntries.filter(([, content]) => content.startsWith("base64:")).length;
+  const sourceFiles = sourceEntries.filter(([, content]) => !content.startsWith("base64:"));
+  if (!sourceFiles.length) throw new Error("There are no UTF-8 text files to clone in that project folder.");
+  const updates = sourceFiles.map(([filename, content]) => {
+    const relative = sourceDirectory ? filename.slice(prefix.length) : filename;
+    return [projectFilePath(destinationDirectory, relative), content];
+  });
+  if (args.overwrite !== true) {
+    const conflict = updates.find(([filename]) => files.has(filename));
+    if (conflict) throw new Error(`Project clone would overwrite ${conflict[0]}; choose another destination or explicitly allow overwrite.`);
+  }
+  const next = new Map(files);
+  for (const [filename, content] of updates) next.set(filename, content);
+  assertProjectWorkspaceBounds(next);
+  workspaceDirectorySet(context, next);
+  await saveVirtualWorkspace(next, context);
+  const skipped = binaryCount ? ` Skipped ${binaryCount} binary artifact${binaryCount === 1 ? "" : "s"}.` : "";
+  return { content: `Cloned ${updates.length} virtual project text file${updates.length === 1 ? "" : "s"} into ${destinationDirectory}/.${skipped}`, summary: `${updates.length} project file${updates.length === 1 ? "" : "s"} cloned`, query: destinationDirectory };
+}
+
+function packageManifest(files, directory) {
+  const filename = projectFilePath(directory, "package.json");
+  const source = files.get(filename);
+  if (typeof source !== "string" || source.startsWith("base64:")) throw new Error(`No readable package.json was found in ${directory || "the workspace root"}.`);
+  if (source.length > 24_000) throw new Error("The package.json is too large to inspect safely.");
+  let manifest;
+  try { manifest = JSON.parse(source); } catch { throw new Error(`${filename} is not valid JSON.`); }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) throw new Error(`${filename} must contain a JSON object.`);
+  return { filename, manifest };
+}
+
+function projectNpmPrefix(directory) {
+  const path = projectDirectory(directory);
+  if (path && (!/^[A-Za-z0-9._/-]+$/.test(path) || path.split("/").some(part => part.startsWith("-")))) {
+    throw new Error("npm project folder paths may contain letters, numbers, dots, underscores, hyphens, and slashes only, and cannot begin with a dash.");
+  }
+  return path;
+}
+
+async function runProjectNpmScript(args, context, defaultScript) {
+  const directory = projectNpmPrefix(args.directory);
+  const { filename, manifest } = packageManifest(normalizeVirtualFiles(context.workspaceFiles), directory);
+  const script = String(args.script || defaultScript);
+  const scripts = manifest.scripts && typeof manifest.scripts === "object" && !Array.isArray(manifest.scripts) ? manifest.scripts : null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/.test(script) || !scripts || !Object.hasOwn(scripts, script) || typeof scripts[script] !== "string") {
+    throw new Error(`No existing npm script named ${script} is declared in ${filename}. Dependencies are never installed automatically.`);
+  }
+  const command = `npm ${directory ? `--prefix ${directory} ` : ""}run ${script}`;
+  return runVirtualCli({ command }, context);
+}
+
+async function projectDependencies(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const directory = projectDirectory(args.directory);
+  const candidates = ["package.json", "requirements.txt", "pyproject.toml", "Cargo.toml", "go.mod"]
+    .map(name => [name, files.get(projectFilePath(directory, name))])
+    .filter(([, content]) => typeof content === "string" && !content.startsWith("base64:"));
+  if (!candidates.length) throw new Error(`No supported dependency manifest was found in ${directory || "the workspace root"}.`);
+  const sections = [];
+  for (const [name, sourceValue] of candidates) {
+    const source = redactCredentialContext(String(sourceValue)).slice(0, 12_000);
+    let lines = [];
+    if (name === "package.json") {
+      let manifest;
+      try { manifest = JSON.parse(source); } catch { throw new Error("package.json is not valid JSON."); }
+      const groups = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+      for (const group of groups) {
+        const values = manifest?.[group];
+        if (!values || typeof values !== "object" || Array.isArray(values)) continue;
+        const entries = Object.entries(values).slice(0, 100).map(([dependency, version]) => `${dependency} ${String(version).slice(0, 80)}`);
+        if (entries.length) lines.push(`${group}:\n${entries.map(value => `  - ${value}`).join("\n")}`);
+      }
+      if (!lines.length) lines.push("No dependency declarations found.");
+    } else if (name === "requirements.txt") {
+      lines = source.split(/\r\n|\n|\r/).map(line => line.split("#", 1)[0].trim()).filter(line => line && !line.startsWith("-" )).slice(0, 100);
+      if (!lines.length) lines.push("No dependency declarations found.");
+    } else if (name === "Cargo.toml") {
+      let section = "";
+      for (const line of source.split(/\r\n|\n|\r/)) {
+        const heading = line.match(/^\s*\[([^\]]+)\]\s*$/);
+        if (heading) { section = heading[1]; continue; }
+        if (/^(?:dependencies|dev-dependencies|build-dependencies)$/.test(section) && /^\s*[^#\s][^=]*=/.test(line)) lines.push(line.trim());
+        if (lines.length >= 100) break;
+      }
+      if (!lines.length) lines.push("No dependency declarations found.");
+    } else if (name === "go.mod") {
+      const allLines = source.split(/\r\n|\n|\r/);
+      let inRequire = false;
+      for (const line of allLines) {
+        if (/^\s*require\s*\(/.test(line)) { inRequire = true; continue; }
+        if (inRequire && /^\s*\)/.test(line)) { inRequire = false; continue; }
+        if (/^\s*require\s+\S/.test(line)) lines.push(line.replace(/^\s*require\s+/, "").trim());
+        else if (inRequire && line.trim() && !line.trim().startsWith("//")) lines.push(line.trim());
+        if (lines.length >= 100) break;
+      }
+      if (!lines.length) lines.push("No dependency declarations found.");
+    } else {
+      const allLines = source.split(/\r\n|\n|\r/);
+      let section = "";
+      let closingDelimiter = "";
+      for (const line of allLines) {
+        const heading = line.match(/^\s*\[([^\]]+)\]\s*$/);
+        if (heading) { section = heading[1]; closingDelimiter = ""; continue; }
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        if (closingDelimiter) {
+          lines.push(trimmed);
+          if (trimmed.includes(closingDelimiter)) closingDelimiter = "";
+        } else {
+          const dependencySection = /(?:^|\.)(?:dependencies|dev-dependencies|build-dependencies|optional-dependencies|dependency-groups)$/.test(section);
+          const projectDeclaration = ["project", "build-system"].includes(section) && /^\s*(?:dependencies|optional-dependencies|requires)\s*=/.test(line);
+          if (!dependencySection && !projectDeclaration) continue;
+          if (!/^\s*[^#\s][^=]*=/.test(line)) continue;
+          lines.push(trimmed);
+          const value = line.slice(line.indexOf("=") + 1);
+          const opener = value.includes("[") ? "[" : value.includes("{") ? "{" : "";
+          const closer = opener === "[" ? "]" : opener === "{" ? "}" : "";
+          if (closer && !value.includes(closer)) closingDelimiter = closer;
+        }
+        if (lines.length >= 100) break;
+      }
+      if (!lines.length) lines.push("No dependency declarations found.");
+    }
+    sections.push(`${name}:\n${lines.join("\n")}`);
+  }
+  const result = sections.join("\n\n").slice(0, 6_500);
+  return { content: `Dependency manifests (read-only; no packages installed):\n${result}`, summary: `${candidates.length} manifest${candidates.length === 1 ? "" : "s"} inspected`, query: directory || "Project dependencies" };
+}
+
+async function previewProject(args, context) {
+  const files = normalizeVirtualFiles(context.workspaceFiles);
+  const directory = projectDirectory(args.directory);
+  const rawHtmlPath = args.htmlPath ? safeVirtualPath(args.htmlPath) : "index.html";
+  const candidates = [directory && !rawHtmlPath.startsWith(`${directory}/`) ? projectFilePath(directory, rawHtmlPath) : rawHtmlPath];
+  const htmlFilename = candidates.find(filename => files.has(filename));
+  if (!htmlFilename) throw new Error(`No HTML file was found at ${candidates[0]}; save index.html or choose htmlPath.`);
+  const html = files.get(htmlFilename);
+  if (html.startsWith("base64:")) throw new Error("The selected project HTML file is binary and cannot be previewed.");
+  const folder = htmlFilename.includes("/") ? htmlFilename.slice(0, htmlFilename.lastIndexOf("/")) : "";
+  const cssFilename = projectFilePath(folder, "style.css");
+  const jsFilename = projectFilePath(folder, "script.js");
+  const css = files.get(cssFilename) || "";
+  const javascript = files.get(jsFilename) || "";
+  for (const [filename, content] of [[cssFilename, css], [jsFilename, javascript]]) if (content.startsWith("base64:")) throw new Error(`${filename} is binary and cannot be used in an HTML preview.`);
+  const result = await context.runTool("html_sandbox", { html, css, javascript }, { signal: context.signal });
+  return { ...result, summary: "Sandboxed project preview ready", query: htmlFilename, openPreview: true };
+}
+
+function validateNpmPackageSpec(value) {
+  const spec = String(value || "").trim();
+  const valid = /^(?:@[A-Z0-9][A-Z0-9._-]{0,63}\/)?[A-Z0-9][A-Z0-9._-]{0,99}(?:@(?:latest|[0-9][A-Z0-9.+-]*|[~^<>=*][0-9A-Z.+*^~<>=|-]+))?$/i.test(spec);
+  if (!spec || spec.length > 140 || /\s/.test(spec) || !valid) throw new Error("Use registry package names and optional semver versions only; URLs, Git repositories, and local paths are blocked.");
+  return spec;
+}
+
+async function installNpmPackages(args, context) {
+  if (!Array.isArray(args.packages) || !args.packages.length || args.packages.length > 10) throw new Error("Choose 1–10 approved npm registry packages.");
+  const packages = args.packages.map(validateNpmPackageSpec);
+  const directory = projectNpmPrefix(args.directory);
+  const command = `npm ${directory ? `--prefix ${directory} ` : ""}install ${packages.join(" ")}`;
+  return runVirtualCli({ command }, context);
+}
+
 export async function runNishAIClientTool(name, args, options = {}) {
   const context = {
     workspaceFiles: options.workspaceFiles || [],
@@ -2072,11 +2429,30 @@ export async function runNishAIClientTool(name, args, options = {}) {
     runJavaScript: options.runJavaScript || runJavaScriptInSandbox,
     runPython: options.runPython || runPythonInSandbox,
     runWebContainer: options.runWebContainer || runInBrowserWebContainer,
+    webContainerSupported: options.webContainerSupported || webContainerSupported,
+    requestNpmInstallApproval: options.requestNpmInstallApproval,
     unzipArchive: options.unzipArchive || unzipTextArchive,
     lintLua: options.lintLua || lintLuaInSandbox,
     runLua: options.runLua || runLuaInSandbox,
   };
-  if (name === "run_virtual_cli") return runVirtualCli(args || {}, context);
+  if (name === "run_virtual_cli" || name === "terminal_execute") return runVirtualCli(args || {}, context);
+  if (name === "javascript_run") return runVirtualCli({ command: "node -e", code: String(args?.code || "") }, context);
+  if (name === "python_run") return runVirtualCli({ command: "python3 -c", code: String(args?.code || "") }, context);
+  if (name === "html_preview") {
+    const result = await context.runTool("html_sandbox", args || {}, { signal: context.signal });
+    return { ...result, summary: "Sandboxed HTML preview ready", query: "HTML/CSS/JavaScript", openPreview: true };
+  }
+  if (name === "project_save") return saveProjectFiles(args || {}, context);
+  if (name === "project_export") return exportProject(args || {}, context);
+  if (name === "project_import") return importProject(args || {}, context);
+  if (name === "project_clone") return cloneProject(args || {}, context);
+  if (name === "project_preview") return previewProject(args || {}, context);
+  if (name === "project_structure") return inspectWorkspace({ path: args?.directory || "" }, context);
+  if (name === "project_dependencies") return projectDependencies(args || {}, context);
+  if (name === "project_build") return runProjectNpmScript({ ...args, script: "build" }, context, "build");
+  if (name === "test_run") return runProjectNpmScript(args || {}, context, "test");
+  if (name === "build_run") return runProjectNpmScript(args || {}, context, "build");
+  if (name === "npm_install") return installNpmPackages(args || {}, context);
   if (name === "verify_output") return verifyOutput(args || {}, context);
   if (name === "queue_agent_steps") return runQueuedSteps(args || {}, context);
   if (name === "pin_files_to_context") return pinFiles(args || {}, context);

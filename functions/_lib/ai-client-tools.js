@@ -10,6 +10,8 @@ export const AI_CLIENT_TOOL_IDS = Object.freeze([
   "deep_scrape", "bulk_links", "html_sandbox", "python_runner", "js_worker", "image_generate", "qr", "chart",
   "mermaid", "zip", "youtube", "wiki", "weather", "currency", "game_lookup", "tts",
   "run_virtual_cli", "verify_output", "queue_agent_steps", "pin_files_to_context",
+  "project_save", "project_export", "project_import", "project_clone", "project_preview", "project_build", "project_structure", "project_dependencies",
+  "terminal_execute", "javascript_run", "python_run", "html_preview", "npm_install", "test_run", "build_run",
 ]);
 export const AI_CLIENT_TOOL_NAMES = new Set(AI_CLIENT_TOOL_IDS);
 
@@ -84,7 +86,7 @@ export const AI_CLIENT_TOOLS = [
     voice: stringProperty("Optional installed speech voice identifier; usually leave blank for the browser default.", 160),
     rate: { type: "number", minimum: 0.5, maximum: 2 },
   }, ["text"]),
-  browserFunction("run_virtual_cli", "Run safe shell-like commands inside this conversation's browser-only virtual workspace. Use this tool when the user asks to run commands, install simulated OS packages (apt, apt-get, apk, brew), test public APIs, fetch files, or execute workspace scripts; supports sequential && and ; commands, > and >> redirection, workspace file operations, safe curl/wget, jq, ZIP tools, Node/npm when WebContainer is available, and isolated JavaScript/Python/Lua fallbacks. It cannot access the user's real device, filesystem, terminal, operating system, credentials, or host shell.", {
+  browserFunction("run_virtual_cli", "Run safe shell-like commands inside this conversation's browser-only virtual workspace. Use this tool when the user asks to run commands, install simulated OS packages (apt, apt-get, apk, brew), test public APIs, fetch files, or execute workspace scripts; supports sequential && and ; commands, > and >> redirection, workspace file operations, safe curl/wget, jq, ZIP tools, Node/npm when WebContainer is available, and isolated JavaScript/Python/Lua fallbacks. npm package installs and npx downloads require explicit in-chat user approval before any command runs; npm lifecycle scripts are disabled. It cannot access the user's real device, filesystem, terminal, operating system, credentials, or host shell.", {
     command: stringProperty("One virtual command, such as ls, cat main.luau, grep TODO src/main.luau, node main.js, lua main.lua, or zip.", 500),
     path: stringProperty("Optional workspace-relative path.", 180),
     query: stringProperty("Optional literal grep query.", 240),
@@ -108,6 +110,64 @@ export const AI_CLIENT_TOOLS = [
     files: { type: "array", maxItems: 20, items: { type: "object", properties: { filename: stringProperty("Safe relative file name.", 180), content: stringProperty("Optional complete text contents; omitted content is read from the virtual workspace.", 12_000) }, required: ["filename"], additionalProperties: false } },
     filename: stringProperty("Optional file name to unpin.", 180),
   }, ["action"]),
+  browserFunction("project_save", "Save up to 50 text files together into this chat's temporary browser workspace (maximum 24,000 characters total). Existing files are preserved unless overwrite=true. Files persist only in this chat's browser-local storage; they are not uploaded to a server or written to the host operating-system filesystem. Use only for project changes the current user requested.", {
+    directory: stringProperty("Optional safe project folder to prefix to each file path.", 180),
+    files: { type: "object", description: "Map of safe relative paths to text contents; maximum 50 files and 24,000 characters total across the workspace.", additionalProperties: { type: "string", maxLength: 12_000 } },
+    overwrite: { type: "boolean", description: "Allow replacing existing files; defaults to false." },
+  }, ["files"]),
+  browserFunction("project_export", "Package the selected browser-workspace folder (or the whole workspace) into a downloadable ZIP. Binary workspace files are skipped; the original workspace is unchanged.", {
+    directory: stringProperty("Optional safe project folder; omit to export the whole workspace.", 180),
+    filename: stringProperty("Optional ZIP download name.", 120),
+  }),
+  browserFunction("project_import", "Import only small, safe UTF-8 text files from an existing ZIP in this chat's virtual workspace. ZIP paths are checked against traversal, and imported code is saved but never run. Existing files are preserved unless overwrite=true.", {
+    archivePath: stringProperty("Safe workspace path of a base64 ZIP artifact, maximum 1 MB when decoded.", 180),
+    destinationDirectory: stringProperty("Optional safe destination folder for imported paths.", 180),
+    overwrite: { type: "boolean", description: "Allow replacing destination files; defaults to false." },
+  }, ["archivePath"]),
+  browserFunction("project_clone", "Copy UTF-8 text files from an existing virtual-workspace project folder to a new folder; binary artifacts are skipped. This is local only; it does not clone a remote repository or execute code.", {
+    sourceDirectory: stringProperty("Safe source folder; omit to copy the workspace root.", 180),
+    destinationDirectory: stringProperty("Safe destination folder.", 180),
+    overwrite: { type: "boolean", description: "Allow replacing matching files in the destination; defaults to false." },
+  }, ["destinationDirectory"]),
+  browserFunction("project_preview", "Open a static HTML project preview in a sandboxed, opaque-origin iframe with network access disabled. Reads index.html (or the named HTML file) and optional style.css and script.js from the chosen project folder; does not run a build server.", {
+    directory: stringProperty("Optional safe project folder; defaults to the workspace root.", 180),
+    htmlPath: stringProperty("Optional HTML file path relative to the project folder; defaults to index.html.", 180),
+  }),
+  browserFunction("project_build", "Run the existing npm scripts.build in the isolated browser WebContainer for a saved project. It does not install dependencies automatically; use npm_install with explicit confirmation first when packages are missing.", {
+    directory: stringProperty("Optional safe project folder containing package.json.", 180),
+  }),
+  browserFunction("project_structure", "Inspect a compact tree of files in the virtual project without returning their contents.", {
+    directory: stringProperty("Optional safe project folder.", 180),
+  }),
+  browserFunction("project_dependencies", "Read dependency declarations from package.json, requirements.txt, pyproject.toml, Cargo.toml, or go.mod in the virtual project. It never installs or executes them.", {
+    directory: stringProperty("Optional safe project folder.", 180),
+  }),
+  browserFunction("terminal_execute", "Execute one supported command in this chat's isolated browser virtual CLI/WebContainer. This is not the host terminal and cannot access device files. npm package downloads require one-time user approval and lifecycle scripts are disabled.", {
+    command: stringProperty("One supported command or safe virtual command sequence, maximum 500 characters.", 500),
+  }, ["command"]),
+  browserFunction("javascript_run", "Run JavaScript in an isolated, network-restricted browser Web Worker. It cannot access the host terminal or device files.", {
+    code: stringProperty("JavaScript source, maximum 10,000 characters.", 10_000),
+  }, ["code"]),
+  browserFunction("python_run", "Run Python with Pyodide in an isolated browser Web Worker; only bounded virtual-workspace text files are available. It cannot access the host terminal or device files.", {
+    code: stringProperty("Python source, maximum 10,000 characters.", 10_000),
+  }, ["code"]),
+  browserFunction("html_preview", "Preview supplied HTML/CSS/JavaScript in a sandboxed, opaque-origin iframe with external network access disabled.", {
+    html: stringProperty("HTML markup, maximum 12,000 characters.", 12_000),
+    css: stringProperty("CSS styles, maximum 12,000 characters.", 12_000),
+    javascript: stringProperty("JavaScript source, maximum 12,000 characters.", 12_000),
+  }),
+  browserFunction("npm_install", "Download one or more approved npm registry packages into the temporary browser WebContainer. The user must confirm each request in the browser before any command runs; lifecycle scripts are disabled, and URL/git/file package specs are rejected.", {
+    packages: { type: "array", minItems: 1, maxItems: 10, items: stringProperty("Registry package name with an optional version or semver range; no URLs, Git repositories, or local paths.", 140) },
+    directory: stringProperty("Optional safe project folder containing package.json.", 180),
+  }, ["packages"]),
+  browserFunction("test_run", "Run an existing npm test script in the isolated browser WebContainer. It does not install dependencies. Project code is untrusted and stays in the temporary browser workspace.", {
+    directory: stringProperty("Optional safe project folder containing package.json.", 180),
+    script: stringProperty("Optional existing npm script name; defaults to test.", 80),
+  }),
+  browserFunction("build_run", "Run an existing npm build script in the isolated browser WebContainer. It does not install dependencies. Project code is untrusted and stays in the temporary browser workspace.", {
+    directory: stringProperty("Optional safe project folder containing package.json.", 180),
+    script: stringProperty("Optional existing npm script name; defaults to build.", 80),
+  }),
 ];
 
 function assertKnownKeys(_args, _allowed) {
@@ -144,7 +204,7 @@ function normalizeFileMap(value, maxFiles = 50, maxChars = 24_000) {
   const entries = Object.entries(source);
   if (entries.length > maxFiles) throw new Error(`Use no more than ${maxFiles} files in this tool call.`);
   let total = 0;
-  const files = {};
+  const files = Object.create(null);
   const seen = new Set();
   for (const [rawPath, rawContent] of entries) {
     const path = safeProjectPath(rawPath);
@@ -328,6 +388,76 @@ export function normalizeAIClientToolArguments(name, args) {
       if (action === "pin" && !normalizedFiles.length) throw new Error("Pin at least one text file.");
       if (action === "unpin" && !filename && !normalizedFiles.length) throw new Error("Name the pinned file to remove.");
       return { action, files: JSON.stringify(normalizedFiles), filename };
+    }
+    case "project_save": {
+      assertKnownKeys(args, ["directory", "files", "overwrite"]);
+      const files = normalizeFileMap(args.files, 50, 24_000);
+      if (!Object.keys(files).length) throw new Error("Save at least one project file.");
+      if (args.overwrite !== undefined && typeof args.overwrite !== "boolean") throw new Error("The overwrite option must be true or false.");
+      const directory = args.directory ? safeProjectPath(stringArgument(args, "directory", 180)) : "";
+      return { directory, files, overwrite: args.overwrite === true };
+    }
+    case "project_export": {
+      assertKnownKeys(args, ["directory", "filename"]);
+      const directory = args.directory ? safeProjectPath(stringArgument(args, "directory", 180)) : "";
+      return { directory, filename: stringArgument(args, "filename", 120) };
+    }
+    case "project_import": {
+      assertKnownKeys(args, ["archivePath", "destinationDirectory", "overwrite"]);
+      if (args.overwrite !== undefined && typeof args.overwrite !== "boolean") throw new Error("The overwrite option must be true or false.");
+      return {
+        archivePath: safeProjectPath(stringArgument(args, "archivePath", 180, true)),
+        destinationDirectory: args.destinationDirectory ? safeProjectPath(stringArgument(args, "destinationDirectory", 180)) : "",
+        overwrite: args.overwrite === true,
+      };
+    }
+    case "project_clone": {
+      assertKnownKeys(args, ["sourceDirectory", "destinationDirectory", "overwrite"]);
+      if (args.overwrite !== undefined && typeof args.overwrite !== "boolean") throw new Error("The overwrite option must be true or false.");
+      return {
+        sourceDirectory: args.sourceDirectory ? safeProjectPath(stringArgument(args, "sourceDirectory", 180)) : "",
+        destinationDirectory: safeProjectPath(stringArgument(args, "destinationDirectory", 180, true)),
+        overwrite: args.overwrite === true,
+      };
+    }
+    case "project_preview": {
+      assertKnownKeys(args, ["directory", "htmlPath"]);
+      return {
+        directory: args.directory ? safeProjectPath(stringArgument(args, "directory", 180)) : "",
+        htmlPath: args.htmlPath ? safeProjectPath(stringArgument(args, "htmlPath", 180)) : "",
+      };
+    }
+    case "project_build":
+    case "project_structure":
+    case "project_dependencies": return {
+      directory: args.directory ? safeProjectPath(stringArgument(args, "directory", 180)) : "",
+    };
+    case "terminal_execute": assertKnownKeys(args, ["command"]); return { command: stringArgument(args, "command", 500, true) };
+    case "javascript_run":
+    case "python_run": assertKnownKeys(args, ["code"]); return { code: stringArgument(args, "code", 10_000, true) };
+    case "html_preview": assertKnownKeys(args, ["html", "css", "javascript"]); return {
+      html: stringArgument(args, "html", 12_000),
+      css: stringArgument(args, "css", 12_000),
+      javascript: stringArgument(args, "javascript", 12_000),
+    };
+    case "npm_install": {
+      assertKnownKeys(args, ["packages", "directory"]);
+      if (!Array.isArray(args.packages) || args.packages.length < 1 || args.packages.length > 10) throw new Error("Choose 1–10 approved npm registry packages.");
+      const packages = args.packages.map(value => {
+        const spec = String(value || "").trim();
+        const validPackage = /^(?:@[A-Z0-9][A-Z0-9._-]{0,63}\/)?[A-Z0-9][A-Z0-9._-]{0,99}(?:@(?:latest|[0-9][A-Z0-9.+-]*|[~^<>=*][0-9A-Z.+*^~<>=|-]+))?$/i.test(spec);
+        if (spec.length > 140 || !validPackage || /\s/.test(spec)) throw new Error("npm_install accepts registry package names and optional semver versions only; URLs, Git repositories, and local paths are blocked.");
+        return spec;
+      });
+      const directory = args.directory ? safeProjectPath(stringArgument(args, "directory", 180)) : "";
+      return { packages, directory };
+    }
+    case "test_run":
+    case "build_run": {
+      assertKnownKeys(args, ["directory", "script"]);
+      const script = stringArgument(args, "script", 80) || (name === "test_run" ? "test" : "build");
+      if (!/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/.test(script)) throw new Error("Use a simple existing npm script name.");
+      return { directory: args.directory ? safeProjectPath(stringArgument(args, "directory", 180)) : "", script };
     }
     default: throw new Error("That browser tool is not available to AI tool-calling.");
   }

@@ -1323,6 +1323,7 @@ test("public BazaarLink uses the examples/LLMprobe API base and the free auto ro
   assert.equal(captured.body.stream, true);
   assert.equal(captured.body.tool_choice, "auto");
   assert.ok(captured.body.tools.some(tool => tool.function.name === "search_web"));
+  assert.equal(captured.body.tools.some(tool => tool.function.name === "web_search"), false, "the Free API must expose the server search and never the browser-only Jina tool");
   assert.match(await response.text(), /The free model router answered/);
   assert.deepEqual(diagnostics.map(record => [record.event, record.provider]), [["selected", "bazaarlink"]]);
   assert.doesNotMatch(JSON.stringify(diagnostics), /bazaarlink-private-key|Hello|system prompt/);
