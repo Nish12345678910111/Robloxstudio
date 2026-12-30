@@ -22,6 +22,8 @@ import { NISH_AI_CHAT_META } from "./nish-ai-seo.js";
 import { usePageMeta } from "./usePageMeta.js";
 import { NISH_AI_PROMPT_HANDOFF_HASH_PREFIX, buildNishPromptHandoffLoginNext, readNishPromptHandoff } from "./nish-ai-prompt-handoff.js";
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
+import GitHubConnectorsPanel from "./GitHubConnectorsPanel.jsx";
+import GitHubApprovalPreview from "./GitHubApprovalPreview.jsx";
 import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
 import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 import "./tempaichat.css";
@@ -214,6 +216,9 @@ const BASE_AI_CLIENT_TOOL_DEFINITIONS = ALL_BASE_AI_CLIENT_TOOL_DEFINITIONS.filt
 const CLIENT_TOOL_IDS = new Set([...AI_CLIENT_TOOL_IDS, ...EXTRA_BROWSER_TOOL_IDS]);
 const CLIENT_TOOL_DEFINITIONS = [...BASE_AI_CLIENT_TOOL_DEFINITIONS, ...EXTRA_BROWSER_TOOLS];
 const SERVER_TOOL_LABELS = Object.freeze({
+  github_read_file: "GitHub · Read file", github_list_directory: "GitHub · List directory", github_search_code: "GitHub · Search code", github_compare_refs: "GitHub · Compare refs",
+  github_list_pull_requests: "GitHub · Pull requests", github_get_pull_request: "GitHub · Read pull request", github_list_commits: "GitHub · Commits", github_list_issues: "GitHub · Issues", github_get_issue: "GitHub · Read issue", github_list_issue_comments: "GitHub · Read comments",
+  github_propose_file_edit: "GitHub · Propose file edit", github_propose_file_delete: "GitHub · Propose file delete", github_propose_create_branch: "GitHub · Propose branch", github_propose_create_pull_request: "GitHub · Propose pull request", github_propose_issue_comment: "GitHub · Propose issue comment", github_propose_create_folder: "GitHub · Propose folder",
   search_web: "Search the web", search_database_files: "Search file vault", search_ai_database_files: "Search file vault", load_database_file: "Read a file", read_ai_database_file: "Read a file", pin_file: "Update file pin", calculate: "Calculate", convert_units: "Convert units",
   project_save: "Save project files", project_export: "Export project ZIP", project_import: "Import project ZIP", project_clone: "Copy project", project_preview: "Preview project", project_build: "Build project", project_structure: "Inspect project", project_dependencies: "Inspect dependencies",
   terminal_execute: "Run virtual command", javascript_run: "Run JavaScript", python_run: "Run Python", html_preview: "Preview HTML", npm_install: "Install npm packages", test_run: "Run project tests", build_run: "Run project build",
@@ -285,6 +290,9 @@ const cleanAIChatTitle = value => {
 const REQUEST_IDLE_TIMEOUT_MS = 45_000;
 const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
 const FRIENDLY_TOOL_STATUS = Object.freeze({
+  github_read_file: "Reading a GitHub file…", github_list_directory: "Listing a GitHub directory…", github_search_code: "Searching selected GitHub repository…", github_compare_refs: "Comparing GitHub refs…",
+  github_list_pull_requests: "Checking GitHub pull requests…", github_get_pull_request: "Reading a GitHub pull request…", github_list_commits: "Checking GitHub commits…", github_list_issues: "Checking GitHub issues…", github_get_issue: "Reading a GitHub issue…", github_list_issue_comments: "Reading GitHub issue comments…",
+  github_propose_file_edit: "Preparing a GitHub file preview…", github_propose_file_delete: "Preparing a GitHub deletion preview…", github_propose_create_branch: "Preparing a GitHub branch preview…", github_propose_create_pull_request: "Preparing a GitHub pull request preview…", github_propose_issue_comment: "Preparing a GitHub comment preview…", github_propose_create_folder: "Preparing a GitHub folder preview…",
   search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
   http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
   run_virtual_cli: "Running command…", terminal_execute: "Running command…", npm_install: "Waiting to install approved packages…", project_build: "Building project…", test_run: "Running project tests…", build_run: "Building project…",
@@ -956,6 +964,11 @@ export default function TempAIChatPage() {
   const [retryCountdown, setRetryCountdown] = useState(0);
   const [previewArtifact, setPreviewArtifact] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [githubConnectorsOpen, setGitHubConnectorsOpen] = useState(false);
+  const [githubStatus, setGitHubStatus] = useState(null);
+  const [githubApprovals, setGitHubApprovals] = useState([]);
+  const [githubApprovalBusyId, setGitHubApprovalBusyId] = useState("");
+  const [githubApprovalNotice, setGitHubApprovalNotice] = useState("");
   const [chatMenuId, setChatMenuId] = useState("");
   const [chatDialog, setChatDialog] = useState(null);
   const [chatTitleDraft, setChatTitleDraft] = useState("");
@@ -1006,6 +1019,10 @@ export default function TempAIChatPage() {
     persistTimerRef.current = null;
     setAccount(null);
     setAccountStatus("guest");
+    setGitHubStatus(null);
+    setGitHubApprovals([]);
+    setGitHubConnectorsOpen(false);
+    setGitHubApprovalBusyId("");
     chatsRef.current = [];
     messagesRef.current = [];
     activeChatRef.current = null;
@@ -1020,6 +1037,53 @@ export default function TempAIChatPage() {
     setRetryRequest(null);
     reportClientIssue("ai_chat", "account_required");
   }, []);
+
+  const refreshGitHubApprovals = useCallback(async () => {
+    try {
+      const response = await fetch("/api/github/approvals", { cache: "no-store", credentials: "same-origin" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (response.status === 401) return;
+        throw new Error(typeof data.error === "string" ? data.error : "GitHub approvals could not be loaded.");
+      }
+      setGitHubApprovals(Array.isArray(data.proposals) ? data.proposals.slice(0, 10) : []);
+    } catch { /* Pending approvals are refreshed again when Connectors is opened. */ }
+  }, []);
+
+  async function decideGitHubApproval(proposalId, decision) {
+    const id = String(proposalId || "");
+    if (!id || githubApprovalBusyId) return;
+    setGitHubApprovalBusyId(id);
+    setGitHubApprovalNotice("");
+    try {
+      const response = await fetch("/api/github/approvals", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ proposalId: id, decision }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      if (data.status) {
+        const settled = ["executed", "failed", "cancelled", "expired", "executing"].includes(data.status);
+        setGitHubApprovals(current => current.map(proposal => proposal.id === id
+          ? { ...proposal, status: data.status, ...(data.summary ? { resultSummary: data.summary } : {}), ...(data.error ? { resultSummary: data.error } : {}) }
+          : proposal));
+        if (data.ok === true) setGitHubApprovalNotice(data.summary || (decision === "approve" ? "Approved GitHub action completed." : "GitHub proposal cancelled."));
+        else if (data.error) setGitHubApprovalNotice(data.error);
+        if (!response.ok && !settled) throw new Error(data.error || "The GitHub approval could not be completed.");
+        void refreshGitHubApprovals();
+        return;
+      }
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "The GitHub approval could not be completed.");
+      void refreshGitHubApprovals();
+    } catch (reason) {
+      setGitHubApprovalNotice(reason?.message || "The GitHub approval could not be completed.");
+      void refreshGitHubApprovals();
+    } finally { setGitHubApprovalBusyId(""); }
+  }
 
   const setConversation = useCallback(updater => {
     setMessages(current => {
@@ -1109,6 +1173,14 @@ export default function TempAIChatPage() {
     catch { setMemoryWarning("Account memory was saved, but this browser could not save the extra chat-local copy."); }
     persistentMemoryNotesRef.current = [...saved].slice(-20);
   }
+
+  useEffect(() => {
+    if (!account?.id) {
+      setGitHubApprovals([]);
+      return;
+    }
+    void refreshGitHubApprovals();
+  }, [account?.id, refreshGitHubApprovals]);
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -1785,6 +1857,11 @@ export default function TempAIChatPage() {
           } else if (event.type === "title") {
             const title = cleanAIChatTitle(event.title);
             if (title && activeChatRef.current) void persistActiveChat({ title, titleSource: "ai" }).catch(() => {});
+          } else if (event.type === "github_proposal") {
+            const proposal = event.proposal;
+            if (!proposal || typeof proposal.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(proposal.id)) return;
+            setGitHubApprovals(current => [proposal, ...current.filter(item => item.id !== proposal.id)].slice(0, 10));
+            setGitHubApprovalNotice("A GitHub write preview is ready. Review it below; nothing changes until you approve.");
           } else if (event.type === "tool") {
             closeTimelinePhase();
             const name = event.name;
@@ -2668,6 +2745,9 @@ export default function TempAIChatPage() {
         <a className="temp-ai-sidebar-free-ai" href={FREE_AI_SIDEBAR_PATH} aria-label="Open Free AI API page">
           <span className="temp-ai-sidebar-free-ai-icon" aria-hidden="true">✦</span><span><b>Free AI API</b><small>Public chat · API guide</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">↗</span>
         </a>
+        <button type="button" className="temp-ai-sidebar-connectors" onClick={() => { setSidebarOpen(false); setGitHubConnectorsOpen(true); void refreshGitHubApprovals(); }} aria-haspopup="dialog">
+          <span className="temp-ai-sidebar-connectors-icon" aria-hidden="true">⑂</span><span><b>Connectors</b><small>{githubStatus?.connected ? `GitHub · @${githubStatus.accountLogin || "connected"}` : "Search and connect tools"}</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">›</span>
+        </button>
         <a className="temp-ai-pdf-studio-link" href="/nishaichat/pdf-studio">
           <b>PDF Studio</b><small>Review, edit, and ask AI · files stay local</small>
         </a>
@@ -2698,6 +2778,12 @@ export default function TempAIChatPage() {
         <a className="temp-ai-sidebar-home" href="/home">← Home</a>
       </aside>
       <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">
+        {githubApprovals.length > 0 && <section className="temp-ai-github-approval-queue" aria-label="Pending GitHub approvals">
+          <div className="temp-ai-github-approval-queue-heading"><span><b>GitHub approval needed</b><small>Review the exact action before it runs. Every GitHub write requires your approval.</small></span><button type="button" aria-label="Dismiss GitHub approval notice" onClick={() => setGitHubApprovalNotice("")}>×</button></div>
+          {githubApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{githubApprovalNotice}</p>}
+          {githubApprovals.map(proposal => <GitHubApprovalPreview key={proposal.id} proposal={proposal} busy={githubApprovalBusyId === proposal.id} onDecide={decideGitHubApproval} />)}
+        </section>}
+        {githubApprovalNotice && githubApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{githubApprovalNotice}<button type="button" aria-label="Dismiss GitHub notice" onClick={() => setGitHubApprovalNotice("")}>×</button></p>}
         {messages.length === 0 ? <div className="temp-ai-welcome">
           <h1>What can I help<br /><em>you make today?</em></h1>
           <p className="temp-ai-welcome-copy">Ask a question, research the web, create files, or work with a browser-only virtual workspace. Your chat history stays saved on this browser.</p>
@@ -2781,6 +2867,7 @@ export default function TempAIChatPage() {
         </>}
       </section>
     </div>}
+    {githubConnectorsOpen && <GitHubConnectorsPanel account={account} onClose={() => setGitHubConnectorsOpen(false)} onStatusChange={setGitHubStatus} />}
 
   </main>;
 }

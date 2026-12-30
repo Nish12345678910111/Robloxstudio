@@ -131,6 +131,13 @@ test("free AI environment allowlists every configured free model from the approv
     OPENROUTER_API_KEY: [...EXPECTED_PUBLIC_OPENROUTER_MODELS],
     KILO_AI_GATEWAY_API_KEY: ["kilo-auto/free"],
     AI_HORDE_API_KEY: ["koboldcpp/Meta-Llama-3.1-8B-Instruct"],
+    G4F_API_KEY: ["gpt-4o-mini"],
+    G4F_SPACE_AUTO_API_KEY: ["gpt-4o"],
+    G4F_SPACE_GROQ_API_KEY: ["openai/gpt-oss-120b"],
+    G4F_SPACE_OLLAMA_API_KEY: ["llama3.3"],
+    G4F_SPACE_POLLINATIONS_API_KEY: ["openai"],
+    G4F_SPACE_NVIDIA_API_KEY: ["meta/llama-3.1-70b-instruct"],
+    G4F_SPACE_GEMINI_API_KEY: ["gemini-2.5-flash"],
   });
   assert.equal(env.GROQ_API_KEY, "groq-secret");
   assert.equal(env.GROQ_MODEL, "openai/gpt-oss-120b", "the larger model is included in the configured free model pool");
@@ -696,7 +703,7 @@ test("Gemini Flash-Lite uses the private server key and the bounded public token
   assert.equal(captured.headers.get("authorization"), "Bearer gemini-private-key");
   assert.equal(captured.headers.get("x-goog-api-key"), "gemini-private-key");
   assert.equal(captured.body.model, "gemini-3.1-flash-lite");
-  assert.equal(captured.body.max_tokens, 2048);
+  assert.equal(captured.body.max_tokens, 1024, "Gemini's lower provider cap keeps public completions bounded");
   assert.ok(captured.body.tools.some(tool => tool.function.name === "pin_file_for_delivery"));
   const stream = await response.text();
   assert.match(stream, /Gemini completed the public request/);
