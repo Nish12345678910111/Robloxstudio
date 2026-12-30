@@ -5178,14 +5178,37 @@ test("authenticated Nish AI Chat allows configured providers and explicitly enab
     OPENAI_API_KEY: "must-not-run-openai",
     DEEPSEEK_API_KEY: "must-not-run-deepseek",
     BAZAARLINK_API_KEY: "allowed-bazaarlink",
+    GROQ_MODEL: "provider/paid-model",
+    GROQ_BACKUP_MODELS: "provider/paid-backup",
+    CLOUDFLARE_WORKERS_AI_MODEL: "@cf/meta/llama-3.1-70b-instruct",
+    CLOUDFLARE_WORKERS_AI_BACKUP_MODELS: "@cf/meta/llama-3.1-70b-instruct",
+    BAZAARLINK_MODEL: "openai/gpt-4o-mini",
+    BAZAARLINK_BACKUP_MODELS: "openai/gpt-4o-mini",
+    KILO_AI_GATEWAY_MODEL: "openai/gpt-4o-mini",
+    KILO_AI_GATEWAY_BACKUP_MODELS: "openai/gpt-4o-mini",
     KILO_AI_GATEWAY_ENABLED: "true",
     AI_HORDE_ANONYMOUS_ENABLED: "true",
+    AI_HORDE_MODEL: "provider/paid-model",
+    AI_HORDE_BACKUP_MODELS: "provider/paid-backup",
   };
-  const configured = configuredNishAIChatProviders(env, new Map());
+  const configured = configuredNishAIChatProviders(env, new Map(), Date.now(), () => 0);
   assert.deepEqual([...new Set(configured.map(provider => provider.key))], [
     "GROQ_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "BAZAARLINK_API_KEY",
     "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY",
   ]);
+  const configuredModels = configured
+    .map(({ key, model }) => [key, model])
+    .sort(([leftKey, leftModel], [rightKey, rightModel]) => leftKey.localeCompare(rightKey) || leftModel.localeCompare(rightModel));
+  assert.deepEqual(configuredModels, [
+    ["AI_HORDE_API_KEY", "koboldcpp/Meta-Llama-3.1-8B-Instruct"],
+    ["BAZAARLINK_API_KEY", "auto:free"],
+    ["CLOUDFLARE_WORKERS_AI_API_KEY", "@cf/openai/gpt-oss-20b"],
+    ["GROQ_API_KEY", "openai/gpt-oss-120b"],
+    ["GROQ_API_KEY", "openai/gpt-oss-20b"],
+    ["GROQ_API_KEY", "qwen/qwen3.8-27b"],
+    ["KILO_AI_GATEWAY_API_KEY", "kilo-auto/free"],
+  ].sort(([leftKey, leftModel], [rightKey, rightModel]) => leftKey.localeCompare(rightKey) || leftModel.localeCompare(rightModel)),
+  "authenticated chat clamps model selection to the provider free pools and ignores arbitrary overrides/backups, including AI Horde");
   assert.deepEqual(configuredAIProviderNames(env), ["groq", "cloudflare_workers_ai", "bazaarlink", "kilo_ai_gateway", "ai_horde"]);
   assert.deepEqual(getAIProviderStatusSnapshot(env, new Map()), {
     status: "available",
@@ -5312,7 +5335,7 @@ test("AI Horde anonymous access is an opt-in authenticated-chat fallback", async
   const anonymousProvider = configuredAIProviders(anonymousEnv, new Map())[0];
   assert.equal(anonymousProvider.key, "AI_HORDE_API_KEY");
   assert.equal(anonymousProvider.url, "https://oai.aihorde.net/v1/chat/completions");
-  assert.equal(anonymousProvider.apiKey, "0000000000");
+  assert.equal(anonymousProvider.apiKey, "", "the Horde chat front uses anonymous access when Authorization is omitted");
   assert.equal(anonymousProvider.maxCompletionTokens, 512);
   assert.deepEqual(configuredAIProviderNames(anonymousEnv), ["ai_horde"]);
   assert.equal(hasConfiguredAIProvider(anonymousEnv), true);
@@ -5328,7 +5351,7 @@ test("AI Horde anonymous access is an opt-in authenticated-chat fallback", async
     fetchImpl: async (url, options) => {
       requestCount += 1;
       assert.equal(String(url), "https://oai.aihorde.net/v1/chat/completions");
-      assert.equal(options.headers.authorization, "Bearer 0000000000");
+      assert.equal("authorization" in options.headers, false, "anonymous Horde access omits Authorization");
       const request = JSON.parse(options.body);
       assert.equal(request.model, "koboldcpp/Meta-Llama-3.1-8B-Instruct");
       assert.equal(request.max_tokens, 512);
@@ -5407,9 +5430,9 @@ test("main chat can fall through keyless providers during a forced web-search to
   assert.equal(attempts.length, 4, "the post-tool synthesis also falls through Kilo to Horde after the initial Kilo rate limit");
   assert.equal(attempts[0].url, "https://ai-gateway.kilo.ai/api/v1/chat/completions");
   assert.equal(attempts[0].request.model, "kilo-auto/free");
-  assert.equal("authorization" in attempts[0].headers, false, "the anonymous Kilo route sends no credential");
+  assert.equal(attempts[0].headers.authorization, "Bearer anonymous", "Kilo's documented anonymous credential is not a user secret");
   assert.deepEqual(attempts[0].request.tool_choice, { type: "function", function: { name: "search_web" } });
-  assert.equal(attempts[1].headers.authorization, "Bearer 0000000000");
+  assert.equal("authorization" in attempts[1].headers, false, "AI Horde anonymous requests omit Authorization");
   assert.equal(attempts[1].request.model, "koboldcpp/Meta-Llama-3.1-8B-Instruct");
   assert.deepEqual(attempts[1].request.tool_choice, { type: "function", function: { name: "search_web" } });
   assert.equal(attempts[2].url, "https://ai-gateway.kilo.ai/api/v1/chat/completions");

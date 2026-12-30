@@ -11,7 +11,7 @@ import { configuredVisionProviders } from "../functions/api/vision.js";
 import { GET as vercelFreeAIGet, HEAD as vercelFreeAIHead, OPTIONS as vercelFreeAIOptions, POST as vercelFreeAIPost } from "../app/api/free-ai/route.js";
 
 const EXPECTED_PUBLIC_MODEL_IDS = Object.freeze([
-  "auto:free", "gpt-oss-20b", "gpt-oss-120b", "vision-27b", "flash-lite", "community-free", "gateway-free",
+  "auto:free", "gpt-oss-20b", "gpt-oss-120b", "vision-27b", "flash-lite", "community-free", "gateway-free", "volunteer-chat",
 ]);
 const EXPECTED_RANDOM_MODEL_IDS = Object.freeze([...EXPECTED_PUBLIC_MODEL_IDS]);
 const EXPECTED_PUBLIC_GROQ_MODEL_TARGETS = Object.freeze([
@@ -21,6 +21,9 @@ const EXPECTED_PUBLIC_GROQ_MODEL_TARGETS = Object.freeze([
 ]);
 const EXPECTED_PUBLIC_GEMINI_MODEL_TARGETS = Object.freeze([
   Object.freeze(["flash-lite", "gemini-3.1-flash-lite"]),
+]);
+const EXPECTED_PUBLIC_CLOUDFLARE_MODEL_TARGETS = Object.freeze([
+  Object.freeze(["gpt-oss-20b", "@cf/openai/gpt-oss-20b"]),
 ]);
 const EXPECTED_PUBLIC_OPENROUTER_MODELS = Object.freeze([
   "openrouter/free",
@@ -103,25 +106,31 @@ test("free AI environment allowlists every configured free model from the approv
     DEEPSEEK_API_KEY: "deepseek-secret",
     KILO_AI_GATEWAY_API_KEY: "kilo-secret",
     AI_HORDE_API_KEY: "horde-secret",
+    AI_HORDE_MODEL: "vendor/paid-model",
+    AI_HORDE_BACKUP_MODELS: "vendor/paid-backup",
     GROQ_API_KEY: "groq-secret",
     BAZAARLINK_API_KEY: "bazaarlink-secret",
     FREE_AI_GROQ_MODEL: "openai/gpt-oss-120b",
     FREE_AI_GEMINI_MODEL: "gemini-3.8-flash",
     FREE_AI_BAZAARLINK_MODEL: "openai/gpt-4o-mini",
     FREE_AI_OPENROUTER_MODEL: "vendor/paid-model",
+    FREE_AI_CLOUDFLARE_MODEL: "@cf/meta/llama-3.1-70b-instruct",
+    CLOUDFLARE_WORKERS_AI_MODEL: "@cf/meta/llama-3.1-70b-instruct",
     GROQ_BACKUP_MODELS: "vendor/paid-model",
     GEMINI_BACKUP_MODELS: "vendor/paid-model",
     BAZAARLINK_BACKUP_MODELS: "vendor/paid-model",
     OPENROUTER_BACKUP_MODELS: "vendor/paid-model",
     KILO_AI_GATEWAY_BACKUP_MODELS: "vendor/paid-model",
   });
-  assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, ["BAZAARLINK_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "KILO_AI_GATEWAY_API_KEY"]);
+  assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, ["BAZAARLINK_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY"]);
   assert.deepEqual(env.__FREE_AI_MODEL_ALLOWLISTS, {
     GROQ_API_KEY: [...EXPECTED_PUBLIC_GROQ_MODELS],
     GEMINI_API_KEY: [...EXPECTED_PUBLIC_GEMINI_MODELS],
+    CLOUDFLARE_WORKERS_AI_API_KEY: ["@cf/openai/gpt-oss-20b"],
     BAZAARLINK_API_KEY: ["auto:free"],
     OPENROUTER_API_KEY: [...EXPECTED_PUBLIC_OPENROUTER_MODELS],
     KILO_AI_GATEWAY_API_KEY: ["kilo-auto/free"],
+    AI_HORDE_API_KEY: ["koboldcpp/Meta-Llama-3.1-8B-Instruct"],
   });
   assert.equal(env.GROQ_API_KEY, "groq-secret");
   assert.equal(env.GROQ_MODEL, "openai/gpt-oss-120b", "the larger model is included in the configured free model pool");
@@ -134,7 +143,13 @@ test("free AI environment allowlists every configured free model from the approv
   assert.equal(env.KILO_AI_GATEWAY_API_KEY, "kilo-secret");
   assert.equal(env.KILO_AI_GATEWAY_MODEL, "kilo-auto/free");
   assert.equal(env.KILO_AI_GATEWAY_ENABLED, "true");
-  for (const key of ["DATABASE_CONNECTION_KEY", "AI_DATABASE_URL_1", "OPENAI_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "DEEPSEEK_API_KEY", "AI_HORDE_API_KEY"]) {
+  assert.equal(env.AI_HORDE_API_KEY, "horde-secret");
+  assert.equal(env.AI_HORDE_MODEL, "koboldcpp/Meta-Llama-3.1-8B-Instruct", "public Free AI ignores unlisted Horde model overrides");
+  assert.equal(env.AI_HORDE_BACKUP_MODELS, "", "public Free AI removes arbitrary Horde model backups");
+  assert.equal(env.CLOUDFLARE_WORKERS_AI_API_KEY, "cloudflare-secret");
+  assert.equal(env.CLOUDFLARE_WORKERS_AI_MODEL, "@cf/openai/gpt-oss-20b", "unlisted Cloudflare model overrides are reduced to the verified free-tier target");
+  assert.equal(env.CLOUDFLARE_ACCOUNT_ID, "0123456789abcdef0123456789abcdef");
+  for (const key of ["DATABASE_CONNECTION_KEY", "AI_DATABASE_URL_1", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"]) {
     assert.equal(key in env, false, `${key} is not copied into the public Free AI runtime`);
   }
   assert.equal(env.GROQ_BACKUP_MODELS, "");
@@ -150,7 +165,9 @@ test("free AI environment allowlists every configured free model from the approv
     ["GROQ_API_KEY", "openai/gpt-oss-20b"],
     ["GROQ_API_KEY", "qwen/qwen3.8-27b"],
     ["GEMINI_API_KEY", "gemini-3.1-flash-lite"],
+    ["CLOUDFLARE_WORKERS_AI_API_KEY", "@cf/openai/gpt-oss-20b"],
     ["KILO_AI_GATEWAY_API_KEY", "kilo-auto/free"],
+    ["AI_HORDE_API_KEY", "koboldcpp/Meta-Llama-3.1-8B-Instruct"],
   ]);
   const toolNames = FREE_API_PROVIDER_TOOLS.map(tool => tool.function.name);
   for (const databaseTool of ["search_database_files", "load_database_file", "pin_file", "search_ai_database_files", "read_ai_database_file"]) {
@@ -162,7 +179,7 @@ test("free AI environment allowlists every configured free model from the approv
 });
 test("public Free AI defaults to the existing provider allowlist and ignores non-selected secrets", () => {
   const env = createFreeAIEnvironment({
-    FREE_AI_PROVIDER_ORDER: "groq,gemini,cloudflare,bazaarlink,aihorde,openai,deepseek",
+    FREE_AI_PROVIDER_ORDER: "groq,gemini,bazaarlink,openai,deepseek",
     GROQ_API_KEY: "groq-private-key",
     BAZAARLINK_API_KEY: "bazaarlink-private-key",
     OPENROUTER_API_KEY: "openrouter-private-key",
@@ -196,7 +213,7 @@ test("public Free AI defaults to the existing provider allowlist and ignores non
   assert.doesNotMatch(JSON.stringify(env), /paid-provider-secret|database-secret|openrouter-private-key|cloudflare-private-key|deepseek-private-key|kilo-private-key|horde-private-key/);
 
   const noPublicProvider = createFreeAIEnvironment({
-    FREE_AI_PROVIDER_ORDER: "cloudflare,aihorde,openai,deepseek",
+    FREE_AI_PROVIDER_ORDER: "cloudflare,openai,deepseek",
     OPENROUTER_API_KEY: "ignored-openrouter",
     GEMINI_API_KEY: "ignored-gemini",
     KILO_AI_GATEWAY_API_KEY: "ignored-kilo",
@@ -256,7 +273,7 @@ test("published Free AI model IDs are provider-neutral aliases, not upstream mod
   assert.deepEqual(FREE_AI_RANDOM_MODEL_IDS, EXPECTED_RANDOM_MODEL_IDS);
   assert.deepEqual(FREE_AI_MODEL_CATALOG.map(({ id }) => id), FREE_AI_MODEL_IDS);
   assert.deepEqual(FREE_AI_MODEL_CATALOG.map(({ label }) => label), [
-    "Automatic free route", "GPT-OSS 20B", "GPT-OSS 120B", "Vision 27B", "Flash-Lite 3.1", "Community Free Pool", "Shared Free Gateway",
+    "Automatic free route", "GPT-OSS 20B", "GPT-OSS 120B", "Vision 27B", "Flash-Lite 3.1", "Community Free Pool", "Shared Free Gateway", "Volunteer Worker Pool",
   ]);
   assert.ok(FREE_AI_MODEL_CATALOG.filter(model => model.vision).map(model => model.id).includes("vision-27b"));
   assert.doesNotMatch(JSON.stringify(FREE_AI_MODEL_CATALOG), /\b(?:Gemini|Groq|BazaarLink|OpenRouter|Kilo)\b/i);
@@ -418,6 +435,17 @@ test("public Free AI maps every alias to its configured allowlisted route withou
       upstream,
       authorization: "Bearer gemini-map-key",
     })),
+    ...EXPECTED_PUBLIC_CLOUDFLARE_MODEL_TARGETS.map(([id, upstream]) => ({
+      id,
+      env: {
+        FREE_AI_PROVIDER_ORDER: "cloudflare",
+        CLOUDFLARE_WORKERS_AI_API_KEY: "cloudflare-map-key",
+        CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+      },
+      url: "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions",
+      upstream,
+      authorization: "Bearer cloudflare-map-key",
+    })),
     {
       id: "auto:free", env: { FREE_AI_PROVIDER_ORDER: "bazaarlink", BAZAARLINK_API_KEY: "bazaar-map-key" },
       url: "https://bazaarlink.ai/api/v1/chat/completions", upstream: "auto:free", authorization: "Bearer bazaar-map-key",
@@ -429,7 +457,12 @@ test("public Free AI maps every alias to its configured allowlisted route withou
     },
     {
       id: "gateway-free", env: { FREE_AI_PROVIDER_ORDER: "kilo" },
-      url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", upstream: "kilo-auto/free", authorization: null,
+      url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", upstream: "kilo-auto/free", authorization: "Bearer anonymous",
+    },
+    {
+      id: "volunteer-chat", env: { FREE_AI_PROVIDER_ORDER: "aihorde" },
+      url: "https://oai.aihorde.net/v1/chat/completions",
+      upstream: "koboldcpp/Meta-Llama-3.1-8B-Instruct", authorization: null,
     },
   ];
   for (const model of cases) {
@@ -465,9 +498,82 @@ test("public Free AI maps every alias to its configured allowlisted route withou
       authorization: model.authorization,
     }, model.id);
     assert.deepEqual(serverEvents(stream).filter(event => event.type === "model").map(event => event.modelId), [model.id]);
-    assert.doesNotMatch(stream, /groq|gemini|bazaarlink|openrouter|kilo|nvidia|google\/gemma|qwen\/qwen|openai\/gpt-oss|gemini-3\.1-flash-lite|kilo-auto/i);
+    assert.doesNotMatch(stream, /groq|gemini|bazaarlink|openrouter|kilo|horde|0000000000|koboldcpp|nvidia|google\/gemma|qwen\/qwen|openai\/gpt-oss|gemini-3\.1-flash-lite|kilo-auto/i);
   }
 });
+test("gpt-oss-20b retries only its documented free Groq and Cloudflare targets", async () => {
+  const attempts = [];
+  const accountId = "0123456789abcdef0123456789abcdef";
+  const response = await onRequestFreePost({
+    request: userMessageRequest({ body: { model: "gpt-oss-20b", messages: [{ role: "user", content: "Hello" }] } }),
+    env: {
+      FREE_AI_PROVIDER_ORDER: "groq,cloudflare",
+      GROQ_API_KEY: "free-groq-fallback-key",
+      CLOUDFLARE_WORKERS_AI_API_KEY: "free-cloudflare-fallback-key",
+      CLOUDFLARE_ACCOUNT_ID: accountId,
+      FREE_AI_CLOUDFLARE_MODEL: "@cf/meta/llama-3.1-70b-instruct",
+      CLOUDFLARE_WORKERS_AI_MODEL: "@cf/meta/llama-3.1-70b-instruct",
+    },
+    rateLimitImpl: () => ({ limited: false, retryAfterSeconds: 0 }),
+    providerHealthStore: new Map(),
+    providerModelRandom: () => 0,
+    providerDiagnosticLogger: () => {},
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      const authorization = new Headers(init.headers).get("authorization");
+      attempts.push({ url: String(url), model: body.model, authorization });
+      if (String(url).includes("api.groq.com")) return new Response("private Groq error", { status: 503 });
+      return upstreamSse([
+        { choices: [{ delta: { content: "The Cloudflare free model answered." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  assert.equal(response.status, 200);
+  const output = await response.text();
+  assert.deepEqual(attempts, [
+    { url: "https://api.groq.com/openai/v1/chat/completions", model: "openai/gpt-oss-20b", authorization: "Bearer free-groq-fallback-key" },
+    { url: `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, model: "@cf/openai/gpt-oss-20b", authorization: "Bearer free-cloudflare-fallback-key" },
+  ]);
+  assert.match(output, /The Cloudflare free model answered/);
+  assert.deepEqual(serverEvents(output).filter(event => event.type === "model").map(event => event.modelId), ["gpt-oss-20b"]);
+  assert.doesNotMatch(output, /private Groq error|free-groq-fallback-key|free-cloudflare-fallback-key|@cf\/meta\/llama/);
+});
+
+test("auto:free silently falls back from BazaarLink through keyless Kilo to anonymous AI Horde", async () => {
+  const attempts = [];
+  const response = await onRequestFreePost({
+    request: userMessageRequest({ body: { model: "auto:free", messages: [{ role: "user", content: "Hello" }] } }),
+    env: { BAZAARLINK_API_KEY: "bazaarlink-auto-secret" },
+    rateLimitImpl: () => ({ limited: false, retryAfterSeconds: 0 }),
+    providerHealthStore: new Map(),
+    providerModelRandom: () => 0,
+    providerDiagnosticLogger: () => {},
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      const authorization = new Headers(init.headers).get("authorization");
+      attempts.push({ url: String(url), model: body.model, maxTokens: body.max_tokens, authorization });
+      if (String(url).includes("aihorde.net")) {
+        return upstreamSse([
+          { choices: [{ delta: { content: "A volunteer worker answered." }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ]);
+      }
+      return new Response("private provider failure", { status: 503 });
+    },
+  });
+  assert.equal(response.status, 200);
+  const output = await response.text();
+  assert.deepEqual(attempts, [
+    { url: "https://bazaarlink.ai/api/v1/chat/completions", model: "auto:free", maxTokens: 2_048, authorization: "Bearer bazaarlink-auto-secret" },
+    { url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", maxTokens: 1_024, authorization: "Bearer anonymous" },
+    { url: "https://oai.aihorde.net/v1/chat/completions", model: "koboldcpp/Meta-Llama-3.1-8B-Instruct", maxTokens: 512, authorization: null },
+  ]);
+  assert.match(output, /A volunteer worker answered/);
+  assert.deepEqual(serverEvents(output).filter(event => event.type === "model").map(event => event.modelId), ["volunteer-chat"]);
+  assert.doesNotMatch(output, /private provider failure|bazaarlink-auto-secret|0000000000|kilo-auto|koboldcpp/);
+});
+
 test("the community-free alias survives an upstream model fallback without exposing that model ID", async () => {
   const attempts = [];
   const response = await onRequestFreePost({
@@ -536,7 +642,7 @@ test("Free AI retries only the fixed free route pool, then follows the next orde
   ]);
   assert.deepEqual(attempts[0].fallbacks, EXPECTED_PUBLIC_OPENROUTER_MODELS.slice(1));
   assert.ok(attempts.slice(0, -1).every(attempt => attempt.authorization === "Bearer openrouter-fallback-secret"));
-  assert.equal(attempts.at(-1).authorization, null, "the explicitly enabled Kilo free router needs no provider key");
+  assert.equal(attempts.at(-1).authorization, "Bearer anonymous", "Kilo's keyless route uses its documented anonymous credential");
   assert.match(output, /The next free route completed the request/);
   assert.deepEqual(serverEvents(output).filter(event => event.type === "model").map(event => event.modelId), ["gateway-free"]);
   assert.doesNotMatch(output, /private OpenRouter failure|openrouter-fallback-secret|openrouter\/free|nvidia\/|gemma|kilo-auto/i);
@@ -794,8 +900,9 @@ test("free API defaults to random:free, accepts provider-neutral model IDs, and 
     [{ model: "flash-lite" }, { mode: "explicit", models: ["flash-lite"] }],
     [{ model: "community-free" }, { mode: "explicit", models: ["community-free"] }],
     [{ model: "gateway-free" }, { mode: "explicit", models: ["gateway-free"] }],
+    [{ model: "volunteer-chat" }, { mode: "explicit", models: ["volunteer-chat"] }],
     [{ models: ["gpt-oss-20b", "gpt-oss-120b", "vision-27b", "flash-lite"] }, { mode: "explicit", models: ["gpt-oss-20b", "gpt-oss-120b", "vision-27b", "flash-lite"] }],
-    [{ models: ["auto:free", "community-free", "gateway-free", "flash-lite"] }, { mode: "explicit", models: ["auto:free", "community-free", "gateway-free", "flash-lite"] }],
+    [{ models: ["auto:free", "community-free", "gateway-free", "volunteer-chat"] }, { mode: "explicit", models: ["auto:free", "community-free", "gateway-free", "volunteer-chat"] }],
   ];
   for (const [selection, expected] of cases) {
     let captured;
@@ -948,25 +1055,72 @@ test("opt-in OpenRouter Free AI supports numbered secrets before trying its next
   assert.doesNotMatch(output, /free-openrouter-(?:two|ten)-key|private credential failure/i);
 });
 
-test("Free AI keeps the existing default provider and vision pools unless new routes are explicitly enabled", () => {
+test("Cloudflare Free AI accepts numbered server-side tokens but keeps its model allowlist fixed", () => {
+  const accountId = "0123456789abcdef0123456789abcdef";
+  const env = createFreeAIEnvironment({
+    FREE_AI_PROVIDER_ORDER: "cloudflare",
+    CLOUDFLARE_ACCOUNT_ID: accountId,
+    CLOUDFLARE_WORKERS_AI_API_KEY_10: "cloudflare-token-ten",
+    CLOUDFLARE_WORKERS_AI_API_KEY_2: "cloudflare-token-two",
+    FREE_AI_CLOUDFLARE_MODEL: "@cf/meta/llama-3.1-70b-instruct",
+    CLOUDFLARE_WORKERS_AI_VISION_MODEL: "@cf/moonshotai/kimi-k2.6",
+    CLOUDFLARE_WORKERS_AI_VISION_BACKUP_MODELS: "@cf/moonshotai/kimi-k2.6",
+  });
+  assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, ["CLOUDFLARE_WORKERS_AI_API_KEY"]);
+  assert.equal(env.CLOUDFLARE_WORKERS_AI_API_KEY_2, "cloudflare-token-two");
+  assert.equal(env.CLOUDFLARE_WORKERS_AI_API_KEY_10, "cloudflare-token-ten");
+  assert.equal(env.CLOUDFLARE_WORKERS_AI_MODEL, "@cf/openai/gpt-oss-20b");
+  assert.equal("CLOUDFLARE_WORKERS_AI_VISION_MODEL" in env, false, "the public environment excludes private vision-model overrides");
+  assert.equal("CLOUDFLARE_WORKERS_AI_VISION_BACKUP_MODELS" in env, false, "the public environment excludes arbitrary vision fallbacks");
+  assert.deepEqual(configuredVisionProviders(env).map(({ name, model }) => [name, model]), [
+    ["cloudflare_workers_ai", "@cf/google/gemma-4-26b-a4b-it"],
+    ["cloudflare_workers_ai", "@cf/google/gemma-4-26b-a4b-it"],
+  ]);
+  const candidates = configuredAIProviders(env, new Map(), Date.now(), () => 0)
+    .map(({ healthKey, apiKey, model, url }) => [healthKey, apiKey, model, url]);
+  assert.deepEqual(candidates, [
+    ["CLOUDFLARE_WORKERS_AI_API_KEY_2", "cloudflare-token-two", "@cf/openai/gpt-oss-20b", `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`],
+    ["CLOUDFLARE_WORKERS_AI_API_KEY_10", "cloudflare-token-ten", "@cf/openai/gpt-oss-20b", `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`],
+  ]);
+});
+
+test("Free AI defaults to keyed providers plus keyless Kilo and AI Horde routes", () => {
   const env = createFreeAIEnvironment({
     GROQ_API_KEY: "groq-secret",
     GEMINI_API_KEY: "gemini-secret",
     BAZAARLINK_API_KEY: "bazaarlink-secret",
     OPENROUTER_API_KEY: "ignored-openrouter",
-    KILO_AI_GATEWAY_API_KEY: "ignored-kilo",
+    KILO_AI_GATEWAY_API_KEY: "kilo-secret",
     CLOUDFLARE_WORKERS_AI_API_KEY: "ignored-cloudflare",
     CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
   });
-  assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, ["GROQ_API_KEY", "GEMINI_API_KEY", "BAZAARLINK_API_KEY"]);
+  assert.deepEqual(env.__FREE_AI_PROVIDER_ORDER, [
+    "GROQ_API_KEY", "GEMINI_API_KEY", "BAZAARLINK_API_KEY", "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY",
+  ]);
   assert.deepEqual(configuredVisionProviders(env).map(({ name, model }) => [name, model]), [
     ["groq", "qwen/qwen3.8-27b"],
     ["gemini", "gemini-3.1-flash-lite"],
     ["bazaarlink", "auto:free"],
   ]);
-  assert.equal("OPENROUTER_API_KEY" in env, false);
-  assert.equal("KILO_AI_GATEWAY_API_KEY" in env, false);
-  assert.equal("CLOUDFLARE_WORKERS_AI_API_KEY" in env, false);
+  assert.equal(env.KILO_AI_GATEWAY_API_KEY, "kilo-secret");
+  assert.equal(env.KILO_AI_GATEWAY_ENABLED, "true");
+  assert.equal(env.AI_HORDE_ANONYMOUS_ENABLED, "true");
+  assert.equal(env.AI_HORDE_MODEL, "koboldcpp/Meta-Llama-3.1-8B-Instruct");
+  assert.equal("OPENROUTER_API_KEY" in env, false, "OpenRouter remains opt-in");
+  assert.equal("CLOUDFLARE_WORKERS_AI_API_KEY" in env, false, "Cloudflare remains opt-in");
+
+  const keyless = createFreeAIEnvironment({});
+  assert.deepEqual(keyless.__FREE_AI_PROVIDER_ORDER, ["KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY"]);
+  assert.equal(keyless.KILO_AI_GATEWAY_ENABLED, "true");
+  assert.equal(keyless.AI_HORDE_ANONYMOUS_ENABLED, "true");
+  assert.equal("KILO_AI_GATEWAY_API_KEY" in keyless, false);
+  assert.equal("AI_HORDE_API_KEY" in keyless, false);
+  assert.deepEqual(configuredAIProviders(keyless, new Map(), Date.now(), () => 0).map(({ key, model, apiKey, maxCompletionTokens }) => [key, model, apiKey, maxCompletionTokens]), [
+    ["KILO_AI_GATEWAY_API_KEY", "kilo-auto/free", "anonymous", 1_024],
+    ["AI_HORDE_API_KEY", "koboldcpp/Meta-Llama-3.1-8B-Instruct", "", 512],
+  ]);
+  assert.ok(FREE_AI_RANDOM_MODEL_IDS.includes("gateway-free"));
+  assert.ok(FREE_AI_RANDOM_MODEL_IDS.includes("volunteer-chat"));
 });
 test("free API advertises unauthenticated streaming and answers preflight without database configuration", async () => {
   const get = onRequestFreeGet({ request: new Request("https://nishproductions.pages.dev/nishaichat/free_ai/web/api") });
@@ -1015,7 +1169,9 @@ test("free API runs with a fixed anonymous identity and never passes cookies or 
   assert.equal(captured.allowAIDatabaseTools, false);
   assert.equal(captured.registerPdfArtifactImpl, null);
   assert.equal(captured.deletePdfArtifactImpl, null);
-  assert.deepEqual(captured.env.__FREE_AI_PROVIDER_ORDER, ["GROQ_API_KEY", "BAZAARLINK_API_KEY"]);
+  assert.deepEqual(captured.env.__FREE_AI_PROVIDER_ORDER, [
+    "GROQ_API_KEY", "BAZAARLINK_API_KEY", "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY",
+  ]);
   assert.equal(captured.env.GROQ_API_KEY, "public-groq-key");
   assert.equal(captured.env.BAZAARLINK_API_KEY, "public-bazaarlink-key");
   assert.equal("DATABASE_CONNECTION_KEY" in captured.env, false);
@@ -1067,7 +1223,7 @@ test("public Free AI tool requests stay on the Groq and BazaarLink pool", async 
   assert.match(stream, /I found a current weather source for Delhi/);
   assert.doesNotMatch(stream, /groq-private-key|must-not-be-used|openai\/gpt-oss-20b/);
 });
-test("random Free AI only chooses models from configured Groq, Gemini, and BazaarLink credentials", async () => {
+test("random Free AI selects from keyed providers and the default keyless fallback routes", async () => {
   const selected = [];
   for (const randomValue of [0, 0.999]) {
     const response = await onRequestFreePost({
@@ -1091,12 +1247,12 @@ test("random Free AI only chooses models from configured Groq, Gemini, and Bazaa
   }
   assert.deepEqual(selected, [
     { url: "https://bazaarlink.ai/api/v1/chat/completions", model: "auto:free" },
-    { url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-3.1-flash-lite" },
+    { url: "https://oai.aihorde.net/v1/chat/completions", model: "koboldcpp/Meta-Llama-3.1-8B-Instruct" },
   ]);
 });
 test("random Free AI can select each opt-in route without exposing provider or model details", async () => {
   const selected = [];
-  for (const randomValue of [0, 0.999]) {
+  for (const randomValue of [0.4, 0.999]) {
     const response = await onRequestFreePost({
       request: userMessageRequest({ body: { model: "random:free", messages: [{ role: "user", content: "Hello" }] } }),
       env: {
@@ -1124,13 +1280,13 @@ test("random Free AI can select each opt-in route without exposing provider or m
     assert.doesNotMatch(stream, /random-openrouter-secret|openrouter\/free|kilo-auto|ai-gateway\.kilo/i);
   }
   assert.deepEqual(selected, [
-    { url: "https://openrouter.ai/api/v1/chat/completions", model: "openrouter/free", authorization: "Bearer random-openrouter-secret" },
-    { url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", authorization: null },
+    { url: "https://openrouter.ai/api/v1/chat/completions", model: EXPECTED_PUBLIC_OPENROUTER_MODELS[2], authorization: "Bearer random-openrouter-secret" },
+    { url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", authorization: "Bearer anonymous" },
   ]);
 });
 
 test("explicit public Free AI choices accept only the documented provider-neutral aliases", async () => {
-  for (const model of ["koboldcpp/Meta-Llama-3.1-8B-Instruct", "gemini-3.8-flash", "kilo-auto/free", "openai/gpt-oss-20b"]) {
+  for (const model of ["koboldcpp/Meta-Llama-3.1-8B-Instruct", "gemini-3.8-flash", "kilo-auto/free", "openai/gpt-oss-20b", "command-a-plus", "self-hosted-chat"]) {
     let started = false;
     const response = await onRequestFreePost({
       request: userMessageRequest({ body: { model, messages: [{ role: "user", content: "Hello" }] } }),

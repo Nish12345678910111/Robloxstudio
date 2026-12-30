@@ -51,6 +51,13 @@ export const FREE_AI_MODEL_CATALOG = Object.freeze([
     random: true,
     vision: false,
   }),
+  Object.freeze({
+    id: "volunteer-chat",
+    label: "Volunteer Worker Pool",
+    description: "Free community inference with anonymous access and no account or key. Anonymous requests have lower queue priority, and online workers can change.",
+    random: true,
+    vision: false,
+  }),
 ]);
 
 export const FREE_AI_MODEL_IDS = Object.freeze(FREE_AI_MODEL_CATALOG.map(model => model.id));

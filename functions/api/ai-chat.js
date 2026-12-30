@@ -60,13 +60,18 @@ const AI_PROVIDERS = [
   { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", backupModelsKey: "BAZAARLINK_BACKUP_MODELS", url: "https://bazaarlink.ai/api/v1/chat/completions", model: AI_MODEL, modelPool: [AI_MODEL], freeModelPool: [AI_MODEL], modelAvailability: "dynamic_router", priority: 6 },
   // Kilo's free router permits unauthenticated requests; authenticated chat
   // opts in with KILO_AI_GATEWAY_ENABLED, while Free AI has its own allowlist.
-  { key: "KILO_AI_GATEWAY_API_KEY", anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED", modelKey: "KILO_AI_GATEWAY_MODEL", backupModelsKey: "KILO_AI_GATEWAY_BACKUP_MODELS", url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", modelPool: ["kilo-auto/free"], freeModelPool: ["kilo-auto/free"], modelAvailability: "dynamic_free_router", priority: 7 },
+  { key: "KILO_AI_GATEWAY_API_KEY", anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED", anonymousApiKey: "anonymous", modelKey: "KILO_AI_GATEWAY_MODEL", backupModelsKey: "KILO_AI_GATEWAY_BACKUP_MODELS", url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", modelPool: ["kilo-auto/free"], freeModelPool: ["kilo-auto/free"], modelAvailability: "dynamic_free_router", maxCompletionTokens: 1_024, priority: 7 },
   // The public Horde chat front documents the anonymous key and OpenAI-style API.
   // Keep it last: worker availability and function-calling support can vary.
-  { key: "AI_HORDE_API_KEY", anonymousEnabledKey: "AI_HORDE_ANONYMOUS_ENABLED", anonymousApiKey: "0000000000", modelKey: "AI_HORDE_MODEL", backupModelsKey: "AI_HORDE_BACKUP_MODELS", url: "https://oai.aihorde.net/v1/chat/completions", model: DEFAULT_AI_HORDE_MODEL, maxCompletionTokens: 512, modelAvailability: "dynamic_workers", priority: 8 },
+  { key: "AI_HORDE_API_KEY", anonymousEnabledKey: "AI_HORDE_ANONYMOUS_ENABLED", modelKey: "AI_HORDE_MODEL", backupModelsKey: "AI_HORDE_BACKUP_MODELS", url: "https://oai.aihorde.net/v1/chat/completions", model: DEFAULT_AI_HORDE_MODEL, modelPool: [DEFAULT_AI_HORDE_MODEL], freeModelPool: [DEFAULT_AI_HORDE_MODEL], maxCompletionTokens: 512, modelAvailability: "dynamic_workers", priority: 8 },
 ];
 const MAIN_CHAT_PROVIDER_KEYS = new Set([
   "GROQ_API_KEY", "BAZAARLINK_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY",
+  "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY",
+]);
+// Keep authenticated website chat on each adapter's explicit freeModelPool; ignore paid model overrides and backups.
+const MAIN_CHAT_FREE_PROVIDER_ORDER = Object.freeze([
+  "GROQ_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "BAZAARLINK_API_KEY",
   "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY",
 ]);
 const FREE_AI_FUNCTION_CALLING_BY_PROVIDER = Object.freeze({
@@ -1824,6 +1829,7 @@ function configuredProviderModels(env, provider, randomImpl = Math.random) {
   const isValidModel = model => typeof model === "string" && model.length > 0 && model.length <= 160 && !/[\s\u0000-\u001f]/.test(model) && !deprecatedModels?.has(model);
   const requestedPrimary = String(env?.[provider.modelKey] || "").trim();
   const primary = isValidModel(requestedPrimary) ? requestedPrimary : provider.model;
+  if (!isValidModel(primary)) return [];
   const freeProviderOrder = Array.isArray(env?.__FREE_AI_PROVIDER_ORDER) ? env.__FREE_AI_PROVIDER_ORDER : [];
   const useFreeModelPool = freeProviderOrder.includes(provider.key) && Array.isArray(provider.freeModelPool);
   if (useFreeModelPool) {
@@ -1922,16 +1928,27 @@ function selectFreeAIProviderCandidates(providers, modelSelection, randomImpl = 
   for (const publicModel of FREE_AI_MODEL_IDS) {
     const target = FREE_AI_PUBLIC_MODEL_TARGETS[publicModel];
     if (!target) continue;
-    const upstreamModels = new Set(freeAIUpstreamModels(target));
-    const candidates = providers.filter(provider => provider.key === target.providerKey && upstreamModels.has(provider.model));
+    const routes = freeAIUpstreamTargets(target);
+    const candidates = providers.filter(provider => routes.some(route =>
+      route.providerKey === provider.key && (route.dynamicModel || route.upstreamModel === provider.model)));
     if (candidates.length) candidatesByPublicModel.set(publicModel, candidates);
   }
   const selectedModels = modelSelection?.mode === "explicit"
     ? modelSelection.models.filter(model => candidatesByPublicModel.has(model))
     : rotateModelCandidates(FREE_AI_RANDOM_MODEL_IDS.filter(model => candidatesByPublicModel.has(model)), randomImpl);
   // A selected model may have an arbitrary number of credential slots. Keep
-  // every key in the retry chain before moving on to the next model fallback.
-  return selectedModels.flatMap(model => candidatesByPublicModel.get(model) || []);
+  // every key in the retry chain, but do not retry the same provider credential
+  // and upstream model merely because it is reachable through another alias.
+  const candidates = [];
+  const seenCandidateIds = new Set();
+  for (const model of selectedModels) {
+    for (const provider of candidatesByPublicModel.get(model) || []) {
+      if (seenCandidateIds.has(provider.candidateId)) continue;
+      seenCandidateIds.add(provider.candidateId);
+      candidates.push(provider);
+    }
+  }
+  return candidates;
 }
 
 export function getAIProviderHealthSnapshot(healthStore = AI_PROVIDER_HEALTH) {
@@ -1960,7 +1977,11 @@ export function getAIProviderHealthSnapshot(healthStore = AI_PROVIDER_HEALTH) {
 }
 
 export function configuredNishAIChatProviders(env, healthStore = AI_PROVIDER_HEALTH, now = Date.now(), randomImpl = Math.random) {
-  return configuredAIProviders(env, healthStore, now, randomImpl)
+  const freeOnlyEnv = {
+    ...env,
+    __FREE_AI_PROVIDER_ORDER: MAIN_CHAT_FREE_PROVIDER_ORDER,
+  };
+  return configuredAIProviders(freeOnlyEnv, healthStore, now, randomImpl)
     .filter(provider => MAIN_CHAT_PROVIDER_KEYS.has(provider.key));
 }
 
@@ -6814,7 +6835,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
         }).then(completion => {
           if (typeof completion?.content === "string" && completion.content.trim()) lastAssistantCompletionText = completion.content;
           const publicModelId = freeAIModelSelection?.mode === "explicit"
-            ? FREE_AI_PUBLIC_MODEL_ID_BY_UPSTREAM[`${completion.providerKey}:${completion.model}`]
+            ? freeAIPublicModelId(completion.providerKey, completion.model)
             : "";
           if (publicModelId) emit(controller, { type: "model", modelId: publicModelId });
           return completion;
@@ -7263,8 +7284,23 @@ export function onRequestFreeOptions({ request }) {
 // Public aliases may cover a fixed upstream pool so a route can fail over among
 // only its explicitly approved free targets without exposing those IDs.
 const FREE_AI_PUBLIC_MODEL_TARGETS = Object.freeze({
-  "auto:free": Object.freeze({ providerKey: "BAZAARLINK_API_KEY", upstreamModel: "auto:free" }),
-  "gpt-oss-20b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-20b" }),
+  "auto:free": Object.freeze({
+    providerKey: "BAZAARLINK_API_KEY",
+    upstreamModel: "auto:free",
+    upstreamTargets: Object.freeze([
+      Object.freeze({ providerKey: "BAZAARLINK_API_KEY", upstreamModel: "auto:free" }),
+      Object.freeze({ providerKey: "KILO_AI_GATEWAY_API_KEY", upstreamModel: "kilo-auto/free" }),
+      Object.freeze({ providerKey: "AI_HORDE_API_KEY", dynamicModel: true }),
+    ]),
+  }),
+  "gpt-oss-20b": Object.freeze({
+    providerKey: "GROQ_API_KEY",
+    upstreamModel: "openai/gpt-oss-20b",
+    upstreamTargets: Object.freeze([
+      Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-20b" }),
+      Object.freeze({ providerKey: "CLOUDFLARE_WORKERS_AI_API_KEY", upstreamModel: "@cf/openai/gpt-oss-20b" }),
+    ]),
+  }),
   "gpt-oss-120b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: "openai/gpt-oss-120b" }),
   "vision-27b": Object.freeze({ providerKey: "GROQ_API_KEY", upstreamModel: GROQ_FREE_VISION_MODEL }),
   "flash-lite": Object.freeze({ providerKey: "GEMINI_API_KEY", upstreamModel: "gemini-3.1-flash-lite" }),
@@ -7274,19 +7310,32 @@ const FREE_AI_PUBLIC_MODEL_TARGETS = Object.freeze({
     upstreamModels: OPENROUTER_FREE_MODELS,
   }),
   "gateway-free": Object.freeze({ providerKey: "KILO_AI_GATEWAY_API_KEY", upstreamModel: "kilo-auto/free" }),
+  "volunteer-chat": Object.freeze({ providerKey: "AI_HORDE_API_KEY", dynamicModel: true }),
 });
-function freeAIUpstreamModels(target) {
-  return Array.isArray(target?.upstreamModels) ? target.upstreamModels : [target?.upstreamModel].filter(Boolean);
+function freeAIUpstreamTargets(target) {
+  if (!target) return [];
+  if (target.dynamicModel) return [{ providerKey: target.providerKey, dynamicModel: true }];
+  if (Array.isArray(target.upstreamTargets)) return target.upstreamTargets;
+  const models = Array.isArray(target.upstreamModels) ? target.upstreamModels : [target.upstreamModel].filter(Boolean);
+  return models.map(upstreamModel => ({ providerKey: target.providerKey, upstreamModel }));
 }
 const FREE_AI_PUBLIC_MODEL_TARGETS_BY_UPSTREAM = Object.freeze(Object.fromEntries(
-  Object.values(FREE_AI_PUBLIC_MODEL_TARGETS).flatMap(target => freeAIUpstreamModels(target)
-    .map(model => [`${target.providerKey}:${model}`, target])),
+  Object.values(FREE_AI_PUBLIC_MODEL_TARGETS).flatMap(target => freeAIUpstreamTargets(target)
+    .filter(route => route.upstreamModel)
+    .map(route => [`${route.providerKey}:${route.upstreamModel}`, target])),
 ));
 const FREE_AI_PUBLIC_MODEL_ID_BY_UPSTREAM = Object.freeze(Object.fromEntries(
-  Object.entries(FREE_AI_PUBLIC_MODEL_TARGETS).flatMap(([publicModelId, target]) => freeAIUpstreamModels(target)
-    .map(model => [`${target.providerKey}:${model}`, publicModelId])),
+  Object.entries(FREE_AI_PUBLIC_MODEL_TARGETS).flatMap(([publicModelId, target]) => freeAIUpstreamTargets(target)
+    .filter(route => route.upstreamModel)
+    .map(route => [`${route.providerKey}:${route.upstreamModel}`, publicModelId])),
 ));
-const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["groq", "gemini", "bazaarlink"]);
+function freeAIPublicModelId(providerKey, model) {
+  const mapped = FREE_AI_PUBLIC_MODEL_ID_BY_UPSTREAM[`${providerKey}:${model}`];
+  if (mapped) return mapped;
+  return Object.entries(FREE_AI_PUBLIC_MODEL_TARGETS)
+    .find(([, target]) => target.dynamicModel && target.providerKey === providerKey)?.[0] || "";
+}
+const DEFAULT_FREE_AI_PROVIDER_ORDER = Object.freeze(["groq", "gemini", "bazaarlink", "kilo", "aihorde"]);
 const FREE_AI_PROVIDER_CONFIG = Object.freeze({
   groq: {
     key: "GROQ_API_KEY",
@@ -7307,6 +7356,15 @@ const FREE_AI_PROVIDER_CONFIG = Object.freeze({
     defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["flash-lite"].upstreamModel,
     backupPrefix: "GEMINI",
     modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["flash-lite"].upstreamModel]),
+  },
+  cloudflare: {
+    key: "CLOUDFLARE_WORKERS_AI_API_KEY",
+    accountIdKey: "CLOUDFLARE_ACCOUNT_ID",
+    modelKey: "CLOUDFLARE_WORKERS_AI_MODEL",
+    modelOverrideKey: "FREE_AI_CLOUDFLARE_MODEL",
+    defaultModel: "@cf/openai/gpt-oss-20b",
+    backupPrefix: "CLOUDFLARE_WORKERS_AI",
+    modelAllowlist: Object.freeze(["@cf/openai/gpt-oss-20b"]),
   },
   bazaarlink: {
     key: "BAZAARLINK_API_KEY",
@@ -7331,6 +7389,14 @@ const FREE_AI_PROVIDER_CONFIG = Object.freeze({
     defaultModel: FREE_AI_PUBLIC_MODEL_TARGETS["gateway-free"].upstreamModel,
     backupPrefix: "KILO_AI_GATEWAY",
     modelAllowlist: Object.freeze([FREE_AI_PUBLIC_MODEL_TARGETS["gateway-free"].upstreamModel]),
+  },
+  aihorde: {
+    key: "AI_HORDE_API_KEY",
+    anonymousEnabledKey: "AI_HORDE_ANONYMOUS_ENABLED",
+    modelKey: "AI_HORDE_MODEL",
+    defaultModel: DEFAULT_AI_HORDE_MODEL,
+    backupPrefix: "AI_HORDE",
+    modelAllowlist: Object.freeze([DEFAULT_AI_HORDE_MODEL]),
   },
 });
 const FREE_AI_PROVIDER_IDS = new Set(Object.keys(FREE_AI_PROVIDER_CONFIG));
@@ -7383,10 +7449,24 @@ export function createFreeAIEnvironment(env = {}) {
     const config = FREE_AI_PROVIDER_CONFIG[provider];
     const credentials = configuredProviderApiKeys(env, config.key);
     if (!credentials.length && !config.anonymousEnabledKey) continue;
+
+    const accountId = config.accountIdKey ? String(env?.[config.accountIdKey] || "").trim() : "";
+    if (config.accountIdKey && !/^[a-f0-9]{32}$/i.test(accountId)) continue;
+
+    let selectedModel;
+    if (config.dynamicModel) {
+      const requestedModel = config.modelOverrideKey ? env?.[config.modelOverrideKey] : env?.[config.modelKey];
+      selectedModel = safeFreeModel(requestedModel, config.defaultModel || "");
+      if (!selectedModel) continue;
+    } else {
+      const requestedModel = config.modelOverrideKey ? env?.[config.modelOverrideKey] : undefined;
+      selectedModel = safeAllowedFreeModel(requestedModel, config.defaultModel, config.modelAllowlist);
+    }
+
     for (const credential of credentials) freeEnv[credential.envKey] = credential.apiKey;
     if (config.anonymousEnabledKey) freeEnv[config.anonymousEnabledKey] = "true";
-    const requestedModel = config.modelOverrideKey ? env?.[config.modelOverrideKey] : undefined;
-    freeEnv[config.modelKey] = safeAllowedFreeModel(requestedModel, config.defaultModel, config.modelAllowlist);
+    if (config.accountIdKey) freeEnv[config.accountIdKey] = accountId;
+    freeEnv[config.modelKey] = selectedModel;
     clearProviderBackups(freeEnv, config.backupPrefix);
     freeEnv.__FREE_AI_PROVIDER_ORDER.push(config.key);
   }
