@@ -100,7 +100,7 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.doesNotMatch(page, /Answer \$\{phase\}|<span>Answer<\/span>/);
   assert.match(page, /const appendBlock = block => \{/);
   assert.match(page, /appendBlock\(\{ id: makeId\(\), attemptId, type, text: "" \}\)/);
-  assert.match(page, /className=\{`temp-ai-tool-group\$\{running \? " is-running" : " is-settled"\}`\}/);
+  assert.match(page, /className=\{`temp-ai-tool-group\$\{active \? " is-running" : " is-settled"\}`\}/);
   assert.match(page, /Steps complete/);
   assert.match(page, /\{tools\.length\} tool \{tools\.length === 1 \? "step" : "steps"\}/);
   assert.doesNotMatch(page, /AI activity log|visible tool|Private internal reasoning is not displayed|<h4>Commands<\/h4>/);

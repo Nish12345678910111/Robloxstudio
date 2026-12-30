@@ -210,5 +210,6 @@ test("continuation targets only the latest interrupted task and keeps its exact 
   assert.ok(history.some(message => message.role === "user" && message.content.includes("Prepare a detailed quarterly report.")));
   assert.ok(history.some(message => message.role === "assistant" && message.content.includes("remaining sections are being assembled")));
   assert.ok(history.at(-1).role === "user" && history.at(-1).content.includes("Continue the most recent task"));
+  assert.equal(history.slice(0, -1).some(message => message.role === "user" && isContinuationRequest(message.content)), false, "old Continue turns are removed from prior task intent");
   assert.equal(history.some(message => message.content.includes("Create an old report")), false);
 });

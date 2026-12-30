@@ -5,6 +5,7 @@ const ACTION_LABELS = Object.freeze({
   create_pull_request: "Create pull request",
   issue_comment: "Post issue comment",
   create_folder: "Create folder (.gitkeep)",
+  workflow_dispatch: "Run GitHub Actions workflow",
 });
 
 function readableDate(value) {
@@ -26,6 +27,8 @@ export default function GitHubApprovalPreview({ proposal, busy = false, onDecide
   const waiting = status === "pending";
   const action = ACTION_LABELS[proposal.action] || "GitHub write";
   const isFile = proposal.action === "file_edit" || proposal.action === "file_delete" || proposal.action === "create_folder";
+  const isWorkflowDispatch = proposal.action === "workflow_dispatch";
+  const workflowInputs = preview.inputs && typeof preview.inputs === "object" && !Array.isArray(preview.inputs) ? preview.inputs : {};
 
   return <article className={`temp-ai-github-approval${waiting ? " is-pending" : " is-settled"}`} aria-label={`GitHub approval preview: ${action}`}>
     <header>
@@ -41,6 +44,15 @@ export default function GitHubApprovalPreview({ proposal, busy = false, onDecide
       {preview.title && <p><b>Title</b><span>{preview.title}</span></p>}
       {Number.isSafeInteger(Number(preview.issueNumber)) && <p><b>Issue</b><span>#{Number(preview.issueNumber)}</span></p>}
       {preview.folder && <p><b>Folder</b><span>{preview.folder} (adds .gitkeep)</span></p>}
+      {isWorkflowDispatch && <>
+        <p><b>Workflow</b><span>{preview.workflowName || "Selected workflow"} · {preview.workflowPath || proposal.target}</span></p>
+        <p><b>Workflow ID</b><span>{String(preview.workflowId || "unknown")}</span></p>
+        <p><b>Branch</b><span>{preview.ref || "default branch"}</span></p>
+        {Object.keys(workflowInputs).length
+          ? <PreviewText label="Inputs to send" value={JSON.stringify(workflowInputs, null, 2)} />
+          : <p><b>Inputs</b><span>No dispatch input values</span></p>}
+        <p><b>Effect</b><span>Approval sends a workflow_dispatch request only. Check Actions run status; this preview does not mean the run completed.</span></p>
+      </>}
       {isFile && <>
         {preview.beforeTruncated === true && <small className="temp-ai-github-truncated">Existing content is shortened in this preview.</small>}
         <PreviewText label={proposal.action === "file_edit" && preview.isNewFile ? "New file" : "Current content"} value={preview.before || (preview.isNewFile ? "(new file)" : "")} />
@@ -48,12 +60,12 @@ export default function GitHubApprovalPreview({ proposal, busy = false, onDecide
         <PreviewText label={proposal.action === "file_delete" ? "After approval" : "Proposed content"} value={preview.after || preview.content || ""} />
       </>}
       {!isFile && typeof preview.body === "string" && preview.body && <PreviewText label={proposal.action === "issue_comment" ? "Comment to post" : "Description"} value={preview.body} />}
-      <p className="temp-ai-github-approval-expiry">{waiting ? `Preview expires ${readableDate(proposal.expiresAt)}. No repository change occurs unless you approve.` : "Approval status"}</p>
+      <p className="temp-ai-github-approval-expiry">{waiting ? `Preview expires ${readableDate(proposal.expiresAt)}. ${isWorkflowDispatch ? "No workflow run starts unless you approve." : "No repository change occurs unless you approve."}` : "Approval status"}</p>
       {!waiting && proposal.resultSummary && <p className="temp-ai-github-approval-result">{String(proposal.resultSummary).slice(0, 400)}</p>}
     </div>
     {waiting && <footer>
       <button type="button" className="temp-ai-github-cancel" disabled={busy} onClick={() => onDecide?.(proposal.id, "cancel")}>Cancel</button>
-      <button type="button" className="temp-ai-github-approve" disabled={busy} onClick={() => onDecide?.(proposal.id, "approve")}>{busy ? "Working…" : "Approve & execute"}</button>
+      <button type="button" className="temp-ai-github-approve" disabled={busy} onClick={() => onDecide?.(proposal.id, "approve")}>{busy ? "Working…" : isWorkflowDispatch ? "Approve & dispatch" : "Approve & execute"}</button>
     </footer>}
   </article>;
 }

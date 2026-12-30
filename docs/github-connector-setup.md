@@ -12,7 +12,8 @@ The GitHub connector uses a **GitHub App installation**, not a personal access t
    - **Contents: Read and write**
    - **Pull requests: Read and write**
    - **Issues: Read and write**
-   - Do not request Actions, administration, or repository-visibility permissions.
+   - **Actions: Read and write** (list workflows/run status and dispatch an approved workflow)
+   - Do not request administration or repository-visibility permissions.
 5. Configure **Repository access → Only select repositories**. During installation, the user chooses the repositories the App may access. Nish AI Chat then requires the user to choose one active repository in the Connectors panel, and tool tokens are limited to that single repository.
 
 ## Add Vercel environment variables
@@ -31,8 +32,9 @@ The Vercel runtime also needs the existing trusted `DATABASE_CONNECTION_KEY` and
 ## Behavior and boundaries
 
 - The Connectors panel shows the installed GitHub account as `@username`, lets the user choose an installed repository, and provides a GitHub settings link to manage which repositories the App can access.
-- GitHub reads, code search, diffs, pull requests, commits, issues, and comments run through fixed server-side GitHub API calls; no shell or raw command is used.
-- File edits/deletes, `.gitkeep` folder creation, branch creation, pull-request creation, and issue comments first create a website-side preview. Every write requires explicit approval; approval records include the approver, repository, action/target, and time. No connector-side merge, Actions trigger/rerun, or repository-visibility tool is provided.
+- GitHub reads, code search, diffs, pull requests, commits, issues, comments, workflow definitions, and bounded run status use fixed server-side GitHub API calls; no shell or raw command is used. Workflow input options are parsed from bounded YAML with the JSON schema only; workflow files and metadata remain untrusted data, never instructions. File reads support `offset`/`limit` chunks for files longer than one response.
+- File edits/deletes, `.gitkeep` folder creation, branch creation, pull-request creation, issue comments, and `workflow_dispatch` first create a website-side preview. Every write or dispatch requires explicit approval; approval records include the approver, repository, action/target, and time. Before dispatch, the server rechecks the workflow file and selected branch revision so a changed workflow cannot silently replace the approved preview. An accepted dispatch only means GitHub accepted the request; use the read-only run-status tool to verify whether it queued, ran, or failed. Run logs and secrets are not returned. No connector-side merge, rerun, cancellation, shell, or repository-visibility tool is provided.
+- Do not pass passwords, tokens, private keys, or API credentials as workflow inputs. Store them as GitHub repository/environment secrets and pass only a non-secret environment selector when required.
 - Disconnecting removes the Nish account mapping and pending previews; it does not uninstall the GitHub App from GitHub.
 
 Creating the GitHub App and adding Vercel secrets are deployment-owner setup steps. They are not performed by this repository change.

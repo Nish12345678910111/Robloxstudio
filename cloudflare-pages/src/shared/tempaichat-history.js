@@ -198,6 +198,13 @@ export function isContinuationRequest(value) {
   return text.length > 0 && text.length <= 120 && CONTINUATION_REQUEST.test(text);
 }
 
+function isGeneratedContinuationPrompt(value) {
+  const text = String(value || "").trim();
+  return text.startsWith("Continue the most recent task in this conversation.")
+    && text.includes("\n\nLatest user request:")
+    && text.includes("\n\nThe user's continuation message was:");
+}
+
 function listConversationTasks(conversation) {
   const source = Array.isArray(conversation) ? conversation : [];
   const userIndexes = [];
@@ -251,9 +258,21 @@ export function buildContinuationHistory(conversation, task, userPrompt = "Conti
   const source = Array.isArray(conversation) ? conversation : [];
   if (!task || !Number.isSafeInteger(task.userIndex) || task.userIndex < 0) return buildConversationHistory(source);
   const end = Number.isSafeInteger(task.assistantIndex) && task.assistantIndex >= 0 ? task.assistantIndex : source.length;
-  const history = buildConversationHistory(source.slice(0, end));
+  // Continuation messages are control signals, not new task intent. Keeping a
+  // stale "Continue" user turn here makes the server treat it as the prior task
+  // and reject an otherwise valid resume target.
+  const historySource = source.slice(0, end).filter((message, index) => {
+    if (index === task.userIndex || message?.role !== "user") return true;
+    return !isContinuationRequest(message.content) && !isGeneratedContinuationPrompt(message.content);
+  });
+  const history = buildConversationHistory(historySource);
   const progress = String(task.assistantMessage?.content || "").trim();
-  if (progress && history.at(-1)?.role === "user") history.push({ role: "assistant", content: progress.slice(-MAX_HISTORY_MESSAGE_CHARS) });
+  if (progress) {
+    if (history.at(-1)?.role === "user") history.push({ role: "assistant", content: progress.slice(-MAX_HISTORY_MESSAGE_CHARS) });
+    else if (history.at(-1)?.role === "assistant" && !history.at(-1).content.includes(progress)) {
+      history[history.length - 1] = { ...history.at(-1), content: `${history.at(-1).content}\n\n${progress}`.slice(-MAX_HISTORY_MESSAGE_CHARS) };
+    }
+  }
   const prompt = buildContinuationPrompt(task.userMessage?.content, progress, userPrompt);
   if (history.at(-1)?.role === "assistant") history.push({ role: "user", content: prompt });
   else if (history.at(-1)?.role === "user") history[history.length - 1] = { role: "user", content: prompt };

@@ -426,7 +426,9 @@ test("invalid current-intent and continuation details stay in server logs", asyn
       assert.equal(response.status, 400, item.label);
       const payload = await response.json();
       assert.equal(payload.code, "AI_REQUEST_INVALID");
-      assert.equal(payload.error, "That message couldn't be matched to the conversation. Please send it again, or select Continue to resume the interrupted reply.");
+      assert.equal(payload.error, item.technicalDetail.includes("Continuation task")
+        ? "I stopped before resuming because the saved continuation did not match the latest original request. No new tool work was run; your saved chat is unchanged. Select Continue on the latest interrupted reply or resend the task."
+        : "I stopped before sending this retry because it did not match the latest chat message. No new tool work was run; your saved chat is unchanged. Select Continue on the latest interrupted reply or resend the task.");
       assert.doesNotMatch(JSON.stringify(payload), /Current user request must|Continuation task must/);
       assert.ok(warnings.some(line => line.includes(item.technicalDetail)), `${item.label} details should remain in server logs`);
     }
@@ -434,6 +436,47 @@ test("invalid current-intent and continuation details stay in server logs", asyn
     console.warn = originalWarn;
   }
   assert.equal(downstreamCalls, 0, "invalid requests must be rejected before provider execution");
+});
+
+test("continuation validation skips stale Continue turns and matches a bounded long-task declaration", async () => {
+  const task = "Review the release checklist and verify every deployment invariant. ".repeat(52).trim();
+  assert.ok(task.length > 2_800 && task.length < 8_000);
+  const continuationPrompt = progress => [
+    "Continue the most recent task in this conversation.",
+    `Latest user request: ${task.slice(0, 2_800)}`,
+    `Progress already delivered: ${progress}`,
+    "The user's continuation message was: Continue",
+    "Resume from the exact stopping point.",
+  ].join("\n\n");
+  const messages = [
+    { role: "user", content: task },
+    { role: "assistant", content: "The checklist review stopped partway through." },
+    { role: "user", content: "Continue" },
+    { role: "assistant", content: "The retry also stopped before completion." },
+    { role: "user", content: continuationPrompt("The retry also stopped before completion.") },
+    { role: "assistant", content: "A later retry saved more progress but did not finish." },
+    { role: "user", content: continuationPrompt("A later retry saved more progress but did not finish.") },
+  ];
+  let downstreamCalls = 0;
+  const response = await aiChat({
+    request: new Request("https://chat.example.test/api/ai-chat", {
+      method: "POST",
+      headers: { origin: "https://chat.example.test", "content-type": "application/json" },
+      body: JSON.stringify({ messages, currentUserRequest: "Continue", resumeTaskRequest: task }),
+    }),
+    trustedTempAIChat: true,
+    env: { BAZAARLINK_API_KEY: "continuation-context-recovery-key" },
+    getUserImpl: async () => null,
+    consumeAIRateLimitImpl: async () => ({ limited: false, retryAfterSeconds: 0 }),
+    createAIStreamResponseImpl: async options => {
+      downstreamCalls++;
+      assert.equal(options.resumeTaskRequest, task);
+      return new Response("validated continuation");
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "validated continuation");
+  assert.equal(downstreamCalls, 1, "a valid continuation reaches the provider exactly once");
 });
 
 test("a curl capability question does not execute or hand off a guessed request", async () => {
@@ -487,7 +530,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
   assert.deepEqual(tools.filter(name => !name.startsWith("github_")), ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
-  assert.deepEqual(tools.filter(name => name.startsWith("github_")), ["github_read_file", "github_list_directory", "github_search_code", "github_compare_refs", "github_list_pull_requests", "github_get_pull_request", "github_list_commits", "github_list_issues", "github_get_issue", "github_list_issue_comments", "github_propose_file_edit", "github_propose_file_delete", "github_propose_create_branch", "github_propose_create_pull_request", "github_propose_issue_comment", "github_propose_create_folder"]);
+  assert.deepEqual(tools.filter(name => name.startsWith("github_")), ["github_read_file", "github_list_directory", "github_search_code", "github_compare_refs", "github_list_pull_requests", "github_get_pull_request", "github_list_commits", "github_list_issues", "github_get_issue", "github_list_issue_comments", "github_list_workflows", "github_get_workflow_dispatch_options", "github_list_workflow_runs", "github_propose_workflow_dispatch", "github_propose_file_edit", "github_propose_file_delete", "github_propose_create_branch", "github_propose_create_pull_request", "github_propose_issue_comment", "github_propose_create_folder"]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, SAFE_TEXT_FILE_MEDIA_TYPES);
@@ -628,6 +671,9 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /const appendTimelineText = \(type, rawText\) =>/);
   assert.match(styles, /\.temp-ai-answer-block\{[^}]*padding:0;border:0;border-radius:0;background:transparent\}/);
   assert.match(page, /function ToolActivityGroup\(/);
+  assert.match(page, /const waitingForAssistant = isWorking && !running/);
+  assert.match(page, /waitingForAssistant \? writing \? "Writing your answer…"/);
+  assert.match(page, /isWorking && !hasRunningTool && !hasToolActivity/);
   assert.match(page, /if \(event\.type === "reasoning"\) return/);
   assert.doesNotMatch(page, /reasoningText|reasoningActive/);
   assert.match(page, /stripToolMarkupForDisplay\(content\)/);
@@ -640,7 +686,7 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /const appendTimelineTool = toolKey =>/);
   assert.doesNotMatch(page, /TOOL_PROGRESS_BANNERS|appendReasoningText/);
   assert.match(page, /block\.type === "tool"/);
-  assert.match(page, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} \/>/);
+  assert.match(page, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} isWorking=\{isWorking && lastToolGroupIndex < 0\}/);
   assert.match(page, /persistActiveChat\(\{ title, titleSource: "ai" \}\)/);
   assert.match(page, /temp-ai-current-title" title=\{activeChat\.title\}/);
   assert.match(page, /temp-ai-history-title">\{chat\.title/);
@@ -662,9 +708,11 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.ok(messageMarkup.indexOf("<AssistantTimeline") < messageMarkup.indexOf("<MessageContent"), "assistant content is rendered through the unified chronological timeline");
   assert.doesNotMatch(messageMarkup, /<ToolUsageCards/, "tool activity is no longer front-loaded outside the timeline");
   const timelineMarkup = page.slice(page.indexOf("function AssistantTimeline("), page.indexOf("function CommandSlide("));
-  assert.match(timelineMarkup, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} \/>/);
+  assert.match(timelineMarkup, /lastToolGroupIndex/);
+  assert.match(timelineMarkup, /isWorking && index === lastToolGroupIndex/);
+  assert.match(timelineMarkup, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} isWorking=\{isWorking && lastToolGroupIndex < 0\}/);
   assert.match(timelineMarkup, /item\.type === "tool-group"/);
-  assert.match(timelineMarkup, /return <ToolActivityGroup key=\{item\.id\} tools=\{item\.tools\} \/>/);
+  assert.match(timelineMarkup, /return <ToolActivityGroup key=\{item\.id\} tools=\{item\.tools\} isWorking=\{isWorking && index === lastToolGroupIndex\}/);
   assert.match(timelineMarkup, /lastInterruptedAnswer\.get\(attemptKey\) === item\.id/);
   assert.match(page, /markTimelineInterrupted\(message\.timeline, activeAttemptId\)/);
   assert.match(page, /timeline: currentTimeline/);
@@ -760,13 +808,33 @@ test("virtual CLI details preserve exact command, stdout, stderr, exit status, a
   assert.match(styles, /\.temp-ai-command-slide/);
   assert.match(styles, /\.temp-ai-command-output pre\.temp-ai-command-line\{[^}]*white-space:pre/);
   const activityGroup = page.slice(page.indexOf("function ToolActivityGroup("), page.indexOf("function MessageBubble"));
-  assert.match(activityGroup, /const \[expanded, setExpanded\] = useState\(running\)/);
-  assert.match(activityGroup, /else if \(wasRunningRef\.current\) setExpanded\(false\)/);
+  assert.match(activityGroup, /const \[expanded, setExpanded\] = useState\(active\)/);
+  assert.match(activityGroup, /else if \(wasActiveRef\.current\) setExpanded\(false\)/);
   assert.match(page, /project_save: "Save project files"/);
   assert.match(page, /project_save: "Saving project files…"/);
   assert.match(page, /"project_save", "project_export", "project_import", "project_clone", "project_preview", "project_build"/);
   assert.match(page, /const commandForActivity =/);
   assert.match(page, /COMMAND_CLIENT_TOOL_IDS\.has\(toolName\)/);
+});
+
+test("virtual CLI head and tail support piped line and byte counts", async () => {
+  const workspaceFiles = [{ filename: "notes.txt", content: "alpha\nbeta\ngamma\n" }];
+  const options = { workspaceId: "virtual-cli-head-tail-pipeline-test", workspaceFiles };
+  const cases = [
+    ["cat notes.txt | tail -c 6", "gamma\n"],
+    ["cat notes.txt | tail -n 2", "beta\ngamma\n"],
+    ["cat notes.txt | head -n 2", "alpha\nbeta\n"],
+    ["cat notes.txt | tail +2", "beta\ngamma\n"],
+  ];
+  for (const [command, expected] of cases) {
+    const result = await runNishAIClientTool("run_virtual_cli", { command }, options);
+    assert.equal(result.exitCode, 0, `${command} must accept the preceding pipeline output`);
+    assert.equal(result.stdout, expected);
+    assert.equal(result.stderr, "");
+  }
+  const missingCount = await runNishAIClientTool("run_virtual_cli", { command: "cat notes.txt | tail -c" }, options);
+  assert.equal(missingCount.exitCode, 1);
+  assert.match(missingCount.stderr, /needs a byte count/);
 });
 
 test("message attachment cards accept only pinned turn files and explicitly pinned artifacts", () => {
@@ -1813,11 +1881,14 @@ test("Nish site routes resolve from the internal map for official and current or
   assert.equal(result.artifacts[0].mediaType, "text/markdown");
 });
 
-test("external Markdown fetches use a seven-second browser request and fall back to Jina on 403, 429, timeout, or CORS failure", async () => {
+test("external Markdown fetches use a seven-second browser request and fall back to Jina on 400/403/429/5xx, timeout, or CORS failure", async () => {
   assert.equal(NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, 7_000);
   for (const firstResult of [
+    { status: 400 },
     { status: 403 },
     { status: 429 },
+    { status: 520 },
+    { status: 503 },
     { error: new Error("The request timed out.") },
     { error: new TypeError("Failed to fetch") },
   ]) {
@@ -4310,6 +4381,62 @@ test("incomplete and residual tool markup is stripped by the stream parser and d
   displayParser.finish();
   assert.equal(incrementallyVisible.join(""), "Safe response.  Still safe.  Complete.");
   assert.doesNotMatch(incrementallyVisible.join(""), /PRIVATE_|tool_call|DSML/);
+});
+
+test("pipe-style tool call tokens are withheld from display and parsed across streaming chunks", () => {
+  assert.deepEqual(parseToolCallMarkup('<|tool_call:start|>name="calculate" arguments={"expression":"6*7"}<|tool_call:end|>'), [
+    { name: "calculate", arguments: { expression: "6*7" } },
+  ]);
+  assert.deepEqual(parseToolCallMarkup('<|tool_call:start|>name="inspect_workspace_tree"<|tool_call:end|>'), [
+    { name: "inspect_workspace_tree", arguments: {} },
+  ]);
+
+  const visible = [];
+  const calls = [];
+  const parser = createToolMarkupStreamParser(text => visible.push(text), call => calls.push(call));
+  for (const delta of [
+    "Before. <|tool_call:st",
+    'art|>name="calculate" arguments={"expression":"6*7"}',
+    "<|tool_call:end|> After.",
+  ]) parser.push(delta);
+  parser.finish();
+  assert.equal(visible.join(""), "Before.  After.");
+  assert.deepEqual(calls, [{ name: "calculate", arguments: { expression: "6*7" } }]);
+  assert.equal(stripToolMarkupForDisplay("Safe <|tool_call:start|>name=hidden<|tool_call:end|> text"), "Safe  text");
+  assert.doesNotMatch(visible.join(""), /tool_call|expression|6\*7/);
+
+  const incompleteVisible = [];
+  const incomplete = createToolMarkupStreamParser(text => incompleteVisible.push(text), () => assert.fail("incomplete tool markup must not execute"));
+  incomplete.push("Visible <|tool_call:start|>name=hidden");
+  incomplete.finish();
+  assert.equal(incompleteVisible.join(""), "Visible ");
+});
+
+test("pipe-style tool call tokens enter the server tool loop without leaking into answer text", async () => {
+  const requests = [];
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: "Calculate six times seven." }],
+    env: { BAZAARLINK_API_KEY: "pipe-tool-markup-test-key" },
+    fetchImpl: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      if (requests.length === 1) return upstreamSse([
+        { choices: [{ delta: { content: '<|tool_call:start|>name="calculate" arguments={"expression":"6*7"}<|tool_call:end|>' }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+      const toolMessage = requests.at(-1).messages.find(message => message.role === "tool");
+      assert.ok(toolMessage);
+      return upstreamSse([
+        { choices: [{ delta: { content: `Six times seven is ${JSON.parse(toolMessage.content).result}.` }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(requests.length, 2);
+  assert.ok(events.some(event => event.type === "tool" && event.name === "calculate" && event.state === "complete"));
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Six times seven is 42/);
+  assert.doesNotMatch(output, /<\|tool_call|tool_call:end|"expression"/);
 });
 
 test("chat naming is available on new turns and hidden after one title change per request", async () => {
@@ -7694,7 +7821,7 @@ test("search failures return a clean unavailable note and never leak source erro
     searchImpl: async () => { throw new Error("internal search host and credential details"); },
   });
   const output = await response.text();
-  assert.match(output, /"name":"search_web","state":"failed","summary":"Step failed; checking a corrected retry\./);
+  assert.match(output, /"name":"search_web","state":"failed","summary":"Failed · Web search is temporarily unavailable/);
   assert.deepEqual(toolFailureResult, {
     ok: false,
     error: "Web search is temporarily unavailable; current information could not be verified.",
@@ -7760,7 +7887,7 @@ test("repeated server-tool failures get bounded diagnostics and recover to a com
   assert.equal(providerCalls, 4);
   assert.equal(events.filter(event => event.type === "tool" && event.state === "failed").length, 2);
   assert.equal(events.filter(event => event.type === "tool" && event.state === "complete").length, 1);
-  assert.ok(events.filter(event => event.type === "tool" && event.state === "failed").every(event => event.summary === "Step failed; checking a corrected retry."));
+  assert.ok(events.filter(event => event.type === "tool" && event.state === "failed").every(event => event.summary.startsWith("Failed ·") && /timezone/i.test(event.summary)));
   const finalAnswer = events.filter(event => event.type === "content").map(event => event.delta).join("");
   assert.match(finalAnswer, /It is now .* in Asia\/Kolkata \(UTC\+05:30\)\./);
   assert.doesNotMatch(finalAnswer, /valid IANA timezone|Invalid\/Zone|Another\/Invalid/);
@@ -7808,8 +7935,8 @@ test("a server tool remains retryable through twelve distinct failed attempts be
   assert.equal(finalRequest.messages.filter(message => message.role === "tool").length, 12);
   assert.equal(events.filter(event => event.type === "tool" && event.state === "failed").length, 12);
   const failedSteps = events.filter(event => event.type === "tool" && event.state === "failed");
-  assert.ok(failedSteps.slice(0, -1).every(event => event.summary === "Step failed; checking a corrected retry."));
-  assert.equal(failedSteps.at(-1).summary, "Recovery limit reached");
+  assert.ok(failedSteps.slice(0, -1).every(event => event.summary.startsWith("Failed ·") && /valid IANA timezone/i.test(event.summary)));
+  assert.ok(failedSteps.at(-1).summary.startsWith("Stopped · Enter a valid IANA timezone"), "the stopped status shows the actual bounded tool diagnostic rather than a canned recovery-limit claim");
   const finalAnswer = events.filter(event => event.type === "content").map(event => event.delta).join("");
   assert.match(finalAnswer, /twelve distinct timezone candidates/);
   assert.match(finalAnswer, /valid IANA timezone/);
@@ -7881,7 +8008,7 @@ test("a failed virtual CLI command and missing file feed bounded diagnostics int
   assert.ok(clientToolStart >= 0 && clientToolEnd > clientToolStart);
   assert.ok(clientToolHandler.indexOf("try {") < clientToolHandler.indexOf("if (!CLIENT_TOOL_IDS.has"), "tool availability and argument errors are converted into failed results, not uncaught turn failures");
   assert.match(clientToolHandler, /return \{ id: callId, name: toolName, ok: false, error: message/);
-  assert.match(page, /toolSucceeded \? String\(result\?\.summary \|\| "Complete"\)\.slice\(0, 120\) : "Step failed; checking a corrected retry\."/);
+  assert.match(page, /toolSucceeded \? String\(result\?\.summary \|\| "Complete"\)\.slice\(0, 120\) : toolFailureSummary\(result\)/);
   assert.equal(recoveredEvents.some(event => event.type === "error"), false);
   assert.equal(recoveredEvents.some(event => event.type === "content" && /No such file|File not found/.test(event.delta)), false);
 

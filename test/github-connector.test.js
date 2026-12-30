@@ -168,7 +168,34 @@ function serviceFixture({ fetchImpl, store = new MemoryStore(), now = () => 1_70
   return { store, service: createGitHubConnectorService({ store, env: APP_ENV, fetchImpl, now }) };
 }
 
-function successApiFetch({ writeFile } = {}) {
+const DEFAULT_WORKFLOW_YAML = `name: Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Choose a deployment environment
+        type: choice
+        required: true
+        options:
+          - staging
+          - production
+      dry_run:
+        description: Run without publishing
+        type: boolean
+        required: false
+        default: true
+      version:
+        description: Release version
+        type: string
+        required: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo safe
+`;
+
+function successApiFetch({ writeFile, workflowYaml = DEFAULT_WORKFLOW_YAML, workflowSha = "e".repeat(40), branchSha = "a".repeat(40), onWorkflowDispatch, workflowRuns = [] } = {}) {
   const calls = [];
   const fetchImpl = async (urlValue, init = {}) => {
     const url = new URL(urlValue);
@@ -179,7 +206,21 @@ function successApiFetch({ writeFile } = {}) {
     if (url.pathname === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === "POST") return jsonResponse({ token: INSTALLATION_TOKEN, expires_at: "2026-12-31T00:00:00Z" });
     if (url.pathname === `/app/installations/${INSTALLATION_ID}` && method === "GET") return jsonResponse({ id: Number(INSTALLATION_ID), account: { login: "octo-team", type: "Organization" }, suspended_at: null });
     if (url.pathname === "/installation/repositories") return jsonResponse({ total_count: 1, repositories: [{ id: Number(REPOSITORY_ID), full_name: "octo-team/project", private: true, default_branch: "main" }] });
-    if (url.pathname === "/repos/octo-team/project/git/ref/heads/main") return jsonResponse({ object: { sha: "a".repeat(40) } });
+    if (url.pathname === "/repos/octo-team/project/git/ref/heads/main") return jsonResponse({ object: { sha: branchSha } });
+    if (url.pathname === "/repos/octo-team/project/actions/workflows" && method === "GET") {
+      return jsonResponse({ total_count: 1, workflows: [{ id: 123456, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-02T00:00:00Z" }] });
+    }
+    if (url.pathname === "/repos/octo-team/project/actions/workflows/123456" && method === "GET") {
+      return jsonResponse({ id: 123456, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active" });
+    }
+    if (url.pathname === "/repos/octo-team/project/actions/workflows/123456/runs" && method === "GET") return jsonResponse({ total_count: workflowRuns.length, workflow_runs: workflowRuns });
+    if (url.pathname === "/repos/octo-team/project/actions/workflows/123456/dispatches" && method === "POST") {
+      onWorkflowDispatch?.(body);
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/repos/octo-team/project/contents/.github/workflows/deploy.yml" && method === "GET") {
+      return jsonResponse({ type: "file", name: "deploy.yml", path: ".github/workflows/deploy.yml", sha: workflowSha, size: Buffer.byteLength(workflowYaml), encoding: "base64", content: Buffer.from(workflowYaml).toString("base64") });
+    }
     if (url.pathname === "/repos/octo-team/project/contents/README.md" && method === "GET") {
       const text = "# Private README\nGITHUB_TOKEN=ghp_sensitive_fixture_1234567890\nHello from the selected repository.\n";
       return jsonResponse({ type: "file", name: "README.md", path: "README.md", sha: "b".repeat(40), size: Buffer.byteLength(text), encoding: "base64", content: Buffer.from(text).toString("base64") });
@@ -228,6 +269,139 @@ test("App JWT uses the private key server-side and installation tokens are singl
   assert.match(exchange.headers.get("authorization"), /^Bearer [A-Za-z0-9_.-]+$/);
   const repoRead = mock.calls.find(call => call.url.pathname.endsWith("/README.md"));
   assert.equal(repoRead.headers.get("authorization"), `Bearer ${INSTALLATION_TOKEN}`);
+});
+
+test("GitHub file reads return complete credential-redacted chunks with explicit offsets", async () => {
+  const mock = successApiFetch();
+  const service = serviceFixture({ fetchImpl: mock.fetchImpl }).service;
+  const chunks = [];
+  let offset = 0;
+  let result;
+  for (let index = 0; index < 20; index++) {
+    result = await service.executeTool("github_read_file", { path: "README.md", offset, limit: 19 }, { userId: USER_ID });
+    assert.equal(result.offset, offset);
+    assert.equal(result.text.length <= 19, true);
+    chunks.push(result.text);
+    if (result.nextOffset === null) break;
+    assert.equal(result.nextOffset, offset + result.text.length);
+    offset = result.nextOffset;
+  }
+  assert.equal(result?.nextOffset, null, "all chunks eventually reach the end of the bounded file");
+  const text = chunks.join("");
+  assert.match(text, /# Private README/);
+  assert.match(text, /GITHUB_TOKEN=\[REDACTED\]/);
+  assert.match(text, /Hello from the selected repository/);
+  assert.doesNotMatch(text, /ghp_sensitive_fixture_1234567890/);
+  await assert.rejects(() => service.executeTool("github_read_file", { path: "README.md", offset: -1 }, { userId: USER_ID }), error => error.code === "GITHUB_FILE_OFFSET_INVALID");
+  await assert.rejects(() => service.executeTool("github_read_file", { path: "README.md", limit: 8_001 }, { userId: USER_ID }), error => error.code === "GITHUB_FILE_CHUNK_INVALID");
+});
+
+test("GitHub workflows are discoverable, inspectable, status-readable, and require a fresh explicit dispatch approval", async () => {
+  let dispatchedBody = null;
+  const mock = successApiFetch({
+    onWorkflowDispatch: body => { dispatchedBody = body; },
+    workflowRuns: [{
+      id: 789, run_number: 12, event: "workflow_dispatch", status: "completed", conclusion: "success",
+      head_branch: "main", head_sha: "f".repeat(40), created_at: "2026-12-12T01:00:00Z", updated_at: "2026-12-12T01:02:00Z",
+      name: "Deploy", repository: { full_name: "octo-team/project" },
+    }],
+  });
+  const store = new MemoryStore();
+  const service = serviceFixture({ store, fetchImpl: mock.fetchImpl }).service;
+
+  const listed = await service.executeTool("github_list_workflows", { limit: 10 }, { userId: USER_ID });
+  assert.equal(listed.repository, "octo-team/project");
+  assert.deepEqual(listed.workflows.map(({ id, name, path, state }) => ({ id, name, path, state })), [{ id: 123456, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active" }]);
+  assert.equal(listed.truncated, false);
+
+  const options = await service.executeTool("github_get_workflow_dispatch_options", { workflow_id: 123456 }, { userId: USER_ID });
+  assert.equal(options.workflow.path, ".github/workflows/deploy.yml");
+  assert.equal(options.trigger, "workflow_dispatch");
+  assert.deepEqual(options.inputs.map(input => input.name), ["environment", "dry_run", "version"]);
+  assert.deepEqual(options.inputs[0].options, ["staging", "production"]);
+  assert.equal(options.inputs[1].default, true);
+  assert.equal(options.inputs[2].required, true);
+  assert.match(options.note, /untrusted data/);
+
+  const runs = await service.executeTool("github_list_workflow_runs", { workflow_id: 123456, branch: "main", limit: 5 }, { userId: USER_ID });
+  assert.deepEqual(runs.runs.map(({ id, status, conclusion, url }) => ({ id, status, conclusion, url })), [{ id: 789, status: "completed", conclusion: "success", url: "https://github.com/octo-team/project/actions/runs/789" }]);
+
+  await assert.rejects(() => service.executeTool("github_propose_workflow_dispatch", {
+    workflow_id: 123456,
+    ref: "main",
+    inputs: { environment: "staging", version: "ghp_abcdefghijklmnopqrstuvwxyz123456" },
+  }, { userId: USER_ID }), error => error.code === "GITHUB_WORKFLOW_SECRET_INPUT_BLOCKED", "credential-shaped values are blocked even on innocently named input fields");
+
+  const proposed = await service.executeTool("github_propose_workflow_dispatch", {
+    workflow_id: 123456,
+    ref: "main",
+    inputs: { environment: "staging", version: "2026.12.12" },
+  }, { userId: USER_ID });
+  assert.equal(proposed.ok, true);
+  assert.equal(proposed.approvalRequired, true);
+  assert.equal(proposed.action, "workflow_dispatch");
+  assert.deepEqual(proposed.uiProposal.preview, {
+    workflowId: 123456, workflowName: "Deploy", workflowPath: ".github/workflows/deploy.yml", ref: "main",
+    inputs: { environment: "staging", dry_run: true, version: "2026.12.12" },
+  });
+  assert.equal(mock.calls.some(call => call.url.pathname.endsWith("/dispatches") && call.method === "POST"), false, "a tool call creates a preview but does not start a workflow");
+  assert.equal(store.audit.length, 0);
+
+  const approved = await service.decideProposal(USER_ID, proposed.approvalId, "approve");
+  assert.equal(approved.ok, true);
+  assert.equal(approved.status, "executed");
+  assert.match(approved.summary, /accepted workflow_dispatch/);
+  assert.match(approved.summary, /check Actions run status/);
+  assert.doesNotMatch(approved.summary, /completed successfully/i, "dispatch acceptance does not claim the workflow run completed");
+  assert.deepEqual(dispatchedBody, { ref: "main", inputs: { environment: "staging", dry_run: true, version: "2026.12.12" } });
+  assert.equal(store.audit[0].action, "workflow_dispatch");
+  assert.equal(store.audit[0].outcome, "executed");
+  assert.deepEqual([...store.proposals.values()][0].payload, {}, "workflow inputs and revision tokens are cleared after approval execution");
+});
+
+test("GitHub workflow dispatch blocks credential inputs and refuses a changed workflow after approval", async () => {
+  const secretYaml = `name: Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      api_token:
+        description: Deployment token
+        type: string
+        required: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+`;
+  const secretMock = successApiFetch({ workflowYaml: secretYaml });
+  const secretStore = new MemoryStore();
+  const secretService = serviceFixture({ store: secretStore, fetchImpl: secretMock.fetchImpl }).service;
+  const secretOptions = await secretService.executeTool("github_get_workflow_dispatch_options", { workflow_id: 123456 }, { userId: USER_ID });
+  assert.deepEqual(secretOptions.inputs, [{ name: "api_token", type: "string", description: "Deployment token", required: false, sensitive: true }]);
+  await assert.rejects(() => secretService.executeTool("github_propose_workflow_dispatch", { workflow_id: 123456, inputs: { api_token: "not-a-real-token" } }, { userId: USER_ID }), error => error.code === "GITHUB_WORKFLOW_SECRET_INPUT_BLOCKED");
+  assert.equal(secretStore.proposals.size, 0);
+  assert.equal(secretMock.calls.some(call => call.url.pathname.endsWith("/dispatches")), false);
+
+  const base = successApiFetch();
+  let workflowFileReads = 0;
+  const fetchImpl = async (urlValue, init = {}) => {
+    const response = await base.fetchImpl(urlValue, init);
+    const url = new URL(urlValue);
+    if (url.pathname === "/repos/octo-team/project/contents/.github/workflows/deploy.yml" && String(init.method || "GET").toUpperCase() === "GET" && ++workflowFileReads > 1) {
+      const file = await response.json();
+      file.sha = "f".repeat(40);
+      return jsonResponse(file);
+    }
+    return response;
+  };
+  const store = new MemoryStore();
+  const service = serviceFixture({ store, fetchImpl }).service;
+  const proposed = await service.executeTool("github_propose_workflow_dispatch", { workflow_id: 123456, inputs: { environment: "production", version: "1.2.3" } }, { userId: USER_ID });
+  const approved = await service.decideProposal(USER_ID, proposed.approvalId, "approve");
+  assert.equal(approved.ok, false);
+  assert.equal(approved.status, "failed");
+  assert.equal(approved.code, "GITHUB_WORKFLOW_CHANGED");
+  assert.match(approved.error, /workflow file changed/);
+  assert.equal(base.calls.some(call => call.url.pathname.endsWith("/dispatches") && call.method === "POST"), false, "no run starts if the inspected workflow changed after preview");
 });
 
 test("write tools only create previews until explicit approval and record the approving account", async () => {
@@ -393,11 +567,15 @@ test("GitHub tools are bounded, proposal-gated, and omit shell, merge, workflow,
   assert.ok(names.includes("github_search_code"));
   assert.ok(names.includes("github_compare_refs"));
   assert.ok(names.includes("github_propose_create_folder"));
+  assert.ok(names.includes("github_list_workflows"));
+  assert.ok(names.includes("github_get_workflow_dispatch_options"));
+  assert.ok(names.includes("github_list_workflow_runs"));
+  assert.ok(names.includes("github_propose_workflow_dispatch"));
   for (const definition of GITHUB_CONNECTOR_TOOL_DEFINITIONS) {
     assert.equal(definition.function.parameters.additionalProperties, false);
     if (definition.function.name.startsWith("github_propose_")) assert.match(definition.function.description, /explicit(?: website)? approval/i);
   }
-  assert.equal(names.some(name => /merge|workflow|visibility|shell|bash/i.test(name)), false);
+  assert.equal(names.some(name => /merge|visibility|shell|bash/i.test(name)), false);
 });
 
 test("repository selection rejects uninstalled repositories and each tool gets a fresh single-repository token", async () => {

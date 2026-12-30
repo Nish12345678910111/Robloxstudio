@@ -64,7 +64,7 @@ const DDL = [
     installation_id BIGINT NOT NULL,
     repository_id BIGINT NOT NULL,
     repository_full_name TEXT NOT NULL,
-    action TEXT NOT NULL CHECK (action IN ('file_edit','file_delete','create_branch','create_pull_request','issue_comment','create_folder')),
+    action TEXT NOT NULL CHECK (action IN ('file_edit','file_delete','create_branch','create_pull_request','issue_comment','create_folder','workflow_dispatch')),
     target TEXT NOT NULL CHECK (char_length(target) BETWEEN 1 AND 300),
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
     preview JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -76,6 +76,8 @@ const DDL = [
     approved_by_user_id UUID REFERENCES public.users_cloudphone(id) ON DELETE SET NULL,
     executed_at TIMESTAMPTZ
   )`,
+  "ALTER TABLE nish_github.write_proposals DROP CONSTRAINT IF EXISTS write_proposals_action_check",
+  "ALTER TABLE nish_github.write_proposals ADD CONSTRAINT write_proposals_action_check CHECK (action IN ('file_edit','file_delete','create_branch','create_pull_request','issue_comment','create_folder','workflow_dispatch'))",
   "CREATE INDEX IF NOT EXISTS nish_github_write_proposals_owner_status_idx ON nish_github.write_proposals(owner_user_id,status,created_at DESC)",
   "CREATE INDEX IF NOT EXISTS nish_github_write_proposals_expiry_idx ON nish_github.write_proposals(expires_at) WHERE status='pending'",
   `CREATE TABLE IF NOT EXISTS nish_github.audit_log (
