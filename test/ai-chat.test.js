@@ -5153,6 +5153,7 @@ test("all configured AI provider adapters discover numbered credentials while ro
   const mainChat = configuredNishAIChatProviders(env, new Map());
   assert.deepEqual([...new Set(mainChat.map(provider => provider.key))], [
     "GROQ_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "BAZAARLINK_API_KEY",
+    "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY",
   ]);
   assert.equal(hasConfiguredAIProvider({ OPENROUTER_API_KEY_1: "disallowed-only" }), false);
   assert.equal(hasConfiguredAIProvider({ GEMINI_API_KEY_2: "disallowed-only" }), false);
@@ -5167,7 +5168,7 @@ test("all configured AI provider adapters discover numbered credentials while ro
   assert.equal(numberedKeyCooling.status, "temporarily_unavailable", "status follows cooldown state for numbered credentials");
 });
 
-test("authenticated Nish AI Chat providers are restricted to Groq, BazaarLink, and Cloudflare Workers AI", () => {
+test("authenticated Nish AI Chat allows configured providers and explicitly enabled keyless fallbacks", () => {
   const env = {
     OPENROUTER_API_KEY: "must-not-run-openrouter",
     GROQ_API_KEY: "allowed-groq",
@@ -5177,21 +5178,28 @@ test("authenticated Nish AI Chat providers are restricted to Groq, BazaarLink, a
     OPENAI_API_KEY: "must-not-run-openai",
     DEEPSEEK_API_KEY: "must-not-run-deepseek",
     BAZAARLINK_API_KEY: "allowed-bazaarlink",
-    KILO_AI_GATEWAY_API_KEY: "must-not-run-kilo",
-    AI_HORDE_API_KEY: "must-not-run-horde",
+    KILO_AI_GATEWAY_ENABLED: "true",
+    AI_HORDE_ANONYMOUS_ENABLED: "true",
   };
   const configured = configuredNishAIChatProviders(env, new Map());
   assert.deepEqual([...new Set(configured.map(provider => provider.key))], [
     "GROQ_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY", "BAZAARLINK_API_KEY",
+    "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY",
   ]);
-  assert.deepEqual(configuredAIProviderNames(env), ["groq", "cloudflare_workers_ai", "bazaarlink"]);
+  assert.deepEqual(configuredAIProviderNames(env), ["groq", "cloudflare_workers_ai", "bazaarlink", "kilo_ai_gateway", "ai_horde"]);
   assert.deepEqual(getAIProviderStatusSnapshot(env, new Map()), {
     status: "available",
     message: "This is an instance-local estimate, not a live availability check.",
   });
-  for (const key of ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY"]) {
+  assert.equal(configured.find(provider => provider.key === "GROQ_API_KEY").functionCalling, "supported");
+  assert.equal(configured.find(provider => provider.key === "KILO_AI_GATEWAY_API_KEY").functionCalling, "provider_dependent");
+  assert.equal(configured.find(provider => provider.key === "AI_HORDE_API_KEY").functionCalling, "worker_dependent");
+  for (const key of ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"]) {
     assert.equal(hasConfiguredAIProvider({ [key]: "disallowed-only" }), false, `${key} cannot configure main chat by itself`);
   }
+  assert.equal(hasConfiguredAIProvider({ KILO_AI_GATEWAY_ENABLED: "true" }), true);
+  assert.equal(hasConfiguredAIProvider({ AI_HORDE_ANONYMOUS_ENABLED: "true" }), true);
+  assert.equal(hasConfiguredAIProvider({}), false, "anonymous fallbacks stay opt-in when their flags are absent");
   assert.equal(hasConfiguredAIProvider({ CLOUDFLARE_WORKERS_AI_API_KEY: "key", CLOUDFLARE_ACCOUNT_ID: "invalid" }), false);
 });
 
@@ -5299,35 +5307,24 @@ test("long conversation validation accepts the expanded 80,000-character context
   assert.throws(() => validateHistory(messages), /conversation is too long/);
 });
 
-test("AI Horde stays outside authenticated main chat while its generic provider adapter remains testable", async () => {
+test("AI Horde anonymous access is an opt-in authenticated-chat fallback", async () => {
   const anonymousEnv = { AI_HORDE_ANONYMOUS_ENABLED: "true", AI_HORDE_MODEL: "koboldcpp/Meta-Llama-3.1-8B-Instruct" };
   const anonymousProvider = configuredAIProviders(anonymousEnv, new Map())[0];
   assert.equal(anonymousProvider.key, "AI_HORDE_API_KEY");
   assert.equal(anonymousProvider.url, "https://oai.aihorde.net/v1/chat/completions");
   assert.equal(anonymousProvider.apiKey, "0000000000");
   assert.equal(anonymousProvider.maxCompletionTokens, 512);
-  assert.deepEqual(configuredAIProviderNames(anonymousEnv), []);
-  assert.equal(hasConfiguredAIProvider(anonymousEnv), false);
-
-  let productionCalls = 0;
-  const restrictedMainChat = await createAIStreamResponseWithGlobalHealth({
-    messages: [{ role: "user", content: "Say hello in one sentence." }],
-    env: anonymousEnv,
-    providerHealthStore: new Map(),
-    fetchImpl: async () => { productionCalls++; return new Response("unexpected disallowed provider call"); },
-  });
-  assert.equal(restrictedMainChat.status, 503);
-  assert.equal(productionCalls, 0);
-
-  const registered = configuredAIProviders({ AI_HORDE_API_KEY: "registered-horde-key" }, new Map())[0];
-  assert.equal(registered.apiKey, "registered-horde-key", "a configured key takes precedence over anonymous access");
+  assert.deepEqual(configuredAIProviderNames(anonymousEnv), ["ai_horde"]);
+  assert.equal(hasConfiguredAIProvider(anonymousEnv), true);
   assert.deepEqual(configuredAIProviders({}, new Map()), []);
+  assert.equal(hasConfiguredAIProvider({}), false, "anonymous access is not enabled by default");
 
   let requestCount = 0;
-  const response = await createAIStreamResponse({
+  const response = await createAIStreamResponseWithGlobalHealth({
     messages: [{ role: "user", content: "Say hello in one sentence." }],
     env: anonymousEnv,
     userId: "anonymous-horde-provider-test",
+    providerHealthStore: new Map(),
     fetchImpl: async (url, options) => {
       requestCount += 1;
       assert.equal(String(url), "https://oai.aihorde.net/v1/chat/completions");
@@ -5350,6 +5347,8 @@ test("AI Horde stays outside authenticated main chat while its generic provider 
   assert.equal(events.at(-1).type, "done");
   assert.doesNotMatch(JSON.stringify(events), /0000000000|registered-horde-key/);
 
+  const registered = configuredAIProviders({ AI_HORDE_API_KEY: "registered-horde-key" }, new Map())[0];
+  assert.equal(registered.apiKey, "registered-horde-key", "a configured key takes precedence over anonymous access");
   const registeredResponse = await createAIStreamResponse({
     messages: [{ role: "user", content: "Say hello in one sentence." }],
     env: { AI_HORDE_API_KEY: "registered-horde-key" },
@@ -5367,6 +5366,122 @@ test("AI Horde stays outside authenticated main chat while its generic provider 
   assert.ok(registeredEvents.some(event => event.type === "content" && event.delta.includes("registered account")));
   assert.equal(registeredEvents.at(-1).type, "done");
   assert.doesNotMatch(JSON.stringify(registeredEvents), /registered-horde-key/);
+});
+
+test("main chat can fall through keyless providers during a forced web-search tool turn", async () => {
+  const userRequest = "Search the web for a recent explanation of free AI routers.";
+  const attempts = [];
+  let hordeCalls = 0;
+  let searchedQuery = "";
+  const response = await createAIStreamResponseWithGlobalHealth({
+    messages: [{ role: "user", content: userRequest }],
+    currentUserRequest: userRequest,
+    env: { KILO_AI_GATEWAY_ENABLED: "true", AI_HORDE_ANONYMOUS_ENABLED: "true" },
+    userId: "keyless-provider-tool-fallback-test",
+    providerHealthStore: new Map(),
+    searchImpl: async query => {
+      searchedQuery = query;
+      return [{ title: "Free AI router overview", url: "https://example.org/free-ai-routers", snippet: "A recent overview of public free model routers." }];
+    },
+    fetchImpl: async (url, options) => {
+      const request = JSON.parse(options.body);
+      attempts.push({ url: String(url), headers: options.headers, request });
+      if (String(url).includes("ai-gateway.kilo.ai")) return new Response("temporarily busy", { status: 429 });
+      assert.equal(String(url), "https://oai.aihorde.net/v1/chat/completions");
+      hordeCalls += 1;
+      if (hordeCalls === 1) {
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+          role: "assistant", tool_calls: [{ id: "horde-search-call", type: "function", function: {
+            name: "search_web", arguments: JSON.stringify({ query: userRequest }),
+          } }],
+        } }] }), { headers: { "content-type": "application/json" } });
+      }
+      assert.ok(request.messages.some(message => message.role === "tool" && message.content.includes("Free AI router overview")));
+      return upstreamSse([
+        { choices: [{ delta: { content: "The search found a recent overview of public free model routers." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  assert.equal(attempts.length, 4, "the post-tool synthesis also falls through Kilo to Horde after the initial Kilo rate limit");
+  assert.equal(attempts[0].url, "https://ai-gateway.kilo.ai/api/v1/chat/completions");
+  assert.equal(attempts[0].request.model, "kilo-auto/free");
+  assert.equal("authorization" in attempts[0].headers, false, "the anonymous Kilo route sends no credential");
+  assert.deepEqual(attempts[0].request.tool_choice, { type: "function", function: { name: "search_web" } });
+  assert.equal(attempts[1].headers.authorization, "Bearer 0000000000");
+  assert.equal(attempts[1].request.model, "koboldcpp/Meta-Llama-3.1-8B-Instruct");
+  assert.deepEqual(attempts[1].request.tool_choice, { type: "function", function: { name: "search_web" } });
+  assert.equal(attempts[2].url, "https://ai-gateway.kilo.ai/api/v1/chat/completions");
+  assert.equal(attempts[3].url, "https://oai.aihorde.net/v1/chat/completions");
+  assert.ok(attempts[3].request.messages.some(message => message.role === "tool" && message.content.includes("Free AI router overview")));
+  assert.match(searchedQuery, /free AI routers/i);
+  assert.ok(events.some(event => event.type === "content" && event.delta.includes("recent overview")));
+  assert.equal(events.at(-1).type, "done");
+  assert.doesNotMatch(JSON.stringify(events), /0000000000/);
+});
+
+test("a JavaScript-run follow-up after a six-result search resumes through keyless-provider handoff", async () => {
+  const userRequest = "Create a JavaScript program that calculates two plus two and run it.";
+  const messages = [
+    { role: "user", content: "Find recent JavaScript execution guidance." },
+    { role: "assistant", content: "The search completed with six results and current citations." },
+    { role: "user", content: userRequest },
+  ];
+  const env = { KILO_AI_GATEWAY_ENABLED: "true", AI_HORDE_ANONYMOUS_ENABLED: "true" };
+  const providerHealthStore = new Map();
+  let initialAttemptCount = 0;
+  const initialResponse = await createAIStreamResponseWithGlobalHealth({
+    messages,
+    currentUserRequest: userRequest,
+    env,
+    userId: "javascript-after-search-continuation-test",
+    providerHealthStore,
+    fetchImpl: async (url, options) => {
+      initialAttemptCount += 1;
+      if (String(url).includes("ai-gateway.kilo.ai")) return new Response("temporarily busy", { status: 503 });
+      assert.equal(String(url), "https://oai.aihorde.net/v1/chat/completions");
+      const request = JSON.parse(options.body);
+      assert.ok(request.messages.some(message => message.role === "assistant" && message.content.includes("six results")));
+      assert.ok(request.messages.at(-1).content.includes(userRequest));
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant", tool_calls: [{ id: "javascript-run-call", type: "function", function: {
+          name: "run_js_sandbox", arguments: JSON.stringify({ code: "console.log(2 + 2)" }),
+        } }],
+      } }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const initialEvents = serverEvents(await initialResponse.text());
+  const handoff = initialEvents.find(event => event.type === "handoff");
+  assert.equal(initialAttemptCount, 2, "the Kilo outage falls through to the Horde tool call");
+  assert.ok(handoff);
+  assert.equal(handoff.calls[0].name, "run_js_sandbox");
+
+  let continuationAttemptCount = 0;
+  const continuationResponse = await createAIStreamResponseWithGlobalHealth({
+    messages,
+    currentUserRequest: userRequest,
+    continuation: handoff.continuation,
+    clientToolResults: [{ id: handoff.calls[0].callId, name: "run_js_sandbox", ok: true, content: "4" }],
+    env,
+    userId: "javascript-after-search-continuation-test",
+    providerHealthStore,
+    fetchImpl: async (url, options) => {
+      continuationAttemptCount += 1;
+      assert.equal(String(url), "https://oai.aihorde.net/v1/chat/completions", "the provider that just rate-limited is cooled down for the resumed request");
+      const request = JSON.parse(options.body);
+      assert.ok(request.messages.some(message => message.role === "tool" && message.content.includes("4")), "the browser execution result is preserved in continuation context");
+      return upstreamSse([
+        { choices: [{ delta: { content: "The JavaScript ran successfully and printed 4." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const continuationEvents = serverEvents(await continuationResponse.text());
+  assert.equal(continuationAttemptCount, 1);
+  assert.ok(continuationEvents.some(event => event.type === "content" && event.delta.includes("printed 4")));
+  assert.equal(continuationEvents.at(-1).type, "done");
+  assert.doesNotMatch(JSON.stringify([...initialEvents, ...continuationEvents]), /0000000000/);
 });
 
 test("Cloudflare Workers AI requires a scoped token and valid account ID, then uses the documented compatible endpoint", async () => {

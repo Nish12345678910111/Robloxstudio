@@ -58,13 +58,17 @@ const AI_PROVIDERS = [
   { key: "DEEPSEEK_API_KEY", modelKey: "DEEPSEEK_MODEL", backupModelsKey: "DEEPSEEK_BACKUP_MODELS", url: "https://api.deepseek.com/chat/completions", model: "deepseek-reasoner", priority: 5 },
   // Keep the configured legacy provider as a last-resort compatibility path.
   { key: "BAZAARLINK_API_KEY", modelKey: "BAZAARLINK_MODEL", backupModelsKey: "BAZAARLINK_BACKUP_MODELS", url: "https://bazaarlink.ai/api/v1/chat/completions", model: AI_MODEL, modelPool: [AI_MODEL], freeModelPool: [AI_MODEL], modelAvailability: "dynamic_router", priority: 6 },
-  // Kilo's free router permits unauthenticated requests; it is enabled only by
-  // the isolated public API or an explicit runtime configuration.
+  // Kilo's free router permits unauthenticated requests; authenticated chat
+  // opts in with KILO_AI_GATEWAY_ENABLED, while Free AI has its own allowlist.
   { key: "KILO_AI_GATEWAY_API_KEY", anonymousEnabledKey: "KILO_AI_GATEWAY_ENABLED", modelKey: "KILO_AI_GATEWAY_MODEL", backupModelsKey: "KILO_AI_GATEWAY_BACKUP_MODELS", url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", model: "kilo-auto/free", modelPool: ["kilo-auto/free"], freeModelPool: ["kilo-auto/free"], modelAvailability: "dynamic_free_router", priority: 7 },
   // The public Horde chat front documents the anonymous key and OpenAI-style API.
+  // Keep it last: worker availability and function-calling support can vary.
   { key: "AI_HORDE_API_KEY", anonymousEnabledKey: "AI_HORDE_ANONYMOUS_ENABLED", anonymousApiKey: "0000000000", modelKey: "AI_HORDE_MODEL", backupModelsKey: "AI_HORDE_BACKUP_MODELS", url: "https://oai.aihorde.net/v1/chat/completions", model: DEFAULT_AI_HORDE_MODEL, maxCompletionTokens: 512, modelAvailability: "dynamic_workers", priority: 8 },
 ];
-const MAIN_CHAT_PROVIDER_KEYS = new Set(["GROQ_API_KEY", "BAZAARLINK_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY"]);
+const MAIN_CHAT_PROVIDER_KEYS = new Set([
+  "GROQ_API_KEY", "BAZAARLINK_API_KEY", "CLOUDFLARE_WORKERS_AI_API_KEY",
+  "KILO_AI_GATEWAY_API_KEY", "AI_HORDE_API_KEY",
+]);
 const FREE_AI_FUNCTION_CALLING_BY_PROVIDER = Object.freeze({
   GROQ_API_KEY: "supported",
   OPENROUTER_API_KEY: "provider_dependent",
@@ -1878,7 +1882,7 @@ export function configuredAIProviders(env, healthStore = AI_PROVIDER_HEALTH, now
         : FREE_AI_FUNCTION_CALLING_BY_PROVIDER[provider.key] || "provider_dependent";
       return {
         ...provider,
-        ...(configuredOrder >= 0 ? { functionCalling } : {}),
+        functionCalling,
         priority,
         url,
         model,
