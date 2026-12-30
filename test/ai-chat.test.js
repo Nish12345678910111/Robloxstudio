@@ -7035,6 +7035,56 @@ test("a bounded final-synthesis retry returns assistant prose after an empty pos
   assert.equal(events.some(event => event.type === "error"), false);
 });
 
+test("a failed requested PDF still gets an honest text-only synthesis after the tool/provider retry fails", async () => {
+  const userRequest = "Create a one-page PDF checklist for launching a website.";
+  const providerRequests = [];
+  let registrationCalls = 0;
+  const response = await createAIStreamResponse({
+    messages: [{ role: "user", content: userRequest }],
+    env: { BAZAARLINK_API_KEY: "pdf-tool-recovery-test-key" },
+    userId: "pdf-tool-recovery-test",
+    artifactRequestKey: "123e4567-e89b-42d3-a456-426614174001",
+    registerPdfArtifactImpl: async () => {
+      registrationCalls++;
+      throw new Error("private artifact-store diagnostic");
+    },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      providerRequests.push(body);
+      if (providerRequests.length === 1) return new Response(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant",
+        tool_calls: [{ id: "pdf-store-failure", type: "function", function: { name: "create_pdf_file", arguments: JSON.stringify({
+          filename: "website-checklist.pdf",
+          title: "Website launch checklist",
+          svg: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><rect width="400" height="300" fill="#ffffff"/><text x="24" y="60" font-size="18" fill="#111827">Review the launch plan</text><text x="24" y="110" font-size="18" fill="#111827">Run the smoke tests</text><text x="24" y="160" font-size="18" fill="#111827">Verify the live site</text></svg>',
+        }) } }],
+      } }] }), { headers: { "content-type": "application/json" } });
+      if (providerRequests.length === 2) return new Response("temporary provider failure", { status: 503 });
+      assert.equal(Object.hasOwn(body, "tool_choice"), false, "recovery synthesis must be text-only, not another forced PDF call");
+      assert.equal(Object.hasOwn(body, "tools"), false);
+      assert.match(body.messages[0].content, /explicitly say it was not created or delivered/);
+      assert.ok(body.messages.some(message => message.role === "tool" && JSON.parse(message.content).ok === false));
+      return upstreamSse([
+        { choices: [{ delta: { content: "The PDF file could not be delivered, but the checklist content is ready: review the launch plan, run smoke tests, and verify the live site." }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ]);
+    },
+  });
+  const events = serverEvents(await response.text());
+  const answer = events.filter(event => event.type === "content").map(event => event.delta).join("");
+  assert.equal(registrationCalls, 1);
+  assert.equal(providerRequests.length, 3, "a failed forced follow-up is followed by one bounded text-only synthesis request");
+  assert.deepEqual(providerRequests[0].tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+  assert.deepEqual(providerRequests[1].tool_choice, { type: "function", function: { name: "create_pdf_file" } });
+  assert.ok(events.some(event => event.type === "tool" && event.name === "create_pdf_file" && event.state === "failed"));
+  assert.match(answer, /checklist content is ready/);
+  assert.match(answer, /No downloadable PDF artifact is available/i);
+  assert.doesNotMatch(answer, /private artifact-store diagnostic/);
+  assert.equal(events.some(event => event.type === "reset" && event.scope === "request"), false, "the useful recovered answer is not cleared by the final PDF-failure notice");
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.equal(events.at(-1).type, "done");
+});
+
 test("a rejected post-tool provider continuation still synthesizes after a successful Word artifact", async () => {
   const providerRequests = [];
   const response = await createAIStreamResponse({

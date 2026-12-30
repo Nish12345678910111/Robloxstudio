@@ -224,7 +224,7 @@ test("PDF generation stops after three failed attempts and never reports an unde
   assert.equal(result.events.filter(event => event.type === "tool" && event.state === "failed").length, 3);
   const resetIndex = result.events.findLastIndex(event => event.type === "reset" && event.scope === "request");
   const visible = result.events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join("");
-  assert.match(visible, /I couldn't create the requested PDF.*No PDF artifact was created/i);
+  assert.match(visible, /I couldn't deliver the requested PDF\. No downloadable PDF artifact is available/i);
   assert.doesNotMatch(visible, /ready to download/i);
 });
 
@@ -487,7 +487,7 @@ test("multi-page informational PDFs reject pages that contain only a title inste
   assert.equal(result.events.some(event => event.type === "artifact"), false);
   assert.equal(result.toolResult.ok, false);
   assert.match(result.toolResult.error, /Page 3 needs substantive written content.*at least 80 words and 420 readable characters/i);
-  assert.match(result.events.findLast(event => event.type === "content")?.delta || "", /No PDF artifact was created/);
+  assert.match(result.events.findLast(event => event.type === "content")?.delta || "", /No downloadable PDF artifact is available/);
 });
 
 test("SVG-to-PDF output is a valid vector PDF with full-page artwork, transformed paths, text, and page previews", async () => {
@@ -598,11 +598,11 @@ test("requested PDFs require bespoke SVG pages and never fall back to text-only 
   assert.equal(result.events.some(event => event.type === "artifact"), false);
   const resetIndex = result.events.findLastIndex(event => event.type === "reset" && event.scope === "request");
   const visible = result.events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join("");
-  assert.match(visible, /No PDF artifact was created/);
+  assert.match(visible, /No downloadable PDF artifact is available/);
   assert.doesNotMatch(visible, /PDF is ready/i);
 });
 
-test("failed required PDF generation rolls back false success claims and reports the conversion diagnostic", async () => {
+test("failed required PDF generation rolls back false success claims and reports a safe delivery failure", async () => {
   let providerCalls = 0;
   const response = await createAIStreamResponse({
     messages: [{ role: "user", content: "Convert this SVG to a PDF." }],
@@ -622,14 +622,14 @@ test("failed required PDF generation rolls back false success claims and reports
     },
   });
   const events = parseEvents(await response.text());
-  assert.equal(providerCalls, 2);
+  assert.equal(providerCalls, 3, "a failed forced tool retry gets one bounded, text-only synthesis request");
   assert.equal(events.filter(event => event.type === "artifact").length, 0);
   assert.ok(events.some(event => event.type === "tool" && event.name === "svg_to_pdf" && event.state === "failed"));
   const resetIndex = events.findLastIndex(event => event.type === "reset" && event.scope === "request");
   const visible = events.slice(resetIndex + 1).filter(event => event.type === "content").map(event => event.delta).join("");
-  assert.match(visible, /no supported visible vector shapes or text/i);
-  assert.match(visible, /No PDF artifact was created/);
-  assert.doesNotMatch(visible, /PDF is ready to download/i);
+  assert.match(visible, /I couldn't deliver the requested PDF\. No downloadable PDF artifact is available/i);
+  assert.doesNotMatch(visible, /no supported visible vector shapes or text/i, "tool diagnostics stay out of the final assistant response");
+  assert.doesNotMatch(visible, /PDF is ready to download/i, "false success claims are cleared");
 });
 
 test("a stale PDF request and attached SVG-like text cannot hijack a later Delhi temperature question", async () => {
