@@ -1,0 +1,65 @@
+name: Aiven production data copy
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Inspect only, or copy the approved 21 repository-owned production tables"
+        required: true
+        default: inspect
+        type: choice
+        options:
+          - inspect
+          - copy
+      confirmation:
+        description: "For copy only, enter COPY_21_AIVEN_PRODUCTION_TABLES"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aiven-production-data-copy
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    name: Inspect or copy approved Aiven production tables
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Require the production branch
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          if [ "$WORKFLOW_REF" != "refs/heads/main" ]; then
+            echo "This production database workflow may run only from main." >&2
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Read-only schema and size preflight
+        if: inputs.operation == 'inspect'
+        env:
+          AIVEN_DATABASE_URL: ${{ secrets.AIVEN_DATABASE_URL }}
+        run: node scripts/migrate-aiven-production-data-to-shared.mjs --dry-run
+
+      - name: Copy and verify the approved production tables
+        if: inputs.operation == 'copy'
+        env:
+          AIVEN_DATABASE_URL: ${{ secrets.AIVEN_DATABASE_URL }}
+          NISH_PRODUCTIONS_DATA_MIGRATION_CONFIRM: ${{ inputs.confirmation }}
+        run: node scripts/migrate-aiven-production-data-to-shared.mjs --apply --confirm "$NISH_PRODUCTIONS_DATA_MIGRATION_CONFIRM"
