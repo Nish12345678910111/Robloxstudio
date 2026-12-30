@@ -394,9 +394,10 @@ function runIsolatedTool(operation, input, {
 
   const token = randomId();
   const scriptOrigins = [...new Set([...scriptUrls, ...moduleSpecs.map(item => item.url), ...permittedScriptSources].map(value => new URL(value).origin))];
+  const scriptSourcePolicy = ["'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'", ...scriptOrigins].join(" ");
   const policy = [
     "default-src 'none'",
-    `script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${scriptOrigins.join(" ") || "'none'"}`,
+    `script-src ${scriptSourcePolicy}`,
     "style-src 'unsafe-inline'",
     `connect-src ${connectionOrigins.join(" ") || "'none'"}`,
     `worker-src ${workerOrigins.join(" ") || "'none'"}`,
