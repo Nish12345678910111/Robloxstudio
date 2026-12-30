@@ -292,7 +292,8 @@ const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
 const FRIENDLY_TOOL_STATUS = Object.freeze({
   github_read_file: "Reading a GitHub file…", github_list_directory: "Listing a GitHub directory…", github_search_code: "Searching selected GitHub repository…", github_compare_refs: "Comparing GitHub refs…",
   github_list_pull_requests: "Checking GitHub pull requests…", github_get_pull_request: "Reading a GitHub pull request…", github_list_commits: "Checking GitHub commits…", github_list_issues: "Checking GitHub issues…", github_get_issue: "Reading a GitHub issue…", github_list_issue_comments: "Reading GitHub issue comments…",
-  github_propose_file_edit: "Preparing a GitHub file preview…", github_propose_file_delete: "Preparing a GitHub deletion preview…", github_propose_create_branch: "Preparing a GitHub branch preview…", github_propose_create_pull_request: "Preparing a GitHub pull request preview…", github_propose_issue_comment: "Preparing a GitHub comment preview…", github_propose_create_folder: "Preparing a GitHub folder preview…",
+  github_list_workflows: "Listing GitHub Actions workflows…", github_get_workflow_dispatch_options: "Checking workflow inputs…", github_list_workflow_runs: "Checking GitHub Actions run status…",
+  github_propose_file_edit: "Preparing a GitHub file preview…", github_propose_file_delete: "Preparing a GitHub deletion preview…", github_propose_create_branch: "Preparing a GitHub branch preview…", github_propose_create_pull_request: "Preparing a GitHub pull request preview…", github_propose_issue_comment: "Preparing a GitHub comment preview…", github_propose_create_folder: "Preparing a GitHub folder preview…", github_propose_workflow_dispatch: "Preparing a workflow run preview…",
   search_web: "Searching web…", web_search: "Searching web…", fetch_url_markdown: "Reading webpage…",
   http_api_tester: "Checking an API…", api_test: "Checking an API…", run_js_sandbox: "Running script…", javascript_sandbox: "Running script…",
   run_virtual_cli: "Running command…", terminal_execute: "Running command…", npm_install: "Waiting to install approved packages…", project_build: "Building project…", test_run: "Running project tests…", build_run: "Building project…",
@@ -321,6 +322,12 @@ function friendlyWorkingStatus(message) {
   const running = [...(message?.toolUsage || [])].reverse().find(item => item.state === "running");
   if (running) return FRIENDLY_TOOL_STATUS[running.name] || `${toolLabel(running.name)}…`;
   return String(message?.content || "").trim() ? "Writing your answer…" : "Thinking…";
+}
+
+function toolFailureSummary(result) {
+  const detail = String(result?.error || result?.summary || result?.content || "Tool returned an error.")
+    .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return `Failed · ${detail || "No diagnostic returned"}`.slice(0, 120);
 }
 
 function confirmNpmPackageInstall({ operations = [] } = {}) {
@@ -537,7 +544,7 @@ function MessageContent({ content, onOpenFileLink, onSelectAnswer }) {
   })}</div>;
 }
 
-function AssistantTimeline({ message, onOpenFileLink, onSelectAnswer }) {
+function AssistantTimeline({ message, onOpenFileLink, onSelectAnswer, isWorking = false }) {
   const timeline = normalizeAssistantTimeline(message.timeline);
   const tools = Array.isArray(message.toolUsage) ? message.toolUsage : [];
   const timelineToolKeys = new Set(timeline.filter(block => block.type === "tool").map(block => block.toolKey));
@@ -565,6 +572,7 @@ function AssistantTimeline({ message, onOpenFileLink, onSelectAnswer }) {
     if (group.length) timelineItems.push({ id: groupId, type: "tool-group", tools: group });
   }
 
+  const lastToolGroupIndex = timelineItems.findLastIndex(item => item.type === "tool-group");
   const lastInterruptedAnswer = new Map();
   for (const block of timeline) {
     const attemptKey = block.attemptId || "legacy";
@@ -573,9 +581,9 @@ function AssistantTimeline({ message, onOpenFileLink, onSelectAnswer }) {
   const latestAttemptKey = timeline.at(-1)?.attemptId || "legacy";
   const hasAnswer = timeline.some(block => block.type === "answer");
   return <div className="temp-ai-timeline" aria-label="Assistant response timeline">
-    {legacyTools.length > 0 && <ToolActivityGroup tools={legacyTools} />}
+    {legacyTools.length > 0 && <ToolActivityGroup tools={legacyTools} isWorking={isWorking && lastToolGroupIndex < 0} writing={Boolean(String(message.content || "").trim())} />}
     {timelineItems.map((item, index) => {
-      if (item.type === "tool-group") return <ToolActivityGroup key={item.id} tools={item.tools} />;
+      if (item.type === "tool-group") return <ToolActivityGroup key={item.id} tools={item.tools} isWorking={isWorking && index === lastToolGroupIndex} writing={Boolean(String(message.content || "").trim())} />;
       const attemptKey = item.attemptId || "legacy";
       const showInterrupted = item.status === "interrupted" && lastInterruptedAnswer.get(attemptKey) === item.id
         && !(message.interrupted && attemptKey === latestAttemptKey);
@@ -615,24 +623,27 @@ function CommandSlide({ tool }) {
   </details>;
 }
 
-function ToolActivityGroup({ tools = [] }) {
+function ToolActivityGroup({ tools = [], isWorking = false, writing = false }) {
   const running = tools.some(tool => tool.state === "running");
   const runningTool = [...tools].reverse().find(tool => tool.state === "running");
   const failed = tools.some(tool => tool.state === "failed");
-  const [expanded, setExpanded] = useState(running);
-  const wasRunningRef = useRef(running);
+  const waitingForAssistant = isWorking && !running;
+  const active = running || waitingForAssistant;
+  const [expanded, setExpanded] = useState(active);
+  const wasActiveRef = useRef(active);
   useEffect(() => {
-    if (running) setExpanded(true);
-    else if (wasRunningRef.current) setExpanded(false);
-    wasRunningRef.current = running;
-  }, [running]);
+    if (active) setExpanded(true);
+    else if (wasActiveRef.current) setExpanded(false);
+    wasActiveRef.current = active;
+  }, [active]);
   const label = running
     ? FRIENDLY_TOOL_STATUS[runningTool?.name] || `${toolLabel(runningTool?.name)}…`
-    : failed ? "Some steps failed" : "Steps complete";
-  return <details className={`temp-ai-tool-group${running ? " is-running" : " is-settled"}`} open={expanded} aria-busy={running}
+    : waitingForAssistant ? writing ? "Writing your answer…" : failed ? "Checking the tool result…" : "AI is continuing…"
+      : failed ? "Some steps failed" : "Steps complete";
+  return <details className={`temp-ai-tool-group${active ? " is-running" : " is-settled"}`} open={expanded} aria-busy={active}
     onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary className="temp-ai-tool-group-summary">
-      <span className={`temp-ai-activity-mark${running ? " is-running" : failed ? " is-failed" : ""}`} aria-hidden="true">{running ? "◌" : failed ? "!" : "✓"}</span>
+      <span className={`temp-ai-activity-mark${active ? " is-running" : failed ? " is-failed" : ""}`} aria-hidden="true">{active ? "◌" : failed ? "!" : "✓"}</span>
       <span><b>{label}</b><small>{tools.length} tool {tools.length === 1 ? "step" : "steps"}</small></span>
     </summary>
     <div className="temp-ai-tool-group-body">
@@ -682,6 +693,7 @@ const MessageBubble = memo(function MessageBubble({
   const fileCards = filterPinnedChatArtifacts(message.artifacts, message.pinnedArtifacts);
   const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
   const hasRunningTool = (message.toolUsage || []).some(tool => tool.state === "running");
+  const hasToolActivity = (message.toolUsage || []).length > 0;
   const requestElapsed = message.role === "assistant" && message.requestInfo?.requestId ? formatRequestElapsed(message.requestInfo.elapsedMs) : "";
 
   useEffect(() => {
@@ -728,8 +740,8 @@ const MessageBubble = memo(function MessageBubble({
   return <article className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
     <div className="temp-ai-message-content">
       <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}{requestElapsed && <span className="temp-ai-request-info" title={`Request ${message.requestInfo.requestId}`} aria-label={`Elapsed ${requestElapsed}`}>{requestElapsed}</span>}</div>
-      {message.role === "assistant" && <AssistantTimeline message={message} onOpenFileLink={onOpenFileLink} onSelectAnswer={onSelectAnswer} />}
-      {message.role === "assistant" && isWorking && !hasRunningTool && <p className="temp-ai-progress-slider" role="status" aria-live="polite"><span className="temp-ai-progress-indicator" aria-hidden="true" /><span>{friendlyWorkingStatus(message)}</span></p>}
+      {message.role === "assistant" && <AssistantTimeline message={message} onOpenFileLink={onOpenFileLink} onSelectAnswer={onSelectAnswer} isWorking={isWorking} />}
+      {message.role === "assistant" && isWorking && !hasRunningTool && !hasToolActivity && <p className="temp-ai-progress-slider" role="status" aria-live="polite"><span className="temp-ai-progress-indicator" aria-hidden="true" /><span>{friendlyWorkingStatus(message)}</span></p>}
       {editing ? <form className="temp-ai-message-edit" onSubmit={submitEdit}>
         <textarea aria-label="Edit your message" autoFocus maxLength={8_000} rows={3} value={editDraft} onChange={event => setEditDraft(event.target.value)} />
         <div className="temp-ai-message-edit-actions">
@@ -1988,7 +2000,7 @@ export default function TempAIChatPage() {
               throwIfRequestStale();
               const artifacts = Array.isArray(result?.artifacts) ? result.artifacts.slice(0, 12) : [];
               const toolSucceeded = result?.ok !== false;
-              const summary = toolSucceeded ? String(result?.summary || "Complete").slice(0, 120) : "Step failed; checking a corrected retry.";
+              const summary = toolSucceeded ? String(result?.summary || "Complete").slice(0, 120) : toolFailureSummary(result);
               const finishedCommandDetails = COMMAND_CLIENT_TOOL_IDS.has(toolName) ? {
                 command: commandForActivity(toolName, toolArgs),
                 stdout: String(result?.stdout ?? result?.rawOutput ?? result?.content ?? "").slice(0, 20_000),
@@ -2026,7 +2038,7 @@ export default function TempAIChatPage() {
               const hint = CLIENT_TOOL_IDS.has(toolName)
                 ? "Correct the command or arguments and retry with changed inputs."
                 : "This tool is not available in this chat. Use a supported tool or continue with the information already available.";
-              updateAIClientTool(call, "failed", "Step failed; checking a corrected retry.", query, failedCommandDetails);
+              updateAIClientTool(call, "failed", toolFailureSummary({ error: message }), query, failedCommandDetails);
               return { id: callId, name: toolName, ok: false, error: message, stderr: failedCommandDetails.stderr || "", hint };
             } finally {
               if (progressTimer !== null) window.clearInterval(progressTimer);

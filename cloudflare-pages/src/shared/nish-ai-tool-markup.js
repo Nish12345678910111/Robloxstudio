@@ -1,5 +1,7 @@
 const TOOL_CALL_OPEN = "<tool_call";
 const TOOL_CALL_CLOSE = "</tool_call>";
+const PIPE_TOOL_OPEN = "<|tool_call:start|>";
+const PIPE_TOOL_CLOSE = "<|tool_call:end|>";
 const DSML_MARKER = "<｜DSML｜";
 const DSML_CLOSE_MARKER = "</｜DSML｜";
 const MAX_PARSED_CALLS = 20;
@@ -122,9 +124,56 @@ function parseToolCallBlock(block) {
   return [];
 }
 
+function firstJsonObject(text) {
+  const source = String(text || "");
+  for (let start = 0; start < source.length; start++) {
+    if (source[start] !== "{" && source[start] !== "[") continue;
+    const opening = source[start];
+    const closing = opening === "{" ? "}" : "]";
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let index = start; index < source.length; index++) {
+      const character = source[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') quoted = false;
+        continue;
+      }
+      if (character === '"') { quoted = true; continue; }
+      if (character === opening) depth++;
+      else if (character === closing && --depth === 0) {
+        const parsed = parseJsonText(source.slice(start, index + 1));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+function parsePipeToolCallBlock(block) {
+  const source = String(block || "");
+  const start = source.indexOf(PIPE_TOOL_OPEN);
+  const end = source.indexOf(PIPE_TOOL_CLOSE, start + PIPE_TOOL_OPEN.length);
+  if (start < 0 || end < 0) return [];
+  const body = source.slice(start + PIPE_TOOL_OPEN.length, end).trim();
+  const payload = parseJsonText(body);
+  const calls = callsFromJson(payload);
+  if (calls.length) return calls;
+  const name = readAttribute(body, "name") || readAttribute(body, "tool") || readAttribute(body, "function");
+  if (!name) return [];
+  const argumentMarker = body.match(/\b(?:arguments|args|parameters|input)\s*[:=]\s*/i);
+  const argumentText = argumentMarker ? body.slice(argumentMarker.index + argumentMarker[0].length).trim() : "";
+  const argumentsValue = normalizeArgumentObject(parseJsonText(argumentText)) || firstJsonObject(argumentText || body) || {};
+  return [{ name, arguments: argumentsValue }];
+}
+
 /** Parse a complete raw model tool-call block without returning its invocation text. */
 export function parseToolCallMarkup(block) {
   const source = String(block || "");
+  if (source.includes(PIPE_TOOL_OPEN)) return parsePipeToolCallBlock(source);
   if (/^\s*<tool_call\b/i.test(source)) return parseToolCallBlock(source);
   if (source.includes(DSML_MARKER)) return parseDsmlCalls(source);
   return [];
@@ -154,11 +203,15 @@ function findEnvelopeEnd(source, openEnd, name) {
 function earliestMarker(source) {
   const toolCloseIndex = indexOfIgnoreCase(source, TOOL_CALL_CLOSE.slice(0, -1));
   const toolIndex = indexOfIgnoreCase(source, TOOL_CALL_OPEN);
+  const pipeToolIndex = source.indexOf(PIPE_TOOL_OPEN);
+  const pipeToolCloseIndex = source.indexOf(PIPE_TOOL_CLOSE);
   const dsmlCloseIndex = source.indexOf(DSML_CLOSE_MARKER);
   const dsmlIndex = source.indexOf(DSML_MARKER);
   const candidates = [
     toolIndex >= 0 ? { index: toolIndex, type: "tool" } : null,
     toolCloseIndex >= 0 ? { index: toolCloseIndex, type: "tool-close" } : null,
+    pipeToolIndex >= 0 ? { index: pipeToolIndex, type: "pipe-tool" } : null,
+    pipeToolCloseIndex >= 0 ? { index: pipeToolCloseIndex, type: "pipe-tool-close" } : null,
     dsmlIndex >= 0 ? { index: dsmlIndex, type: "dsml" } : null,
     dsmlCloseIndex >= 0 ? { index: dsmlCloseIndex, type: "dsml-close" } : null,
   ].filter(Boolean);
@@ -168,7 +221,7 @@ function earliestMarker(source) {
 function potentialSuffixLength(source) {
   const lower = source.toLowerCase();
   let held = 0;
-  for (const marker of [TOOL_CALL_OPEN.toLowerCase(), TOOL_CALL_CLOSE.toLowerCase(), DSML_MARKER.toLowerCase(), DSML_CLOSE_MARKER.toLowerCase()]) {
+  for (const marker of [TOOL_CALL_OPEN.toLowerCase(), TOOL_CALL_CLOSE.toLowerCase(), PIPE_TOOL_OPEN.toLowerCase(), PIPE_TOOL_CLOSE.toLowerCase(), DSML_MARKER.toLowerCase(), DSML_CLOSE_MARKER.toLowerCase()]) {
     const max = Math.min(source.length, marker.length - 1);
     for (let length = max; length > held; length--) {
       if (marker.startsWith(lower.slice(-length))) { held = length; break; }
@@ -180,6 +233,7 @@ function potentialSuffixLength(source) {
 function stripResidualMarkers(text) {
   return String(text || "")
     .replace(/<\/?tool_call\b[^>]*>/gi, "")
+    .replace(/<\|tool_call:(?:start|end)\|>/gi, "")
     .replace(/<\/?｜DSML｜[^>]*>/g, "");
 }
 
@@ -216,10 +270,19 @@ export function createToolMarkupStreamParser(onText = () => {}, onToolCall = () 
         continue;
       }
 
-      if (marker.type === "tool-close" || marker.type === "dsml-close") {
+      if (marker.type === "tool-close" || marker.type === "pipe-tool-close" || marker.type === "dsml-close") {
         const closeEnd = buffer.indexOf(">");
         if (closeEnd < 0) { if (final) buffer = ""; return; }
         buffer = buffer.slice(closeEnd + 1);
+        continue;
+      }
+
+      if (marker.type === "pipe-tool") {
+        const closeAt = buffer.indexOf(PIPE_TOOL_CLOSE, PIPE_TOOL_OPEN.length);
+        if (closeAt < 0) { if (final) buffer = ""; return; }
+        const blockEnd = closeAt + PIPE_TOOL_CLOSE.length;
+        emitCalls(buffer.slice(0, blockEnd));
+        buffer = buffer.slice(blockEnd);
         continue;
       }
 

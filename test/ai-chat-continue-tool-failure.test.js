@@ -134,7 +134,7 @@ test("Continue after a successful search: a failed search retry still returns as
     const failedSearchSteps = result.events.filter(event => event.type === "tool" && event.name === "search_web" && event.state === "failed");
     assert.equal(result.response.status, 200, `Continue attempt ${attempt} stays inside a 200 SSE response`);
     assert.equal(failedSearchSteps.length, 1, `Continue attempt ${attempt} runs exactly one failed search step`);
-    assert.equal(failedSearchSteps[0].summary, "Step failed; checking a corrected retry.");
+    assert.match(failedSearchSteps[0].summary, /^Failed · Web search is temporarily unavailable/);
     // The ordinary post-tool pass and the text-only synthesis retry both ran…
     assert.deepEqual(result.counters.toolChoices, [
       { type: "function", function: { name: "search_web" } },
@@ -227,7 +227,7 @@ test("service-status observer never counts repeated handled tool failures inside
   for (let attempt = 1; attempt <= 3; attempt++) {
     const { reports, resolves } = await observeStream(sseStream([
       { type: "tool", id: 1, name: "search_web", state: "running" },
-      { type: "tool", id: 1, name: "search_web", state: "failed", summary: "Step failed; checking a corrected retry." },
+      { type: "tool", id: 1, name: "search_web", state: "failed", summary: "Failed · Web search is temporarily unavailable." },
       { type: "error", code: "AI_PROVIDER_FAILURE", error: "The AI service is temporarily unavailable. Please try again." },
     ]), "ai_chat");
     assert.deepEqual(reports, [], `handled tool failure attempt ${attempt} must not be reported as a service outage`);

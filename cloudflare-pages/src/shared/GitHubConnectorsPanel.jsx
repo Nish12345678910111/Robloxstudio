@@ -45,7 +45,7 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
   }, [loadStatus]);
 
   const connectors = useMemo(() => [
-    { id: "github", name: "GitHub", keywords: "github code repository pull request issue commits", description: "Read and propose reviewed changes in a repository you explicitly select." },
+    { id: "github", name: "GitHub", keywords: "github code repository pull request issue commits actions workflows runs", description: "Read a selected repository, inspect Actions workflows, and propose reviewed changes or workflow runs." },
   ].filter(item => `${item.name} ${item.keywords} ${item.description}`.toLowerCase().includes(search.trim().toLowerCase())), [search]);
 
   const repositories = useMemo(() => {

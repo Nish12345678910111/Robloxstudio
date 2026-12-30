@@ -1436,7 +1436,7 @@ test("free API keeps current-request validation details out of its response", as
     assert.equal(response.status, 400);
     const payload = await response.json();
     assert.equal(payload.code, "AI_REQUEST_INVALID");
-    assert.equal(payload.error, "That message couldn't be matched to the conversation. Please send it again, or select Continue to resume the interrupted reply.");
+    assert.equal(payload.error, "I stopped before sending this retry because it did not match the latest chat message. No new tool work was run; your saved chat is unchanged. Select Continue on the latest interrupted reply or resend the task.");
     assert.doesNotMatch(JSON.stringify(payload), /Current user request must match the latest user message/);
     assert.ok(warnings.some(line => line.includes("Current user request must match the latest user message.")));
   } finally {

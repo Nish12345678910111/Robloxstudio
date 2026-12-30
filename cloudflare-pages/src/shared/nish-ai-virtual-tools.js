@@ -1518,18 +1518,59 @@ async function runVirtualCliCommand(args, context, commandTokens, stdin = "") {
   } else if (["head", "tail"].includes(command)) {
     const operands = tokens.slice(1);
     let count = 10;
-    if (operands[0] === "-n") { operands.shift(); count = Number(operands.shift()); }
-    else if (/^-\d+$/.test(operands[0] || "")) count = Number(operands.shift().slice(1));
-    else if (/^-n\d+$/.test(operands[0] || "")) count = Number(operands.shift().slice(2));
-    if (!Number.isInteger(count) || count < 0 || count > 10_000) throw new Error(`${command} line count must be between 0 and 10,000.`);
+    let unit = "lines";
+    let fromStart = false;
+    let countToken = "";
+    const option = operands[0] || "";
+    if (["-n", "--lines", "-c", "--bytes"].includes(option)) {
+      unit = option === "-c" || option === "--bytes" ? "bytes" : "lines";
+      operands.shift();
+      countToken = operands.shift() || "";
+    } else if (/^-(?:n|c)[+-]?\d+$/.test(option)) {
+      unit = option[1] === "c" ? "bytes" : "lines";
+      countToken = option.slice(2);
+      operands.shift();
+    } else if (/^--(?:lines|bytes)=.+$/.test(option)) {
+      unit = option.startsWith("--bytes=") ? "bytes" : "lines";
+      countToken = option.slice(option.indexOf("=") + 1);
+      operands.shift();
+    } else if (/^-\d+$/.test(option)) {
+      countToken = option.slice(1);
+      operands.shift();
+    } else if (command === "tail" && /^\+\d+$/.test(option)) {
+      countToken = option;
+      operands.shift();
+    }
+    if (!countToken && (/^-(?:n|c)/.test(option) || /^--(?:lines|bytes)=/.test(option))) {
+      throw new Error(`${command} needs a ${unit === "bytes" ? "byte" : "line"} count after ${option}.`);
+    }
+    if (countToken) {
+      if (command === "tail" && countToken.startsWith("+")) { fromStart = true; countToken = countToken.slice(1); }
+      count = Number(countToken);
+    }
+    const maxCount = unit === "bytes" ? 24_000 : 10_000;
+    if (!Number.isInteger(count) || count < 0 || count > maxCount || fromStart && count < 1) {
+      throw new Error(`${command} ${unit === "bytes" ? "byte" : "line"} count must be between ${fromStart ? 1 : 0} and ${maxCount}.`);
+    }
     const filename = path || operands.shift();
-    if (operands.length) throw new Error(`${command} accepts one virtual file or pipeline input.`);
+    if (operands.length) throw new Error(`${command} accepts one virtual file or pipeline input; use -n for lines or -c for bytes.`);
     const source = readCliOperand(filename, files, context, inputText);
-    const parsed = virtualTextLines(source);
-    const selected = count === 0 ? [] : command === "head" ? parsed.lines.slice(0, count) : parsed.lines.slice(-count);
-    const trailingNewline = command === "head" ? selected.length > 0 && (selected.length < parsed.lines.length || parsed.trailingNewline) : parsed.trailingNewline;
-    output = virtualLinesOutput(selected, trailingNewline);
-    summary = `${command} returned ${selected.length} line${selected.length === 1 ? "" : "s"}`;
+    if (unit === "bytes") {
+      const bytes = new TextEncoder().encode(source);
+      const start = fromStart ? Math.max(0, count - 1) : command === "head" ? 0 : Math.max(0, bytes.length - count);
+      const end = fromStart ? bytes.length : command === "head" ? Math.min(count, bytes.length) : bytes.length;
+      output = count === 0 ? "" : new TextDecoder().decode(bytes.slice(start, Math.min(end, start + 24_000)));
+      summary = `${command} returned ${new TextEncoder().encode(output).length} byte${new TextEncoder().encode(output).length === 1 ? "" : "s"}`;
+    } else {
+      const parsed = virtualTextLines(source);
+      const selected = count === 0 ? [] : command === "head" ? parsed.lines.slice(0, count)
+        : fromStart ? parsed.lines.slice(count - 1) : parsed.lines.slice(-count);
+      const trailingNewline = command === "head"
+        ? selected.length > 0 && (selected.length < parsed.lines.length || parsed.trailingNewline)
+        : parsed.trailingNewline;
+      output = virtualLinesOutput(selected, trailingNewline);
+      summary = `${command} returned ${selected.length} line${selected.length === 1 ? "" : "s"}`;
+    }
   } else if (command === "wc") {
     const operands = tokens.slice(1);
     let flags = "";

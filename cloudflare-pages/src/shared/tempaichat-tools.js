@@ -1267,7 +1267,7 @@ async function fetchExternalMarkdown(target, { signal, fetchImpl = fetch } = {})
       allowHttpErrors: true,
       fetchImpl,
     });
-    if (response.status === 403 || response.status === 429) return await fallbackToJina();
+    if ([400, 403, 429].includes(response.status) || response.status >= 500) return await fallbackToJina();
     if (!response.ok) throw new Error(`The webpage returned HTTP ${response.status}.`);
     const contentType = String(response.headers.get("content-type") || "").toLowerCase();
     return contentType.includes("text/html") || /^\s*<!doctype html|^\s*<html\b/i.test(text)
