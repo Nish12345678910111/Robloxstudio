@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parseFencedBlocks } from "../cloudflare-pages/src/shared/tempaichat-markdown.js";
+import { parseFencedBlocks, splitInlineHighlights } from "../cloudflare-pages/src/shared/tempaichat-markdown.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -11,6 +11,78 @@ test("fenced code is split into copyable language-labelled blocks without losing
     { type: "code", language: "lua", text: "print('hello')" },
     { type: "text", text: "That is all." },
   ]);
+});
+
+test("rich fenced message formats parse large text, bounded tables, selectable answers, highlights, and callouts", () => {
+  assert.deepEqual(parseFencedBlocks([
+    "## A clearer answer",
+    "",
+    "Use ==the primary path== first.",
+    "",
+    "```highlight",
+    "A focused highlight",
+    "```",
+    "",
+    "```large-text",
+    "One prominent line",
+    "```",
+    "",
+    "```data-table",
+    '{"title":"Release checks","headers":["Check","Owner"],"rows":[["Smoke test","Asha"],["Rollback",null]]}',
+    "```",
+    "",
+    "```question",
+    '{"prompt":"Which next step?","options":["Run a pilot","Review the plan"],"allowCustomAnswer":true}',
+    "```",
+    "",
+    "```callout",
+    '{"tone":"warning","title":"Before launch","text":"Review the rollback plan."}',
+    "```",
+    "",
+    "> [!NOTE]",
+    "> This remains a short note.",
+  ].join("\n")), [
+    { type: "heading", level: 2, text: "A clearer answer" },
+    { type: "text", text: "Use ==the primary path== first." },
+    { type: "highlight", text: "A focused highlight" },
+    { type: "large-text", text: "One prominent line" },
+    { type: "data-table", title: "Release checks", headers: ["Check", "Owner"], rows: [["Smoke test", "Asha"], ["Rollback", ""]] },
+    { type: "question", prompt: "Which next step?", options: ["Run a pilot", "Review the plan"], allowCustomAnswer: true },
+    { type: "callout", tone: "warning", title: "Before launch", text: "Review the rollback plan." },
+    { type: "callout", tone: "info", title: "Note", text: "This remains a short note." },
+  ]);
+  assert.deepEqual(splitInlineHighlights("Keep ==this part== visible."), [
+    { type: "text", text: "Keep " }, { type: "highlight", text: "this part" }, { type: "text", text: " visible." },
+  ]);
+  assert.deepEqual(parseFencedBlocks("| Check | Result |\n| --- | --- |\n| Search | verified |"), [
+    { type: "data-table", headers: ["Check", "Result"], rows: [["Search", "verified"]] },
+  ]);
+});
+
+test("malformed or oversized rich blocks stay visible as inert code instead of rendering partial widgets", () => {
+  const malformedQuestion = parseFencedBlocks("```question\n{bad json}\n```")[0];
+  assert.deepEqual(malformedQuestion, { type: "code", language: "question", text: "{bad json}" });
+  const tooWide = JSON.stringify({ headers: Array.from({ length: 9 }, (_, index) => `H${index}`), rows: [] });
+  const oversizedTable = ["```data-table", tooWide, "```"].join("\n");
+  assert.equal(parseFencedBlocks(oversizedTable)[0].type, "code");
+});
+
+test("rich message rendering keeps generated markup inert and choices enter the composer for review", () => {
+  const page = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const styles = read("../cloudflare-pages/src/shared/tempaichat.css");
+  assert.match(page, /function SelectableQuestionBlock/);
+  assert.match(page, /onSelectAnswer\(value\)/);
+  assert.match(page, /Review your answer, then choose Send/);
+  assert.match(page, /<table className="temp-ai-data-table">/);
+  assert.match(page, /<aside key=\{`callout-/);
+  assert.doesNotMatch(page, /dangerouslySetInnerHTML/);
+  assert.match(page, /function confirmNpmPackageInstall/);
+  assert.match(page, /requestNpmInstallApproval: confirmNpmPackageInstall/);
+  assert.match(page, /window\.confirm\(prompt\)/);
+  assert.match(page, /no command in the request will run/i);
+  for (const selector of [".temp-ai-large-text", ".temp-ai-data-table", ".temp-ai-question-card", ".temp-ai-callout", ".temp-ai-highlight-block"]) {
+    assert.ok(styles.includes(selector), `visible styles include ${selector}`);
+  }
 });
 
 test("open streaming code fences and tildes remain visible as code until the response completes", () => {
@@ -34,6 +106,8 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.doesNotMatch(page, /AI activity log|visible tool|Private internal reasoning is not displayed|<h4>Commands<\/h4>/);
   assert.doesNotMatch(page, /Thinking Process|reasoningText/);
   assert.match(page, /<summary className="temp-ai-tool-group-summary">/);
+  assert.match(page, /result\.sourceUrl && <a href=\{result\.sourceUrl\}[^>]*>Publisher site/);
+  assert.match(page, /const candidate = new URL\(String\(result\.sourceUrl \|\| ""\)\)/);
   assert.match(page, /<CommandSlide tool=\{\{ \.\.\.tool, command, state \}\}/);
   assert.match(page, /stdout<\/h4>/);
   assert.match(page, /stderr \/ error<\/h4>/);
@@ -45,7 +119,9 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.match(styles, /\.temp-ai-command-output\{[^}]*max-height:min\(320px,55vh\);overflow:auto/);
   assert.doesNotMatch(styles, /\.temp-ai-command-output\{[^}]*min-height:min\(360px/);
   assert.match(styles, /\.temp-ai-command-output pre\.temp-ai-command-line\{max-height:150px;white-space:pre/);
-  assert.match(page, /const \[expanded, setExpanded\] = useState\(true\);/);
+  assert.match(page, /const \[expanded, setExpanded\] = useState\(running\);/);
+  assert.match(page, /automatic recovery limit; the completed portion is shown above/);
+  assert.doesNotMatch(page, /Ask [“\"]?continue/i);
   assert.doesNotMatch(page, /<details className="temp-ai-progress-slider"/);
   assert.match(page, /<p className="temp-ai-progress-slider" role="status" aria-live="polite">/);
   assert.match(styles, /\.temp-ai-chat\{[^}]*border:0[^}]*background:transparent/);
