@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { appendFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { Pool } from "pg";
@@ -462,7 +463,17 @@ async function main(args = process.argv.slice(2), env = process.env) {
     const report = await runAivenProductionDataMigration({ args, env });
     console.log(JSON.stringify(report, null, 2));
   } catch (error) {
-    console.error(`[Aiven production data copy] ${safeFailure(error)}`);
+    const failure = safeFailure(error);
+    console.error(`[Aiven production data copy] ${failure}`);
+    if (env?.GITHUB_ACTIONS === "true") {
+      // Surface only a sanitized diagnostic in the Actions annotation/summary;
+      // never include connection strings, SQL parameters, or row contents.
+      const diagnostic = failure.replace(/[^A-Za-z0-9 .,;_()/-]/g, " ").replace(/\s+/g, " ").slice(0, 400);
+      console.log(`::error title=Aiven production data operation failed::${diagnostic}`);
+      if (env.GITHUB_STEP_SUMMARY) {
+        await appendFile(env.GITHUB_STEP_SUMMARY, `\n## Aiven production data operation failed\n\n${diagnostic}\n`).catch(() => {});
+      }
+    }
     process.exitCode = 1;
   }
 }
