@@ -5,7 +5,7 @@ import { getBrowserToolRouteBySource, BROWSER_TOOL_ROUTES } from "./browser-tool
 import { getNishDiscordToolPath, NISH_DISCORD_TOOLS, NISH_DISCORD_TOOLS_ROOT } from "./nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "./free-ai-models.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-seo.js";
-import { NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_PATH } from "./nish-ai-seo.js";
+import { NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_PATH, NISH_VERCEL_CONNECTOR_DOCUMENT_PATH } from "./nish-ai-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./autopinger-routes.js";
 import { TEXT_SHARE_PAGE_PATH } from "./text-share-seo.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS } from "./productionsRegistry.ts";
@@ -21,6 +21,7 @@ const STATIC_PAGES = Object.freeze([
   ["/nishdevtools/tool-documents", "0.8"],
   [NISH_DISCORD_TOOLS_ROOT, "0.8"],
   [NISH_AI_CHAT_PATH, "0.85"],
+  [NISH_VERCEL_CONNECTOR_DOCUMENT_PATH, "0.75"],
   [NISH_AI_PDF_STUDIO_PATH, "0.8"],
   [FREE_AI_PAGE_PATH, "0.85"],
   [FREE_AI_DOCUMENTS_PATH, "0.75"],

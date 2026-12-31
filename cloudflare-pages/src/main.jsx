@@ -22,6 +22,7 @@ const FreeAIPage = lazy(() => import("./shared/FreeAIPage.jsx"));
 const AutoPingerPage = lazy(() => import("./shared/AutoPingerPage.jsx"));
 const FreeAIDocumentsPage = lazy(() => import("./shared/FreeAIDocumentsPage.jsx"));
 const FreeAIModelsPage = lazy(() => import("./shared/FreeAIModelsPage.jsx"));
+const VercelConnectorDocumentPage = lazy(() => import("./shared/VercelConnectorDocumentPage.jsx"));
 const ProductionsDirectoryPage = lazy(() => import("./shared/ProductionsDirectoryPage.jsx"));
 const LiveTelemetryDashboard = lazy(() => import("./shared/LiveTelemetryDashboard.jsx"));
 const ProductionsExpansionCatalog = lazy(() => import("./shared/ProductionsExpansionCatalog.jsx"));
@@ -36,6 +37,7 @@ const LuauAuditorTool = lazy(() => import("./shared/LuauAuditorTool.jsx"));
 import { parseNishToolDocumentRoute } from "./shared/nish-devtools-document-routes.js";
 import { getNishDiscordToolPath, NISH_DISCORD_TOOL_BY_SLUG, NISH_DISCORD_TOOLS_ROOT, resolveNishDiscordToolSlug } from "./shared/nish-discord-tools-seo.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_PAGE_PATH } from "./shared/free-ai-models.js";
+import { NISH_VERCEL_CONNECTOR_DOCUMENT_PATH } from "./shared/nish-ai-seo.js";
 import { HOME_PRODUCTIONS_PATH, resolveProductionRoute } from "./shared/productionsRegistry.ts";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./shared/liveTelemetryRoutes.js";
 import { AUTO_PINGER_PAGE_PATH, getAutoPingerCanonicalRedirect } from "./shared/autopinger-routes.js";
@@ -228,6 +230,7 @@ function RouteContent() {
   if (["/free_ai", "/free_ai/web", "/nishaichat/free_ai"].includes(lowerPath)) {
     return <RouteRedirect to={`${FREE_AI_PAGE_PATH}${window.location.search}`} text="Opening Free AI…" />;
   }
+  if (path === NISH_VERCEL_CONNECTOR_DOCUMENT_PATH) return <Suspense fallback={<Loading text="Loading Vercel connector documentation…" />}><VercelConnectorDocumentPage /></Suspense>;
   if (path === "/nishaichat/api/web") return <AIDatabaseManagerPage />;
   if (path === "/nishaichat/pdf-studio") return <AIPDFStudioPage />;
   if (path === "/nishaichat") return <TempAIChatPage />;
