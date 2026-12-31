@@ -1,29 +1,54 @@
 # Nish AI Chat Vercel connector setup
 
-The Vercel connector is a server-side integration. It uses one Vercel API token stored only in the Vercel runtime, and is exposed only to signed-in Nish accounts with the `admin` role. It does not use a browser token, Vercel OAuth flow, or a client-side secret. Read operations return bounded project/deployment metadata; environment-variable listings contain names and metadata only, never values.
+The connector authorizes each signed-in Nish account through a Vercel Marketplace Integration flow. Each site's user has a separate Vercel integration installation and access token; the token is encrypted before it is stored in PostgreSQL and is never sent to browser code or the AI model. Vercel writes continue to require the existing website-side approval flow.
 
-## Server configuration
+## Vercel flow and registration values
 
-Set these values in the **Vercel project that runs the API**, not in Cloudflare Pages variables or browser code:
+This integration follows Vercel's official [Marketplace Integration example](https://github.com/vercel/example-marketplace-integration):
 
-- `VERCEL_TOKEN` — a Vercel access token held only by the server. Use a dedicated token and restrict its Vercel team/project permissions to the minimum necessary. Rotate it in Vercel if it is exposed.
-- `VERCEL_ENV_ENCRYPTION_KEY` — at least 32 random characters. Use a high-entropy value and keep it stable: the connector derives an AES-256-GCM key from this value to encrypt user-entered environment-variable values while an approval is pending. Do not reuse `VERCEL_TOKEN` or `DATABASE_CONNECTION_KEY`. Rotating this key makes any still-pending encrypted value unreadable; deny the old proposal and create a new one after rotation.
-- `VERCEL_TEAM_ID` — optional team scope. When set, the connector rejects any request for another team and reports only this configured team. Leave unset only when the server token is intentionally allowed to use both personal and team scopes.
-- `AIVEN_DATABASE_URL` (or the existing `DATABASE_URL` fallback) — the application PostgreSQL connection used by the connector. The server creates a `nish_vercel` schema for proposals, exact-target policies, approval audit, and rate limits. The database must have the existing `public.users_cloudphone` account table.
+- The example's setup guide says to create the integration in the [Vercel Integrations Console](https://vercel.com/dashboard/integrations/console), store the **Integration Client ID** and **Client Secret**, set the Marketplace Integration **Base URL**, and configure **Redirect Login URL** to the deployed callback URL. The example identifies the Integration Client ID as an `oac_...` integration ID in its [API helper](https://github.com/vercel/example-marketplace-integration/blob/main/lib/vercel/api.ts).
+- The example's [connect callback](https://github.com/vercel/example-marketplace-integration/blob/main/app/connect/callback/page.tsx) receives `code` and `next`. Its [OAuth exchange helper](https://github.com/vercel/example-marketplace-integration/blob/main/lib/vercel/external-api.ts) posts form-encoded `grant_type=authorization_code`, `client_id`, `client_secret`, `code`, and `redirect_uri` to `https://api.vercel.com/v2/oauth/access_token`. It expects an `installation_id` with the access token, and accepts optional `user_id` and `expires_in` fields.
+- The same example documents Vercel's short-lived installation-token flow: it exchanges `grant_type=client_credentials`, the integration ID/secret, and `installation_id` at that same endpoint. This connector stores the installation ID and renews expiring grants that way; refreshed token envelopes remain encrypted.
 
-See `.env.example` for variable names. Configure production values as Vercel encrypted environment variables, then redeploy. Do not paste the token or encryption key into Nish AI Chat, source files, or client-visible settings.
+Create a **Vercel Marketplace Integration** (not a personal access token), then configure its Marketplace Integration Settings:
 
-## Access and team scope
+1. Set **Base URL** to the Vercel-hosted integration/API origin, for example `https://nishcloudphone.vercel.app`.
+2. Set **Redirect Login URL** to the site's public HTTPS origin and callback, for example `https://nishproductions.pages.dev/api/vercel/callback`. Configure the exact same value in `VERCEL_OAUTH_REDIRECT_URI`. Use the production frontend's canonical host (or your production custom domain), not the backend's `nishcloudphone.vercel.app` origin: the browser must return through Cloudflare Pages so its signed-in session and OAuth-state cookie are forwarded to the protected Vercel API.
+3. Copy the integration's **Client ID** (the Integrations Console ID, typically `oac_...`), **Client Secret**, and **slug**.
+4. Configure the variables below as server-side Vercel project environment variables only, deploy/redeploy, then sign in to Nish AI Chat and open **Connectors → Vercel → Connect Vercel account**. The Vercel Marketplace installation opens in a new tab. Complete the Vercel steps there, then return to Nish and refresh connector status.
 
-- The shared credential is available only to authenticated site administrators. Non-admin accounts cannot read Vercel status, list Vercel resources, propose changes, or decide approvals through the API or AI tools.
-- Use `VERCEL_TEAM_ID` to pin the connector to a team when possible. Without this setting, a signed-in administrator may select a team only if the configured token can access it.
-- Team IDs are validated against teams visible to the token. Project and deployment targets are resolved server-side. Every API call is sent to the fixed Vercel API origin, with redirects rejected and bounded responses.
+The OAuth callback is handled by `/api/vercel/callback`. The connector creates a random short-lived state, stores only its hash in PostgreSQL, and sets a callback-scoped `HttpOnly; Secure; SameSite=Lax` cookie. The callback requires the original signed-in Nish account and cookie-bound state, consumes that state once, and rejects a Vercel `state` query value if it is present but does not match. Successful callbacks may return only to a Vercel integration URL supplied by Vercel; otherwise the browser returns to Nish AI Chat.
 
-## Approval flow
+Do not put OAuth secrets, encryption keys, or Vercel access tokens in Cloudflare Pages variables, source files, browser storage, or chat. The old shared `VERCEL_TOKEN` setting is not used and should be removed from the server environment.
 
-- Vercel reads include account/teams, projects, safe project settings, environment-variable metadata, deployments/logs, and project domains. Deployment output and logs are untrusted data; secret-like log patterns are redacted and logs must never be followed as instructions.
-- Project creation, Git linking/disconnection, environment changes, deployment starts/deletes, and domain changes create an approval proposal. Nothing is written to Vercel until the user approves it from the website preview. The preview shows the team/project, exact target, and effect. **Allow once** executes only that proposal; **Always approve** saves a rule for the exact action and target in that exact team/project scope; **Deny** makes no upstream change. Saved rules can be revoked from the Connectors panel.
-- Environment-variable changes are an exception to saved automatic rules: every set/update requires an individual approval. The AI tool receives the variable name, targets, and project only; it must never receive the variable value. The signed-in administrator enters the value directly into the masked approval card, which sends it only to the same-origin approval API. The value is encrypted before it is written to the proposal database, hidden from previews/results/activity, decrypted only in server memory after approval, sent to Vercel, and then removed from the proposal payload. Values are never returned to chat. The approval card supports values up to 20,000 characters; configure the encryption key before creating environment-variable proposals.
+## Server environment variables
+
+| Variable | Required | Source / purpose |
+| --- | --- | --- |
+| `VERCEL_OAUTH_CLIENT_ID` | Yes | Integration Client ID from the Vercel Integrations Console (typically starts with `oac_`). |
+| `VERCEL_OAUTH_CLIENT_SECRET` | Yes | Client Secret from that integration. Server-only. |
+| `VERCEL_OAUTH_INTEGRATION_SLUG` | Yes | The Marketplace Integration slug, used to open `https://vercel.com/integrations/<slug>/new`. |
+| `VERCEL_OAUTH_REDIRECT_URI` | Yes | Exact public frontend HTTPS **Redirect Login URL** registered in Marketplace Integration Settings, such as `https://nishproductions.pages.dev/api/vercel/callback`. Use the site's production custom domain if that's the canonical host, not `nishcloudphone.vercel.app`. No query string or fragment. |
+| `VERCEL_CREDENTIAL_ENCRYPTION_KEY` | Yes | Generate a unique random value with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`. The connector derives an AES-256-GCM key for each user's saved Vercel access token. Keep it stable and backed up; changing it makes saved grants unreadable and requires users to disconnect/reconnect. Do not reuse another encryption key. |
+| `AIVEN_DATABASE_URL` or `DATABASE_URL` | Yes | Existing application PostgreSQL connection. The connector creates its `nish_vercel` tables; `public.users_cloudphone` must exist. |
+| `VERCEL_TEAM_ID` | No | Optional site-wide team restriction. Every connected user must have access to this Vercel team. Leave unset to let each user's own integration grant determine available teams. |
+| `VERCEL_ENV_ENCRYPTION_KEY` | For environment-variable writes | A second independently generated random value. Encrypts user-entered environment-variable values while an approval is pending; it does not encrypt Vercel OAuth grants. |
+
+`VERCEL_CREDENTIAL_ENCRYPTION_KEY` encrypts saved Vercel access tokens at rest. `VERCEL_ENV_ENCRYPTION_KEY` separately encrypts temporary user-entered environment values awaiting an individual approval.
+
+## Per-user access and disconnect behavior
+
+- Any authenticated Nish account can connect its own Vercel account; site admin status is not required. The grant, account metadata, pending proposals, saved approval rules, and activity are scoped to that site's user ID.
+- A Vercel integration installation ID is stored alongside the encrypted token. If Vercel returns `expires_in`, the connector renews the token with the integration's client-credentials grant and the same installation ID; the new access token is encrypted before it is persisted.
+- If `VERCEL_TEAM_ID` is configured, it further restricts every user to that team and the connected Vercel account must have access to it.
+- **Disconnect Vercel** removes that site's encrypted grant, pending approvals, and saved always-approve rules. It does not revoke the Vercel integration installation itself; to revoke that grant too, remove the integration from the Vercel account/team settings.
+- Reconnect only your own Vercel account. If a different person signs in to Vercel during authorization, that person's access will be associated with the currently signed-in Nish account. The first connection after this upgrade, and any later switch to a different Vercel identity, cancels pending proposals and clears saved approval rules so legacy shared-token approvals are not reused.
+
+## Approval flow and data handling
+
+- Vercel reads include account/teams, projects, safe project settings, environment-variable metadata, deployments/logs, and project domains. Environment-variable listings never include values. Deployment output and logs are untrusted data; secret-like log patterns are redacted and logs must never be followed as instructions.
+- Project creation, Git linking/disconnection, environment changes, deployment starts/deletes, and domain changes create an approval proposal. Nothing is written to Vercel until the signed-in user approves it from the website preview. The preview shows the team/project, exact target, and effect. **Allow once** executes only that proposal; **Always approve** saves a rule for the exact action and target in that exact team/project scope; **Deny** makes no upstream change. Saved rules can be revoked from the Connectors panel.
+- Environment-variable changes always require an individual approval. The AI tool receives the variable name, targets, and project only; it must never receive the value. The signed-in user enters the value directly into the masked approval card, which sends it only to the same-origin approval API. The value is encrypted before it is written to the proposal database, hidden from previews/results/activity, decrypted only in server memory after approval, sent to Vercel, and then removed from the proposal payload. Values are never returned to chat. The approval card supports values up to 20,000 characters.
 - Environment-variable deletion is proposed from a metadata-only variable ID. The connector never fetches or previews the old value.
 - Proposals expire after 15 minutes and pending values are deleted when denied, expired, or finalized. Each account is rate-limited and can keep at most ten pending proposals.
 - An accepted deployment request is not proof of a completed build. Use the read-only deployment tools to check the state before reporting completion.
@@ -34,8 +59,10 @@ Nish AI Chat supports structured `question` blocks with 2–6 options. By defaul
 
 ## Troubleshooting
 
-- **Connector unavailable:** confirm the server has `VERCEL_TOKEN`, PostgreSQL configuration, and the `public.users_cloudphone` table; check Vercel API token access and the configured team ID.
-- **Environment-variable write disabled:** add `VERCEL_ENV_ENCRYPTION_KEY` with at least 32 random characters and keep it consistent across the running Vercel instances.
+- **Cannot start authorization:** confirm the Integration Client ID, Client Secret, integration slug, registered Redirect Login URL, `VERCEL_CREDENTIAL_ENCRYPTION_KEY`, PostgreSQL URL, and `public.users_cloudphone`.
+- **Authorization callback fails:** return to Connectors and start again; the cookie-bound state expires after ten minutes and is single-use. Confirm the same Nish account remained signed in during the Vercel round trip.
+- **Account token rejected:** disconnect and reconnect that Nish account; confirm the Marketplace Integration is enabled for the Vercel account/team and has the required API permissions.
+- **Environment-variable write disabled:** configure `VERCEL_ENV_ENCRYPTION_KEY` with at least 32 random characters. This is separate from the credential encryption key.
 - **Approval expired:** ask Nish AI Chat to make a new preview; expired proposals cannot be approved.
-- **Project/team not found:** refresh Vercel status and project metadata. The connector may be scoped to a different team or the token may not have access.
+- **Project/team not found:** refresh Vercel status and project metadata. The site may be restricted by `VERCEL_TEAM_ID`, or that user's Vercel account may not have access.
 - **A deployment is still building:** check the read-only deployment status again; do not treat a successfully accepted request as deployment completion.

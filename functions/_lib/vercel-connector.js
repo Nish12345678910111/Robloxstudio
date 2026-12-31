@@ -4,6 +4,8 @@ import { vercelConnectorStore } from "./vercel-connector-db.js";
 
 const VERCEL_API = "https://api.vercel.com";
 const PROPOSAL_TTL_MS = 15 * 60_000;
+const CONNECT_STATE_TTL_MS = 10 * 60_000;
+const TOKEN_REFRESH_MARGIN_MS = 90_000;
 const RATE_WINDOW_MS = 60_000;
 const MAX_RESPONSE_BYTES = 1_000_000;
 const MAX_ENV_VALUE_CHARS = 20_000;
@@ -98,8 +100,48 @@ export class VercelConnectorError extends Error {
   }
 }
 
-function configuredToken(env) {
-  return String(env?.VERCEL_TOKEN || "").trim();
+function oauthConfiguration(env) {
+  const clientId = String(env?.VERCEL_OAUTH_CLIENT_ID || "").trim();
+  const clientSecret = String(env?.VERCEL_OAUTH_CLIENT_SECRET || "").trim();
+  const integrationSlug = String(env?.VERCEL_OAUTH_INTEGRATION_SLUG || "").trim();
+  const redirectUri = String(env?.VERCEL_OAUTH_REDIRECT_URI || "").trim();
+  if (!clientId || !clientSecret || !/^[A-Za-z0-9-]{1,100}$/.test(integrationSlug) || !redirectUri) return null;
+  try {
+    const parsed = new URL(redirectUri);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  } catch { return null; }
+  return { clientId, clientSecret, integrationSlug, redirectUri };
+}
+
+function credentialEncryptionKey(env = {}) {
+  const raw = String(env?.VERCEL_CREDENTIAL_ENCRYPTION_KEY || "");
+  if (raw.length < 32) throw new VercelConnectorError("Vercel authentication needs VERCEL_CREDENTIAL_ENCRYPTION_KEY (at least 32 random characters) in the server environment.", 503, "VERCEL_CREDENTIAL_ENCRYPTION_KEY_MISSING");
+  return createHash("sha256").update("nish-vercel-credential-v1\0").update(raw, "utf8").digest();
+}
+
+export function encryptVercelAccessToken(token, env = {}) {
+  if (typeof token !== "string" || token.length < 20 || token.length > 4_096 || token.includes("\u0000")) {
+    throw new VercelConnectorError("Vercel authorization response did not contain a valid access token.", 502, "VERCEL_OAUTH_TOKEN_INVALID");
+  }
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", credentialEncryptionKey(env), iv);
+  const ciphertext = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
+  return { version: 1, iv: iv.toString("base64url"), tag: cipher.getAuthTag().toString("base64url"), ciphertext: ciphertext.toString("base64url") };
+}
+
+function decryptVercelAccessToken(envelope, env = {}) {
+  if (!envelope || envelope.version !== 1 || typeof envelope.iv !== "string" || typeof envelope.tag !== "string" || typeof envelope.ciphertext !== "string") {
+    throw new VercelConnectorError("The saved Vercel authorization is unavailable. Reconnect your Vercel account.", 409, "VERCEL_TOKEN_ENVELOPE_INVALID");
+  }
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", credentialEncryptionKey(env), Buffer.from(envelope.iv, "base64url"));
+    decipher.setAuthTag(Buffer.from(envelope.tag, "base64url"));
+    const token = Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "base64url")), decipher.final()]).toString("utf8");
+    if (token.length < 20 || token.length > 4_096) throw new Error("invalid token size");
+    return token;
+  } catch {
+    throw new VercelConnectorError("The Vercel credential encryption key changed or the saved authorization is invalid. Reconnect your Vercel account.", 409, "VERCEL_TOKEN_DECRYPT_FAILED");
+  }
 }
 
 function cleanText(value, maximum = 300, label = "Text", { allowEmpty = false } = {}) {
@@ -271,9 +313,9 @@ function safeEnvironmentVariable(row) {
 
 function statusFailure(response) {
   const status = Number(response?.status) || 502;
-  if (status === 401) return new VercelConnectorError("Vercel rejected the configured token. Rotate or replace VERCEL_TOKEN in the server environment.", 503, "VERCEL_TOKEN_INVALID");
-  if (status === 403) return new VercelConnectorError("Vercel denied this action. Check the token's account/team scope and the Vercel Git integration permissions.", 403, "VERCEL_ACCESS_DENIED");
-  if (status === 404) return new VercelConnectorError("The Vercel resource was not found or is not accessible to the configured token.", 404, "VERCEL_RESOURCE_NOT_FOUND");
+  if (status === 401) return new VercelConnectorError("Vercel rejected this account's authorization. Disconnect and reconnect your Vercel account.", 401, "VERCEL_AUTHORIZATION_INVALID");
+  if (status === 403) return new VercelConnectorError("Vercel denied this action. Check your account's team/project access and Vercel Git integration permissions.", 403, "VERCEL_ACCESS_DENIED");
+  if (status === 404) return new VercelConnectorError("The Vercel resource was not found or is not accessible to this account.", 404, "VERCEL_RESOURCE_NOT_FOUND");
   if (status === 409 || status === 422) return new VercelConnectorError("Vercel could not apply this change to the current project state. Refresh the project and create a fresh preview.", status, "VERCEL_VALIDATION_FAILED");
   if (status === 429) return new VercelConnectorError("Vercel's API rate limit has been reached. Please retry later.", 429, "VERCEL_API_RATE_LIMITED");
   return new VercelConnectorError("Vercel is temporarily unavailable. Please retry.", 502, "VERCEL_UPSTREAM_UNAVAILABLE");
@@ -303,8 +345,38 @@ function publicTeam(row) {
   return { id, name: String(row.name || row.slug || "Team").slice(0, 120), slug: String(row.slug || "").slice(0, 120) };
 }
 
-export function createVercelConnectorService({ store = vercelConnectorStore, env = {}, fetchImpl = fetch, now = () => Date.now() } = {}) {
+async function readLimitedResponseText(response, maximumBytes) {
+  const declaredLength = Number(response?.headers?.get?.("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > maximumBytes) {
+    try { await response?.body?.cancel?.(); } catch {}
+    throw new RangeError("Response exceeded its size limit.");
+  }
+  if (!response?.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maximumBytes) {
+        await reader.cancel().catch(() => {});
+        throw new RangeError("Response exceeded its size limit.");
+      }
+      chunks.push(value);
+    }
+  } finally { try { reader.releaseLock(); } catch {} }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+export function createVercelConnectorService({ store = vercelConnectorStore, env = {}, fetchImpl = fetch, oauthFetchImpl = fetch, now = () => Date.now(), userId: boundUserIdValue = "" } = {}) {
   const timestamp = () => Number(now());
+  const boundUserId = String(boundUserIdValue || "").trim();
+  let accessTokenPromise = null;
 
   async function requireUserId(value) {
     const id = String(value || "").trim();
@@ -312,6 +384,22 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
       throw new VercelConnectorError("Sign in to use the Vercel connector.", 401, "VERCEL_ACCOUNT_REQUIRED");
     }
     return id;
+  }
+
+  async function requireBoundUser(value) {
+    const id = await requireUserId(value);
+    if (!boundUserId) return createVercelConnectorService({ store, env, fetchImpl, oauthFetchImpl, now, userId: id });
+    if (id !== boundUserId) throw new VercelConnectorError("This Vercel authorization belongs to a different site account.", 403, "VERCEL_ACCOUNT_MISMATCH");
+    return null;
+  }
+
+  function forUser(value) {
+    const id = String(value || "").trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+      throw new VercelConnectorError("Sign in to use the Vercel connector.", 401, "VERCEL_ACCOUNT_REQUIRED");
+    }
+    if (boundUserId && boundUserId !== id) throw new VercelConnectorError("This Vercel authorization belongs to a different site account.", 403, "VERCEL_ACCOUNT_MISMATCH");
+    return boundUserId ? api : createVercelConnectorService({ store, env, fetchImpl, oauthFetchImpl, now, userId: id });
   }
 
   async function rateLimit(userId, bucket, maximum) {
@@ -322,15 +410,49 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
     }
   }
 
-  async function requestVercel(path, { method = "GET", body, signal, maxBytes = MAX_RESPONSE_BYTES } = {}) {
-    const token = configuredToken(env);
-    if (!token) throw new VercelConnectorError("The Vercel connector is not configured. Ask the administrator to add VERCEL_TOKEN in the server environment.", 503, "VERCEL_NOT_CONFIGURED");
+  async function savedAccessToken() {
+    if (!boundUserId) throw new VercelConnectorError("Connect your Vercel account in the website Connectors panel before using Vercel tools.", 403, "VERCEL_ACCOUNT_NOT_CONNECTED");
+    if (!accessTokenPromise) {
+      accessTokenPromise = (async () => {
+        const config = oauthConfiguration(env);
+        if (!config) throw new VercelConnectorError("Vercel OAuth is not configured on the server. Ask the administrator to finish the Vercel connector setup.", 503, "VERCEL_NOT_CONFIGURED");
+        if (typeof store.getConnection !== "function") throw new VercelConnectorError("Vercel account storage is unavailable. Please try again later.", 503, "VERCEL_STORAGE_UNAVAILABLE");
+        const connection = await store.getConnection(boundUserId, env);
+        if (!connection?.accessTokenEnvelope) throw new VercelConnectorError("Connect your Vercel account in the website Connectors panel before using Vercel tools.", 403, "VERCEL_ACCOUNT_NOT_CONNECTED");
+        if (connection.accessTokenExpiresAt == null) return decryptVercelAccessToken(connection.accessTokenEnvelope, env);
+        const expiry = connection.accessTokenExpiresAt instanceof Date ? connection.accessTokenExpiresAt.getTime()
+          : typeof connection.accessTokenExpiresAt === "number" ? connection.accessTokenExpiresAt
+            : Date.parse(String(connection.accessTokenExpiresAt));
+        if (!Number.isFinite(expiry)) throw new VercelConnectorError("The saved Vercel authorization has an invalid expiry. Disconnect and reconnect your Vercel account.", 409, "VERCEL_TOKEN_ENVELOPE_INVALID");
+        if (expiry > timestamp() + TOKEN_REFRESH_MARGIN_MS) return decryptVercelAccessToken(connection.accessTokenEnvelope, env);
+        if (!connection.installationId || typeof store.updateAccessToken !== "function") {
+          throw new VercelConnectorError("The saved Vercel authorization has expired. Disconnect and reconnect your Vercel account.", 409, "VERCEL_TOKEN_REFRESH_UNAVAILABLE");
+        }
+        const renewed = await exchangeInstallationToken(connection.installationId, config);
+        const envelope = encryptVercelAccessToken(renewed.accessToken, env);
+        const updated = await store.updateAccessToken(boundUserId, connection.installationId, connection.vercelUserId,
+          envelope, renewed.accessTokenExpiresAt, env);
+        if (!updated) throw new VercelConnectorError("Your Vercel account changed during token renewal. Reconnect and try again.", 409, "VERCEL_ACCOUNT_CHANGED");
+        return renewed.accessToken;
+      })().catch(error => {
+        accessTokenPromise = null;
+        throw error;
+      });
+    }
+    return accessTokenPromise;
+  }
+
+  async function requestVercel(path, options = {}) {
+    return requestVercelWithToken(path, await savedAccessToken(), options);
+  }
+
+  async function requestVercelWithToken(path, token, { method = "GET", body, signal, maxBytes = MAX_RESPONSE_BYTES, fetchTarget = fetchImpl } = {}) {
     let url;
     try { url = new URL(path, VERCEL_API); } catch { throw new VercelConnectorError("Vercel request is invalid."); }
     if (url.origin !== VERCEL_API || !url.pathname.startsWith("/")) throw new VercelConnectorError("Vercel request is invalid.");
     let response;
     try {
-      response = await fetchImpl(url.toString(), {
+      response = await fetchTarget(url.toString(), {
         method,
         headers: {
           accept: "application/json",
@@ -385,6 +507,156 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
     return `${url.pathname}${url.search}`;
   }
 
+  function requireOAuthConfiguration() {
+    const config = oauthConfiguration(env);
+    if (!config) throw new VercelConnectorError("Vercel OAuth is not configured on the server. Ask the administrator to finish the Vercel connector setup.", 503, "VERCEL_NOT_CONFIGURED");
+    credentialEncryptionKey(env);
+    return config;
+  }
+
+  async function beginConnection(userIdValue) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.beginConnection(userIdValue);
+    const config = requireOAuthConfiguration();
+    await rateLimit(boundUserId, "approval", 8);
+    if (typeof store.saveConnectState !== "function") throw new VercelConnectorError("Vercel account storage is unavailable. Please try again later.", 503, "VERCEL_STORAGE_UNAVAILABLE");
+    const state = randomBytes(32).toString("base64url");
+    const stateHash = createHash("sha256").update(state, "utf8").digest("hex");
+    await store.saveConnectState(boundUserId, stateHash, timestamp() + CONNECT_STATE_TTL_MS, env);
+    const authorizeUrl = new URL(`/integrations/${config.integrationSlug}/new`, "https://vercel.com");
+    authorizeUrl.searchParams.set("state", state);
+    return { ok: true, authorizeUrl: authorizeUrl.toString() };
+  }
+
+  async function postOAuthTokenRequest(fields, failureCode, failureMessage, config) {
+    let response;
+    try {
+      response = await oauthFetchImpl(new URL("/v2/oauth/access_token", VERCEL_API).toString(), {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded", "user-agent": "Nish-AI-Chat-Vercel-Connector" },
+        body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret, ...fields }),
+        redirect: "error",
+        cache: "no-store",
+      });
+    } catch { throw new VercelConnectorError(failureMessage, 502, failureCode); }
+    if (!response?.ok) {
+      try { await response?.body?.cancel?.(); } catch {}
+      throw new VercelConnectorError(failureMessage, 502, failureCode);
+    }
+    try {
+      const text = await readLimitedResponseText(response, 64_000);
+      if (!text) throw new Error("empty response");
+      const payload = JSON.parse(text);
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("invalid response object");
+      return payload;
+    } catch { throw new VercelConnectorError("Vercel returned an invalid authorization response. Start the connection again.", 502, "VERCEL_OAUTH_RESPONSE_INVALID"); }
+  }
+
+  function oauthAccessToken(payload, message = "Vercel did not issue a valid account authorization. Start the connection again.") {
+    const token = typeof payload?.access_token === "string" ? payload.access_token : "";
+    if (token.length < 20 || token.length > 4_096 || /[\u0000-\u001f\u007f]/.test(token)
+      || typeof payload?.token_type !== "string" || payload.token_type.toLowerCase() !== "bearer") {
+      throw new VercelConnectorError(message, 502, "VERCEL_OAUTH_TOKEN_INVALID");
+    }
+    return token;
+  }
+
+  function tokenExpiry(payload, { required = false, maximumSeconds = 31_536_000 } = {}) {
+    const value = payload?.expires_in;
+    if (value == null && !required) return null;
+    if (!Number.isSafeInteger(value) || value < 1 || value > maximumSeconds) {
+      throw new VercelConnectorError("Vercel returned an invalid access-token lifetime. Start the connection again.", 502, "VERCEL_OAUTH_TOKEN_INVALID");
+    }
+    return new Date(timestamp() + value * 1_000);
+  }
+
+  async function exchangeAuthorizationCode(code, config) {
+    const payload = await postOAuthTokenRequest({ grant_type: "authorization_code", code, redirect_uri: config.redirectUri },
+      "VERCEL_OAUTH_EXCHANGE_FAILED", "Vercel could not complete account authorization. Start the connection again.", config);
+    const installationId = typeof payload.installation_id === "string" ? payload.installation_id : "";
+    const userId = typeof payload.user_id === "string" ? payload.user_id : "";
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(installationId)
+      || (userId && !/^[A-Za-z0-9_-]{1,100}$/.test(userId))) {
+      throw new VercelConnectorError("Vercel returned an invalid integration installation. Start the connection again.", 502, "VERCEL_OAUTH_INSTALLATION_INVALID");
+    }
+    return {
+      accessToken: oauthAccessToken(payload),
+      installationId,
+      userId,
+      accessTokenExpiresAt: tokenExpiry(payload),
+    };
+  }
+
+  async function exchangeInstallationToken(installationId, config) {
+    const payload = await postOAuthTokenRequest({ grant_type: "client_credentials", installation_id: installationId },
+      "VERCEL_OAUTH_REFRESH_FAILED", "Vercel account authorization could not be renewed. Disconnect and reconnect your Vercel account.", config);
+    if (payload.installation_id !== installationId) throw new VercelConnectorError("Vercel returned a token for a different integration installation.", 502, "VERCEL_OAUTH_INSTALLATION_MISMATCH");
+    return {
+      accessToken: oauthAccessToken(payload, "Vercel did not return a valid renewed account authorization."),
+      accessTokenExpiresAt: tokenExpiry(payload, { required: true, maximumSeconds: 3_600 }),
+    };
+  }
+
+  async function completeConnection(userIdValue, { state: stateValue, code: codeValue = "", error: oauthError = "" } = {}) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.completeConnection(userIdValue, { state: stateValue, code: codeValue, error: oauthError });
+    const config = requireOAuthConfiguration();
+    await rateLimit(boundUserId, "approval", 8);
+    const state = typeof stateValue === "string" && /^[A-Za-z0-9_-]{43}$/.test(stateValue) ? stateValue : "";
+    if (!state || typeof store.getConnectState !== "function" || typeof store.consumeConnectState !== "function") {
+      throw new VercelConnectorError("Vercel connection could not be verified. Start the connection again.", 400, "VERCEL_OAUTH_STATE_INVALID");
+    }
+    const stateHash = createHash("sha256").update(state, "utf8").digest("hex");
+    const savedState = await store.getConnectState(stateHash, env, timestamp());
+    if (!savedState || savedState.ownerUserId !== boundUserId || !await store.consumeConnectState(stateHash, boundUserId, env, timestamp())) {
+      throw new VercelConnectorError("Vercel connection could not be verified. Start the connection again.", 400, "VERCEL_OAUTH_STATE_INVALID");
+    }
+    if (oauthError) throw new VercelConnectorError("Vercel account connection was cancelled.", 400, "VERCEL_OAUTH_CANCELLED");
+    let code = "";
+    try { code = cleanText(codeValue, 2_000, "Vercel authorization code"); } catch {}
+    if (!code) throw new VercelConnectorError("Vercel did not return a valid authorization code. Start the connection again.", 400, "VERCEL_OAUTH_CODE_MISSING");
+    if (typeof store.saveConnection !== "function") throw new VercelConnectorError("Vercel account storage is unavailable. Please try again later.", 503, "VERCEL_STORAGE_UNAVAILABLE");
+    const authorization = await exchangeAuthorizationCode(code, config);
+    let identity = {};
+    try {
+      const identityResult = await requestVercelWithToken("/v2/user", authorization.accessToken);
+      identity = identityResult?.user && typeof identityResult.user === "object" ? identityResult.user : identityResult;
+    } catch (error) {
+      if (!authorization.userId) throw error;
+    }
+    const profileUserId = String(identity?.id || identity?.uid || "").slice(0, 100);
+    if (authorization.userId && profileUserId && authorization.userId !== profileUserId) {
+      throw new VercelConnectorError("Vercel returned inconsistent account identity information. Start the connection again.", 502, "VERCEL_OAUTH_IDENTITY_INVALID");
+    }
+    const vercelUserId = authorization.userId || profileUserId;
+    if (!vercelUserId) throw new VercelConnectorError("Vercel did not return an account identity. Start the connection again.", 502, "VERCEL_OAUTH_IDENTITY_INVALID");
+    const envelope = encryptVercelAccessToken(authorization.accessToken, env);
+    const connection = await store.saveConnection(boundUserId, {
+      accessTokenEnvelope: envelope,
+      installationId: authorization.installationId,
+      accessTokenExpiresAt: authorization.accessTokenExpiresAt,
+      vercelUserId,
+      username: String(identity?.username || "").slice(0, 120),
+      name: String(identity?.name || "").slice(0, 120),
+    }, env);
+    accessTokenPromise = Promise.resolve(authorization.accessToken);
+    return { ok: true, connected: true, account: {
+      username: String(identity?.username || identity?.name || "").slice(0, 120),
+      name: String(identity?.name || "").slice(0, 120),
+      email: String(identity?.email || "").slice(0, 180),
+    }, connectedAt: connection?.connectedAt ?? null };
+  }
+
+  async function disconnectAccount(userIdValue) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.disconnectAccount(userIdValue);
+    await rateLimit(boundUserId, "approval", 8);
+    if (typeof store.disconnect !== "function") throw new VercelConnectorError("Vercel account storage is unavailable. Please try again later.", 503, "VERCEL_STORAGE_UNAVAILABLE");
+    const disconnected = await store.disconnect(boundUserId, env, timestamp());
+    accessTokenPromise = null;
+    return { ok: true, disconnected: Boolean(disconnected), note: "The saved Vercel authorization was removed. To revoke the integration grant itself, remove this integration from Vercel as well." };
+  }
+
   async function listTeamsInternal(limit = 50) {
     const result = await requestVercel(withQuery("/v2/teams", { limit: positiveLimit(limit, 20, 50) }));
     const rows = Array.isArray(result?.teams) ? result.teams : Array.isArray(result) ? result : [];
@@ -394,14 +666,12 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   async function resolveTeamId(teamIdValue = "") {
     const configured = safeTeamId(env.VERCEL_TEAM_ID || "");
     const requested = safeTeamId(teamIdValue);
-    if (configured) {
-      if (requested && requested !== configured) throw new VercelConnectorError("This server is scoped to a different Vercel team; change VERCEL_TEAM_ID to widen or switch the scope.", 403, "VERCEL_TEAM_OUT_OF_SCOPE");
-      return configured;
-    }
-    if (!requested) return "";
+    if (configured && requested && requested !== configured) throw new VercelConnectorError("This server is scoped to a different Vercel team; change VERCEL_TEAM_ID to widen or switch the scope.", 403, "VERCEL_TEAM_OUT_OF_SCOPE");
+    const selected = configured || requested;
+    if (!selected) return "";
     const teams = await listTeamsInternal(50);
-    if (!teams.some(team => team.id === requested)) throw new VercelConnectorError("That team is not available to the configured Vercel credential.", 403, "VERCEL_TEAM_OUT_OF_SCOPE");
-    return requested;
+    if (!teams.some(team => team.id === selected)) throw new VercelConnectorError("That team is not available to this connected Vercel account.", 403, "VERCEL_TEAM_OUT_OF_SCOPE");
+    return selected;
   }
 
   function teamQuery(teamId) { return teamId ? { teamId } : {}; }
@@ -494,6 +764,8 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   }
 
   async function executeTool(name, args = {}, { userId, signal } = {}) {
+    const bound = await requireBoundUser(userId);
+    if (bound) return bound.executeTool(name, args, { userId, signal });
     if (!VERCEL_CONNECTOR_TOOL_NAMES.has(name)) throw new VercelConnectorError("Unknown Vercel connector tool.");
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new VercelConnectorError("Vercel tool arguments must be a JSON object.");
     const ownerUserId = await requireUserId(userId);
@@ -501,10 +773,12 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
     await rateLimit(ownerUserId, writing ? "write" : "read", writing ? 12 : 60);
 
     if (name === "vercel_get_account") {
-      if (!configuredToken(env)) return { ok: true, configured: false, connected: false, message: "Ask the administrator to add VERCEL_TOKEN in the server environment." };
+      if (!oauthConfiguration(env) || String(env?.VERCEL_CREDENTIAL_ENCRYPTION_KEY || "").length < 32) return { ok: true, configured: false, connected: false, message: "Vercel OAuth and encrypted credential storage are not configured on the server. Ask the administrator to finish the Vercel connector setup." };
+      const connection = typeof store.getConnection === "function" ? await store.getConnection(ownerUserId, env) : null;
+      if (!connection?.accessTokenEnvelope) return { ok: true, configured: true, connected: false, message: "Connect your Vercel account in the website Connectors panel before using Vercel tools." };
       const account = await getAccountInternal(args.teamId);
       const teams = await listTeamsInternal(30);
-      return { ok: true, configured: true, connected: true, account, teams: teams.map(team => ({ id: team.id, name: team.name, slug: team.slug })), environmentHint: "Vercel credentials are configured on the server. Secret values are never exposed to chat." };
+      return { ok: true, configured: true, connected: true, account, teams: teams.map(team => ({ id: team.id, name: team.name, slug: team.slug })), environmentHint: "Your Vercel authorization is scoped to this site account. Secret values are never exposed to chat." };
     }
 
     if (name === "vercel_list_teams") {
@@ -768,6 +1042,8 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   }
 
   async function decideProposal(userIdValue, proposalIdValue, decision, environmentValue = undefined) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.decideProposal(userIdValue, proposalIdValue, decision, environmentValue);
     const userId = await requireUserId(userIdValue);
     await rateLimit(userId, "approval", 10);
     const proposalId = String(proposalIdValue || "").trim();
@@ -790,7 +1066,7 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
     let encryptedValue;
     if (existing.action === "env_set") {
       if (requestedDecision === "always_approve") throw new VercelConnectorError("Environment-variable changes always require an individual approval and value entry.", 400, "VERCEL_ENV_ALWAYS_APPROVE_BLOCKED");
-      if (typeof environmentValue !== "string" || environmentValue.length < 1 || environmentValue.length > MAX_ENV_VALUE_CHARS || environmentValue.includes("\\u0000")) {
+      if (typeof environmentValue !== "string" || environmentValue.length < 1 || environmentValue.length > MAX_ENV_VALUE_CHARS || environmentValue.includes("\u0000")) {
         throw new VercelConnectorError(`Enter a non-empty environment-variable value up to ${MAX_ENV_VALUE_CHARS} characters in the approval card.`, 400, "VERCEL_ENV_VALUE_REQUIRED");
       }
       encryptedValue = encryptVercelEnvironmentValue(environmentValue, env);
@@ -816,6 +1092,8 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   }
 
   async function listPendingApprovals(userIdValue) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.listPendingApprovals(userIdValue);
     const userId = await requireUserId(userIdValue);
     await rateLimit(userId, "approval", 30);
     const proposals = await store.listPendingProposals(userId, env, timestamp());
@@ -823,6 +1101,8 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   }
 
   async function listWritePolicies(userIdValue) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.listWritePolicies(userIdValue);
     const userId = await requireUserId(userIdValue);
     await rateLimit(userId, "approval", 30);
     const policies = typeof store.listWritePolicies === "function" ? await store.listWritePolicies(userId, env) : [];
@@ -830,6 +1110,8 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   }
 
   async function removeWritePolicy(userIdValue, policyIdValue) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.removeWritePolicy(userIdValue, policyIdValue);
     const userId = await requireUserId(userIdValue);
     await rateLimit(userId, "approval", 10);
     const policyId = String(policyIdValue || "").trim();
@@ -839,6 +1121,8 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   }
 
   async function listActivity(userIdValue) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.listActivity(userIdValue);
     const userId = await requireUserId(userIdValue);
     await rateLimit(userId, "status", 30);
     const activity = typeof store.listActivity === "function" ? await store.listActivity(userId, env, 10) : [];
@@ -846,17 +1130,31 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   }
 
   async function getStatus(userIdValue) {
+    const bound = await requireBoundUser(userIdValue);
+    if (bound) return bound.getStatus(userIdValue);
     const userId = await requireUserId(userIdValue);
     await rateLimit(userId, "status", 30);
     const environmentEncryptionConfigured = String(env?.VERCEL_ENV_ENCRYPTION_KEY || "").length >= 32;
-    if (!configuredToken(env)) return { ok: true, configured: false, connected: false, account: null, teams: [], defaultTeamId: "", scopedToTeam: Boolean(env.VERCEL_TEAM_ID), environmentEncryptionConfigured };
+    const credentialEncryptionConfigured = String(env?.VERCEL_CREDENTIAL_ENCRYPTION_KEY || "").length >= 32;
+    const oauthConfigured = Boolean(oauthConfiguration(env));
+    const configured = oauthConfigured && credentialEncryptionConfigured;
+    const sharedConfig = { ok: true, configured, oauthConfigured, credentialEncryptionConfigured, connected: false, account: null, teams: [], defaultTeamId: "", scopedToTeam: Boolean(env.VERCEL_TEAM_ID), environmentEncryptionConfigured };
+    if (!configured) return sharedConfig;
+    const connection = typeof store.getConnection === "function" ? await store.getConnection(userId, env) : null;
+    if (!connection?.accessTokenEnvelope) return sharedConfig;
     const account = await getAccountInternal();
     const teams = await listTeamsInternal(30);
     const selectedTeamId = safeTeamId(env.VERCEL_TEAM_ID || "");
-    return { ok: true, configured: true, connected: true, account, teams: selectedTeamId ? teams.filter(team => team.id === selectedTeamId) : teams, defaultTeamId: selectedTeamId, scopedToTeam: Boolean(selectedTeamId), environmentEncryptionConfigured };
+    if (selectedTeamId && !teams.some(team => team.id === selectedTeamId)) throw new VercelConnectorError("The server's configured Vercel team is not available to this connected account.", 403, "VERCEL_TEAM_OUT_OF_SCOPE");
+    return { ...sharedConfig, connected: true, account, teams: selectedTeamId ? teams.filter(team => team.id === selectedTeamId) : teams, defaultTeamId: selectedTeamId };
   }
 
-  return Object.freeze({ executeTool, decideProposal, listPendingApprovals, listWritePolicies, removeWritePolicy, listActivity, getStatus, configured: () => Boolean(configuredToken(env)) });
+  const api = Object.freeze({
+    executeTool, decideProposal, listPendingApprovals, listWritePolicies, removeWritePolicy, listActivity, getStatus,
+    beginConnection, completeConnection, disconnectAccount, forUser,
+    configured: () => Boolean(oauthConfiguration(env)) && String(env?.VERCEL_CREDENTIAL_ENCRYPTION_KEY || "").length >= 32,
+  });
+  return api;
 }
 
 export const vercelConnectorService = createVercelConnectorService();
