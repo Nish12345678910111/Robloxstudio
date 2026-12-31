@@ -70,6 +70,21 @@ function createPgFixture() {
       const row = connections.get(String(params[0]));
       return { rows: row ? [{ owner_user_id: params[0] }] : [], rowCount: row ? 1 : 0 };
     }
+    if (normalized.startsWith("select owner_user_id from nish_vercel.user_connections where installation_id=$1 order by owner_user_id")) {
+      const rows = [...connections.values()].filter(row => row.installation_id === params[0]).map(row => ({ owner_user_id: row.owner_user_id }));
+      return { rows, rowCount: rows.length };
+    }
+    if (normalized.startsWith("select id from public.users_cloudphone where id=$1 for update")) return { rows: [{ id: params[0] }], rowCount: 1 };
+    if (normalized.startsWith("select installation_id from nish_vercel.user_connections where owner_user_id=$1 for update")) {
+      const row = connections.get(String(params[0]));
+      return { rows: row ? [{ installation_id: row.installation_id }] : [], rowCount: row ? 1 : 0 };
+    }
+    if (normalized.startsWith("delete from nish_vercel.user_connections where owner_user_id=$1 and installation_id=$2 returning owner_user_id")) {
+      const row = connections.get(String(params[0]));
+      if (!row || row.installation_id !== params[1]) return { rows: [], rowCount: 0 };
+      connections.delete(String(params[0]));
+      return { rows: [{ owner_user_id: params[0] }], rowCount: 1 };
+    }
     if (normalized.startsWith("delete from nish_vercel.user_connections where owner_user_id=$1")) {
       const existed = connections.delete(String(params[0]));
       return { rows: existed ? [{ owner_user_id: params[0] }] : [], rowCount: existed ? 1 : 0 };
@@ -79,7 +94,7 @@ function createPgFixture() {
       return { rows: [], rowCount: 0 };
     }
     if (normalized.startsWith("update nish_vercel.write_proposals set status='cancelled'")) {
-      const reason = normalized.includes("vercel account changed") ? "Vercel account changed; no Vercel change was made." : "Vercel account disconnected; no Vercel change was made.";
+      const reason = normalized.includes("vercel account changed") ? "Vercel account changed; no Vercel change was made." : normalized.includes("vercel integration was removed") ? "Vercel integration was removed; no Vercel change was made." : "Vercel account disconnected; no Vercel change was made.";
       for (const row of proposals.values()) if (row.owner_user_id === params[0] && row.status === "pending") Object.assign(row, {
         status: "cancelled", decision: "deny", decided_at: params[1], result_summary: reason, payload: {}, preview: {},
       });
@@ -182,6 +197,36 @@ test("Vercel OAuth states are one-use and owner-bound; encrypted grants and disc
     assert.equal(fixture.policies.has("owner-policy"), false);
     assert.equal(fixture.policies.has("other-policy"), true, "disconnect leaves other site users' approval rules untouched");
     assert.equal(fixture.connectStates.has(otherStateHash), true, "disconnect leaves other users' OAuth states untouched");
+    assert.ok(fixture.calls.some(call => call.sql.trim() === "BEGIN"));
+    assert.ok(fixture.calls.some(call => call.sql.trim() === "COMMIT"));
+  } finally { registry.delete(DATABASE_URL); }
+});
+
+test("Vercel configuration-removal webhooks disconnect only matching installations and clear their pending data", async () => {
+  const fixture = createPgFixture();
+  const registry = getPostgresPoolRegistry("vercel");
+  registry.set(DATABASE_URL, fixture.pool);
+  const env = { DATABASE_URL };
+  const now = 1_798_689_167_009;
+  fixture.connections.set(OWNER, { owner_user_id: OWNER, installation_id: "icfg_removed_123" });
+  fixture.connections.set(OTHER_OWNER, { owner_user_id: OTHER_OWNER, installation_id: "icfg_kept_456" });
+  fixture.proposals.set(PROPOSAL_ID, { id: PROPOSAL_ID, owner_user_id: OWNER, status: "pending", payload: { encryptedValue: "secret" }, preview: { safe: true } });
+  fixture.proposals.set("b135bc1e-ec7c-4e24-8bbf-593254280e96", { id: "b135bc1e-ec7c-4e24-8bbf-593254280e96", owner_user_id: OTHER_OWNER, status: "pending", payload: { safe: true }, preview: { safe: true } });
+  fixture.policies.set("owner-policy", { id: "owner-policy", owner_user_id: OWNER });
+  fixture.policies.set("other-policy", { id: "other-policy", owner_user_id: OTHER_OWNER });
+  fixture.connectStates.set("a".repeat(64), { state_hash: "a".repeat(64), owner_user_id: OWNER });
+  fixture.connectStates.set("b".repeat(64), { state_hash: "b".repeat(64), owner_user_id: OTHER_OWNER });
+  try {
+    assert.equal(await vercelConnectorStore.disconnectInstallation("icfg_removed_123", env, now), 1);
+    assert.equal(fixture.connections.has(OWNER), false);
+    assert.equal(fixture.connections.get(OTHER_OWNER).installation_id, "icfg_kept_456");
+    assert.equal(fixture.proposals.get(PROPOSAL_ID).status, "cancelled");
+    assert.deepEqual(fixture.proposals.get(PROPOSAL_ID).payload, {});
+    assert.equal(fixture.proposals.get("b135bc1e-ec7c-4e24-8bbf-593254280e96").status, "pending");
+    assert.equal(fixture.policies.has("owner-policy"), false);
+    assert.equal(fixture.policies.has("other-policy"), true);
+    assert.equal(fixture.connectStates.has("a".repeat(64)), false);
+    assert.equal(fixture.connectStates.has("b".repeat(64)), true);
     assert.ok(fixture.calls.some(call => call.sql.trim() === "BEGIN"));
     assert.ok(fixture.calls.some(call => call.sql.trim() === "COMMIT"));
   } finally { registry.delete(DATABASE_URL); }

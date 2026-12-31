@@ -295,6 +295,41 @@ export const vercelConnectorStore = Object.freeze({
     } finally { client.release(); }
   },
 
+  async disconnectInstallation(installationId, env, now = Date.now()) {
+    if (typeof installationId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(installationId)) throw new TypeError("Vercel installation ID is invalid.");
+    await ensureVercelConnectorSchema(env);
+    const { rows: candidates } = await query(env, `SELECT owner_user_id FROM nish_vercel.user_connections
+      WHERE installation_id=$1 ORDER BY owner_user_id`, [installationId]);
+    const disconnectedAt = new Date(Number(now));
+    let disconnectedCount = 0;
+    for (const candidate of candidates) {
+      const ownerUserId = String(candidate.owner_user_id || "");
+      if (!ownerUserId) continue;
+      const client = await poolFor(env).connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE", [ownerUserId]);
+        const { rows: connections } = await client.query("SELECT installation_id FROM nish_vercel.user_connections WHERE owner_user_id=$1 FOR UPDATE", [ownerUserId]);
+        if (String(connections[0]?.installation_id || "") !== installationId) {
+          await client.query("COMMIT");
+          continue;
+        }
+        await client.query(`UPDATE nish_vercel.write_proposals SET status='cancelled',decision='deny',decided_by_user_id=$1,
+          decided_at=$2,result_summary='Vercel integration was removed; no Vercel change was made.',payload='{}'::jsonb,preview='{}'::jsonb
+          WHERE owner_user_id=$1 AND status='pending'`, [ownerUserId, disconnectedAt]);
+        await client.query("DELETE FROM nish_vercel.write_policies WHERE owner_user_id=$1", [ownerUserId]);
+        await client.query("DELETE FROM nish_vercel.connect_states WHERE owner_user_id=$1", [ownerUserId]);
+        const { rows: deleted } = await client.query("DELETE FROM nish_vercel.user_connections WHERE owner_user_id=$1 AND installation_id=$2 RETURNING owner_user_id", [ownerUserId, installationId]);
+        await client.query("COMMIT");
+        if (deleted[0]) disconnectedCount++;
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw error;
+      } finally { client.release(); }
+    }
+    return disconnectedCount;
+  },
+
   async saveProposal(proposal, env) {
     const createdAt = dateValue(proposal.createdAt, "Vercel proposal creation time");
     const expiresAt = dateValue(proposal.expiresAt, "Vercel proposal expiry");
