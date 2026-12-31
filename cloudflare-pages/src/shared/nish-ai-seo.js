@@ -2,6 +2,7 @@ import { NISH_DEVTOOLS_SITE_ORIGIN } from "./nish-devtools-seo.js";
 
 export const NISH_AI_CHAT_PATH = "/nishaichat";
 export const NISH_AI_PDF_STUDIO_PATH = "/nishaichat/pdf-studio";
+export const NISH_VERCEL_CONNECTOR_DOCUMENT_PATH = "/nishaichat/vercel/document";
 
 function buildApplicationMetadata({ path, name, title, description, keywords, category }) {
   const canonical = `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`;
@@ -42,4 +43,20 @@ export const NISH_AI_PDF_STUDIO_META = buildApplicationMetadata({
   description: "Review, organize, edit, and export PDF files in your browser, with optional Nish AI assistance for document workflows.",
   keywords: ["Nish PDF Studio", "PDF editor", "PDF page organizer", "browser PDF tools", "AI PDF workspace"],
   category: "UtilitiesApplication",
+});
+
+export const NISH_VERCEL_CONNECTOR_DOCUMENT_META = Object.freeze({
+  title: "Vercel Connector Documentation | Nish AI Chat",
+  description: "Setup guide for connecting a personal Vercel account to Nish AI Chat with encrypted OAuth grants, approval-gated actions, and signed Marketplace webhooks.",
+  keywords: ["Nish AI Chat Vercel connector", "Vercel integration setup", "Vercel OAuth documentation", "approval-gated Vercel actions"],
+  canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_VERCEL_CONNECTOR_DOCUMENT_PATH}`,
+  siteName: "Nish Productions",
+  jsonLd: {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    headline: "Nish AI Chat Vercel Connector Setup",
+    description: "Setup guide for connecting a personal Vercel account to Nish AI Chat with encrypted OAuth grants, approval-gated actions, and signed Marketplace webhooks.",
+    url: `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_VERCEL_CONNECTOR_DOCUMENT_PATH}`,
+    publisher: { "@type": "Organization", name: "Nish Productions", url: NISH_DEVTOOLS_SITE_ORIGIN },
+  },
 });

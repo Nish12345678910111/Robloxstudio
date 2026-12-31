@@ -1,0 +1,25 @@
+.vercel-doc-page{min-height:100vh}
+.vercel-doc-intro{max-width:920px;margin:0 auto;padding:clamp(46px,7vw,78px) 0 28px}
+.vercel-doc-intro>p{max-width:780px;margin:14px 0 20px;color:var(--free-muted);font-size:clamp(15px,2vw,19px);line-height:1.7}
+.vercel-doc-intro .free-ai-button{margin-top:2px}
+.vercel-doc-markdown{max-width:1040px;margin:0 auto 56px;padding:clamp(22px,4vw,54px);border:1px solid var(--free-line);border-radius:20px;background:linear-gradient(145deg,rgba(18,24,43,.92),rgba(9,14,27,.97));box-shadow:0 24px 85px rgba(0,0,0,.2)}
+.vercel-doc-markdown h1{margin:0 0 24px;color:var(--free-ink);font-size:clamp(34px,6vw,58px);line-height:1.04;letter-spacing:-.065em}
+.vercel-doc-markdown h2{margin:42px 0 13px;padding-top:23px;border-top:1px solid var(--free-line);color:#e6e4ff;font-size:clamp(22px,3.6vw,31px);letter-spacing:-.045em}
+.vercel-doc-markdown h3{margin:28px 0 10px;color:#d9e7ff;font-size:19px;letter-spacing:-.025em}
+.vercel-doc-markdown p,.vercel-doc-markdown li{color:#bdc7dc;font-size:14px;line-height:1.82;overflow-wrap:anywhere}
+.vercel-doc-markdown p{margin:12px 0}
+.vercel-doc-markdown ul,.vercel-doc-markdown ol{display:grid;gap:8px;margin:14px 0 20px;padding-left:25px}
+.vercel-doc-markdown li::marker{color:var(--free-cyan);font-weight:800}
+.vercel-doc-markdown strong{color:#f0f1ff;font-weight:750}
+.vercel-doc-markdown a{color:#a9e5db;text-decoration:underline;text-decoration-color:rgba(145,226,212,.4);text-underline-offset:3px}
+.vercel-doc-markdown a:hover{color:#fff;text-decoration-color:currentColor}
+.vercel-doc-markdown code{padding:2px 6px;border:1px solid rgba(145,226,212,.15);border-radius:5px;color:#b9eee5;background:rgba(145,226,212,.06);font: .9em/1.6 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;overflow-wrap:anywhere}
+.vercel-doc-table-scroll{overflow-x:auto;margin:18px 0 25px;border:1px solid var(--free-line);border-radius:11px;overscroll-behavior-inline:contain}
+.vercel-doc-markdown table{width:100%;border-collapse:collapse;text-align:left;font-size:12px}
+.vercel-doc-markdown th,.vercel-doc-markdown td{min-width:110px;padding:12px 13px;border-bottom:1px solid var(--free-line);vertical-align:top}
+.vercel-doc-markdown th{color:#ecebff;background:rgba(255,255,255,.045);font-size:11px;letter-spacing:.04em}
+.vercel-doc-markdown td{color:#bdc7dc;line-height:1.7}
+.vercel-doc-markdown tr:last-child td{border-bottom:0}
+.vercel-doc-markdown td:first-child{white-space:nowrap}
+.vercel-doc-footer{max-width:1040px;margin:0 auto}
+@media(max-width:620px){.vercel-doc-page{padding:0 16px}.vercel-doc-markdown{padding:19px 16px;border-radius:14px}.vercel-doc-markdown h2{margin-top:31px;padding-top:18px}.vercel-doc-markdown th,.vercel-doc-markdown td{padding:10px}.vercel-doc-markdown td:first-child{white-space:normal}.vercel-doc-footer{gap:11px;flex-wrap:wrap;justify-content:center}.vercel-doc-footer span{order:3;width:100%}}

@@ -7,6 +7,7 @@ import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../clou
 import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
 import { AUTO_PINGER_PAGE_PATH } from "../cloudflare-pages/src/shared/autopinger-routes.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "../cloudflare-pages/src/shared/liveTelemetryRoutes.js";
+import { NISH_VERCEL_CONNECTOR_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/nish-ai-seo.js";
 import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
@@ -116,6 +117,7 @@ function isPublicIndexablePage(pathname) {
     || path === "/nish1/text-share"
     || path === "/nishaichat"
     || path === "/nishaichat/pdf-studio"
+    || path === NISH_VERCEL_CONNECTOR_DOCUMENT_PATH
     || path === LIVE_TELEMETRY_DASHBOARD_PATH
     || path === PRODUCTIONS_MORE_HUB_PATH
     || PUBLIC_BROWSER_TOOL_PATHS.has(path)

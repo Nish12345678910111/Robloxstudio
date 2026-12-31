@@ -12,7 +12,7 @@ import { NISH_DEVTOOL_DOCUMENTS } from "./src/shared/nish-devtools-documents.js"
 import { getNishSitemapEntries, renderNishSitemapXml } from "./src/shared/nish-devtools-sitemap.js";
 import { FREE_AI_DOCUMENTS, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_CATALOG, FREE_AI_MODEL_DOCUMENT_PATH, FREE_AI_RANDOM_MODEL } from "./src/shared/free-ai-models.js";
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "./src/shared/free-ai-seo.js";
-import { NISH_AI_CHAT_META, NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_META, NISH_AI_PDF_STUDIO_PATH } from "./src/shared/nish-ai-seo.js";
+import { NISH_AI_CHAT_META, NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_META, NISH_AI_PDF_STUDIO_PATH, NISH_VERCEL_CONNECTOR_DOCUMENT_META, NISH_VERCEL_CONNECTOR_DOCUMENT_PATH } from "./src/shared/nish-ai-seo.js";
 import { AUTO_PINGER_PAGE_META } from "./src/shared/autopinger-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./src/shared/autopinger-routes.js";
 import { TEXT_SHARE_PAGE_META, TEXT_SHARE_PAGE_PATH } from "./src/shared/text-share-seo.js";
@@ -90,6 +90,7 @@ function expectedSeoMetadataByPath() {
     FREE_AI_PAGE_META,
     NISH_AI_CHAT_META,
     NISH_AI_PDF_STUDIO_META,
+    NISH_VERCEL_CONNECTOR_DOCUMENT_META,
     FREE_AI_DOCUMENTS_META,
     FREE_AI_MODELS_META,
     AUTO_PINGER_PAGE_META,
@@ -275,6 +276,11 @@ function renderFreeAIDocumentsFallback() {
   return `<noscript><main><h1>Free AI documentation</h1><p>Browse the public API guide, model IDs, and privacy and availability notes.</p><ul>${documents}</ul></main></noscript>`;
 }
 
+function renderVercelConnectorDocumentationFallback() {
+  const githubUrl = "https://github.com/Nish12345678910111/Robloxstudio/blob/main/docs/vercel-connector-setup.md";
+  return `<noscript><main><h1>Nish AI Chat Vercel Connector Setup</h1><p>Connect a personal Vercel account with per-user OAuth, encrypted grants, approval-gated changes, and signed Marketplace webhooks.</p><p><a href="${escapeHtml(githubUrl)}">Read the complete setup guide on GitHub</a> · <a href="/nishaichat">Return to Nish AI Chat</a></p></main></noscript>`;
+}
+
 function renderFreeAIModelsFallback() {
   const models = FREE_AI_MODEL_CATALOG.map(model => `<li><code>${escapeHtml(model.id)}</code> — ${escapeHtml(model.label)}. ${escapeHtml(model.description)} ${model.random ? `Included in ${FREE_AI_RANDOM_MODEL}.` : "Explicit selection only."}</li>`).join("");
   return `<noscript><main><h1>Available model IDs</h1><p>Use one of these provider-neutral aliases with the Free AI API. Availability can change.</p><ul>${models}</ul><a href="${FREE_AI_PAGE_PATH}#api">Return to the Free AI API guide</a></main></noscript>`;
@@ -407,6 +413,11 @@ function staticToolSeoPages() {
       const nishAIPdfStudioHtml = renderSeoHead(template, NISH_AI_PDF_STUDIO_META)
         .replace('<div id="root"></div>', '<div id="root"></div><noscript><main><h1>Nish AI PDF Studio</h1><p>Review, organize, edit, and export PDF files in your browser, with optional Nish AI assistance for document workflows.</p><p><a href="/nishaichat">Open Nish AI Chat</a> · <a href="/home/productions">Browse all Productions</a></p></main></noscript>');
       await writeFile(nishAIPdfStudioPath, nishAIPdfStudioHtml, "utf8");
+      const vercelConnectorDocumentPath = path.join(outputDirectory, `${NISH_VERCEL_CONNECTOR_DOCUMENT_PATH.slice(1)}.html`);
+      await mkdir(path.dirname(vercelConnectorDocumentPath), { recursive: true });
+      const vercelConnectorDocumentHtml = renderSeoHead(template, NISH_VERCEL_CONNECTOR_DOCUMENT_META)
+        .replace('<div id="root"></div>', `<div id="root"></div>${renderVercelConnectorDocumentationFallback()}`);
+      await writeFile(vercelConnectorDocumentPath, vercelConnectorDocumentHtml, "utf8");
       const freeAIPath = path.join(outputDirectory, `${FREE_AI_PAGE_PATH.slice(1)}.html`);
       await mkdir(path.dirname(freeAIPath), { recursive: true });
       const freeAIHtml = renderSeoHead(template, FREE_AI_PAGE_META)
