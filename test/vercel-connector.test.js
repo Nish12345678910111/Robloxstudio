@@ -1,0 +1,514 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import {
+  createVercelConnectorService,
+  encryptVercelEnvironmentValue,
+  VERCEL_CONNECTOR_TOOL_DEFINITIONS,
+} from "../functions/_lib/vercel-connector.js";
+import { createVercelHandlers } from "../functions/api/vercel.js";
+
+const USER_ID = "8e12c83c-51c1-4de1-9e90-d73422c61039";
+const OTHER_USER_ID = "a12a8de7-5f4f-4a48-9c5a-cc6d9a451bcc";
+const PROPOSAL_ID = "f135bc1e-ec7c-4e24-8bbf-593254280e96";
+const PROJECT_ID = "prj_0123456789abcdef";
+const GITHUB_REPO_ID = 123456789;
+const ENV = Object.freeze({
+  VERCEL_TOKEN: "vercel-server-token-for-test-only-do-not-return",
+  VERCEL_TEAM_ID: "team_abcdef123456",
+  VERCEL_ENV_ENCRYPTION_KEY: "test-only-random-environment-encryption-key-1234567890",
+});
+
+function jsonResponse(value, status = 200, headers = {}) {
+  return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+function projectRecord(overrides = {}) {
+  return {
+    id: PROJECT_ID,
+    name: "my-app",
+    framework: "nextjs",
+    rootDirectory: "apps/web",
+    teamId: ENV.VERCEL_TEAM_ID,
+    link: { type: "github", repo: "octo-team/my-app", repoId: GITHUB_REPO_ID },
+    ...overrides,
+  };
+}
+
+class MemoryStore {
+  constructor(now = () => 1_800_000_000_000) {
+    this.now = now;
+    this.proposals = new Map();
+    this.policies = new Map();
+    this.activity = [];
+    this.limits = new Map();
+  }
+  policyKey(owner, teamId, projectId, action, target) { return [owner, teamId || "", projectId || "", action, target].join("|"); }
+  async saveProposal(value) {
+    if ([...this.proposals.values()].filter(item => item.ownerUserId === value.ownerUserId && item.status === "pending" && new Date(item.expiresAt).getTime() > Number(value.createdAt)).length >= 10) {
+      const error = new Error("Approval queue full");
+      error.code = "VERCEL_APPROVAL_QUEUE_FULL";
+      throw error;
+    }
+    const row = { ...structuredClone(value), status: "pending", decision: "", resultSummary: "", decidedAt: null, executedAt: null };
+    this.proposals.set(row.id, row);
+    return structuredClone(row);
+  }
+  async getProposal(owner, id) {
+    const row = this.proposals.get(id);
+    return row?.ownerUserId === owner ? structuredClone(row) : null;
+  }
+  async listPendingProposals(owner, _env, now = this.now()) {
+    return [...this.proposals.values()].filter(item => item.ownerUserId === owner && item.status === "pending" && new Date(item.expiresAt).getTime() > Number(now)).map(item => structuredClone(item));
+  }
+  async getWritePolicy(owner, teamId, projectId, action, target) {
+    return this.policies.get(this.policyKey(owner, teamId, projectId, action, target)) || null;
+  }
+  async listWritePolicies(owner) { return [...this.policies.values()].filter(item => item.ownerUserId === owner).map(item => ({ ...item })); }
+  async removeWritePolicy(owner, id) {
+    for (const [key, item] of this.policies) if (item.ownerUserId === owner && item.id === id) return this.policies.delete(key);
+    return false;
+  }
+  async claimProposal(owner, id, now, _env, options = {}) {
+    const proposal = this.proposals.get(id);
+    if (!proposal || proposal.ownerUserId !== owner) return { proposal: null, reason: "not_found" };
+    if (proposal.status !== "pending") return { proposal: structuredClone(proposal), reason: proposal.status };
+    if (new Date(proposal.expiresAt).getTime() <= Number(now)) {
+      proposal.status = "expired";
+      proposal.payload = {};
+      return { proposal: structuredClone(proposal), reason: "expired" };
+    }
+    const decision = ["allow_once", "always_approve", "automatic"].includes(options.decision) ? options.decision : "allow_once";
+    if (proposal.action === "env_set") {
+      if (decision !== "allow_once") return { proposal: structuredClone(proposal), reason: "individual_approval_required" };
+      if (!options.encryptedValue) return { proposal: structuredClone(proposal), reason: "secret_required" };
+      proposal.payload = { ...proposal.payload, encryptedValue: structuredClone(options.encryptedValue) };
+    } else if (options.encryptedValue !== undefined) return { proposal: structuredClone(proposal), reason: "unexpected_secret" };
+
+    const key = this.policyKey(owner, proposal.teamId, proposal.projectId, proposal.action, proposal.target);
+    if (decision === "automatic" && !this.policies.has(key)) return { proposal: structuredClone(proposal), reason: "policy_missing" };
+    if (decision === "always_approve") {
+      this.policies.set(key, { id: randomUUID(), ownerUserId: owner, teamId: proposal.teamId, projectId: proposal.projectId, action: proposal.action, target: proposal.target, createdAt: new Date(now), updatedAt: new Date(now) });
+    }
+    proposal.status = "executing";
+    proposal.decision = decision;
+    proposal.decidedAt = new Date(now);
+    this.activity.unshift({ id: String(this.activity.length + 1), ownerUserId: owner, teamId: proposal.teamId, projectId: proposal.projectId, projectName: proposal.projectName, action: proposal.action, target: proposal.target, decision, outcome: "approved", decidedAt: new Date(now), finishedAt: null });
+    return { proposal: structuredClone(proposal), reason: "claimed" };
+  }
+  async finalizeProposal(owner, id, status, resultSummary, _env, now = this.now()) {
+    const proposal = this.proposals.get(id);
+    if (!proposal || proposal.ownerUserId !== owner || proposal.status !== "executing") return false;
+    Object.assign(proposal, { status, resultSummary: String(resultSummary || "").slice(0, 300), payload: {}, executedAt: new Date(now) });
+    const activity = this.activity.find(item => item.ownerUserId === owner && item.projectId === proposal.projectId && item.target === proposal.target && !item.finishedAt);
+    if (activity) { activity.outcome = status; activity.finishedAt = new Date(now); }
+    return true;
+  }
+  async cancelProposal(owner, id, _env, now = this.now()) {
+    const proposal = this.proposals.get(id);
+    if (!proposal || proposal.ownerUserId !== owner || proposal.status !== "pending") return false;
+    Object.assign(proposal, { status: "cancelled", decision: "deny", decidedAt: new Date(now), payload: {}, resultSummary: "Denied. No Vercel change was made." });
+    this.activity.unshift({ id: String(this.activity.length + 1), ownerUserId: owner, teamId: proposal.teamId, projectId: proposal.projectId, projectName: proposal.projectName, action: proposal.action, target: proposal.target, decision: "deny", outcome: "denied", decidedAt: new Date(now), finishedAt: new Date(now) });
+    return true;
+  }
+  async listActivity(owner, _env, limit = 10) { return this.activity.filter(item => item.ownerUserId === owner).slice(0, limit).map(item => ({ ...item })); }
+  async consumeRateLimit(owner, bucket, maximum, windowMs, now) {
+    const key = `${owner}:${bucket}`;
+    let row = this.limits.get(key);
+    if (!row || Number(now) - row.startedAt >= windowMs) row = { startedAt: Number(now), count: 0 };
+    row.count++;
+    this.limits.set(key, row);
+    return { allowed: row.count <= maximum, retryAfterSeconds: Math.max(1, Math.ceil((row.startedAt + windowMs - Number(now)) / 1_000)) };
+  }
+}
+
+function mockVercelFetch({ project = projectRecord(), envRows, deploymentRows, onEnvironmentWrite, onEnvironmentDelete, onDeploymentCreate, onDeploymentDelete, onDomainWrite, onProjectCreate, onProjectUpdate } = {}) {
+  const calls = [];
+  const variables = envRows || [{
+    id: "env_abcdefgh1234",
+    key: "EXISTING_KEY",
+    value: "never-return-this-existing-secret-value",
+    type: "encrypted",
+    target: ["production"],
+    gitBranch: null,
+    comment: "safe metadata",
+  }];
+  const deployments = deploymentRows || [{ uid: "dpl_abcdefgh1234", name: "my-app", url: "my-app-preview.vercel.app", readyState: "READY", target: "production", projectId: PROJECT_ID, meta: { githubCommitRef: "main" } }];
+  const fetchImpl = async (urlValue, init = {}) => {
+    const url = new URL(urlValue);
+    const method = String(init.method || "GET").toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ url, method, headers: new Headers(init.headers || {}), body });
+    if (url.origin !== "https://api.vercel.com") return jsonResponse({ error: "bad origin" }, 500);
+    if (method === "GET" && url.pathname === "/v2/user") return jsonResponse({ user: { id: "usr_123", username: "nish-admin", name: "Nish Admin", email: "admin@example.test" } });
+    if (method === "GET" && url.pathname === "/v2/teams") return jsonResponse({ teams: [{ id: ENV.VERCEL_TEAM_ID, slug: "nish-team", name: "Nish Team" }] });
+    if (method === "GET" && url.pathname === "/v9/projects") return jsonResponse({ projects: [project] });
+    if (method === "GET" && url.pathname === `/v9/projects/${PROJECT_ID}` || method === "GET" && url.pathname === "/v9/projects/my-app") return jsonResponse({ project });
+    if (method === "GET" && url.pathname === `/v10/projects/${PROJECT_ID}/env`) return jsonResponse({ envs: variables });
+    if (method === "GET" && url.pathname === "/v6/deployments") return jsonResponse({ deployments });
+    if (method === "GET" && url.pathname.startsWith("/v13/deployments/")) {
+      const id = url.pathname.split("/").at(-1);
+      return jsonResponse({ uid: id, name: "my-app", url: "my-app-preview.vercel.app", readyState: "READY", target: "production", projectId: PROJECT_ID, meta: { githubCommitRef: "main" } });
+    }
+    if (method === "GET" && url.pathname.startsWith("/v2/deployments/") && url.pathname.endsWith("/events")) {
+      return jsonResponse({ events: [{ type: "stdout", text: "TOKEN=production-secret-value-1234567890" }, { type: "stdout", text: "Build completed." }] });
+    }
+    if (method === "GET" && url.pathname === `/v9/projects/${PROJECT_ID}/domains`) return jsonResponse({ domains: [{ name: "my-app.example.test", verified: true }] });
+    if (url.pathname === `/v10/projects/${PROJECT_ID}/env` && ["POST", "PATCH"].includes(method)) {
+      onEnvironmentWrite?.({ method, body, url });
+      return jsonResponse({ id: "env_new123456", key: body?.key, value: body?.value, target: body?.target, type: body?.type });
+    }
+    if (url.pathname.startsWith(`/v10/projects/${PROJECT_ID}/env/`) && method === "DELETE") {
+      onEnvironmentDelete?.({ method, url });
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.includes("/domains") && ["POST", "DELETE"].includes(method)) {
+      onDomainWrite?.({ method, url, body });
+      return new Response(null, { status: 204 });
+    }
+    if (method === "POST" && url.pathname === "/v13/deployments") {
+      onDeploymentCreate?.(body);
+      return jsonResponse({ uid: "dpl_new123456", name: body.name, url: "my-app-new.vercel.app", readyState: "QUEUED", target: body.target, projectId: body.project });
+    }
+    if (method === "POST" && url.pathname === "/v11/projects") {
+      onProjectCreate?.(body);
+      return jsonResponse({ project: { ...project, id: "prj_new123456", name: body.name } });
+    }
+    if (method === "PATCH" && url.pathname === `/v10/projects/${PROJECT_ID}`) {
+      onProjectUpdate?.({ body, url });
+      return jsonResponse({ project: { ...project, ...body } });
+    }
+    if (method === "DELETE" && url.pathname.startsWith("/v13/deployments/")) {
+      onDeploymentDelete?.({ method, url });
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ error: "not found" }, 404);
+  };
+  return { fetchImpl, calls };
+}
+
+function serviceFixture(options = {}) {
+  const store = options.store || new MemoryStore(options.now);
+  const env = options.env || ENV;
+  const mock = options.mock || mockVercelFetch(options);
+  const service = createVercelConnectorService({ store, env, fetchImpl: mock.fetchImpl, now: options.now || (() => 1_800_000_000_000) });
+  return { store, mock, service };
+}
+
+const toolDefinition = name => VERCEL_CONNECTOR_TOOL_DEFINITIONS.find(item => item.function.name === name);
+
+test("Vercel connector tool catalog exposes bounded operations and never accepts an environment value from the model", () => {
+  const names = new Set(VERCEL_CONNECTOR_TOOL_DEFINITIONS.map(item => item.function.name));
+  for (const name of [
+    "vercel_get_account", "vercel_list_teams", "vercel_list_projects", "vercel_get_project",
+    "vercel_list_project_environment_variables", "vercel_list_deployments", "vercel_get_deployment",
+    "vercel_get_deployment_logs", "vercel_list_project_domains", "vercel_propose_create_project",
+    "vercel_propose_link_github_repository", "vercel_propose_set_environment_variable",
+    "vercel_propose_deployment", "vercel_propose_add_domain", "vercel_propose_remove_domain",
+  ]) assert.ok(names.has(name), `expected ${name}`);
+  const environmentTool = toolDefinition("vercel_propose_set_environment_variable");
+  assert.ok(environmentTool);
+  assert.equal(Object.hasOwn(environmentTool.function.parameters.properties, "value"), false);
+  assert.equal(environmentTool.function.parameters.additionalProperties, false);
+});
+
+test("Vercel read tools return safe metadata and redact environment and deployment-log secrets", async () => {
+  const { service, mock } = serviceFixture();
+  const status = await service.getStatus(USER_ID);
+  assert.equal(status.configured, true);
+  assert.equal(status.account.username, "nish-admin");
+  assert.equal(status.defaultTeamId, ENV.VERCEL_TEAM_ID);
+  assert.equal(status.environmentEncryptionConfigured, true);
+  assert.ok(mock.calls.every(call => call.headers.get("authorization") === `Bearer ${ENV.VERCEL_TOKEN}`));
+
+  const envList = await service.executeTool("vercel_list_project_environment_variables", { project: "my-app" }, { userId: USER_ID });
+  assert.equal(envList.variables[0].name, "EXISTING_KEY");
+  assert.equal(Object.hasOwn(envList.variables[0], "value"), false);
+  assert.doesNotMatch(JSON.stringify(envList), /never-return-this-existing-secret-value/);
+
+  const logs = await service.executeTool("vercel_get_deployment_logs", { deploymentId: "dpl_abcdefgh1234" }, { userId: USER_ID });
+  assert.match(JSON.stringify(logs), /TOKEN=\[REDACTED\]/);
+  assert.doesNotMatch(JSON.stringify(logs), /production-secret-value-1234567890/);
+  assert.match(JSON.stringify(logs), /Build completed/);
+  assert.equal(logs.note.includes("untrusted deployment output"), true);
+  assert.doesNotMatch(JSON.stringify([status, envList, logs]), new RegExp(ENV.VERCEL_TOKEN));
+});
+
+test("Vercel account, teams, projects, deployment status, and domains can be discovered with safe metadata", async () => {
+  const { service } = serviceFixture();
+  const account = await service.executeTool("vercel_get_account", {}, { userId: USER_ID });
+  assert.equal(account.account.username, "nish-admin");
+  assert.deepEqual(account.teams.map(team => team.id), [ENV.VERCEL_TEAM_ID]);
+  assert.equal(account.account.defaultTeamId, ENV.VERCEL_TEAM_ID);
+
+  const teams = await service.executeTool("vercel_list_teams", { limit: 5 }, { userId: USER_ID });
+  assert.equal(teams.teams[0].slug, "nish-team");
+  const projects = await service.executeTool("vercel_list_projects", { search: "app" }, { userId: USER_ID });
+  assert.equal(projects.projects.length, 1);
+  assert.equal(projects.projects[0].gitRepository, "octo-team/my-app");
+  assert.equal(projects.projects[0].gitRepositoryId, String(GITHUB_REPO_ID));
+
+  const project = await service.executeTool("vercel_get_project", { project: PROJECT_ID }, { userId: USER_ID });
+  assert.equal(project.project.rootDirectory, "apps/web");
+  const deployments = await service.executeTool("vercel_list_deployments", { project: "my-app", limit: 2, state: "READY" }, { userId: USER_ID });
+  assert.equal(deployments.deployments[0].state, "READY");
+  assert.equal(deployments.deployments[0].gitBranch, "main");
+  const deployment = await service.executeTool("vercel_get_deployment", { deploymentId: "dpl_abcdefgh1234" }, { userId: USER_ID });
+  assert.equal(deployment.deployment.id, "dpl_abcdefgh1234");
+  const domains = await service.executeTool("vercel_list_project_domains", { project: "my-app" }, { userId: USER_ID });
+  assert.deepEqual(domains.domains, [{ name: "my-app.example.test", verified: true, gitBranch: "", redirect: "" }]);
+});
+
+test("environment values are collected only by the masked approval request, encrypted at rest, and erased after Vercel applies them", async () => {
+  const written = [];
+  const { service, store, mock } = serviceFixture({ onEnvironmentWrite: request => written.push(request) });
+  const secret = "DATABASE_URL=postgres://private-secret.example/db?password=not-for-ai-model";
+  const proposal = await service.executeTool("vercel_propose_set_environment_variable", {
+    project: "my-app", name: "DATABASE_URL", target: ["production", "preview"],
+  }, { userId: USER_ID });
+  assert.equal(proposal.approvalRequired, true);
+  assert.equal(proposal.uiProposal.action, "env_set");
+  assert.equal(proposal.uiProposal.preview.name, "DATABASE_URL");
+  assert.match(proposal.uiProposal.preview.value, /approval card/);
+  let stored = store.proposals.get(proposal.approvalId);
+  assert.equal(Object.hasOwn(stored.payload, "encryptedValue"), false, "no secret is requested from the model or stored before the owner enters it");
+  assert.doesNotMatch(JSON.stringify(proposal), /DATABASE_URL=postgres|not-for-ai-model/);
+  assert.equal(store.policies.size, 0, "secret updates cannot use saved automatic approvals");
+
+  const approved = await service.decideProposal(USER_ID, proposal.approvalId, "allow_once", secret);
+  assert.equal(approved.status, "executed");
+  assert.equal(approved.decision, "allow_once");
+  assert.doesNotMatch(JSON.stringify(approved), /DATABASE_URL=postgres|not-for-ai-model/);
+  assert.equal(written.length, 1);
+  assert.equal(written[0].method, "POST");
+  assert.equal(written[0].body.key, "DATABASE_URL");
+  assert.equal(written[0].body.value, secret);
+  assert.equal(written[0].body.type, "encrypted");
+  assert.deepEqual(written[0].body.target, ["production", "preview"]);
+
+  stored = store.proposals.get(proposal.approvalId);
+  assert.equal(stored.status, "executed");
+  assert.deepEqual(stored.payload, {}, "the server removes the ciphertext once the approved request has finished");
+  const history = JSON.stringify({ stored, pending: await service.listPendingApprovals(USER_ID), activity: await service.listActivity(USER_ID), policies: await service.listWritePolicies(USER_ID) });
+  assert.doesNotMatch(history, /DATABASE_URL=postgres|not-for-ai-model/);
+  assert.doesNotMatch(JSON.stringify(mock.calls.filter(call => call.method === "GET")), /DATABASE_URL=postgres/);
+});
+
+test("environment changes cannot be automatically approved, and denied values are never sent or retained", async () => {
+  const writes = [];
+  const { service, store, mock } = serviceFixture({ onEnvironmentWrite: request => writes.push(request) });
+  const proposal = await service.executeTool("vercel_propose_set_environment_variable", { project: "my-app", name: "API_SECRET" }, { userId: USER_ID });
+  await assert.rejects(() => service.decideProposal(USER_ID, proposal.approvalId, "always_approve", "should-never-be-sent"), error => error.code === "VERCEL_ENV_ALWAYS_APPROVE_BLOCKED");
+  assert.equal(store.proposals.get(proposal.approvalId).status, "pending");
+  assert.equal(writes.length, 0);
+
+  const denied = await service.decideProposal(USER_ID, proposal.approvalId, "deny", "ignored-and-not-stored");
+  assert.equal(denied.status, "cancelled");
+  assert.equal(writes.length, 0);
+  assert.deepEqual(store.proposals.get(proposal.approvalId).payload, {});
+  assert.doesNotMatch(JSON.stringify([...store.proposals.values(), ...store.activity, ...mock.calls]), /ignored-and-not-stored|should-never-be-sent/);
+
+  const withoutKey = serviceFixture({ env: { VERCEL_TOKEN: ENV.VERCEL_TOKEN } }).service;
+  await assert.rejects(() => withoutKey.executeTool("vercel_propose_set_environment_variable", { project: "my-app", name: "API_SECRET" }, { userId: USER_ID }), error => error.code === "VERCEL_ENV_ENCRYPTION_KEY_MISSING");
+});
+
+test("Vercel saved rules are scoped to exact project/team/action/target and can be revoked", async () => {
+  const writes = [];
+  const { service, store } = serviceFixture({ onDomainWrite: request => writes.push(request) });
+  const first = await service.executeTool("vercel_propose_add_domain", { project: "my-app", domain: "app.example.test" }, { userId: USER_ID });
+  assert.equal(first.approvalRequired, true);
+  const approved = await service.decideProposal(USER_ID, first.approvalId, "always_approve");
+  assert.equal(approved.status, "executed");
+  assert.equal(approved.decision, "always_approve");
+  assert.equal(writes.length, 1);
+
+  const policies = await service.listWritePolicies(USER_ID);
+  assert.equal(policies.policies.length, 1);
+  assert.equal(policies.policies[0].projectId, PROJECT_ID);
+  assert.equal(policies.policies[0].teamId, ENV.VERCEL_TEAM_ID);
+  assert.equal(policies.policies[0].action, "domain_add");
+  assert.equal(policies.policies[0].target, "my-app: app.example.test");
+
+  const matching = await service.executeTool("vercel_propose_add_domain", { project: "my-app", domain: "app.example.test" }, { userId: USER_ID });
+  assert.equal(matching.status, "executed");
+  assert.equal(matching.uiProposal.decision, "automatic");
+  assert.equal(writes.length, 2);
+  const differentTarget = await service.executeTool("vercel_propose_add_domain", { project: "my-app", domain: "other.example.test" }, { userId: USER_ID });
+  assert.equal(differentTarget.approvalRequired, true);
+  assert.equal(writes.length, 2);
+
+  assert.equal((await service.removeWritePolicy(USER_ID, policies.policies[0].id)).removed, true);
+  const afterRevoke = await service.executeTool("vercel_propose_add_domain", { project: "my-app", domain: "app.example.test" }, { userId: USER_ID });
+  assert.equal(afterRevoke.approvalRequired, true);
+  assert.equal(writes.length, 2);
+});
+
+test("project creation and GitHub repository linking stay pending until the exact reviewed action is approved", async () => {
+  const createdProjects = [];
+  const projectUpdates = [];
+  const { service, store, mock } = serviceFixture({
+    onProjectCreate: body => createdProjects.push(body),
+    onProjectUpdate: request => projectUpdates.push(request),
+  });
+
+  const create = await service.executeTool("vercel_propose_create_project", {
+    name: "new-site", framework: "nextjs", rootDirectory: "apps/site", gitRepository: "octo-team/new-site",
+  }, { userId: USER_ID });
+  assert.equal(create.approvalRequired, true);
+  assert.equal(create.uiProposal.action, "project_create");
+  assert.equal(createdProjects.length, 0);
+  assert.deepEqual(store.proposals.get(create.approvalId).payload.gitRepository, { type: "github", repo: "octo-team/new-site" });
+  const projectCreated = await service.decideProposal(USER_ID, create.approvalId, "allow_once");
+  assert.equal(projectCreated.status, "executed");
+  assert.equal(projectCreated.project.id, "prj_new123456");
+  assert.deepEqual(createdProjects[0], { name: "new-site", framework: "nextjs", rootDirectory: "apps/site", gitRepository: { type: "github", repo: "octo-team/new-site" } });
+
+  const link = await service.executeTool("vercel_propose_link_github_repository", { project: "my-app", repository: "another-org/service" }, { userId: USER_ID });
+  assert.equal(link.approvalRequired, true);
+  assert.equal(link.uiProposal.action, "git_link");
+  assert.equal(link.uiProposal.preview.currentRepository, "octo-team/my-app");
+  assert.equal(link.uiProposal.preview.repository, "another-org/service");
+  assert.equal(projectUpdates.length, 0);
+  const linked = await service.decideProposal(USER_ID, link.approvalId, "allow_once");
+  assert.equal(linked.status, "executed");
+  assert.deepEqual(projectUpdates[0].body, { gitRepository: { type: "github", repo: "another-org/service" } });
+  assert.equal(projectUpdates[0].url.pathname, `/v10/projects/${PROJECT_ID}`);
+
+  const disconnect = await service.executeTool("vercel_propose_disconnect_github_repository", { project: "my-app" }, { userId: USER_ID });
+  assert.equal(disconnect.approvalRequired, true);
+  assert.equal(disconnect.uiProposal.action, "git_disconnect");
+  assert.equal(projectUpdates.length, 1);
+  const disconnected = await service.decideProposal(USER_ID, disconnect.approvalId, "allow_once");
+  assert.equal(disconnected.status, "executed");
+  assert.deepEqual(projectUpdates[1].body, { gitRepository: null });
+  assert.equal(mock.calls.filter(call => call.method === "POST" && call.url.pathname === "/v11/projects").length, 1);
+});
+
+test("Vercel environment, deployment, and domain deletions are reviewed before destructive API calls", async () => {
+  const environmentDeletes = [];
+  const deploymentDeletes = [];
+  const domainWrites = [];
+  const { service, mock } = serviceFixture({
+    onEnvironmentDelete: request => environmentDeletes.push(request),
+    onDeploymentDelete: request => deploymentDeletes.push(request),
+    onDomainWrite: request => domainWrites.push(request),
+  });
+
+  const envDelete = await service.executeTool("vercel_propose_delete_environment_variable", {
+    project: "my-app", environmentVariableId: "env_abcdefgh1234",
+  }, { userId: USER_ID });
+  assert.equal(envDelete.approvalRequired, true);
+  assert.equal(envDelete.uiProposal.action, "env_delete");
+  assert.equal(envDelete.uiProposal.preview.name, "EXISTING_KEY");
+  assert.doesNotMatch(JSON.stringify(envDelete), /never-return-this-existing-secret-value/);
+  assert.equal(environmentDeletes.length, 0);
+  const envDeleted = await service.decideProposal(USER_ID, envDelete.approvalId, "allow_once");
+  assert.equal(envDeleted.status, "executed");
+  assert.equal(environmentDeletes[0].url.pathname, `/v10/projects/${PROJECT_ID}/env/env_abcdefgh1234`);
+
+  const deploymentDelete = await service.executeTool("vercel_propose_delete_deployment", { deploymentId: "dpl_abcdefgh1234" }, { userId: USER_ID });
+  assert.equal(deploymentDelete.approvalRequired, true);
+  assert.equal(deploymentDelete.uiProposal.action, "deployment_delete");
+  assert.equal(deploymentDelete.uiProposal.preview.deployment.id, "dpl_abcdefgh1234");
+  assert.equal(deploymentDeletes.length, 0);
+  const denied = await service.decideProposal(USER_ID, deploymentDelete.approvalId, "deny");
+  assert.equal(denied.status, "cancelled");
+  assert.equal(deploymentDeletes.length, 0, "denial leaves the deployment untouched");
+
+  const confirmedDeploymentDelete = await service.executeTool("vercel_propose_delete_deployment", { deploymentId: "dpl_abcdefgh1234" }, { userId: USER_ID });
+  const deploymentRemoved = await service.decideProposal(USER_ID, confirmedDeploymentDelete.approvalId, "allow_once");
+  assert.equal(deploymentRemoved.status, "executed");
+  assert.equal(deploymentDeletes.length, 1);
+  assert.equal(deploymentDeletes[0].url.pathname, "/v13/deployments/dpl_abcdefgh1234");
+
+  const domainDelete = await service.executeTool("vercel_propose_remove_domain", { project: "my-app", domain: "my-app.example.test" }, { userId: USER_ID });
+  assert.equal(domainDelete.approvalRequired, true);
+  assert.equal(domainDelete.uiProposal.action, "domain_delete");
+  assert.equal(domainWrites.length, 0);
+  const domainRemoved = await service.decideProposal(USER_ID, domainDelete.approvalId, "allow_once");
+  assert.equal(domainRemoved.status, "executed");
+  assert.equal(domainWrites[0].method, "DELETE");
+  assert.equal(domainWrites[0].url.pathname, `/v9/projects/${PROJECT_ID}/domains/my-app.example.test`);
+  assert.ok(mock.calls.some(call => call.method === "DELETE" && call.url.pathname === `/v10/projects/${PROJECT_ID}/env/env_abcdefgh1234`));
+});
+
+test("deployment proposals bind the approved target to the current linked GitHub repository", async () => {
+  const deploymentBodies = [];
+  let currentProject = projectRecord();
+  const baseMock = mockVercelFetch({ project: currentProject, onDeploymentCreate: body => deploymentBodies.push(body) });
+  const mock = {
+    ...baseMock,
+    fetchImpl: async (urlValue, init = {}) => {
+      const response = await baseMock.fetchImpl(urlValue, init);
+      const url = new URL(urlValue);
+      if (url.pathname === `/v9/projects/${PROJECT_ID}` || url.pathname === "/v9/projects/my-app") {
+        return jsonResponse({ project: currentProject });
+      }
+      return response;
+    },
+  };
+  const service = serviceFixture({ mock }).service;
+  const proposal = await service.executeTool("vercel_propose_deployment", { project: "my-app", ref: "main", target: "production" }, { userId: USER_ID });
+  assert.equal(proposal.approvalRequired, true);
+  assert.match(proposal.uiProposal.target, /octo-team\/my-app.*production.*main/);
+  const approved = await service.decideProposal(USER_ID, proposal.approvalId, "allow_once");
+  assert.equal(approved.status, "executed");
+  assert.equal(deploymentBodies[0].gitSource.repoId, GITHUB_REPO_ID);
+  assert.equal(deploymentBodies[0].gitSource.ref, "main");
+  assert.equal(deploymentBodies[0].target, "production");
+
+  currentProject = projectRecord({ link: { type: "github", repo: "another-org/other", repoId: 987654321 } });
+  const changed = await service.executeTool("vercel_propose_deployment", { project: "my-app", ref: "release", target: "production" }, { userId: USER_ID });
+  currentProject = projectRecord({ link: { type: "github", repo: "changed-org/different", repoId: 222222222 } });
+  const rejected = await service.decideProposal(USER_ID, changed.approvalId, "allow_once");
+  assert.equal(rejected.status, "failed");
+  assert.equal(rejected.code, "VERCEL_PROJECT_CHANGED");
+  assert.equal(deploymentBodies.length, 1, "no deployment starts against a repository that changed after preview");
+});
+
+test("team scopes reject other teams and Vercel API redirects and non-API origins are never followed", async () => {
+  const { service, mock } = serviceFixture();
+  await assert.rejects(() => service.executeTool("vercel_list_projects", { teamId: "team_someone_else" }, { userId: USER_ID }), error => error.code === "VERCEL_TEAM_OUT_OF_SCOPE" && error.status === 403);
+  assert.equal(mock.calls.length, 0, "a mismatched configured team is rejected before an upstream API call");
+  const encryption = encryptVercelEnvironmentValue("contains value", ENV);
+  assert.doesNotMatch(JSON.stringify(encryption), /contains value/);
+  assert.notDeepEqual(encryption, encryptVercelEnvironmentValue("contains value", ENV), "AES-GCM uses a fresh IV for every proposal value");
+  assert.throws(() => encryptVercelEnvironmentValue("x", { VERCEL_ENV_ENCRYPTION_KEY: "short" }), error => error.code === "VERCEL_ENV_ENCRYPTION_KEY_MISSING");
+});
+
+test("Vercel API handlers authenticate an administrator, enforce same-origin writes, and omit cacheable responses", async () => {
+  const invoked = [];
+  const fakeService = {
+    getStatus: async id => { invoked.push(["status", id]); return { ok: true, configured: true }; },
+    listPendingApprovals: async id => { invoked.push(["approvals", id]); return { ok: true, proposals: [] }; },
+    listActivity: async id => ({ ok: true, activity: [] }),
+    listWritePolicies: async id => ({ ok: true, policies: [] }),
+    decideProposal: async (...args) => { invoked.push(["decide", ...args]); return { ok: true, status: "executed" }; },
+    removeWritePolicy: async (...args) => ({ ok: true, removed: true, args }),
+  };
+  const nonAdmin = createVercelHandlers({ serviceFactory: () => fakeService, getUserImpl: async () => ({ id: USER_ID, role: "user" }) });
+  const denied = await nonAdmin.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/status"), {}, ["status"], "GET");
+  assert.equal(denied.status, 403);
+  assert.equal(invoked.length, 0);
+
+  const handlers = createVercelHandlers({ serviceFactory: () => fakeService, getUserImpl: async () => ({ id: USER_ID, role: "admin" }) });
+  const status = await handlers.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/status"), {}, ["status"], "GET");
+  assert.equal(status.status, 200);
+  assert.match(status.headers.get("cache-control"), /no-store/);
+  const blocked = await handlers.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/approvals", {
+    method: "POST", headers: { origin: "https://attacker.example", "content-type": "application/json" }, body: JSON.stringify({ proposalId: PROPOSAL_ID, decision: "allow_once" }),
+  }), {}, ["approvals"], "POST");
+  assert.equal(blocked.status, 403);
+
+  const approved = await handlers.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/approvals", {
+    method: "POST", headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" },
+    body: JSON.stringify({ proposalId: PROPOSAL_ID, decision: "allow_once", environmentValue: "server-only-secret" }),
+  }), {}, ["approvals"], "POST");
+  assert.equal(approved.status, 200);
+  assert.deepEqual(invoked.at(-1), ["decide", USER_ID, PROPOSAL_ID, "allow_once", "server-only-secret"]);
+  assert.doesNotMatch(await approved.text(), /server-only-secret/);
+
+  const unauthenticated = createVercelHandlers({ serviceFactory: () => fakeService, getUserImpl: async () => null });
+  const noSession = await unauthenticated.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/status"), {}, ["status"], "GET");
+  assert.equal(noSession.status, 401);
+});

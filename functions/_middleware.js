@@ -23,6 +23,7 @@ import {
 const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
 const PRESENCE_MAX_REQUEST_BYTES = 2_048;
 const DEFAULT_API_BODY_MAX_REQUEST_BYTES = 16 * 1024;
+const VERCEL_APPROVAL_MAX_REQUEST_BYTES = 96 * 1024;
 const FREE_AI_BODY_MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 const AI_FILE_EXTRACT_MAX_REQUEST_BYTES = AI_FILE_MAX_REQUEST_BYTES;
 const AI_DATABASE_UPLOAD_CHUNK_MAX_REQUEST_BYTES = AI_DATABASE_UPLOAD_CHUNK_BYTES;
@@ -370,6 +371,12 @@ async function proxyApiRequest(request, env) {
       catch (error) {
         const tooLarge = error instanceof RangeError;
         return json({ error: tooLarge ? "Free AI request bodies are limited to 4 MiB." : "Invalid Free AI request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+      }
+    } else if (/^\/api\/vercel\/approvals\/?$/.test(sourceUrl.pathname) && method === "POST") {
+      try { init.body = await readLimitedArrayBuffer(request, VERCEL_APPROVAL_MAX_REQUEST_BYTES); }
+      catch (error) {
+        const tooLarge = error instanceof RangeError;
+        return json({ error: tooLarge ? "The Vercel approval request is too large." : "Invalid Vercel approval request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
     } else if (/^\/api\/autopinger(?:\/|$)/.test(sourceUrl.pathname) && (method === "POST" || method === "PATCH")) {
       try { init.body = await readLimitedArrayBuffer(request, 8_192); }

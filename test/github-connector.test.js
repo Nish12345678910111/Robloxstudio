@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, verify as verifySignature } from "node:crypto";
+import { generateKeyPairSync, randomUUID, verify as verifySignature } from "node:crypto";
 import {
   createGitHubAppJwt,
   createGitHubConnectorService,
@@ -12,6 +12,7 @@ import {
 import { createGitHubHandlers } from "../functions/api/github.js";
 
 const USER_ID = "8e12c83c-51c1-4de1-9e90-d73422c61039";
+const OTHER_USER_ID = "a12a8de7-5f4f-4a48-9c5a-cc6d9a451bcc";
 const INSTALLATION_ID = "42";
 const REPOSITORY_ID = "123456";
 const INSTALLATION_TOKEN = "ghs_very_sensitive_installation_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -51,10 +52,38 @@ class MemoryStore {
     this.installations = new Map([[USER_ID, installationRecord()]]);
     this.states = new Map();
     this.proposals = new Map();
+    this.repositoryPermissions = new Map();
+    this.writePolicies = new Map();
     this.audit = [];
     this.limits = new Map();
   }
   async getInstallation(owner) { return this.installations.get(owner) || null; }
+  permissionKey(owner, installationId, repositoryId) { return `${owner}:${installationId}:${repositoryId}`; }
+  async listRepositoryPermissions(owner, installationId) {
+    return [...this.repositoryPermissions.values()].filter(item => item.ownerUserId === owner && String(item.installationId) === String(installationId)).map(({ ownerUserId: _owner, installationId: _installation, ...item }) => item);
+  }
+  async saveRepositoryPermission(owner, installationId, repository) {
+    const item = { ownerUserId: owner, installationId: String(installationId), id: String(repository.id), fullName: repository.fullName, defaultBranch: repository.defaultBranch || "main", grantedAt: new Date() };
+    this.repositoryPermissions.set(this.permissionKey(owner, installationId, repository.id), item);
+    return item;
+  }
+  async removeRepositoryPermission(owner, installationId, repositoryId) {
+    return this.repositoryPermissions.delete(this.permissionKey(owner, installationId, repositoryId));
+  }
+  async isRepositoryAuthorized(owner, installationId, repositoryId) {
+    const installation = this.installations.get(owner);
+    return Boolean(installation && installation.status === "active" && String(installation.installationId) === String(installationId)
+      && (String(installation.selectedRepositoryId) === String(repositoryId) || this.repositoryPermissions.has(this.permissionKey(owner, installationId, repositoryId))));
+  }
+  policyKey(owner, installationId, repositoryId, action, target) { return [owner, installationId, repositoryId, action, target].join("|"); }
+  async getWritePolicy(owner, installationId, repositoryId, action, target) {
+    return this.writePolicies.get(this.policyKey(owner, installationId, repositoryId, action, target)) || null;
+  }
+  async listWritePolicies(owner) { return [...this.writePolicies.values()].filter(item => item.ownerUserId === owner); }
+  async removeWritePolicy(owner, policyId) {
+    for (const [key, item] of this.writePolicies) if (item.ownerUserId === owner && item.id === policyId) return this.writePolicies.delete(key);
+    return false;
+  }
   async saveConnectState(owner, hash, expiresAt) { this.states.set(hash, { ownerUserId: owner, expiresAt: new Date(expiresAt) }); }
   async getConnectState(hash, _env, now = Date.now()) {
     const row = this.states.get(hash);
@@ -104,11 +133,14 @@ class MemoryStore {
   }
   async disconnect(owner) {
     this.installations.delete(owner);
+    for (const [key, item] of this.repositoryPermissions) if (item.ownerUserId === owner) this.repositoryPermissions.delete(key);
+    for (const [key, item] of this.writePolicies) if (item.ownerUserId === owner) this.writePolicies.delete(key);
     for (const proposal of this.proposals.values()) if (proposal.ownerUserId === owner && proposal.status === "pending") proposal.status = "cancelled";
   }
   async saveProposal(proposal) {
     const installation = this.installations.get(proposal.ownerUserId);
-    if (!installation || installation.status !== "active" || installation.installationId !== proposal.installationId || installation.selectedRepositoryId !== proposal.repositoryId) {
+    if (!installation || installation.status !== "active" || installation.installationId !== proposal.installationId
+      || !(String(installation.selectedRepositoryId) === String(proposal.repositoryId) || this.repositoryPermissions.has(this.permissionKey(proposal.ownerUserId, proposal.installationId, proposal.repositoryId)))) {
       const error = new Error("The selected GitHub repository changed before the preview could be saved.");
       error.code = "GITHUB_REPOSITORY_CHANGED";
       throw error;
@@ -124,17 +156,24 @@ class MemoryStore {
   async listPendingProposals(owner, _env, now = Date.now()) {
     return [...this.proposals.values()].filter(row => row.ownerUserId === owner && row.status === "pending" && row.expiresAt > now);
   }
-  async claimProposal(owner, id, now) {
+  async claimProposal(owner, id, now, _env, options = {}) {
     const proposal = await this.getProposal(owner, id);
     const installation = this.installations.get(owner);
     if (!proposal) return { proposal: null, reason: "not_found" };
     if (proposal.status !== "pending") return { proposal, reason: proposal.status };
     if (proposal.expiresAt <= now) { proposal.status = "expired"; return { proposal, reason: "expired" }; }
-    if (!installation || installation.status !== "active" || installation.installationId !== proposal.installationId || installation.selectedRepositoryId !== proposal.repositoryId) {
+    if (!installation || installation.status !== "active" || installation.installationId !== proposal.installationId
+      || !(String(installation.selectedRepositoryId) === String(proposal.repositoryId) || this.repositoryPermissions.has(this.permissionKey(owner, proposal.installationId, proposal.repositoryId)))) {
       return { proposal, reason: "repository_changed" };
     }
+    const decision = ["allow_once", "always_approve", "automatic"].includes(options.decision) ? options.decision : "allow_once";
+    const policyKey = this.policyKey(owner, proposal.installationId, proposal.repositoryId, proposal.action, proposal.target);
+    if (decision === "automatic" && !this.writePolicies.has(policyKey)) return { proposal, reason: "policy_missing" };
+    if (decision === "always_approve") this.writePolicies.set(policyKey, { id: randomUUID(), ownerUserId: owner, repository: proposal.repository, action: proposal.action, target: proposal.target, createdAt: new Date(now), updatedAt: new Date(now) });
     proposal.status = "executing";
-    proposal.approvedAt = new Date(now);
+    proposal.decision = decision;
+    proposal.decidedAt = new Date(now);
+    proposal.approvedAt = proposal.decidedAt;
     proposal.approvedByUserId = owner;
     this.audit.push({ ownerUserId: owner, approvedByUserId: owner, repository: proposal.repository, action: proposal.action, target: proposal.target, proposalId: id, approvedAt: proposal.approvedAt, outcome: "approved" });
     return { proposal, reason: "claimed" };
@@ -150,7 +189,7 @@ class MemoryStore {
   async cancelProposal(owner, id) {
     const proposal = await this.getProposal(owner, id);
     if (!proposal || proposal.status !== "pending") return false;
-    Object.assign(proposal, { status: "cancelled", payload: {}, preview: {} });
+    Object.assign(proposal, { status: "cancelled", decision: "deny", payload: {}, preview: {} });
     return true;
   }
   async listActivity(owner) { return this.audit.filter(row => row.ownerUserId === owner); }
@@ -195,7 +234,7 @@ jobs:
       - run: echo safe
 `;
 
-function successApiFetch({ writeFile, workflowYaml = DEFAULT_WORKFLOW_YAML, workflowSha = "e".repeat(40), branchSha = "a".repeat(40), onWorkflowDispatch, workflowRuns = [] } = {}) {
+function successApiFetch({ writeFile, deleteFile, workflowYaml = DEFAULT_WORKFLOW_YAML, workflowSha = "e".repeat(40), branchSha = "a".repeat(40), onWorkflowDispatch, workflowRuns = [], repositories = [{ id: Number(REPOSITORY_ID), full_name: "octo-team/project", private: true, default_branch: "main" }] } = {}) {
   const calls = [];
   const fetchImpl = async (urlValue, init = {}) => {
     const url = new URL(urlValue);
@@ -205,8 +244,8 @@ function successApiFetch({ writeFile, workflowYaml = DEFAULT_WORKFLOW_YAML, work
     calls.push({ url, method, headers, body });
     if (url.pathname === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === "POST") return jsonResponse({ token: INSTALLATION_TOKEN, expires_at: "2026-12-31T00:00:00Z" });
     if (url.pathname === `/app/installations/${INSTALLATION_ID}` && method === "GET") return jsonResponse({ id: Number(INSTALLATION_ID), account: { login: "octo-team", type: "Organization" }, suspended_at: null });
-    if (url.pathname === "/installation/repositories") return jsonResponse({ total_count: 1, repositories: [{ id: Number(REPOSITORY_ID), full_name: "octo-team/project", private: true, default_branch: "main" }] });
-    if (url.pathname === "/repos/octo-team/project/git/ref/heads/main") return jsonResponse({ object: { sha: branchSha } });
+    if (url.pathname === "/installation/repositories") return jsonResponse({ total_count: repositories.length, repositories });
+    if (/^\/repos\/[^/]+\/[^/]+\/git\/ref\/heads\//.test(url.pathname)) return jsonResponse({ object: { sha: branchSha } });
     if (url.pathname === "/repos/octo-team/project/actions/workflows" && method === "GET") {
       return jsonResponse({ total_count: 1, workflows: [{ id: 123456, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-02T00:00:00Z" }] });
     }
@@ -221,9 +260,13 @@ function successApiFetch({ writeFile, workflowYaml = DEFAULT_WORKFLOW_YAML, work
     if (url.pathname === "/repos/octo-team/project/contents/.github/workflows/deploy.yml" && method === "GET") {
       return jsonResponse({ type: "file", name: "deploy.yml", path: ".github/workflows/deploy.yml", sha: workflowSha, size: Buffer.byteLength(workflowYaml), encoding: "base64", content: Buffer.from(workflowYaml).toString("base64") });
     }
-    if (url.pathname === "/repos/octo-team/project/contents/README.md" && method === "GET") {
+    if (/^\/repos\/[^/]+\/[^/]+\/contents\/README\.md$/.test(url.pathname) && method === "GET") {
       const text = "# Private README\nGITHUB_TOKEN=ghp_sensitive_fixture_1234567890\nHello from the selected repository.\n";
       return jsonResponse({ type: "file", name: "README.md", path: "README.md", sha: "b".repeat(40), size: Buffer.byteLength(text), encoding: "base64", content: Buffer.from(text).toString("base64") });
+    }
+    if (/^\/repos\/[^/]+\/[^/]+\/contents\/README\.md$/.test(url.pathname) && method === "DELETE") {
+      deleteFile?.(body, url);
+      return jsonResponse({ commit: { sha: "f".repeat(40) } });
     }
     if (url.pathname === "/repos/octo-team/project/contents/src/app.js" && method === "GET") {
       const text = "export const message = 'before';\n";
@@ -233,8 +276,8 @@ function successApiFetch({ writeFile, workflowYaml = DEFAULT_WORKFLOW_YAML, work
       writeFile?.(body, url);
       return jsonResponse({ content: { path: "src/app.js" }, commit: { sha: "d".repeat(40) } });
     }
-    if (url.pathname.startsWith("/repos/octo-team/project/contents/") && method === "PUT") {
-      const path = decodeURIComponent(url.pathname.slice("/repos/octo-team/project/contents/".length));
+    if (/^\/repos\/[^/]+\/[^/]+\/contents\//.test(url.pathname) && method === "PUT") {
+      const path = decodeURIComponent(url.pathname.split("/contents/")[1] || "");
       writeFile?.(body, url);
       return jsonResponse({ content: { path }, commit: { sha: "d".repeat(40) } });
     }
@@ -534,6 +577,130 @@ test("connect flow is one-time, account-bound, and stores no installation token"
   assert.equal(installation.installationId, INSTALLATION_ID);
   assert.equal(Object.keys(installation).some(key => /token|secret|privateKey/i.test(key)), false);
   await assert.rejects(() => service.completeConnect(USER_ID, { state: started.state, stateCookie: started.state, installationId: INSTALLATION_ID }), error => error.code === "GITHUB_CONNECT_STATE_EXPIRED");
+});
+
+test("additional GitHub repositories stay blocked until the signed-in owner grants access, then use one-repository tokens", async () => {
+  const repositories = [
+    { id: Number(REPOSITORY_ID), full_name: "octo-team/project", private: true, default_branch: "main" },
+    { id: 654321, full_name: "other-org/sidecar", private: true, default_branch: "trunk" },
+  ];
+  const mock = successApiFetch({ repositories });
+  const store = new MemoryStore();
+  const service = serviceFixture({ store, fetchImpl: mock.fetchImpl }).service;
+  const requestCountBeforeUnapprovedRead = mock.calls.length;
+  await assert.rejects(() => service.executeTool("github_read_file", { path: "README.md", repository: "other-org/sidecar" }, { userId: USER_ID }), error => error.status === 403 && error.code === "GITHUB_REPOSITORY_NOT_GRANTED");
+  assert.equal(mock.calls.length, requestCountBeforeUnapprovedRead, "an ungranted name is rejected before any GitHub request");
+
+  const granted = await service.setRepositoryAccess(USER_ID, "654321", true);
+  assert.equal(granted.explicitlyAllowed, true);
+  let status = await service.getStatus(USER_ID);
+  assert.equal(status.repositories.find(repository => repository.id === "654321")?.explicitlyAllowed, true);
+
+  const read = await service.executeTool("github_read_file", { path: "README.md", repository: "other-org/sidecar" }, { userId: USER_ID });
+  assert.equal(read.repository, "other-org/sidecar");
+  assert.match(read.text, /Hello from the selected repository/);
+  const extraRead = mock.calls.find(call => call.url.pathname === "/repos/other-org/sidecar/contents/README.md");
+  assert.ok(extraRead);
+  assert.equal(extraRead.headers.get("authorization"), `Bearer ${INSTALLATION_TOKEN}`);
+  assert.ok(mock.calls.filter(call => call.url.pathname.endsWith("/access_tokens")).some(call => call.body?.repository_ids?.[0] === 654321),
+    "the token exchange is scoped to the explicitly granted repository ID, not the whole installation");
+
+  const pending = await service.executeTool("github_propose_file_edit", {
+    repository: "other-org/sidecar", path: "README.md", content: "# approved change\n", message: "Update sidecar README",
+  }, { userId: USER_ID });
+  assert.equal(pending.approvalRequired, true);
+  assert.equal(pending.uiProposal.repository, "other-org/sidecar");
+  assert.equal(mock.calls.filter(call => call.method === "PUT").length, 0);
+
+  const revoked = await service.setRepositoryAccess(USER_ID, "654321", false);
+  assert.equal(revoked.explicitlyAllowed, false);
+  status = await service.getStatus(USER_ID);
+  assert.equal(status.repositories.find(repository => repository.id === "654321")?.explicitlyAllowed, false);
+  await assert.rejects(() => service.executeTool("github_read_file", { path: "README.md", repository: "other-org/sidecar" }, { userId: USER_ID }), error => error.code === "GITHUB_REPOSITORY_NOT_GRANTED");
+  const callsBeforeBlockedApproval = mock.calls.filter(call => call.method === "PUT").length;
+  await assert.rejects(() => service.decideProposal(USER_ID, pending.approvalId, "allow_once"), error => error.status === 409 && error.code === "GITHUB_REPOSITORY_CHANGED");
+  assert.equal(mock.calls.filter(call => call.method === "PUT").length, callsBeforeBlockedApproval, "a revoked repository grant also blocks a previously pending write");
+});
+
+test("GitHub always-approve policies match an exact repository/action/target and can be revoked", async () => {
+  const mock = successApiFetch();
+  const store = new MemoryStore();
+  const service = serviceFixture({ store, fetchImpl: mock.fetchImpl }).service;
+  const first = await service.executeTool("github_propose_file_edit", {
+    path: "src/app.js", content: "export const message = 'approved once';\n", branch: "main", message: "Approve the file update",
+  }, { userId: USER_ID });
+  assert.equal(first.approvalRequired, true);
+  const approved = await service.decideProposal(USER_ID, first.approvalId, "always_approve");
+  assert.equal(approved.status, "executed");
+  assert.equal(approved.decision, "always_approve");
+  assert.equal(mock.calls.filter(call => call.method === "PUT").length, 1);
+
+  const policies = await service.listWritePolicies(USER_ID);
+  assert.equal(policies.policies.length, 1);
+  assert.deepEqual({ repository: policies.policies[0].repository, action: policies.policies[0].action, target: policies.policies[0].target }, {
+    repository: "octo-team/project", action: "file_edit", target: "src/app.js",
+  });
+  const matching = await service.executeTool("github_propose_file_edit", {
+    path: "src/app.js", content: "export const message = 'automatically approved';\n", branch: "main", message: "Matching target",
+  }, { userId: USER_ID });
+  assert.equal(matching.pending, false);
+  assert.equal(matching.uiProposal.decision, "automatic");
+  assert.equal(matching.uiProposal.status, "executed");
+  assert.equal(mock.calls.filter(call => call.method === "PUT").length, 2);
+
+  const otherTarget = await service.executeTool("github_propose_file_edit", {
+    path: "src/other.js", content: "export const other = true;\n", branch: "main", message: "Different target",
+  }, { userId: USER_ID });
+  assert.equal(otherTarget.approvalRequired, true, "a rule for one path does not authorize a different target");
+  assert.equal(mock.calls.filter(call => call.method === "PUT").length, 2);
+
+  assert.equal((await service.removeWritePolicy(USER_ID, policies.policies[0].id)).removed, true);
+  const afterRevoke = await service.executeTool("github_propose_file_edit", {
+    path: "src/app.js", content: "export const message = 'needs approval again';\n", branch: "main", message: "After revocation",
+  }, { userId: USER_ID });
+  assert.equal(afterRevoke.approvalRequired, true);
+  assert.equal(mock.calls.filter(call => call.method === "PUT").length, 2);
+});
+
+test("GitHub file deletion requires review, supports exact-target always-approve, and remains distinct from editing", async () => {
+  const deleted = [];
+  const mock = successApiFetch({ deleteFile: (body, url) => deleted.push({ body, url }) });
+  const store = new MemoryStore();
+  const service = serviceFixture({ store, fetchImpl: mock.fetchImpl }).service;
+  const first = await service.executeTool("github_propose_file_delete", { path: "README.md", branch: "main", message: "Remove old README" }, { userId: USER_ID });
+  assert.equal(first.approvalRequired, true);
+  assert.equal(first.uiProposal.action, "file_delete");
+  assert.equal(first.uiProposal.target, "README.md");
+  assert.match(first.uiProposal.preview.before, /Private README/);
+  assert.equal(first.uiProposal.preview.after, "(file will be deleted)");
+  assert.equal(deleted.length, 0, "deletion previews never send DELETE before the user decides");
+
+  const approved = await service.decideProposal(USER_ID, first.approvalId, "always_approve");
+  assert.equal(approved.status, "executed");
+  assert.equal(approved.decision, "always_approve");
+  assert.equal(deleted.length, 1);
+  assert.equal(deleted[0].url.pathname, "/repos/octo-team/project/contents/README.md");
+  assert.deepEqual(deleted[0].body, { message: "Remove old README", sha: "b".repeat(40), branch: "main" });
+
+  const policies = await service.listWritePolicies(USER_ID);
+  assert.deepEqual({ repository: policies.policies[0].repository, action: policies.policies[0].action, target: policies.policies[0].target }, {
+    repository: "octo-team/project", action: "file_delete", target: "README.md",
+  });
+  assert.equal((await service.listWritePolicies(OTHER_USER_ID)).policies.length, 0, "saved rules belong only to the approving Nish account");
+  assert.equal((await service.removeWritePolicy(OTHER_USER_ID, policies.policies[0].id)).removed, false, "another account cannot revoke or alter an owner's policy");
+
+  const matching = await service.executeTool("github_propose_file_delete", { path: "README.md", branch: "main" }, { userId: USER_ID });
+  assert.equal(matching.pending, false);
+  assert.equal(matching.uiProposal.decision, "automatic");
+  assert.equal(deleted.length, 2, "the exact destructive action/target may run automatically only after this user opted in");
+
+  const editSamePath = await service.executeTool("github_propose_file_edit", { path: "README.md", content: "# Recreated README\\n", branch: "main" }, { userId: USER_ID });
+  assert.equal(editSamePath.approvalRequired, true, "a delete rule does not authorize a file edit, even on the same repository path");
+  assert.equal(mock.calls.filter(call => call.method === "PUT").length, 0);
+  assert.equal((await service.removeWritePolicy(USER_ID, policies.policies[0].id)).removed, true);
+  const afterRevoke = await service.executeTool("github_propose_file_delete", { path: "README.md", branch: "main" }, { userId: USER_ID });
+  assert.equal(afterRevoke.approvalRequired, true);
+  assert.equal(deleted.length, 2, "revocation restores the pending approval step");
 });
 
 test("connector rate limits block further upstream calls and reset after the window", async () => {
