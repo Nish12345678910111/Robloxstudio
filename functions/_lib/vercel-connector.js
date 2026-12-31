@@ -105,7 +105,9 @@ function oauthConfiguration(env) {
   const clientSecret = String(env?.VERCEL_OAUTH_CLIENT_SECRET || "").trim();
   const integrationSlug = String(env?.VERCEL_OAUTH_INTEGRATION_SLUG || "").trim();
   const redirectUri = String(env?.VERCEL_OAUTH_REDIRECT_URI || "").trim();
-  if (!clientId || !clientSecret || !/^[A-Za-z0-9-]{1,100}$/.test(integrationSlug) || !redirectUri) return null;
+  // Vercel Marketplace slugs can contain underscores; keep the value to a
+  // single safe URL path segment while preserving the slug exactly as registered.
+  if (!clientId || !clientSecret || !/^[A-Za-z0-9_-]{1,100}$/.test(integrationSlug) || !redirectUri) return null;
   try {
     const parsed = new URL(redirectUri);
     if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) return null;

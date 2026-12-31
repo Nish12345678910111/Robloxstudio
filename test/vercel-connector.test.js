@@ -19,7 +19,7 @@ const VERCEL_REFRESHED_TOKEN = "vercel-refreshed-installation-token-test-only";
 const ENV = Object.freeze({
   VERCEL_OAUTH_CLIENT_ID: "oac_test_integration_123",
   VERCEL_OAUTH_CLIENT_SECRET: "vercel-oauth-client-secret-test-only",
-  VERCEL_OAUTH_INTEGRATION_SLUG: "nish-ai-chat-test",
+  VERCEL_OAUTH_INTEGRATION_SLUG: "nish_ai_chat",
   VERCEL_OAUTH_REDIRECT_URI: "https://nishproductions.pages.dev/api/vercel/callback",
   VERCEL_CREDENTIAL_ENCRYPTION_KEY: "test-only-random-vercel-credential-encryption-key-1234567890",
   VERCEL_TEAM_ID: "team_abcdef123456",
@@ -280,12 +280,18 @@ test("Vercel connector tool catalog exposes bounded operations and never accepts
   assert.equal(environmentTool.function.parameters.additionalProperties, false);
 });
 
-test("Vercel OAuth uses one-time user-bound state and stores each user's access token only as an encrypted grant", async () => {
+test("Vercel OAuth preserves an underscored Marketplace slug and stores each user's access token only as an encrypted grant", async () => {
   const { service, store, mock } = serviceFixture({ withoutConnection: true });
+  assert.equal(service.configured(), true);
+  const unsafeSlugService = serviceFixture({
+    env: { ...ENV, VERCEL_OAUTH_INTEGRATION_SLUG: "nish_ai_chat/../other" },
+    withoutConnection: true,
+  }).service;
+  assert.equal(unsafeSlugService.configured(), false, "path delimiters must not be accepted as part of a slug");
   const started = await service.beginConnection(USER_ID);
   const authorizeUrl = new URL(started.authorizeUrl);
   assert.equal(authorizeUrl.origin, "https://vercel.com");
-  assert.equal(authorizeUrl.pathname, "/integrations/nish-ai-chat-test/new");
+  assert.equal(authorizeUrl.pathname, "/integrations/nish_ai_chat/new");
   assert.equal(authorizeUrl.searchParams.has("redirectUri"), false, "Vercel uses its registered Redirect Login URL; the callback URL is not a Marketplace URL override");
   const state = authorizeUrl.searchParams.get("state");
   assert.match(state, /^[A-Za-z0-9_-]{43}$/);
