@@ -156,6 +156,7 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
         <button type="button" aria-label="Close Connectors" onClick={onClose}>×</button>
       </header>
       <label className="temp-ai-connectors-search"><span aria-hidden="true">⌕</span><input autoFocus type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search connectors" aria-label="Search connectors" /></label>
+      {showGoogle && <GoogleWorkspaceConnectorCard account={account} />}
       {connectors.length ? connectors.map(connector => <article className="temp-ai-connector-card" key={connector.id}>
         <div className="temp-ai-connector-card-top">
           <span className="temp-ai-connector-icon" aria-hidden="true"><img src={githubMark} alt="" /></span>
@@ -205,7 +206,6 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
           </div>}
         </>}
       </article>) : !showVercel && !showGoogle ? <p className="temp-ai-connectors-empty">No connectors match “{search.trim()}”.</p> : null}
-      {showGoogle && <GoogleWorkspaceConnectorCard account={account} />}
       {showVercel && <VercelConnectorsCard account={account} />}
       {notice && <p className="temp-ai-connectors-notice" role="status">{notice}</p>}
       {error && <p className="temp-ai-connectors-error" role="alert">{error}</p>}

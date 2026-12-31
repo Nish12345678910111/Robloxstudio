@@ -101,6 +101,19 @@ test("rich message rendering keeps generated markup inert and structured questio
   }
 });
 
+test("Google Workspace is the first visible connector and named in the Connectors sidebar entry", () => {
+  const panel = read("../cloudflare-pages/src/shared/GitHubConnectorsPanel.jsx");
+  const chat = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const searchIndex = panel.indexOf('placeholder="Search connectors"');
+  const googleIndex = panel.indexOf("{showGoogle && <GoogleWorkspaceConnectorCard account={account} />}");
+  const githubIndex = panel.indexOf("{connectors.length ? connectors.map");
+
+  assert.ok(searchIndex >= 0 && googleIndex > searchIndex && googleIndex < githubIndex,
+    "Google Workspace should appear immediately after the search field, before the longer GitHub card");
+  assert.ok(chat.includes("<small>Google Workspace · GitHub · Vercel</small>"),
+    "the sidebar should identify Google Workspace as an available connector");
+});
+
 test("GitHub and Vercel connector cards expose review, repository access, secret-handling, and revocation controls", () => {
   const githubApproval = read("../cloudflare-pages/src/shared/GitHubApprovalPreview.jsx");
   const githubPanel = read("../cloudflare-pages/src/shared/GitHubConnectorsPanel.jsx");

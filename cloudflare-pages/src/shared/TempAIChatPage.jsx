@@ -2822,7 +2822,7 @@ export default function TempAIChatPage() {
           <span className="temp-ai-sidebar-free-ai-icon" aria-hidden="true">✦</span><span><b>Free AI API</b><small>Public chat · API guide</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">↗</span>
         </a>
         <button type="button" className="temp-ai-sidebar-connectors" onClick={() => { setSidebarOpen(false); setGitHubConnectorsOpen(true); void refreshGitHubApprovals(); void refreshVercelApprovals(); }} aria-haspopup="dialog">
-          <span className="temp-ai-sidebar-connectors-icon" aria-hidden="true">⑂</span><span><b>Connectors</b><small>{githubStatus?.connected ? `GitHub · @${githubStatus.accountLogin || "connected"}` : "Search and connect tools"}</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">›</span>
+          <span className="temp-ai-sidebar-connectors-icon" aria-hidden="true">⑂</span><span><b>Connectors</b><small>Google Workspace · GitHub · Vercel</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">›</span>
         </button>
         <a className="temp-ai-pdf-studio-link" href="/nishaichat/pdf-studio">
           <b>PDF Studio</b><small>Review, edit, and ask AI · files stay local</small>
