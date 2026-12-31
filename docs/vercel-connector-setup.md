@@ -30,7 +30,7 @@ Do not put OAuth secrets, encryption keys, or Vercel access tokens in Cloudflare
 | --- | --- | --- |
 | `VERCEL_OAUTH_CLIENT_ID` | Yes | Integration Client ID from the Vercel Integrations Console (typically starts with `oac_`). |
 | `VERCEL_OAUTH_CLIENT_SECRET` | Yes | Client Secret from that integration. Server-only. |
-| `VERCEL_OAUTH_INTEGRATION_SLUG` | Yes | The Marketplace Integration slug, used to open `https://vercel.com/integrations/<slug>/new`. |
+| `VERCEL_OAUTH_INTEGRATION_SLUG` | Yes | The exact Marketplace Integration URL slug, used to open `https://vercel.com/integrations/<slug>/new`. Preserve underscores if the registered slug contains them. |
 | `VERCEL_OAUTH_REDIRECT_URI` | Yes | Exact public frontend HTTPS **Redirect Login URL** registered in Marketplace Integration Settings, such as `https://nishproductions.pages.dev/api/vercel/callback`. Use the site's production custom domain if that's the canonical host, not `nishcloudphone.vercel.app`. No query string or fragment. |
 | `VERCEL_CREDENTIAL_ENCRYPTION_KEY` | Yes | Generate a unique random value with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`. The connector derives an AES-256-GCM key for each user's saved Vercel access token. Keep it stable and backed up; changing it makes saved grants unreadable and requires users to disconnect/reconnect. Do not reuse another encryption key. |
 | `AIVEN_DATABASE_URL` or `DATABASE_URL` | Yes | Existing application PostgreSQL connection. The connector creates its `nish_vercel` tables; `public.users_cloudphone` must exist. |
