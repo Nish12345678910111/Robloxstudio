@@ -671,9 +671,12 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /const appendTimelineText = \(type, rawText\) =>/);
   assert.match(styles, /\.temp-ai-answer-block\{[^}]*padding:0;border:0;border-radius:0;background:transparent\}/);
   assert.match(page, /function ToolActivityGroup\(/);
-  assert.match(page, /const waitingForAssistant = isWorking && !running/);
-  assert.match(page, /waitingForAssistant \? writing \? "Writing your answer…"/);
-  assert.match(page, /isWorking && !hasRunningTool && !hasToolActivity/);
+  assert.doesNotMatch(page, /waitingForAssistant|AI is continuing…/);
+  assert.doesNotMatch(page, /<span>\{friendlyWorkingStatus\(message\)\}<\/span>/);
+  assert.match(page, /const active = running/);
+  assert.match(page, /isWorking && !hasRunningTool/);
+  assert.match(page, /searchResults\.length > 0 && <ul className="temp-ai-tool-results"/);
+  assert.match(page, /COMMAND_CLIENT_TOOL_IDS\.has\(tool\.name\) && <CommandSlide/);
   assert.match(page, /if \(event\.type === "reasoning"\) return/);
   assert.doesNotMatch(page, /reasoningText|reasoningActive/);
   assert.match(page, /stripToolMarkupForDisplay\(content\)/);
@@ -686,7 +689,7 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /const appendTimelineTool = toolKey =>/);
   assert.doesNotMatch(page, /TOOL_PROGRESS_BANNERS|appendReasoningText/);
   assert.match(page, /block\.type === "tool"/);
-  assert.match(page, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} isWorking=\{isWorking && lastToolGroupIndex < 0\}/);
+  assert.match(page, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} \/>/);
   assert.match(page, /persistActiveChat\(\{ title, titleSource: "ai" \}\)/);
   assert.match(page, /temp-ai-current-title" title=\{activeChat\.title\}/);
   assert.match(page, /temp-ai-history-title">\{chat\.title/);
@@ -708,11 +711,10 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.ok(messageMarkup.indexOf("<AssistantTimeline") < messageMarkup.indexOf("<MessageContent"), "assistant content is rendered through the unified chronological timeline");
   assert.doesNotMatch(messageMarkup, /<ToolUsageCards/, "tool activity is no longer front-loaded outside the timeline");
   const timelineMarkup = page.slice(page.indexOf("function AssistantTimeline("), page.indexOf("function CommandSlide("));
-  assert.match(timelineMarkup, /lastToolGroupIndex/);
-  assert.match(timelineMarkup, /isWorking && index === lastToolGroupIndex/);
-  assert.match(timelineMarkup, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} isWorking=\{isWorking && lastToolGroupIndex < 0\}/);
+  assert.doesNotMatch(timelineMarkup, /lastToolGroupIndex|isWorking && index/);
+  assert.match(timelineMarkup, /legacyTools\.length > 0 && <ToolActivityGroup tools=\{legacyTools\} \/>/);
   assert.match(timelineMarkup, /item\.type === "tool-group"/);
-  assert.match(timelineMarkup, /return <ToolActivityGroup key=\{item\.id\} tools=\{item\.tools\} isWorking=\{isWorking && index === lastToolGroupIndex\}/);
+  assert.match(timelineMarkup, /return <ToolActivityGroup key=\{item\.id\} tools=\{item\.tools\} \/>/);
   assert.match(timelineMarkup, /lastInterruptedAnswer\.get\(attemptKey\) === item\.id/);
   assert.match(page, /markTimelineInterrupted\(message\.timeline, activeAttemptId\)/);
   assert.match(page, /timeline: currentTimeline/);
@@ -721,7 +723,8 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   const retryFlow = page.slice(retryStart, retryEnd);
   assert.doesNotMatch(retryFlow, /timeline: \[\]|toolUsage: \[\]|artifacts: \[\]/, "retry keeps prior phases, tool results, and attachments instead of erasing chronology");
   assert.match(page, /const serviceInterrupted = getClientIssuesSnapshot\(\)\.some\(issue => issue\.id === "ai_chat:service_unavailable" && issue\.status === "active"\);/, "a service-circuit abort mid-tool still offers Continue instead of a dead end");
-  assert.match(page, /if \(timeoutMessage \|\| reason\?.name !== "AbortError" \|\| serviceInterrupted\) \{/);
+  assert.match(page, /if \(reason\?\.name !== "AbortError" \|\| serviceInterrupted\) \{/);
+  assert.doesNotMatch(page, /REQUEST_(?:IDLE|TOTAL)_TIMEOUT_MS|timeoutMessage|abortForTimeout/);
   assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
   assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
   assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);
@@ -2962,6 +2965,23 @@ test("server text-file generation preserves safe custom extensions and refuses d
     assert.match(rejected.toolResult?.error || "", /binary, executable, or format-specific file/, filename);
     assert.equal(rejected.artifact, undefined, `${filename} cannot be exported as a fake text package`);
   }
+});
+
+test("text-file filename validation distinguishes missing, overlong, and nested-path inputs with actionable messages", async () => {
+  const missing = await runToolCall("create_text_file", { filename: "", content: "temporary workflow" });
+  assert.match(missing.toolResult?.error || "", /Provide a filename.*notes\.txt/i);
+  assert.equal(missing.artifact, undefined);
+
+  const nestedPath = await runToolCall("create_text_file", {
+    filename: ".github/workflows/cloudflare-tunnel.yml", content: "name: Temporary tunnel",
+  });
+  assert.match(nestedPath.toolResult?.error || "", /filename only.*do not support folder paths.*GitHub file-edit tool/i);
+  assert.doesNotMatch(nestedPath.toolResult?.error || "", /up to 120 characters/i);
+  assert.equal(nestedPath.artifact, undefined);
+
+  const longName = await runToolCall("create_text_file", { filename: `${"a".repeat(117)}.txt`, content: "too long" });
+  assert.match(longName.toolResult?.error || "", /must be 120 characters or fewer/i);
+  assert.equal(longName.artifact, undefined);
 });
 
 test("the text-file tool assembles its full 180,000-character limit across twelve chunks", async () => {

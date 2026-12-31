@@ -66,6 +66,30 @@ function bytesToHex(bytes) {
   return [...bytes].map(value => value.toString(16).padStart(2, "0")).join("");
 }
 
+async function readBoundedPdfBody(response) {
+  if (!response.body) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > AI_CHAT_ARTIFACT_MAX_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error("The PDF download exceeded its verified size limit.");
+      }
+      chunks.push(value);
+    }
+  } finally { try { reader.releaseLock(); } catch {} }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
+}
+
 export async function fetchVerifiedServerPdf(artifact, { signal, fetchImpl = fetch } = {}) {
   if (!isServerStoredPdfArtifact(artifact)) throw new Error("This PDF download reference is invalid.");
   if (isServerPdfArtifactExpired(artifact)) throw new Error("This secure PDF download has expired. Generate the PDF again to create a new link.");
@@ -94,20 +118,25 @@ export async function fetchVerifiedServerPdf(artifact, { signal, fetchImpl = fet
 
   const mediaType = String(response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
   const filename = filenameFromDisposition(response.headers.get("content-disposition"));
-  const sizeHeader = Number(response.headers.get("content-length"));
-  const pageCountHeader = Number(response.headers.get("x-pdf-page-count"));
-  const hashHeader = String(response.headers.get("x-artifact-sha256") || "").toLowerCase();
-  if (mediaType !== "application/pdf" || filename !== artifact.filename
-    || !Number.isSafeInteger(sizeHeader) || sizeHeader !== Number(artifact.size)
-    || pageCountHeader !== Number(artifact.pageCount)
-    || hashHeader !== String(artifact.sha256).toLowerCase()) {
-    throw new Error("The server response did not match this PDF's verified metadata.");
+  const pageCountValue = String(response.headers.get("x-pdf-page-count") || "").trim();
+  const pageCountHeader = pageCountValue ? Number(pageCountValue) : null;
+  const hashHeader = String(response.headers.get("x-artifact-sha256") || "").trim().toLowerCase();
+  // Content-Length and optional metadata headers may be omitted or rewritten
+  // by an edge/proxy. Preserve useful mismatch diagnostics for headers that do
+  // arrive, but let the bounded body size, PDF structure, and stored SHA-256
+  // determine whether the downloaded bytes are actually valid.
+  const headerMismatches = [];
+  if (mediaType && !["application/pdf", "application/octet-stream"].includes(mediaType)) headerMismatches.push("content type");
+  if (filename && filename !== artifact.filename) headerMismatches.push("filename");
+  if (pageCountValue && pageCountHeader !== Number(artifact.pageCount)) headerMismatches.push("page count");
+  if (hashHeader && hashHeader !== String(artifact.sha256).toLowerCase()) headerMismatches.push("checksum header");
+  if (headerMismatches.length) {
+    throw new Error(`The server response did not match this PDF's verified metadata (${headerMismatches.join(", ")}).`);
   }
 
-  const buffer = await response.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  if (!bytes.byteLength || bytes.byteLength > AI_CHAT_ARTIFACT_MAX_BYTES || bytes.byteLength !== sizeHeader) {
-    throw new Error("The PDF download was incomplete or exceeded its verified size.");
+  const bytes = await readBoundedPdfBody(response);
+  if (!bytes.byteLength || bytes.byteLength !== Number(artifact.size)) {
+    throw new Error("The PDF download was incomplete or did not match its verified size.");
   }
   const header = new TextDecoder().decode(bytes.subarray(0, 8));
   const trailer = new TextDecoder().decode(bytes.subarray(Math.max(0, bytes.byteLength - 1_024))).trimEnd();
@@ -115,6 +144,6 @@ export async function fetchVerifiedServerPdf(artifact, { signal, fetchImpl = fet
   const subtle = globalThis.crypto?.subtle;
   if (!subtle?.digest) throw new Error("This browser cannot verify the secure PDF checksum.");
   const digest = await subtle.digest("SHA-256", bytes);
-  if (bytesToHex(new Uint8Array(digest)) !== hashHeader) throw new Error("The PDF checksum did not match its verified server record.");
+  if (bytesToHex(new Uint8Array(digest)) !== String(artifact.sha256).toLowerCase()) throw new Error("The PDF checksum did not match its verified server record.");
   return new Blob([bytes], { type: "application/pdf" });
 }

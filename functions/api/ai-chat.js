@@ -23,7 +23,7 @@ import { clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import { MAX_VISION_DESCRIPTION_CHARS, validateVideoFrames, validateVideoName, validateVisionInput } from "../_lib/vision-image.js";
 import { SAFE_TEXT_FILE_MEDIA_TYPES, TEXT_FILE_DEFAULT_EXTENSIONS, safeTextFileExtension, safeTextFileMediaType } from "../_lib/ai-text-files.js";
 import { createDocxFile, createEpubFile, createOdtFile, createPptxFile } from "../_lib/ai-document-files.js";
-import { redactCredentialContext } from "../_lib/ai-context-redaction.js";
+import { redactCredentialContext, sanitizeUserFacingToolDiagnostic } from "../_lib/ai-context-redaction.js";
 import { analyzeAttachedImage, analyzeVideoFrames, configuredVisionProviders, consumeVisionRateLimit } from "./vision.js";
 import { AI_CLIENT_TOOLS as BASE_AI_CLIENT_TOOLS, AI_CLIENT_TOOL_NAMES as BASE_AI_CLIENT_TOOL_NAMES, normalizeAIClientToolArguments } from "../_lib/ai-client-tools.js";
 import { AI_UTILITY_TOOLS, AI_UTILITY_TOOL_NAMES, executeAIUtilityTool } from "../_lib/ai-utility-tools.js";
@@ -342,7 +342,7 @@ export const AI_TOOLS = [
     title: { type: "string", maxLength: 48, description: "Short title that captures the user's initial request." },
   }, ["title"]),
   functionTool("create_text_file", "Create downloadable UTF-8 text, source-code, or configuration files. Preserves safe custom extensions (for example .ini, .cfg, .conf, .env.example, .lock, .jsonc, .mdx, .tsx, .vue, .svelte, .gradle, .rs, or .lua); known extensions get a matching text MIME type and other safe extensions use text/plain. Binary formats and dedicated document formats are rejected. Large files must be written in ordered chunks: start with append=false, then append=true for each next chunk, setting final=true only on the last chunk.", {
-    filename: { type: "string", maxLength: 120, description: "A safe filename with the requested extension, such as game.luau, settings.ini, app.config, Dockerfile, component.tsx, script.py, or query.sql." },
+    filename: { type: "string", maxLength: 120, description: "A safe filename only (no folder path or / or \\ separators) with the requested extension, such as game.luau, settings.ini, app.config, Dockerfile, component.tsx, script.py, or query.sql. This creates a downloadable chat artifact, not a nested repository file; use the GitHub file-edit tool for repository-relative paths such as .github/workflows/example.yml." },
     content: { type: "string", maxLength: 15000, description: "One complete UTF-8 text chunk, maximum 15,000 characters. The server assembles up to 180,000 characters across calls." },
     mediaType: { type: "string", enum: SAFE_TEXT_FILE_MEDIA_TYPES, description: "Optional matching safe UTF-8 text MIME type. Omit for automatic extension detection; unknown safe extensions use text/plain. Keep the choice consistent across chunks." },
     append: { type: "boolean", description: "False or omitted for the first/only chunk; true for subsequent chunks of the same file." },
@@ -657,8 +657,8 @@ async function unsealAIWorkflowReasoning(messages, env) {
 
 function toolFailureStatusSummary(result) {
   const raw = String(result?.error || result?.message || result?.summary || "Tool returned an error.");
-  const diagnostic = redactCredentialContext(raw).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
-  return `${result?.retryable === false ? "Stopped" : "Failed"} · ${diagnostic || "No diagnostic returned"}`.slice(0, 120);
+  const diagnostic = sanitizeUserFacingToolDiagnostic(raw, { fallback: "The tool could not complete safely.", maxLength: 96 });
+  return `${result?.retryable === false ? "Stopped" : "Failed"} · ${diagnostic}`.slice(0, 120);
 }
 
 function toolUsageSummary(name, result, failed, directApiClient = false) {
@@ -1375,6 +1375,38 @@ function collectToolFailureCounts(messages = []) {
   return failures;
 }
 
+function collectToolFailureDetails(messages = []) {
+  const callNames = new Map();
+  const failures = [];
+  const seen = new Set();
+  for (const message of messages) {
+    if (message?.role === "assistant" && Array.isArray(message.tool_calls)) {
+      for (const call of message.tool_calls) {
+        const id = String(call?.id || "");
+        const name = String(call?.function?.name || "");
+        if (id && name) callNames.set(id, name);
+      }
+      continue;
+    }
+    if (message?.role !== "tool") continue;
+    let result = null;
+    try { result = JSON.parse(String(message.content || "")); } catch {}
+    if (!(result?.ok === false || typeof result?.error === "string")) continue;
+    const name = callNames.get(String(message.tool_call_id || ""));
+    if (!name) continue;
+    const error = sanitizeUserFacingToolDiagnostic(result.error || result.message || result.summary, {
+      fallback: "The tool could not complete safely.", maxLength: 320,
+    });
+    const hintedRecovery = typeof result.hint === "string" && result.hint !== result.recovery ? result.hint : "";
+    const hint = sanitizeUserFacingToolDiagnostic(hintedRecovery, { fallback: "", maxLength: 220 });
+    const key = `${name}\u0000${error}`;
+    if (!error || seen.has(key)) continue;
+    seen.add(key);
+    failures.push({ name, error, hint });
+  }
+  return failures.slice(-3);
+}
+
 function maxToolFailureAttempts(name) {
   if (["create_pdf_file", "svg_to_pdf"].includes(name)) return MAX_PDF_TOOL_FAILURE_ATTEMPTS;
   return REQUIRED_CLIENT_ARTIFACT_TOOL_NAMES.has(name) ? MAX_CLIENT_ARTIFACT_FAILURE_ATTEMPTS : MAX_TOOL_ROUNDS;
@@ -1418,24 +1450,40 @@ function claimsPdfArtifactDelivered(text) {
     .some(clause => !denied.test(clause) && (downloadClaim.test(clause) || artifact.test(clause) && delivered.test(clause))));
 }
 
-// Deterministic user-facing text for the handled-tool-failure path. This is
-// only used after both the ordinary post-tool completion and the bounded
-// text-only synthesis retry have failed to produce any assistant text, so a
-// failed tool (for example a web search on a "Continue" turn) can never end
-// the turn in silence. It deliberately contains no tool/provider diagnostics.
-function toolFailureFallbackText(failureCounts) {
-  if (!failureCounts?.size) return "";
+// Last-resort user-facing text after both provider completion attempts fail.
+// Include the specific sanitized tool diagnostic and its recovery hint instead
+// of substituting an unrelated generic apology. Never include raw arguments,
+// provider responses, or internal identifiers.
+function toolFailureFallbackText(messages) {
+  const failures = collectToolFailureDetails(messages);
+  if (!failures.length) return "";
   const labelFor = name => ({
     search_web: "web search",
+    web_search: "web search",
     browse_public_page: "page browsing",
     fetch_public_json: "public JSON fetching",
+    github_repo_info: "public GitHub repository lookup",
+    github_read_file: "GitHub file read",
+    github_list_directory: "GitHub directory listing",
+    github_propose_file_edit: "GitHub file preview",
+    github_propose_file_delete: "GitHub file deletion preview",
+    github_propose_create_folder: "GitHub folder preview",
+    github_propose_create_branch: "GitHub branch preview",
+    github_propose_create_pull_request: "GitHub pull request preview",
+    github_propose_issue_comment: "GitHub comment preview",
+    github_propose_workflow_dispatch: "GitHub workflow preview",
+    create_text_file: "downloadable text file",
+    create_pdf_file: "PDF creation",
+    svg_to_pdf: "SVG-to-PDF conversion",
+    run_virtual_cli: "browser command",
   }[name] || name.replace(/[_-]+/g, " "));
-  if (failureCounts.has("search_web")) {
-    return "Web search failed, so I couldn't verify current information from live sources. Please try again in a moment, or ask me a question that doesn't need current information.";
-  }
-  const labels = [...failureCounts.keys()].map(labelFor);
-  const joined = labels.length > 1 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels[0];
-  return `I couldn't finish using ${joined} because that step failed, and I couldn't produce a complete answer from the available results. Please try again, or let me know if you'd like me to try a different approach.`;
+  return failures.map(({ name, error, hint }) => {
+    const label = labelFor(name);
+    const endPunctuation = /[.!?]$/.test(error) ? "" : ".";
+    const noGitHubWrite = name.startsWith("github_propose_") ? " No GitHub change was made because the preview was not created." : "";
+    const nextStep = hint && hint.toLowerCase() !== error.toLowerCase() ? ` Next step: ${hint}` : "";
+    return `${label} failed: ${error}${endPunctuation}${noGitHubWrite}${nextStep}`;
+  }).join(" ");
 }
 
 function normalizeBrowserToolArguments(name, args) {
@@ -5407,8 +5455,13 @@ function textFileKey(filename) {
 }
 
 function textFileMetadata(args, previous) {
-  const key = textFileKey(args.filename);
-  if (!key || key.length > 120) throw new Error("Choose a file name up to 120 characters.");
+  const rawFilename = typeof args.filename === "string" ? args.filename.trim() : "";
+  if (!rawFilename) throw new Error("Provide a filename for the downloadable text file, such as notes.txt.");
+  if (rawFilename.length > 120) throw new Error("The downloadable text filename must be 120 characters or fewer.");
+  if (/[\\/]/.test(rawFilename)) {
+    throw new Error("Use a filename only; downloadable chat files do not support folder paths. For nested GitHub files, use the GitHub file-edit tool with a repository-relative path such as .github/workflows/example.yml.");
+  }
+  const key = textFileKey(rawFilename);
   const requestedType = typeof args.mediaType === "string" ? args.mediaType.toLowerCase() : "";
   if (requestedType && !SAFE_TEXT_FILE_MEDIA_TYPES.includes(requestedType)) throw new Error("Choose a supported safe UTF-8 text or source-code media type.");
   const extension = safeTextFileExtension(args.filename);
@@ -7104,7 +7157,7 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
             // a terminal error event. Successful-tool provider failures keep
             // the existing resumable error behaviour above (no failures here).
             if (!toolFailureFallbackEmitted && !abort.signal.aborted) {
-              const fallback = toolFailureFallbackText(collectToolFailureCounts(contextMessages));
+              const fallback = toolFailureFallbackText(contextMessages);
               if (fallback) {
                 toolFailureFallbackEmitted = true;
                 lastAssistantCompletionText = fallback;
@@ -7266,7 +7319,22 @@ export async function createAIStreamResponse({ messages, currentUserRequest: cur
                 toolResult = toolFailurePayload(name, stopped, toolFailureCounts);
                 resultText = JSON.stringify(toolResult);
               } else {
-                const args = JSON.parse(toolCall.function.arguments || "{}");
+                const rawArguments = String(toolCall.function.arguments || "{}");
+                let args;
+                try { args = JSON.parse(rawArguments); }
+                catch {
+                  const repeated = !registerToolCall(calledToolSignatures, name, { malformedArguments: rawArguments });
+                  const error = new Error(repeated
+                    ? "This tool call repeated malformed JSON arguments and was not executed."
+                    : GITHUB_CONNECTOR_TOOL_NAMES.has(name)
+                      ? "The AI generated malformed JSON for the GitHub tool arguments; no GitHub request was sent."
+                      : "The AI generated malformed JSON for the tool arguments; the operation was not run.");
+                  error.code = "AI_TOOL_ARGUMENTS_INVALID";
+                  error.hint = GITHUB_CONNECTOR_TOOL_NAMES.has(name)
+                    ? "Retry with valid JSON arguments. Keep the complete YAML in the content field as one string and escape embedded quotes and newlines."
+                    : "Retry with valid JSON arguments, with text values encoded as strings.";
+                  throw error;
+                }
                 if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Tool arguments must be an object.");
                 const toolArguments = isBrowserTool ? normalizeBrowserToolArguments(name, args) : args;
                 const isDuplicateToolCall = !registerToolCall(calledToolSignatures, name, toolArguments);

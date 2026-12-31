@@ -18,3 +18,14 @@ export function redactCredentialContext(value) {
   text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/-]{8,}={0,2}/gi, "Bearer [REDACTED]");
   return text;
 }
+
+const INTERNAL_TOOL_DIAGNOSTIC = /(?:\b(?:TypeError|ReferenceError|SyntaxError|RangeError|AggregateError|InternalError):|\b(?:stack trace|traceback|uncaught exception|node:internal|SQLSTATE|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN)\b|\b(?:fetch|network) failed\b|(?:^|\s)at\s+[\w.$<>/-]+\s*\(|\/(?:home|root|var|tmp|srv|app)\/|[A-Za-z]:\\|\b(?:postgres(?:ql)?|mysql|mongodb|redis):\/\/|https?:\/\/[^\s/@:]+:[^\s/@]+@|\b(?:API[_ -]?KEY|ACCESS[_ -]?TOKEN|AUTHORIZATION|PASSWORD|PRIVATE[_ -]?KEY)\s*[:=])/i;
+
+/** Keep concise, intentional tool guidance while hiding credentials and runtime internals from chat UI. */
+export function sanitizeUserFacingToolDiagnostic(value, { fallback = "The tool could not be completed safely.", maxLength = 320 } = {}) {
+  const text = redactCredentialContext(String(value ?? ""))
+    .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!text || INTERNAL_TOOL_DIAGNOSTIC.test(text)) return fallback;
+  const limit = Number.isSafeInteger(maxLength) && maxLength > 0 ? maxLength : 320;
+  return text.slice(0, limit).trim();
+}

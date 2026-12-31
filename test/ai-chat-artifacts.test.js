@@ -13,6 +13,7 @@ import {
   saveAIChatArtifact,
 } from "../functions/_lib/db.js";
 import { createAIChatArtifactHandlers, onRequestGet as pagesArtifactGet, onRequestHead as pagesArtifactHead } from "../functions/api/ai-artifacts.js";
+import { onRequest as pagesMiddleware } from "../functions/_middleware.js";
 import { onRequestGet as idRouteGet, onRequestHead as idRouteHead } from "../functions/api/ai-artifacts/[id].js";
 import { GET as vercelCatchallGet, HEAD as vercelCatchallHead } from "../app/api/[[...path]]/route.js";
 import { fetchVerifiedServerPdf, isServerStoredPdfArtifact, normalizeServerStoredPdfArtifact } from "../cloudflare-pages/src/shared/nish-ai-chat-artifacts.js";
@@ -280,6 +281,63 @@ test("Cloudflare Pages and the Vercel catch-all route generated PDF IDs to the a
   assert.equal(vercelHead.status, 401);
 });
 
+test("the generated checklist PDF metadata remains intact through the authenticated Pages-to-Vercel proxy", async () => {
+  const pdf = await pdfFixture(1);
+  const filename = "one-page-checklist.pdf";
+  const record = storedRecord(PDF_ID, OWNER_A, pdf, { filename });
+  const handlers = createAIChatArtifactHandlers({
+    getUserImpl: async () => ({ id: OWNER_A }),
+    ensureSchemaImpl: async () => {},
+    repository: createMemoryArtifactRepository(new Map([[PDF_ID, record]])),
+  });
+  const artifact = {
+    id: PDF_ID,
+    filename,
+    mediaType: "application/pdf",
+    size: pdf.bytes.byteLength,
+    sha256: pdf.sha256,
+    pageCount: 1,
+    downloadUrl: `/api/ai-artifacts/${PDF_ID}`,
+    expiresAt: record.expiresAt,
+    serverStored: true,
+  };
+  const proxyKey = "pdf-integrated-pages-proxy-key".padEnd(64, "k");
+  const originalFetch = globalThis.fetch;
+  let upstreamRequest;
+  let proxiedResponse;
+  globalThis.fetch = async request => {
+    upstreamRequest = request;
+    return handlers.download(request, {}, { id: PDF_ID });
+  };
+  try {
+    const blob = await fetchVerifiedServerPdf(artifact, {
+      fetchImpl: async (path, options) => {
+        const headers = new Headers(options.headers);
+        headers.set("origin", ORIGIN);
+        headers.set("cookie", "ncp_session=checklist-test-session");
+        const request = new Request(new URL(path, ORIGIN), { ...options, headers });
+        proxiedResponse = await pagesMiddleware({
+          request,
+          env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey },
+          next: async () => new Response("Unexpected Pages route", { status: 404 }),
+        });
+        return proxiedResponse;
+      },
+    });
+    assert.equal(proxiedResponse.status, 200);
+    assert.equal(upstreamRequest.url, `https://nishcloudphone.vercel.app/api/ai-artifacts/${PDF_ID}`);
+    assert.equal(proxiedResponse.headers.get("content-type"), "application/pdf");
+    assert.match(proxiedResponse.headers.get("content-disposition"), /filename="one-page-checklist\.pdf"/);
+    assert.equal(proxiedResponse.headers.get("content-length"), String(artifact.size));
+    assert.equal(proxiedResponse.headers.get("x-artifact-sha256"), artifact.sha256);
+    assert.equal(proxiedResponse.headers.get("x-pdf-page-count"), "1");
+    assert.equal(blob.type, "application/pdf");
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), pdf.bytes);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("browser-side PDF downloads verify server response headers and payload hash before returning a Blob", async () => {
   const pdf = await pdfFixture(5);
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
@@ -341,6 +399,16 @@ test("browser-side PDF downloads verify server response headers and payload hash
   assert.equal(requestOptions.cache, "no-store");
   assert.equal(blob.type, "application/pdf");
   assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), pdf.bytes);
+
+  const edgeResponseBlob = await fetchVerifiedServerPdf(artifact, {
+    fetchImpl: async () => new Response(pdf.bytes, { status: 200, headers: {
+      "content-type": "application/pdf",
+      "content-length": String(pdf.bytes.byteLength + 1),
+    } }),
+  });
+  assert.equal(edgeResponseBlob.type, "application/pdf");
+  assert.deepEqual(new Uint8Array(await edgeResponseBlob.arrayBuffer()), pdf.bytes,
+    "a proxy may omit disposition/custom verification headers or rewrite content-length; the actual bounded bytes are still checked against stored size and SHA-256");
 
   await assert.rejects(() => fetchVerifiedServerPdf(artifact, {
     fetchImpl: async () => new Response(null, { status: 401 }),

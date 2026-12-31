@@ -138,6 +138,20 @@ function safeCount(value) {
   return Number.isSafeInteger(number) && number >= 0 ? number : 0;
 }
 
+function timestampDate(value, label) {
+  let milliseconds;
+  if (value instanceof Date) milliseconds = value.getTime();
+  else if (typeof value === "number") milliseconds = value;
+  else if (typeof value === "string" && value.trim()) {
+    const text = value.trim();
+    milliseconds = /^[+-]?\d+$/.test(text) ? Number(text) : Date.parse(text);
+  }
+  if (!Number.isSafeInteger(milliseconds) || Math.abs(milliseconds) > 8.64e15) {
+    throw new TypeError(`${label} must be a valid Unix-millisecond timestamp or date.`);
+  }
+  return new Date(milliseconds);
+}
+
 function mapInstallation(row) {
   if (!row) return null;
   const selectedId = row.selected_repository_id === null || row.selected_repository_id === undefined
@@ -187,7 +201,7 @@ export const githubConnectorStore = Object.freeze({
   async saveConnectState(ownerUserId, stateHash, expiresAt, env) {
     await query(env, `DELETE FROM nish_github.connect_states WHERE expires_at <= now()
       OR state_hash IN (SELECT state_hash FROM nish_github.connect_states WHERE owner_user_id=$1 ORDER BY created_at DESC OFFSET 5)`, [ownerUserId]);
-    await query(env, "INSERT INTO nish_github.connect_states(state_hash,owner_user_id,expires_at) VALUES($1,$2,$3)", [stateHash, ownerUserId, expiresAt]);
+    await query(env, "INSERT INTO nish_github.connect_states(state_hash,owner_user_id,expires_at) VALUES($1,$2,$3)", [stateHash, ownerUserId, timestampDate(expiresAt, "GitHub connect-state expiry")]);
   },
 
   async getConnectState(stateHash, env, now = Date.now()) {
@@ -279,6 +293,8 @@ export const githubConnectorStore = Object.freeze({
   },
 
   async saveProposal(proposal, env) {
+    const createdAt = timestampDate(proposal?.createdAt, "GitHub proposal creation time");
+    const expiresAt = timestampDate(proposal?.expiresAt, "GitHub proposal expiry");
     await ensureGitHubConnectorSchema(env);
     const client = await poolFor(env).connect();
     try {
@@ -294,7 +310,7 @@ export const githubConnectorStore = Object.freeze({
         throw error;
       }
       await client.query(`UPDATE nish_github.write_proposals SET status='expired',payload='{}'::jsonb,preview='{}'::jsonb
-        WHERE owner_user_id=$1 AND status='pending' AND expires_at <= $2`, [proposal.ownerUserId, proposal.createdAt]);
+        WHERE owner_user_id=$1 AND status='pending' AND expires_at <= $2`, [proposal.ownerUserId, createdAt]);
       const count = await client.query("SELECT count(*)::integer AS pending_count FROM nish_github.write_proposals WHERE owner_user_id=$1 AND status='pending'", [proposal.ownerUserId]);
       if (safeCount(count.rows[0]?.pending_count) >= 10) {
         const error = new Error("There are already 10 pending GitHub approvals. Review or cancel one before proposing another write.");
@@ -306,7 +322,7 @@ export const githubConnectorStore = Object.freeze({
         VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,'pending',$10,$11) RETURNING *`, [
         proposal.id, proposal.ownerUserId, proposal.installationId, proposal.repositoryId, proposal.repository,
         proposal.action, proposal.target, JSON.stringify(proposal.payload), JSON.stringify(proposal.preview),
-        new Date(proposal.createdAt), new Date(proposal.expiresAt),
+        createdAt, expiresAt,
       ]);
       await client.query("COMMIT");
       return mapProposal(rows[0]);

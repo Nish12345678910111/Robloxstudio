@@ -17,6 +17,7 @@ import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex,
 import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versions.js";
 import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, getSelectedAIDatabase, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
 import { MAX_VISION_IMAGE_BYTES, MAX_VISION_SOURCE_BYTES, formatByteLimit } from "../../../functions/_lib/file-limits.js";
+import { sanitizeUserFacingToolDiagnostic } from "../../../functions/_lib/ai-context-redaction.js";
 import { FREE_AI_PAGE_PATH } from "./free-ai-models.js";
 import { NISH_AI_CHAT_META } from "./nish-ai-seo.js";
 import { usePageMeta } from "./usePageMeta.js";
@@ -287,8 +288,6 @@ const cleanAIChatTitle = value => {
   if (words.length === 1) words.push("Chat");
   return (words.join(" ").slice(0, 48).trim() || "New chat");
 };
-const REQUEST_IDLE_TIMEOUT_MS = 45_000;
-const REQUEST_TOTAL_TIMEOUT_MS = 270_000;
 const FRIENDLY_TOOL_STATUS = Object.freeze({
   github_read_file: "Reading a GitHub file…", github_list_directory: "Listing a GitHub directory…", github_search_code: "Searching selected GitHub repository…", github_compare_refs: "Comparing GitHub refs…",
   github_list_pull_requests: "Checking GitHub pull requests…", github_get_pull_request: "Reading a GitHub pull request…", github_list_commits: "Checking GitHub commits…", github_list_issues: "Checking GitHub issues…", github_get_issue: "Reading a GitHub issue…", github_list_issue_comments: "Reading GitHub issue comments…",
@@ -325,9 +324,10 @@ function friendlyWorkingStatus(message) {
 }
 
 function toolFailureSummary(result) {
-  const detail = String(result?.error || result?.summary || result?.content || "Tool returned an error.")
-    .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
-  return `Failed · ${detail || "No diagnostic returned"}`.slice(0, 120);
+  const detail = sanitizeUserFacingToolDiagnostic(result?.error || result?.summary || result?.content, {
+    fallback: "The tool could not complete safely.", maxLength: 96,
+  });
+  return `Failed · ${detail}`.slice(0, 120);
 }
 
 function confirmNpmPackageInstall({ operations = [] } = {}) {
@@ -544,7 +544,7 @@ function MessageContent({ content, onOpenFileLink, onSelectAnswer }) {
   })}</div>;
 }
 
-function AssistantTimeline({ message, onOpenFileLink, onSelectAnswer, isWorking = false }) {
+function AssistantTimeline({ message, onOpenFileLink, onSelectAnswer }) {
   const timeline = normalizeAssistantTimeline(message.timeline);
   const tools = Array.isArray(message.toolUsage) ? message.toolUsage : [];
   const timelineToolKeys = new Set(timeline.filter(block => block.type === "tool").map(block => block.toolKey));
@@ -572,7 +572,6 @@ function AssistantTimeline({ message, onOpenFileLink, onSelectAnswer, isWorking 
     if (group.length) timelineItems.push({ id: groupId, type: "tool-group", tools: group });
   }
 
-  const lastToolGroupIndex = timelineItems.findLastIndex(item => item.type === "tool-group");
   const lastInterruptedAnswer = new Map();
   for (const block of timeline) {
     const attemptKey = block.attemptId || "legacy";
@@ -581,9 +580,9 @@ function AssistantTimeline({ message, onOpenFileLink, onSelectAnswer, isWorking 
   const latestAttemptKey = timeline.at(-1)?.attemptId || "legacy";
   const hasAnswer = timeline.some(block => block.type === "answer");
   return <div className="temp-ai-timeline" aria-label="Assistant response timeline">
-    {legacyTools.length > 0 && <ToolActivityGroup tools={legacyTools} isWorking={isWorking && lastToolGroupIndex < 0} writing={Boolean(String(message.content || "").trim())} />}
+    {legacyTools.length > 0 && <ToolActivityGroup tools={legacyTools} />}
     {timelineItems.map((item, index) => {
-      if (item.type === "tool-group") return <ToolActivityGroup key={item.id} tools={item.tools} isWorking={isWorking && index === lastToolGroupIndex} writing={Boolean(String(message.content || "").trim())} />;
+      if (item.type === "tool-group") return <ToolActivityGroup key={item.id} tools={item.tools} />;
       const attemptKey = item.attemptId || "legacy";
       const showInterrupted = item.status === "interrupted" && lastInterruptedAnswer.get(attemptKey) === item.id
         && !(message.interrupted && attemptKey === latestAttemptKey);
@@ -623,12 +622,11 @@ function CommandSlide({ tool }) {
   </details>;
 }
 
-function ToolActivityGroup({ tools = [], isWorking = false, writing = false }) {
+function ToolActivityGroup({ tools = [] }) {
   const running = tools.some(tool => tool.state === "running");
   const runningTool = [...tools].reverse().find(tool => tool.state === "running");
   const failed = tools.some(tool => tool.state === "failed");
-  const waitingForAssistant = isWorking && !running;
-  const active = running || waitingForAssistant;
+  const active = running;
   const [expanded, setExpanded] = useState(active);
   const wasActiveRef = useRef(active);
   useEffect(() => {
@@ -638,8 +636,7 @@ function ToolActivityGroup({ tools = [], isWorking = false, writing = false }) {
   }, [active]);
   const label = running
     ? FRIENDLY_TOOL_STATUS[runningTool?.name] || `${toolLabel(runningTool?.name)}…`
-    : waitingForAssistant ? writing ? "Writing your answer…" : failed ? "Checking the tool result…" : "AI is continuing…"
-      : failed ? "Some steps failed" : "Steps complete";
+    : failed ? "Some steps failed" : "Steps complete";
   return <details className={`temp-ai-tool-group${active ? " is-running" : " is-settled"}`} open={expanded} aria-busy={active}
     onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary className="temp-ai-tool-group-summary">
@@ -693,7 +690,6 @@ const MessageBubble = memo(function MessageBubble({
   const fileCards = filterPinnedChatArtifacts(message.artifacts, message.pinnedArtifacts);
   const databaseFileCards = message.role === "assistant" ? normalizeAIDatabaseDownloadCards(message.databaseFileCards) : [];
   const hasRunningTool = (message.toolUsage || []).some(tool => tool.state === "running");
-  const hasToolActivity = (message.toolUsage || []).length > 0;
   const requestElapsed = message.role === "assistant" && message.requestInfo?.requestId ? formatRequestElapsed(message.requestInfo.elapsedMs) : "";
 
   useEffect(() => {
@@ -740,8 +736,8 @@ const MessageBubble = memo(function MessageBubble({
   return <article className={`temp-ai-message ${message.role}${message.superseded ? " is-previous-answer" : ""}`}>
     <div className="temp-ai-message-content">
       <div className="temp-ai-message-label">{message.role === "user" ? "You" : message.superseded ? "Nish AI · Previous response" : "Nish AI"}{requestElapsed && <span className="temp-ai-request-info" title={`Request ${message.requestInfo.requestId}`} aria-label={`Elapsed ${requestElapsed}`}>{requestElapsed}</span>}</div>
-      {message.role === "assistant" && <AssistantTimeline message={message} onOpenFileLink={onOpenFileLink} onSelectAnswer={onSelectAnswer} isWorking={isWorking} />}
-      {message.role === "assistant" && isWorking && !hasRunningTool && !hasToolActivity && <p className="temp-ai-progress-slider" role="status" aria-live="polite"><span className="temp-ai-progress-indicator" aria-hidden="true" /><span>{friendlyWorkingStatus(message)}</span></p>}
+      {message.role === "assistant" && <AssistantTimeline message={message} onOpenFileLink={onOpenFileLink} onSelectAnswer={onSelectAnswer} />}
+      {message.role === "assistant" && isWorking && !hasRunningTool && <p className="temp-ai-progress-slider" role="status" aria-label={friendlyWorkingStatus(message)}><span className="temp-ai-progress-indicator" aria-hidden="true" /></p>}
       {editing ? <form className="temp-ai-message-edit" onSubmit={submitEdit}>
         <textarea aria-label="Edit your message" autoFocus maxLength={8_000} rows={3} value={editDraft} onChange={event => setEditDraft(event.target.value)} />
         <div className="temp-ai-message-edit-actions">
@@ -856,7 +852,7 @@ function safeSearchResults(results) {
   });
 }
 
-async function readEvents(response, onEvent, onActivity = () => {}) {
+async function readEvents(response, onEvent) {
   if (!response.body) throw new Error("The AI stream was empty.");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -874,7 +870,6 @@ async function readEvents(response, onEvent, onActivity = () => {}) {
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (value?.byteLength) onActivity();
       buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
       let boundary;
       let shouldStop = false;
@@ -1598,8 +1593,6 @@ export default function TempAIChatPage() {
     let completed = false;
     let handoffEvent = null;
     let artifactPersistence = Promise.resolve();
-    let timeoutMessage = "";
-    let idleTimer = null;
     let workflowCalls = workflowState?.calls || [];
     let currentContent = "";
     let currentTimeline = normalizeAssistantTimeline(assistantMessage.timeline);
@@ -1676,16 +1669,6 @@ export default function TempAIChatPage() {
       ...(currentTimeline.length ? { timeline: currentTimeline } : {}),
       pinnedFiles: requestPinnedFiles,
     }));
-    const abortForTimeout = message => {
-      if (abort.signal.aborted) return;
-      timeoutMessage = message;
-      abort.abort();
-    };
-    const resetIdleTimer = () => {
-      window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(() => abortForTimeout("No update arrived for a while, so the response stopped. Please retry."), REQUEST_IDLE_TIMEOUT_MS);
-    };
-    const totalTimer = window.setTimeout(() => abortForTimeout("This response timed out. Please try again."), REQUEST_TOTAL_TIMEOUT_MS);
     const updateAIClientTool = (call, state, summary, query = "", details = {}) => {
       if (!isRequestCurrent()) return;
       const id = Number(call.id);
@@ -1779,7 +1762,6 @@ export default function TempAIChatPage() {
       workflowPersistence = workflowPersistence.catch(() => {}).then(() => persistActiveChat({ messages: messagesRef.current })).catch(() => {});
       return workflowPersistence;
     };
-    resetIdleTimer();
     try {
       while (!abort.signal.aborted) {
         streamError = "";
@@ -1812,7 +1794,6 @@ export default function TempAIChatPage() {
             ...(clientToolResults.length ? { clientToolResults } : {}),
           }),
         });
-        resetIdleTimer();
         if (response.status === 401) {
           handleSessionExpired();
           return false;
@@ -1941,7 +1922,7 @@ export default function TempAIChatPage() {
             closeTimelinePhase();
             completed = true;
           }
-          }, resetIdleTimer);
+          });
         } finally {
           finishDisplayMarkupParser();
         }
@@ -1968,7 +1949,6 @@ export default function TempAIChatPage() {
             let toolArgs = {};
             let query = "";
             let commandDetails = COMMAND_CLIENT_TOOL_IDS.has(toolName) ? { command: commandForActivity(toolName, call?.args), stdout: "", stderr: "" } : {};
-            let progressTimer = null;
             try {
               throwIfRequestStale();
               if (!CLIENT_TOOL_IDS.has(toolName)) throw new Error("This browser tool is not available in the current chat session.");
@@ -1979,7 +1959,6 @@ export default function TempAIChatPage() {
               query = String(toolArgs.command || toolArgs.url || toolArgs.path || toolArgs.directory || toolArgs.destinationDirectory || toolArgs.sourceDirectory || toolArgs.archivePath || toolArgs.prompt || toolArgs.city || toolArgs.term || toolArgs.query || toolArgs.text || toolArgs.filename || toolArgs.htmlPath || toolArgs.script || toolArgs.packages?.join(", ") || Object.keys(toolArgs.files || {}).join(", ") || toolArgs.definition || toolArgs.steps?.map(step => step.filename).join(", ") || "").slice(0, 240);
               commandDetails = COMMAND_CLIENT_TOOL_IDS.has(toolName) ? { command: commandForActivity(toolName, toolArgs), stdout: "", stderr: "" } : {};
               updateAIClientTool(call, "running", "Working in your browser", query, commandDetails);
-              progressTimer = window.setInterval(resetIdleTimer, 10_000);
               const result = WORKSPACE_CLIENT_TOOL_IDS.has(toolName)
                 ? await runNishAIClientTool(toolName, toolArgs, {
                   signal: abort.signal,
@@ -2040,8 +2019,6 @@ export default function TempAIChatPage() {
                 : "This tool is not available in this chat. Use a supported tool or continue with the information already available.";
               updateAIClientTool(call, "failed", toolFailureSummary({ error: message }), query, failedCommandDetails);
               return { id: callId, name: toolName, ok: false, error: message, stderr: failedCommandDetails.stderr || "", hint };
-            } finally {
-              if (progressTimer !== null) window.clearInterval(progressTimer);
             }
           };
           let workspaceQueue = Promise.resolve();
@@ -2115,16 +2092,16 @@ export default function TempAIChatPage() {
         ...(workflowState ? { workflowState } : {}),
       }));
       const serviceInterrupted = getClientIssuesSnapshot().some(issue => issue.id === "ai_chat:service_unavailable" && issue.status === "active");
-      if (timeoutMessage || reason?.name !== "AbortError" || serviceInterrupted) {
-        const failureMessage = timeoutMessage || (reason?.name === "AbortError"
+      if (reason?.name !== "AbortError" || serviceInterrupted) {
+        const failureMessage = reason?.name === "AbortError"
           ? "The request was interrupted. Continue to resume the task."
           : typeof reason?.message === "string" && reason.message.trim()
             ? aiStreamErrorMessage({ message: reason.message })
-            : `${failureText} Please retry.`);
+            : `${failureText} Please retry.`;
         const savedHandoffResults = Array.isArray(workflowState?.clientToolResults) && workflowState.clientToolResults.length > 0;
         setError(`${failureMessage}${savedHandoffResults ? " Completed browser-tool results are saved; continue to resume the task without repeating them." : ""}`);
         await persistWorkflowState();
-        settleRunningTools(assistantMessage.id, timeoutMessage ? "Request stopped" : "Could not complete");
+        settleRunningTools(assistantMessage.id, "Could not complete");
         const retryAssistant = messagesRef.current.find(message => message.id === assistantMessage.id) || assistantMessage;
         const interruptedTask = findLatestInterruptedTask(messagesRef.current);
         const retryHistory = interruptedTask ? buildContinuationHistory(messagesRef.current, interruptedTask, "Continue") : history;
@@ -2143,8 +2120,6 @@ export default function TempAIChatPage() {
       }
       return false;
     } finally {
-      window.clearTimeout(idleTimer);
-      window.clearTimeout(totalTimer);
       if (abortRef.current === abort) {
         abortRef.current = null;
         if (activeRequestRef.current?.abort === abort) activeRequestRef.current = null;

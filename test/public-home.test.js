@@ -347,13 +347,14 @@ test("Nish AI Chat is discoverable, browser-saved, and uses shared-account sign-
   assert.match(aiPage, /async function maybeSummarizeChat/);
   assert.match(aiPage, /storeRef\.current\.save\(record\)/);
   assert.match(aiPage, /event\.type === "title"/);
-  assert.match(aiPage, /REQUEST_IDLE_TIMEOUT_MS = 45_000/);
-  assert.match(aiPage, /REQUEST_TOTAL_TIMEOUT_MS = 270_000/);
+  assert.doesNotMatch(aiPage, /REQUEST_(?:IDLE|TOTAL)_TIMEOUT_MS|abortForTimeout/, "the browser does not cancel long-running tool calls or answers on idle/total timers");
   assert.doesNotMatch(aiPage, /ThinkingProcess|Thinking Process|reasoningText|reasoningActive/);
   assert.match(aiPage, /if \(event\.type === "reasoning"\) return/);
   assert.match(aiPage, /function ToolActivityGroup\(/);
   assert.doesNotMatch(aiPage, /Private internal reasoning is not displayed/);
   assert.match(aiStyles, /\.temp-ai-progress-slider/);
+  assert.match(aiStyles, /@keyframes temp-ai-morph-working/);
+  assert.doesNotMatch(aiPage, /<span>\{friendlyWorkingStatus\(message\)\}<\/span>/, "the working animation has no accompanying generic visible status line");
   assert.doesNotMatch(aiPage, /temp-ai-inline-thinking|activityElapsed|answerQuietSeconds|providerQuietSeconds|actively processing your request|No new update from the AI service|No new answer text for/);
   assert.doesNotMatch(aiPage, /Trying another AI service|provider timeout and fallback/);
   assert.match(aiServer, /AI_PROVIDER_FIRST_TOKEN_TIMEOUT_MS = 12_000/);

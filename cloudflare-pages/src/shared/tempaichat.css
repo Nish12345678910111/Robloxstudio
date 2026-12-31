@@ -52,10 +52,9 @@
 .temp-ai-timeline{display:grid;gap:10px;min-width:0;max-width:100%}
 .temp-ai-answer-block{min-width:0;max-width:100%;padding:0;border:0;border-radius:0;background:transparent}
 .temp-ai-attempt-status{display:inline-block;margin:0 0 8px;padding:4px 11px;border:1px solid rgba(201,168,106,.32);border-radius:999px;background:rgba(201,168,106,.07);color:#d8bc82;font-size:8.5px;font-weight:750}
-.temp-ai-progress-slider{display:inline-flex;align-items:center;gap:9px;width:auto;max-width:100%;margin:12px 0 2px;padding:7px 13px;border:1px solid var(--ai-line);border-radius:999px;background:rgba(255,255,255,.03);color:#a9bce0;font-size:11px;font-weight:650}
-.temp-ai-progress-slider>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.temp-ai-progress-indicator{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#9cb8ff;box-shadow:0 0 10px rgba(130,164,255,.65);animation:temp-ai-status-pulse 1.25s ease-in-out infinite alternate}
-@keyframes temp-ai-status-pulse{to{opacity:.45;transform:scale(.78)}}
+.temp-ai-progress-slider{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:12px 0 2px;padding:0;border:0;border-radius:50%;background:transparent}
+.temp-ai-progress-indicator{display:block;width:15px;height:15px;flex:0 0 15px;border-radius:50%;background:#9cb8ff;box-shadow:0 0 12px rgba(130,164,255,.72);animation:temp-ai-morph-working 1.35s cubic-bezier(.62,0,.38,1) infinite}
+@keyframes temp-ai-morph-working{0%,100%{border-radius:50%;transform:rotate(0deg) scale(.84)}50%{border-radius:22%;transform:rotate(45deg) scale(1)}}
 .temp-ai-tool-group{min-width:0;max-width:100%;margin:6px 0;padding:4px 14px;border:1px solid var(--ai-border);border-radius:14px;background:rgba(255,255,255,.02)}
 .temp-ai-tool-group-summary{display:grid;grid-template-columns:20px minmax(0,1fr) 14px;align-items:center;gap:9px;min-width:0;padding:10px 2px;color:#cbd7f0;cursor:pointer;list-style:none}
 .temp-ai-tool-group-summary::-webkit-details-marker{display:none}
