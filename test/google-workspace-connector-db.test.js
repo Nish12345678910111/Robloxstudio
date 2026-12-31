@@ -1,0 +1,241 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { getPostgresPoolRegistry } from "../functions/_lib/postgres-pools.js";
+import {
+  ensureGoogleWorkspaceConnectorSchema,
+  googleWorkspaceConnectorStore,
+} from "../functions/_lib/google-workspace-connector-db.js";
+
+const DATABASE_URL = "postgres://google-workspace-connector-regression.invalid/unit-tests";
+const OWNER = "8e12c83c-51c1-4de1-9e90-d73422c61039";
+const OTHER_OWNER = "a12a8de7-5f4f-4a48-9c5a-cc6d9a451bcc";
+const NOW = 1_800_000_000_000;
+const ENV = { DATABASE_URL };
+const ACCESS_ENVELOPE = {
+  version: 1,
+  iv: "1234567890abcdef",
+  tag: "abcdefghij123456789012",
+  ciphertext: "ZW5jcnlwdGVkLWdvb2dsZS1hY2Nlc3MtdG9rZW4",
+};
+const REFRESH_ENVELOPE = {
+  ...ACCESS_ENVELOPE,
+  ciphertext: "ZW5jcnlwdGVkLWdvb2dsZS1yZWZyZXNoLXRva2Vu",
+};
+
+function createPgFixture() {
+  const calls = [];
+  const connections = new Map();
+  const states = new Map();
+  const limits = new Map();
+
+  const respond = async (sqlValue, params = []) => {
+    const sql = String(sqlValue);
+    const normalized = sql.replace(/\s+/g, " ").trim().toLowerCase();
+    calls.push({ sql, params });
+    if (["begin", "commit", "rollback"].includes(normalized) || normalized.startsWith("create ")) return { rows: [], rowCount: 0 };
+
+    if (normalized.startsWith("delete from nish_google.connect_states where expires_at <= now()")) {
+      const owner = params[0];
+      for (const [hash, row] of states) if (new Date(row.expires_at).getTime() <= Date.now()) states.delete(hash);
+      const ownStates = [...states.entries()].filter(([, row]) => row.owner_user_id === owner)
+        .sort((left, right) => new Date(right[1].created_at).getTime() - new Date(left[1].created_at).getTime());
+      for (const [hash] of ownStates.slice(5)) states.delete(hash);
+      return { rows: [], rowCount: 0 };
+    }
+    if (normalized.startsWith("insert into nish_google.connect_states")) {
+      const [stateHash, ownerUserId, expiresAt] = params;
+      const row = { state_hash: stateHash, owner_user_id: ownerUserId, expires_at: expiresAt, created_at: new Date() };
+      states.set(stateHash, row);
+      return { rows: [row], rowCount: 1 };
+    }
+    if (normalized.startsWith("delete from nish_google.connect_states where state_hash in")) {
+      const owner = params[0];
+      const ownStates = [...states.entries()].filter(([, row]) => row.owner_user_id === owner)
+        .sort((left, right) => new Date(right[1].created_at).getTime() - new Date(left[1].created_at).getTime());
+      for (const [hash] of ownStates.slice(5)) states.delete(hash);
+      return { rows: [], rowCount: 0 };
+    }
+    if (normalized.startsWith("select owner_user_id,expires_at from nish_google.connect_states")) {
+      const row = states.get(String(params[0]));
+      const valid = row && new Date(row.expires_at).getTime() > new Date(params[1]).getTime();
+      return { rows: valid ? [{ owner_user_id: row.owner_user_id, expires_at: row.expires_at }] : [], rowCount: valid ? 1 : 0 };
+    }
+    if (normalized.startsWith("delete from nish_google.connect_states where state_hash=$1 and owner_user_id=$2")) {
+      const row = states.get(String(params[0]));
+      if (!row || row.owner_user_id !== params[1] || new Date(row.expires_at).getTime() <= new Date(params[2]).getTime()) return { rows: [], rowCount: 0 };
+      states.delete(String(params[0]));
+      return { rows: [{ owner_user_id: params[1] }], rowCount: 1 };
+    }
+    if (normalized.startsWith("delete from nish_google.connect_states where owner_user_id=$1")) {
+      for (const [hash, row] of states) if (row.owner_user_id === params[0]) states.delete(hash);
+      return { rows: [], rowCount: 0 };
+    }
+    if (normalized.startsWith("select * from nish_google.user_connections where owner_user_id=$1")) {
+      const row = connections.get(String(params[0]));
+      return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    }
+    if (normalized.startsWith("insert into nish_google.user_connections")) {
+      const previous = connections.get(String(params[0]));
+      const row = {
+        owner_user_id: params[0],
+        google_subject: params[1],
+        email: params[2],
+        name: params[3],
+        access_token_envelope: JSON.parse(params[4]),
+        refresh_token_envelope: JSON.parse(params[5]),
+        access_token_expires_at: params[6],
+        granted_scopes: params[7],
+        connected_at: previous?.connected_at || new Date(NOW),
+        updated_at: new Date(NOW),
+      };
+      connections.set(String(params[0]), row);
+      return { rows: [row], rowCount: 1 };
+    }
+    if (normalized.startsWith("update nish_google.user_connections set access_token_envelope=$3::jsonb")) {
+      const row = connections.get(String(params[0]));
+      if (!row || row.google_subject !== params[1]) return { rows: [], rowCount: 0 };
+      row.access_token_envelope = JSON.parse(params[2]);
+      if (params[3]) row.refresh_token_envelope = JSON.parse(params[3]);
+      row.access_token_expires_at = params[4];
+      row.updated_at = new Date(NOW);
+      return { rows: [row], rowCount: 1 };
+    }
+    if (normalized.startsWith("select id from public.users_cloudphone where id=$1 for update")) return { rows: [{ id: params[0] }], rowCount: 1 };
+    if (normalized.startsWith("delete from nish_google.user_connections where owner_user_id=$1 returning owner_user_id")) {
+      const existed = connections.delete(String(params[0]));
+      return { rows: existed ? [{ owner_user_id: params[0] }] : [], rowCount: existed ? 1 : 0 };
+    }
+    if (normalized.startsWith("insert into nish_google.rate_limits")) {
+      const [owner, bucket, proposedStart, windowMs] = params;
+      const key = `${owner}:${bucket}`;
+      const timestamp = new Date(proposedStart).getTime();
+      let row = limits.get(key);
+      if (!row || timestamp - row.window_started_at.getTime() >= Number(windowMs)) row = { window_started_at: new Date(timestamp), request_count: 0 };
+      row.request_count++;
+      limits.set(key, row);
+      return { rows: [{ ...row }], rowCount: 1 };
+    }
+    throw new Error(`Unhandled SQL in Google connector database fixture: ${sql}`);
+  };
+
+  const pool = {
+    query: respond,
+    async connect() { return { query: respond, release() {} }; },
+  };
+  return { calls, connections, states, limits, pool };
+}
+
+test("Google connector PostgreSQL schema stores encrypted per-user grants, hashed one-use states, and bounded rate counters", async () => {
+  const fixture = createPgFixture();
+  const registry = getPostgresPoolRegistry("google-workspace");
+  const runs = globalThis.__nishGoogleWorkspaceConnectorSchemaRuns;
+  registry.set(DATABASE_URL, fixture.pool);
+  runs?.delete(DATABASE_URL);
+  try {
+    await ensureGoogleWorkspaceConnectorSchema(ENV);
+    const ddlCalls = fixture.calls.filter(call => call.sql.trim().toLowerCase().startsWith("create "));
+    assert.equal(ddlCalls.length, 5);
+    const ddl = ddlCalls.map(call => call.sql).join("\n");
+    assert.match(ddl, /CREATE SCHEMA IF NOT EXISTS nish_google/i);
+    assert.match(ddl, /owner_user_id UUID PRIMARY KEY REFERENCES public\.users_cloudphone\(id\) ON DELETE CASCADE/i);
+    assert.match(ddl, /access_token_envelope JSONB NOT NULL/i);
+    assert.match(ddl, /refresh_token_envelope JSONB NOT NULL/i);
+    assert.match(ddl, /access_token_expires_at TIMESTAMPTZ NOT NULL/i);
+    assert.doesNotMatch(ddl, /access_token\s+TEXT|refresh_token\s+TEXT/i, "raw OAuth credentials must never be schema columns");
+    assert.match(ddl, /state_hash TEXT PRIMARY KEY CHECK \(state_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/i);
+    assert.match(ddl, /bucket TEXT NOT NULL CHECK \(bucket IN \('read','status','oauth'\)\)/i);
+    const createCallsBefore = ddlCalls.length;
+    await ensureGoogleWorkspaceConnectorSchema(ENV);
+    assert.equal(fixture.calls.filter(call => call.sql.trim().toLowerCase().startsWith("create ")).length, createCallsBefore, "schema DDL is cached per database URL after success");
+    assert.deepEqual(fixture.calls.filter(call => ["begin", "commit"].includes(call.sql.trim().toLowerCase())).map(call => call.sql.trim().toUpperCase()), ["BEGIN", "COMMIT"]);
+  } finally {
+    registry.delete(DATABASE_URL);
+    runs?.delete(DATABASE_URL);
+  }
+});
+
+test("Google database store owner-binds and consumes OAuth states once, persists only validated envelopes, refreshes safely, and disconnects one account", async () => {
+  const fixture = createPgFixture();
+  const registry = getPostgresPoolRegistry("google-workspace");
+  const runs = globalThis.__nishGoogleWorkspaceConnectorSchemaRuns;
+  registry.set(DATABASE_URL, fixture.pool);
+  runs?.delete(DATABASE_URL);
+  const stateHash = "a".repeat(64);
+  const otherStateHash = "b".repeat(64);
+  try {
+    await googleWorkspaceConnectorStore.saveConnectState(OWNER, stateHash, NOW + 600_000, ENV);
+    await googleWorkspaceConnectorStore.saveConnectState(OTHER_OWNER, otherStateHash, NOW + 600_000, ENV);
+    assert.equal((await googleWorkspaceConnectorStore.getConnectState(stateHash, ENV, NOW)).ownerUserId, OWNER);
+    assert.equal((await googleWorkspaceConnectorStore.getConnectState(stateHash, ENV, NOW)).expiresAt.getTime(), NOW + 600_000);
+    assert.equal(await googleWorkspaceConnectorStore.getConnectState(stateHash, ENV, NOW + 600_000), null, "expired states are not returned");
+    assert.equal(await googleWorkspaceConnectorStore.consumeConnectState(stateHash, OTHER_OWNER, ENV, NOW), false);
+    assert.equal(await googleWorkspaceConnectorStore.consumeConnectState(stateHash, OWNER, ENV, NOW), true);
+    assert.equal(await googleWorkspaceConnectorStore.consumeConnectState(stateHash, OWNER, ENV, NOW), false, "a consumed state cannot be replayed");
+    await assert.rejects(googleWorkspaceConnectorStore.saveConnectState(OWNER, "not-a-state-hash", NOW + 600_000, ENV), /SHA-256 hex/);
+
+    const expiresAt = new Date(NOW + 3_600_000);
+    const connection = await googleWorkspaceConnectorStore.saveConnection(OWNER, {
+      googleSubject: "google-subject_123",
+      email: "  account@example.test  ",
+      name: " Workspace\n User ",
+      accessTokenEnvelope: ACCESS_ENVELOPE,
+      refreshTokenEnvelope: REFRESH_ENVELOPE,
+      accessTokenExpiresAt: expiresAt,
+      grantedScopes: [
+        "https://www.googleapis.com/auth/documents.readonly",
+        "https://www.googleapis.com/auth/drive.metadata.readonly",
+        "openid",
+        "https://evil.example/auth/all",
+        "https://www.googleapis.com/auth/documents.readonly",
+      ],
+    }, ENV);
+    assert.equal(connection.ownerUserId, OWNER);
+    assert.equal(connection.googleSubject, "google-subject_123");
+    assert.equal(connection.email, "account@example.test");
+    assert.equal(connection.name, "Workspace  User");
+    assert.deepEqual(connection.accessTokenEnvelope, ACCESS_ENVELOPE);
+    assert.deepEqual(connection.refreshTokenEnvelope, REFRESH_ENVELOPE);
+    assert.equal(new Date(connection.accessTokenExpiresAt).getTime(), expiresAt.getTime());
+    assert.deepEqual(connection.grantedScopes, ["https://www.googleapis.com/auth/documents.readonly", "https://www.googleapis.com/auth/drive.metadata.readonly"]);
+    const savedRow = fixture.connections.get(OWNER);
+    assert.equal(JSON.stringify(savedRow).includes("access_token"), true, "database fixture retains only envelope column labels and encrypted values");
+    assert.equal(JSON.stringify(savedRow).includes("raw-google-token"), false);
+    assert.equal(await googleWorkspaceConnectorStore.getConnection(OTHER_OWNER, ENV), null, "encrypted grants are looked up only by the signed-in owner ID");
+
+    const renewedEnvelope = { ...ACCESS_ENVELOPE, ciphertext: "cmVuZXdlZC1lbmNyeXB0ZWQtZ29vZ2xlLXRva2Vu" };
+    const renewed = await googleWorkspaceConnectorStore.updateAccessToken(OWNER, "google-subject_123", renewedEnvelope, null, new Date(NOW + 7_200_000), ENV);
+    assert.deepEqual(renewed.accessTokenEnvelope, renewedEnvelope);
+    assert.deepEqual(renewed.refreshTokenEnvelope, REFRESH_ENVELOPE, "a refresh without a replacement refresh token preserves the encrypted existing grant");
+    assert.equal(new Date(renewed.accessTokenExpiresAt).getTime(), NOW + 7_200_000);
+    assert.equal(await googleWorkspaceConnectorStore.updateAccessToken(OWNER, "different-subject", ACCESS_ENVELOPE, null, expiresAt, ENV), null,
+      "a stale token refresh cannot overwrite a different Google account connection");
+    await assert.rejects(googleWorkspaceConnectorStore.saveConnection(OWNER, {
+      googleSubject: "google-subject_123", accessTokenEnvelope: { version: 1 }, refreshTokenEnvelope: REFRESH_ENVELOPE,
+      accessTokenExpiresAt: expiresAt,
+    }, ENV), /valid encrypted envelopes/);
+
+    const rate1 = await googleWorkspaceConnectorStore.consumeRateLimit(OWNER, "read", 2, 60_000, NOW, ENV);
+    const rate2 = await googleWorkspaceConnectorStore.consumeRateLimit(OWNER, "read", 2, 60_000, NOW + 1_000, ENV);
+    const rate3 = await googleWorkspaceConnectorStore.consumeRateLimit(OWNER, "read", 2, 60_000, NOW + 2_000, ENV);
+    assert.deepEqual([rate1.count, rate2.count, rate3.count], [1, 2, 3]);
+    assert.deepEqual([rate1.allowed, rate2.allowed, rate3.allowed], [true, true, false]);
+    assert.equal((await googleWorkspaceConnectorStore.consumeRateLimit(OWNER, "read", 2, 60_000, NOW + 60_000, ENV)).count, 1, "a rate-limit window starts over after the configured duration");
+    assert.equal((await googleWorkspaceConnectorStore.consumeRateLimit(OTHER_OWNER, "read", 2, 60_000, NOW + 60_000, ENV)).count, 1, "rate counters are scoped to each account");
+
+    await googleWorkspaceConnectorStore.saveConnectState(OWNER, "c".repeat(64), NOW + 600_000, ENV);
+    const disconnected = await googleWorkspaceConnectorStore.disconnect(OWNER, ENV);
+    assert.equal(disconnected, true);
+    assert.equal(await googleWorkspaceConnectorStore.getConnection(OWNER, ENV), null);
+    assert.equal(await googleWorkspaceConnectorStore.getConnection(OTHER_OWNER, ENV), null);
+    assert.equal(fixture.connections.has(OTHER_OWNER), false);
+    assert.equal(fixture.states.has("c".repeat(64)), false, "disconnect deletes the owner's pending OAuth state");
+    assert.equal(fixture.states.has(otherStateHash), true, "disconnect does not delete another user's OAuth state");
+    assert.ok(fixture.calls.some(call => /SELECT id FROM public\.users_cloudphone WHERE id=\$1 FOR UPDATE/i.test(call.sql)));
+    const transactionCommands = fixture.calls.filter(call => ["begin", "commit"].includes(call.sql.trim().toLowerCase())).map(call => call.sql.trim().toUpperCase());
+    assert.ok(transactionCommands.includes("BEGIN"));
+    assert.ok(transactionCommands.includes("COMMIT"));
+  } finally {
+    registry.delete(DATABASE_URL);
+    runs?.delete(DATABASE_URL);
+  }
+});

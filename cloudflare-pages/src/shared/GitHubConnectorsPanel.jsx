@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import VercelConnectorsCard from "./VercelConnectorsCard.jsx";
+import GoogleWorkspaceConnectorCard from "./GoogleWorkspaceConnectorCard.jsx";
+import githubMark from "../../../icons/assets/github-mark.svg";
 
 function messageFrom(data, fallback) {
   return typeof data?.error === "string" && data.error.trim() ? data.error.slice(0, 240) : fallback;
@@ -55,8 +57,11 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
   const connectors = useMemo(() => [
     { id: "github", name: "GitHub", keywords: "github code repository pull request issue commits actions workflows runs", description: "Read selected or explicitly granted repositories, inspect Actions workflows, and propose reviewed changes or workflow runs." },
   ].filter(item => `${item.name} ${item.keywords} ${item.description}`.toLowerCase().includes(search.trim().toLowerCase())), [search]);
+  const searchTerm = search.trim().toLowerCase();
   const vercelKeywords = "vercel hosting deployment project environment variable domain";
-  const showVercel = !search.trim() || vercelKeywords.includes(search.trim().toLowerCase());
+  const googleKeywords = "google google workspace drive docs sheets slides spreadsheets presentations documents cloud search files";
+  const showVercel = !searchTerm || vercelKeywords.includes(searchTerm);
+  const showGoogle = !searchTerm || googleKeywords.includes(searchTerm);
 
   const repositories = useMemo(() => {
     const rows = Array.isArray(status?.repositories) ? status.repositories : [];
@@ -147,13 +152,13 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
   return <div className="temp-ai-connectors-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose?.(); }}>
     <section className="temp-ai-connectors-panel" role="dialog" aria-modal="true" aria-labelledby="temp-ai-connectors-title">
       <header className="temp-ai-connectors-header">
-        <div><small>ACCOUNT INTEGRATIONS</small><h2 id="temp-ai-connectors-title">Connectors</h2><p>Connect tools to Nish AI Chat with repository access you control.</p></div>
+        <div><small>ACCOUNT INTEGRATIONS</small><h2 id="temp-ai-connectors-title">Connectors</h2><p>Connect accounts to Nish AI Chat with access you control.</p></div>
         <button type="button" aria-label="Close Connectors" onClick={onClose}>×</button>
       </header>
       <label className="temp-ai-connectors-search"><span aria-hidden="true">⌕</span><input autoFocus type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search connectors" aria-label="Search connectors" /></label>
       {connectors.length ? connectors.map(connector => <article className="temp-ai-connector-card" key={connector.id}>
         <div className="temp-ai-connector-card-top">
-          <span className="temp-ai-connector-icon" aria-hidden="true">⑂</span>
+          <span className="temp-ai-connector-icon" aria-hidden="true"><img src={githubMark} alt="" /></span>
           <div className="temp-ai-connector-title"><b>{connector.name}</b><small>{connector.description}</small></div>
           {connected ? <span className={`temp-ai-connector-status is-${connectorStatus}`}>{connectorStatus === "active" ? "Connected" : connectorStatus === "suspended" ? "Suspended" : "Revoked"}</span> : <span className="temp-ai-connector-status">Not connected</span>}
         </div>
@@ -199,11 +204,12 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
             {!isSignedIn && <small>Sign in to connect a GitHub App installation.</small>}
           </div>}
         </>}
-      </article>) : !showVercel ? <p className="temp-ai-connectors-empty">No connectors match “{search.trim()}”.</p> : null}
+      </article>) : !showVercel && !showGoogle ? <p className="temp-ai-connectors-empty">No connectors match “{search.trim()}”.</p> : null}
+      {showGoogle && <GoogleWorkspaceConnectorCard account={account} />}
       {showVercel && <VercelConnectorsCard account={account} />}
       {notice && <p className="temp-ai-connectors-notice" role="status">{notice}</p>}
       {error && <p className="temp-ai-connectors-error" role="alert">{error}</p>}
-      <div className="temp-ai-connectors-footer"><span>GitHub reads use your selected or granted repositories; each user's Vercel OAuth grant is encrypted and kept server-side.</span><button type="button" onClick={() => void loadStatus()} disabled={loading}>Refresh GitHub status</button></div>
+      <div className="temp-ai-connectors-footer"><span>Google OAuth grants and Vercel credentials are encrypted server-side. Google Workspace access is read-only; GitHub scopes remain repository-specific.</span><button type="button" onClick={() => void loadStatus()} disabled={loading}>Refresh GitHub status</button></div>
       {connected && activity.length > 0 && <section className="temp-ai-github-activity" aria-label="Recent GitHub connector activity">
         <h3>Recent approved activity</h3>
         <ul>{activity.map(entry => <li key={entry.id}><span><b>{String(entry.action || "GitHub action").replaceAll("_", " ")}</b><small>{entry.repository} · {entry.target}</small></span><small className={`is-${entry.outcome}`}>{entry.outcome}</small></li>)}</ul>

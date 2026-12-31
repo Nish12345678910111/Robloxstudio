@@ -7,7 +7,7 @@ import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../clou
 import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
 import { AUTO_PINGER_PAGE_PATH } from "../cloudflare-pages/src/shared/autopinger-routes.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "../cloudflare-pages/src/shared/liveTelemetryRoutes.js";
-import { NISH_VERCEL_CONNECTOR_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/nish-ai-seo.js";
+import { NISH_VERCEL_CONNECTOR_DOCUMENT_PATH, NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/nish-ai-seo.js";
 import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
@@ -118,6 +118,7 @@ function isPublicIndexablePage(pathname) {
     || path === "/nishaichat"
     || path === "/nishaichat/pdf-studio"
     || path === NISH_VERCEL_CONNECTOR_DOCUMENT_PATH
+    || path === NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH
     || path === LIVE_TELEMETRY_DASHBOARD_PATH
     || path === PRODUCTIONS_MORE_HUB_PATH
     || PUBLIC_BROWSER_TOOL_PATHS.has(path)
@@ -292,8 +293,8 @@ async function proxyGitHubWebhookRequest(request, env, sourceUrl) {
 async function proxyApiRequest(request, env) {
   const sourceUrl = new URL(request.url);
   if (sourceUrl.pathname === "/api/github/webhook") return proxyGitHubWebhookRequest(request, env, sourceUrl);
-  const isVercelOAuthCallback = sourceUrl.pathname === "/api/vercel/callback" && request.method.toUpperCase() === "GET";
-  if (!isVercelOAuthCallback && !sameOrigin(request)) return json({ error: "Request blocked." }, 403);
+  const isOAuthCallback = ["/api/vercel/callback", "/api/google/callback"].includes(sourceUrl.pathname) && request.method.toUpperCase() === "GET";
+  if (!isOAuthCallback && !sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   if (/^\/api\/files(?:\/|$)/.test(sourceUrl.pathname)) {
     return json({ error: "Not found." }, 404, { "cache-control": "no-store" });
   }
@@ -310,10 +311,10 @@ async function proxyApiRequest(request, env) {
   if (isReadOnlyAggregateRead) headers.delete("cookie");
   headers.set("x-ncp-api-proxy", "cloudflare-pages");
   headers.set("x-database-connection-key", connectionKey);
-  if (sourceUrl.pathname === "/api/vercel/callback" && method === "GET") {
+  if (["/api/vercel/callback", "/api/google/callback"].includes(sourceUrl.pathname) && method === "GET") {
     // OAuth must return through the browser's Pages origin so its session and
     // callback-state cookies are present; the backend validates this proxy-set
-    // origin against the registered Vercel Redirect Login URL.
+    // origin against the registered provider Redirect URI.
     headers.set("x-ncp-public-origin", sourceUrl.origin);
   }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import vercelMark from "../../../icons/assets/vercel-mark.svg";
 
 const ACTION_LABELS = Object.freeze({
   project_create: "Create project",
@@ -145,7 +146,7 @@ export default function VercelConnectorsCard({ account = null }) {
 
   return <article className="temp-ai-connector-card temp-ai-vercel-connector-card">
     <div className="temp-ai-connector-card-top">
-      <span className="temp-ai-vercel-connector-icon" aria-hidden="true">▲</span>
+      <span className="temp-ai-vercel-connector-icon" aria-hidden="true"><img src={vercelMark} alt="" /></span>
       <div className="temp-ai-connector-title"><b>Vercel</b><small>Read project and deployment status, inspect environment-variable names, and request reviewed project, deployment, domain, or environment changes.</small></div>
       {loading ? <span className="temp-ai-connector-status">Checking…</span> : <span className={`temp-ai-connector-status ${connected ? "is-active" : ""}`}>{connected ? "Connected" : configured ? "Ready to connect" : "Setup required"}</span>}
     </div>

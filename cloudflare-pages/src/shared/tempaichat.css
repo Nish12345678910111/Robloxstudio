@@ -732,3 +732,26 @@
   .temp-ai-vercel-approval footer button{flex:1 1 auto}
   .temp-ai-github-repository-grants li,.temp-ai-github-policy-list li,.temp-ai-vercel-policy-list li,.temp-ai-vercel-activity li{align-items:flex-start}
 }
+
+/* Provider-owned SVG artwork for live account connectors. */
+.temp-ai-connector-icon img{display:block;width:25px;height:25px;object-fit:contain}
+.temp-ai-vercel-connector-icon img{display:block;width:19px;height:19px;object-fit:contain}
+.temp-ai-google-connector-card{margin-top:12px;border-color:rgba(105,171,255,.2);background:linear-gradient(145deg,rgba(61,116,190,.07),rgba(255,255,255,.018))}
+.temp-ai-google-connector-icon{display:grid;place-items:center;width:42px;height:42px;flex:0 0 42px;border:1px solid rgba(124,178,255,.2);border-radius:12px;background:rgba(255,255,255,.94)}
+.temp-ai-google-connector-icon img{display:block;width:26px;height:26px;object-fit:contain}
+.temp-ai-google-product-icons{display:flex;flex-wrap:wrap;gap:7px;margin-top:13px}
+.temp-ai-google-product-icons span{display:inline-flex;align-items:center;gap:5px;padding:5px 8px;border:1px solid rgba(159,176,223,.1);border-radius:999px;background:rgba(255,255,255,.025);color:#aab7d0;font-size:8px;font-weight:800}
+.temp-ai-google-product-icons img{display:block;width:14px;height:14px;object-fit:contain}
+.temp-ai-google-connector-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px}
+.temp-ai-google-connector-actions>p{flex:1 1 100%;margin:0}
+.temp-ai-google-connector-actions a,.temp-ai-google-connector-actions button{display:inline-flex;align-items:center;justify-content:center;min-height:31px;padding:0 10px;border:1px solid rgba(151,176,222,.17);border-radius:8px;background:rgba(255,255,255,.035);color:#c9d6f0;font-size:8px;font-weight:800;text-decoration:none;cursor:pointer}
+.temp-ai-google-connector-actions button:not(.is-danger){border-color:rgba(105,163,255,.34);background:linear-gradient(135deg,rgba(66,133,244,.22),rgba(52,168,83,.1));color:#eef5ff}
+.temp-ai-google-connector-actions button.is-danger{color:#ffb8c0}
+.temp-ai-google-connector-actions button:disabled{opacity:.5;cursor:wait}
+.temp-ai-google-safety-note{margin:11px 0 0;padding:9px;border:1px solid rgba(105,171,255,.14);border-radius:9px;background:rgba(67,126,193,.045);color:#adc1df;font-size:8px;line-height:1.5}
+.temp-ai-google-connector-footer-actions{justify-content:space-between;padding-top:9px;border-top:1px solid rgba(160,175,235,.08)}
+@media(max-width:600px){
+  .temp-ai-google-connector-actions{align-items:stretch}
+  .temp-ai-google-connector-actions a,.temp-ai-google-connector-actions button{flex:1 1 auto}
+  .temp-ai-google-connector-footer-actions{justify-content:space-between}
+}
