@@ -6,6 +6,7 @@ import { GITHUB_CONNECTOR_TOOL_DEFINITIONS } from "../functions/_lib/github-conn
 const USER_ID = "8e12c83c-51c1-4de1-9e90-d73422c61039";
 const PROPOSAL_ID = "f135bc1e-ec7c-4e24-8bbf-593254280e96";
 const githubEditTool = GITHUB_CONNECTOR_TOOL_DEFINITIONS.find(tool => tool.function.name === "github_propose_file_edit");
+const githubReadFileTool = GITHUB_CONNECTOR_TOOL_DEFINITIONS.find(tool => tool.function.name === "github_read_file");
 const MOCK_PROVIDERS = [{
   key: "BAZAARLINK_API_KEY",
   apiKey: "mock-provider-key",
@@ -102,6 +103,130 @@ test("GitHub write proposals are shown to the website but kept out of model tool
   assert.equal(executedTools, 1);
   assert.equal(requests.length, 2);
   assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /no repository change/);
+});
+
+test("repeated GitHub file reads with normalized arguments stop after a bounded retry cycle and synthesize from results", async () => {
+  const requests = [];
+  let fileReads = 0;
+  const readCall = index => ({
+    id: `github-repeat-${index}`,
+    type: "function",
+    function: {
+      name: "github_read_file",
+      arguments: JSON.stringify(index % 2
+        ? { path: "src/app.js" }
+        : { limit: 8_000, path: "src\\app.js", offset: 0 }),
+    },
+  });
+  const response = await createAIStreamResponse(streamOptions({
+    messages: [{ role: "user", content: "Read src/app.js from the selected GitHub repository and summarize it." }],
+    currentUserRequest: "Read src/app.js from the selected GitHub repository and summarize it.",
+    allowGitHubTools: true,
+    strictToolAllowlist: true,
+    providerToolsOverride: [githubReadFileTool],
+    githubToolImpl: async (name, args) => {
+      fileReads++;
+      assert.equal(name, "github_read_file");
+      return { ok: true, repository: "octo-team/project", path: args.path, offset: Number(args.offset || 0), text: "export const ANSWER = 42;" };
+    },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (requests.length <= 7) return providerResponse({ tool_calls: [readCall(requests.length)] }, "tool_calls");
+      assert.equal(Object.hasOwn(body, "tool_choice"), false, "the repeated-only cycle ends with a text-only model request");
+      assert.equal(Object.hasOwn(body, "tools"), false);
+      const results = body.messages.filter(message => message.role === "tool").map(message => JSON.parse(message.content));
+      assert.equal(results.filter(result => result.code === "AI_TOOL_CALL_REPEATED").length, 6);
+      assert.ok(results.some(result => result.text === "export const ANSWER = 42;"));
+      return providerResponse({ content: "The file exports ANSWER as 42. I read it once and summarized that result." });
+    },
+  }));
+  const events = serverEvents(await response.text());
+  const answer = events.filter(event => event.type === "content").map(event => event.delta || "").join("");
+  assert.equal(requests.length, 8);
+  assert.equal(fileReads, 1, "equivalent defaults and path separators do not trigger another GitHub read");
+  assert.equal(events.filter(event => event.type === "tool" && event.name === "github_read_file" && event.state === "failed").length, 6);
+  assert.match(answer, /exports ANSWER as 42/);
+  assert.doesNotMatch(answer, /Identical tool call blocked|couldn't generate a final answer/i);
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("repeated-call recovery never substitutes canned text when final model synthesis fails", async () => {
+  const requests = [];
+  const readCall = index => ({
+    id: `github-fail-repeat-${index}`,
+    type: "function",
+    function: { name: "github_read_file", arguments: JSON.stringify({ path: "src/app.js" }) },
+  });
+  const response = await createAIStreamResponse(streamOptions({
+    messages: [{ role: "user", content: "Read src/app.js and summarize the result." }],
+    currentUserRequest: "Read src/app.js and summarize the result.",
+    allowGitHubTools: true,
+    strictToolAllowlist: true,
+    providerToolsOverride: [githubReadFileTool],
+    githubToolImpl: async () => ({ ok: true, repository: "octo-team/project", path: "src/app.js", text: "export const ANSWER = 42;" }),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (requests.length <= 7) return providerResponse({ tool_calls: [readCall(requests.length)] }, "tool_calls");
+      assert.equal(Object.hasOwn(body, "tool_choice"), false);
+      assert.equal(Object.hasOwn(body, "tools"), false);
+      return new Response("provider unavailable", { status: 503 });
+    },
+  }));
+  const events = serverEvents(await response.text());
+  const answer = events.filter(event => event.type === "content").map(event => event.delta || "").join("");
+  assert.equal(requests.length, 9, "the model gets a bounded final synthesis retry");
+  assert.equal(answer, "", "a failed model synthesis is not replaced with a canned answer");
+  assert.equal(events.some(event => event.type === "error"), true);
+  assert.doesNotMatch(answer, /GitHub file read failed|Identical tool call blocked/);
+});
+
+test("a corrected GitHub read remains available after the repeated-call threshold", async () => {
+  const requests = [];
+  const executedOffsets = [];
+  const readCall = (id, args) => ({
+    id,
+    type: "function",
+    function: { name: "github_read_file", arguments: JSON.stringify(args) },
+  });
+  const repeatedArgs = { path: "src/app.js" };
+  const response = await createAIStreamResponse(streamOptions({
+    messages: [{ role: "user", content: "Read the selected GitHub file and inspect the relevant section." }],
+    currentUserRequest: "Read the selected GitHub file and inspect the relevant section.",
+    allowGitHubTools: true,
+    strictToolAllowlist: true,
+    providerToolsOverride: [githubReadFileTool],
+    githubToolImpl: async (_name, args) => {
+      executedOffsets.push(Number(args.offset || 0));
+      return { ok: true, repository: "octo-team/project", path: args.path, offset: Number(args.offset || 0), text: `section at offset ${Number(args.offset || 0)}` };
+    },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (requests.length <= 6) return providerResponse({ tool_calls: [readCall(`github-correct-repeat-${requests.length}`, repeatedArgs)] }, "tool_calls");
+      if (requests.length === 7) {
+        assert.equal(body.tool_choice, "auto");
+        assert.ok(body.tools.some(tool => tool.function.name === "github_read_file"));
+        return providerResponse({ tool_calls: [
+          readCall("github-correct-repeat-after-limit", repeatedArgs),
+          readCall("github-corrected-offset", { path: "src/app.js", offset: 256 }),
+        ] }, "tool_calls");
+      }
+      assert.equal(body.tool_choice, "auto", "a corrected call in the same response keeps distinct work available");
+      const results = body.messages.filter(message => message.role === "tool").map(message => JSON.parse(message.content));
+      assert.ok(results.some(result => result.offset === 256 && result.text === "section at offset 256"));
+      return providerResponse({ content: "The corrected offset read returned the relevant section at character 256." });
+    },
+  }));
+  const events = serverEvents(await response.text());
+  const answer = events.filter(event => event.type === "content").map(event => event.delta || "").join("");
+  assert.equal(requests.length, 8);
+  assert.deepEqual(executedOffsets, [0, 256], "the repeated fingerprint is blocked but corrected arguments execute");
+  assert.equal(events.filter(event => event.type === "tool" && event.name === "github_read_file" && event.state === "failed").length, 6);
+  assert.match(answer, /relevant section at character 256/);
+  assert.equal(events.at(-1).type, "done");
 });
 
 test("the authenticated API handler enables GitHub only on the website path, never the bearer/direct API path", async () => {
