@@ -1,0 +1,220 @@
+import { Pool } from "pg";
+import { getPostgresPoolRegistry } from "./postgres-pools.js";
+
+const pools = getPostgresPoolRegistry("google-workspace");
+const schemaRuns = globalThis.__nishGoogleWorkspaceConnectorSchemaRuns || (globalThis.__nishGoogleWorkspaceConnectorSchemaRuns = new Map());
+const dbUrl = env => String(env?.AIVEN_DATABASE_URL || env?.DATABASE_URL || "");
+
+function poolFor(env) {
+  const url = dbUrl(env);
+  if (!url) throw new Error("Google Workspace connector storage is not configured.");
+  if (pools.has(url)) return pools.get(url);
+  let connectionString = url;
+  let ssl;
+  try {
+    const parsed = new URL(url);
+    const mode = parsed.searchParams.get("sslmode");
+    if (mode) {
+      parsed.searchParams.delete("sslmode");
+      connectionString = parsed.toString();
+      if (mode !== "disable") ssl = { rejectUnauthorized: !["require", "prefer", "allow"].includes(mode) };
+    }
+  } catch {}
+  const pool = new Pool({
+    connectionString,
+    ...(ssl ? { ssl } : {}),
+    max: 1,
+    idleTimeoutMillis: 1_000,
+    connectionTimeoutMillis: 5_000,
+    query_timeout: 12_000,
+    options: "-c idle_session_timeout=5s",
+    application_name: "nish-google-workspace-connector",
+    allowExitOnIdle: true,
+  });
+  pool.on("error", () => {});
+  pools.set(url, pool);
+  return pool;
+}
+
+const DDL = [
+  "CREATE SCHEMA IF NOT EXISTS nish_google",
+  `CREATE TABLE IF NOT EXISTS nish_google.user_connections (
+    owner_user_id UUID PRIMARY KEY REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    google_subject TEXT NOT NULL CHECK (char_length(google_subject) BETWEEN 1 AND 255),
+    email TEXT NOT NULL DEFAULT '' CHECK (char_length(email) <= 254),
+    name TEXT NOT NULL DEFAULT '' CHECK (char_length(name) <= 160),
+    access_token_envelope JSONB NOT NULL,
+    refresh_token_envelope JSONB NOT NULL,
+    access_token_expires_at TIMESTAMPTZ NOT NULL,
+    granted_scopes TEXT[] NOT NULL DEFAULT '{}'::text[],
+    connected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS nish_google.connect_states (
+    state_hash TEXT PRIMARY KEY CHECK (state_hash ~ '^[0-9a-f]{64}$'),
+    owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  "CREATE INDEX IF NOT EXISTS nish_google_connect_states_expiry_idx ON nish_google.connect_states(expires_at)",
+  `CREATE TABLE IF NOT EXISTS nish_google.rate_limits (
+    owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    bucket TEXT NOT NULL CHECK (bucket IN ('read','status','oauth')),
+    window_started_at TIMESTAMPTZ NOT NULL,
+    request_count INTEGER NOT NULL CHECK (request_count >= 1),
+    PRIMARY KEY (owner_user_id,bucket)
+  )`,
+];
+
+export async function ensureGoogleWorkspaceConnectorSchema(env = {}) {
+  const url = dbUrl(env);
+  if (!url) throw new Error("Google Workspace connector storage is not configured.");
+  if (schemaRuns.has(url)) return schemaRuns.get(url);
+  const ready = (async () => {
+    const client = await poolFor(env).connect();
+    try {
+      await client.query("BEGIN");
+      for (const sql of DDL) await client.query(sql);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  })();
+  schemaRuns.set(url, ready);
+  try { await ready; }
+  catch (error) {
+    if (schemaRuns.get(url) === ready) schemaRuns.delete(url);
+    throw error;
+  }
+  return ready;
+}
+
+async function query(env, sql, params = []) {
+  await ensureGoogleWorkspaceConnectorSchema(env);
+  return poolFor(env).query(sql, params);
+}
+
+function validEnvelope(value) {
+  return value && typeof value === "object" && !Array.isArray(value) && value.version === 1
+    && typeof value.iv === "string" && /^[A-Za-z0-9_-]{16}$/.test(value.iv)
+    && typeof value.tag === "string" && /^[A-Za-z0-9_-]{22}$/.test(value.tag)
+    && typeof value.ciphertext === "string" && value.ciphertext.length <= 16_384
+    && /^[A-Za-z0-9_-]+$/.test(value.ciphertext);
+}
+
+function timestamp(value, label) {
+  const milliseconds = value instanceof Date ? value.getTime() : typeof value === "number" ? value : Date.parse(String(value || ""));
+  if (!Number.isSafeInteger(milliseconds) || Math.abs(milliseconds) > 8.64e15) throw new TypeError(`${label} must be a valid timestamp.`);
+  return new Date(milliseconds);
+}
+
+function mapConnection(row) {
+  if (!row) return null;
+  return {
+    ownerUserId: String(row.owner_user_id),
+    googleSubject: String(row.google_subject || ""),
+    email: String(row.email || ""),
+    name: String(row.name || ""),
+    accessTokenEnvelope: row.access_token_envelope && typeof row.access_token_envelope === "object" ? row.access_token_envelope : null,
+    refreshTokenEnvelope: row.refresh_token_envelope && typeof row.refresh_token_envelope === "object" ? row.refresh_token_envelope : null,
+    accessTokenExpiresAt: row.access_token_expires_at ?? null,
+    grantedScopes: Array.isArray(row.granted_scopes) ? row.granted_scopes.map(String).slice(0, 16) : [],
+    connectedAt: row.connected_at ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
+
+function safeCount(value) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : 0;
+}
+
+export const googleWorkspaceConnectorStore = Object.freeze({
+  async saveConnectState(ownerUserId, stateHash, expiresAt, env) {
+    if (typeof stateHash !== "string" || !/^[0-9a-f]{64}$/.test(stateHash)) throw new TypeError("Google OAuth state hash must be SHA-256 hex.");
+    const expiry = timestamp(expiresAt, "Google connect-state expiry");
+    await query(env, `DELETE FROM nish_google.connect_states WHERE expires_at <= now()
+      OR state_hash IN (SELECT state_hash FROM nish_google.connect_states WHERE owner_user_id=$1 ORDER BY created_at DESC OFFSET 5)`, [ownerUserId]);
+    await query(env, "INSERT INTO nish_google.connect_states(state_hash,owner_user_id,expires_at) VALUES($1,$2,$3)", [stateHash, ownerUserId, expiry]);
+    await query(env, `DELETE FROM nish_google.connect_states
+      WHERE state_hash IN (SELECT state_hash FROM nish_google.connect_states WHERE owner_user_id=$1 ORDER BY created_at DESC OFFSET 5)`, [ownerUserId]);
+  },
+
+  async getConnectState(stateHash, env, now = Date.now()) {
+    if (typeof stateHash !== "string" || !/^[0-9a-f]{64}$/.test(stateHash)) return null;
+    const { rows } = await query(env, "SELECT owner_user_id,expires_at FROM nish_google.connect_states WHERE state_hash=$1 AND expires_at > $2 LIMIT 1", [stateHash, new Date(Number(now))]);
+    return rows[0] ? { ownerUserId: String(rows[0].owner_user_id), expiresAt: rows[0].expires_at } : null;
+  },
+
+  async consumeConnectState(stateHash, ownerUserId, env, now = Date.now()) {
+    if (typeof stateHash !== "string" || !/^[0-9a-f]{64}$/.test(stateHash)) return false;
+    const { rows } = await query(env, `DELETE FROM nish_google.connect_states
+      WHERE state_hash=$1 AND owner_user_id=$2 AND expires_at > $3 RETURNING owner_user_id`, [stateHash, ownerUserId, new Date(Number(now))]);
+    return Boolean(rows[0]);
+  },
+
+  async getConnection(ownerUserId, env) {
+    const { rows } = await query(env, "SELECT * FROM nish_google.user_connections WHERE owner_user_id=$1 LIMIT 1", [ownerUserId]);
+    return mapConnection(rows[0]);
+  },
+
+  async saveConnection(ownerUserId, connection, env) {
+    if (!connection || typeof connection.googleSubject !== "string" || !/^[A-Za-z0-9_-]{1,255}$/.test(connection.googleSubject)) throw new TypeError("Google account subject is invalid.");
+    if (!validEnvelope(connection.accessTokenEnvelope) || !validEnvelope(connection.refreshTokenEnvelope)) throw new TypeError("Google OAuth tokens must be stored as valid encrypted envelopes.");
+    const expiresAt = timestamp(connection.accessTokenExpiresAt, "Google access-token expiry");
+    const email = String(connection.email || "").trim().slice(0, 254);
+    const name = String(connection.name || "").trim().replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 160);
+    const grantedScopes = Array.isArray(connection.grantedScopes) ? [...new Set(connection.grantedScopes.map(String).filter(scope => /^https:\/\/www\.googleapis\.com\/auth\/[A-Za-z0-9._-]{1,100}$/.test(scope)))].slice(0, 16) : [];
+    const { rows } = await query(env, `INSERT INTO nish_google.user_connections
+      (owner_user_id,google_subject,email,name,access_token_envelope,refresh_token_envelope,access_token_expires_at,granted_scopes,connected_at,updated_at)
+      VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,now(),now())
+      ON CONFLICT(owner_user_id) DO UPDATE SET google_subject=EXCLUDED.google_subject,email=EXCLUDED.email,name=EXCLUDED.name,
+        access_token_envelope=EXCLUDED.access_token_envelope,refresh_token_envelope=EXCLUDED.refresh_token_envelope,
+        access_token_expires_at=EXCLUDED.access_token_expires_at,granted_scopes=EXCLUDED.granted_scopes,updated_at=now()
+      RETURNING *`, [ownerUserId, connection.googleSubject, email, name, JSON.stringify(connection.accessTokenEnvelope), JSON.stringify(connection.refreshTokenEnvelope), expiresAt, grantedScopes]);
+    return mapConnection(rows[0]);
+  },
+
+  async updateAccessToken(ownerUserId, googleSubject, accessTokenEnvelope, refreshTokenEnvelope, accessTokenExpiresAt, env) {
+    if (typeof googleSubject !== "string" || !/^[A-Za-z0-9_-]{1,255}$/.test(googleSubject)) throw new TypeError("Google account subject is invalid.");
+    if (!validEnvelope(accessTokenEnvelope) || refreshTokenEnvelope !== null && !validEnvelope(refreshTokenEnvelope)) throw new TypeError("Google OAuth tokens must be stored as valid encrypted envelopes.");
+    const expiresAt = timestamp(accessTokenExpiresAt, "Google access-token expiry");
+    const { rows } = await query(env, `UPDATE nish_google.user_connections SET access_token_envelope=$3::jsonb,
+      refresh_token_envelope=COALESCE($4::jsonb,refresh_token_envelope),access_token_expires_at=$5,updated_at=now()
+      WHERE owner_user_id=$1 AND google_subject=$2 RETURNING *`, [ownerUserId, googleSubject, JSON.stringify(accessTokenEnvelope), refreshTokenEnvelope ? JSON.stringify(refreshTokenEnvelope) : null, expiresAt]);
+    return mapConnection(rows[0]);
+  },
+
+  async disconnect(ownerUserId, env) {
+    await ensureGoogleWorkspaceConnectorSchema(env);
+    const client = await poolFor(env).connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE", [ownerUserId]);
+      const { rows } = await client.query("DELETE FROM nish_google.user_connections WHERE owner_user_id=$1 RETURNING owner_user_id", [ownerUserId]);
+      await client.query("DELETE FROM nish_google.connect_states WHERE owner_user_id=$1", [ownerUserId]);
+      await client.query("COMMIT");
+      return Boolean(rows[0]);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  },
+
+  async consumeRateLimit(ownerUserId, bucket, maximum, windowMs, now, env) {
+    const normalizedBucket = ["read", "status", "oauth"].includes(bucket) ? bucket : "read";
+    const time = new Date(Number(now));
+    const { rows } = await query(env, `INSERT INTO nish_google.rate_limits(owner_user_id,bucket,window_started_at,request_count)
+      VALUES($1,$2,$3,1)
+      ON CONFLICT(owner_user_id,bucket) DO UPDATE SET
+        window_started_at=CASE WHEN nish_google.rate_limits.window_started_at <= EXCLUDED.window_started_at - ($4 * interval '1 millisecond')
+          THEN EXCLUDED.window_started_at ELSE nish_google.rate_limits.window_started_at END,
+        request_count=CASE WHEN nish_google.rate_limits.window_started_at <= EXCLUDED.window_started_at - ($4 * interval '1 millisecond')
+          THEN 1 ELSE nish_google.rate_limits.request_count+1 END
+      RETURNING request_count,window_started_at`, [ownerUserId, normalizedBucket, time, windowMs]);
+    const count = safeCount(rows[0]?.request_count);
+    const windowStart = new Date(rows[0]?.window_started_at || time).getTime();
+    return { allowed: count <= maximum, retryAfterSeconds: Math.max(1, Math.ceil((windowStart + windowMs - Number(now)) / 1_000)), count };
+  },
+});

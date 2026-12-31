@@ -14,7 +14,7 @@ import { parseNishToolDocumentRoute } from "../cloudflare-pages/src/shared/nish-
 import { renderNishSitemapXml } from "../cloudflare-pages/src/shared/nish-devtools-sitemap.js";
 import { FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/free-ai-models.js";
 import { FREE_AI_DOCUMENTS_META, FREE_AI_MODELS_META, FREE_AI_PAGE_META, FREE_AI_PAGE_PATH } from "../cloudflare-pages/src/shared/free-ai-seo.js";
-import { NISH_AI_CHAT_META, NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_META, NISH_AI_PDF_STUDIO_PATH, NISH_VERCEL_CONNECTOR_DOCUMENT_META, NISH_VERCEL_CONNECTOR_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/nish-ai-seo.js";
+import { NISH_AI_CHAT_META, NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_META, NISH_AI_PDF_STUDIO_PATH, NISH_VERCEL_CONNECTOR_DOCUMENT_META, NISH_VERCEL_CONNECTOR_DOCUMENT_PATH, NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META, NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/nish-ai-seo.js";
 import { REPLACEMENT_TOOL_SLUGS } from "../cloudflare-pages/src/shared/nish-devtools-replacement-processor.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "../cloudflare-pages/src/shared/liveTelemetryRoutes.js";
@@ -195,8 +195,10 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   const aiPdfPage = read("../cloudflare-pages/src/shared/AIPDFStudioPage.jsx");
   const vercelConnectorDocumentPage = read("../cloudflare-pages/src/shared/VercelConnectorDocumentPage.jsx");
   const vercelConnectorGuide = read("../docs/vercel-connector-setup.md");
+  const googleConnectorDocumentPage = read("../cloudflare-pages/src/shared/GoogleWorkspaceConnectorDocumentPage.jsx");
+  const googleConnectorGuide = read("../docs/google-workspace-connector-setup.md");
 
-  const publicUrls = ["/home", HOME_PRODUCTIONS_PATH, LIVE_TELEMETRY_DASHBOARD_PATH, PRODUCTIONS_MORE_HUB_PATH, "/nishdevtools", "/nishdevtools/tool-documents", NISH_DISCORD_TOOLS_ROOT, NISH_AI_CHAT_PATH, NISH_VERCEL_CONNECTOR_DOCUMENT_PATH, NISH_AI_PDF_STUDIO_PATH, FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/nish1/autopinger/bot", "/nish1/text-share/", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
+  const publicUrls = ["/home", HOME_PRODUCTIONS_PATH, LIVE_TELEMETRY_DASHBOARD_PATH, PRODUCTIONS_MORE_HUB_PATH, "/nishdevtools", "/nishdevtools/tool-documents", NISH_DISCORD_TOOLS_ROOT, NISH_AI_CHAT_PATH, NISH_VERCEL_CONNECTOR_DOCUMENT_PATH, NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH, NISH_AI_PDF_STUDIO_PATH, FREE_AI_PAGE_PATH, FREE_AI_DOCUMENTS_PATH, FREE_AI_MODEL_DOCUMENT_PATH, "/nish1/autopinger/bot", "/nish1/text-share/", "/terms", "/privacy"].map(path => `${NISH_DEVTOOLS_SITE_ORIGIN}${path}`);
   const expectedDevtoolUrls = NISH_DEVTOOLS.map(tool => `${NISH_DEVTOOLS_SITE_ORIGIN}${getBrowserToolRouteBySource("devtool", { slug: tool.slug })?.path || `/nishdevtools/${tool.slug}`}`);
   const expectedProductionUrls = PRODUCTION_ROUTE_PATHS.map(path => {
     const [suiteSlug, toolSlug] = path.split("/").filter(Boolean);
@@ -204,7 +206,7 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   });
   const customUrls = BROWSER_TOOL_ROUTES.filter(route => route.source.type === "custom").map(route => `${NISH_DEVTOOLS_SITE_ORIGIN}${route.path}`);
   const expansionUrls = PRODUCTIONS_MORE_ROUTE_PATHS.map(route => `${NISH_DEVTOOLS_SITE_ORIGIN}${route}`);
-  const expectedUrls = 17 + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length + NISH_DEVTOOL_DOCUMENTS.length + PRODUCTION_ROUTE_PATHS.length + customUrls.length + expansionUrls.length;
+  const expectedUrls = 18 + NISH_DEVTOOLS.length + NISH_DISCORD_TOOLS.length + NISH_DEVTOOL_DOCUMENTS.length + PRODUCTION_ROUTE_PATHS.length + customUrls.length + expansionUrls.length;
   assert.equal(urls.length, expectedUrls);
   assert.equal(new Set(urls).size, expectedUrls);
   assert.deepEqual(urls.slice(0, publicUrls.length), publicUrls);
@@ -238,10 +240,14 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   assert.equal(NISH_AI_CHAT_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_AI_CHAT_PATH}`);
   assert.equal(NISH_AI_PDF_STUDIO_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_AI_PDF_STUDIO_PATH}`);
   assert.equal(NISH_VERCEL_CONNECTOR_DOCUMENT_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_VERCEL_CONNECTOR_DOCUMENT_PATH}`);
+  assert.equal(NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META.canonical, `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH}`);
   assert.ok(urls.includes(NISH_AI_CHAT_META.canonical));
   assert.ok(urls.includes(NISH_AI_PDF_STUDIO_META.canonical));
   assert.ok(urls.includes(NISH_VERCEL_CONNECTOR_DOCUMENT_META.canonical));
+  assert.ok(urls.includes(NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META.canonical));
   assert.ok(vercelConnectorDocumentPage.includes("vercel-connector-setup.md?raw"));
+  assert.ok(googleConnectorDocumentPage.includes("google-workspace-connector-setup.md?raw"));
+  assert.ok(googleConnectorGuide.includes("GOOGLE_OAUTH_CLIENT_ID"));
   assert.ok(vercelConnectorDocumentPage.includes("GITHUB_SETUP_GUIDE"));
   for (const requiredListingValue of [
     "https://nishproductions.pages.dev/nishaichat",
@@ -257,6 +263,8 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   ]) assert.ok(vercelConnectorGuide.includes(requiredListingValue), `Marketplace setup guide includes ${requiredListingValue}`);
   assert.ok(viteConfig.includes("NISH_VERCEL_CONNECTOR_DOCUMENT_META"));
   assert.ok(viteConfig.includes("NISH_VERCEL_CONNECTOR_DOCUMENT_PATH.slice(1)"));
+  assert.ok(viteConfig.includes("NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META"));
+  assert.ok(viteConfig.includes("NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH.slice(1)"));
   assert.ok(aiChatPage.includes("usePageMeta(NISH_AI_CHAT_META)"));
   assert.ok(aiPdfPage.includes("usePageMeta(NISH_AI_PDF_STUDIO_META)"));
   assert.ok(viteConfig.includes("NISH_AI_CHAT_META"));
