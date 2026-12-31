@@ -203,7 +203,7 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
       {showVercel && <VercelConnectorsCard account={account} />}
       {notice && <p className="temp-ai-connectors-notice" role="status">{notice}</p>}
       {error && <p className="temp-ai-connectors-error" role="alert">{error}</p>}
-      <div className="temp-ai-connectors-footer"><span>GitHub reads use the selected repository or one you explicitly grant; Vercel credentials remain server-side.</span><button type="button" onClick={() => void loadStatus()} disabled={loading}>Refresh GitHub status</button></div>
+      <div className="temp-ai-connectors-footer"><span>GitHub reads use your selected or granted repositories; each user's Vercel OAuth grant is encrypted and kept server-side.</span><button type="button" onClick={() => void loadStatus()} disabled={loading}>Refresh GitHub status</button></div>
       {connected && activity.length > 0 && <section className="temp-ai-github-activity" aria-label="Recent GitHub connector activity">
         <h3>Recent approved activity</h3>
         <ul>{activity.map(entry => <li key={entry.id}><span><b>{String(entry.action || "GitHub action").replaceAll("_", " ")}</b><small>{entry.repository} · {entry.target}</small></span><small className={`is-${entry.outcome}`}>{entry.outcome}</small></li>)}</ul>

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
   createVercelConnectorService,
+  encryptVercelAccessToken,
   encryptVercelEnvironmentValue,
   VERCEL_CONNECTOR_TOOL_DEFINITIONS,
 } from "../functions/_lib/vercel-connector.js";
@@ -13,8 +14,14 @@ const OTHER_USER_ID = "a12a8de7-5f4f-4a48-9c5a-cc6d9a451bcc";
 const PROPOSAL_ID = "f135bc1e-ec7c-4e24-8bbf-593254280e96";
 const PROJECT_ID = "prj_0123456789abcdef";
 const GITHUB_REPO_ID = 123456789;
+const VERCEL_USER_TOKEN = "vercel-user-oauth-token-for-test-only-do-not-return";
+const VERCEL_REFRESHED_TOKEN = "vercel-refreshed-installation-token-test-only";
 const ENV = Object.freeze({
-  VERCEL_TOKEN: "vercel-server-token-for-test-only-do-not-return",
+  VERCEL_OAUTH_CLIENT_ID: "oac_test_integration_123",
+  VERCEL_OAUTH_CLIENT_SECRET: "vercel-oauth-client-secret-test-only",
+  VERCEL_OAUTH_INTEGRATION_SLUG: "nish-ai-chat-test",
+  VERCEL_OAUTH_REDIRECT_URI: "https://nishproductions.pages.dev/api/vercel/callback",
+  VERCEL_CREDENTIAL_ENCRYPTION_KEY: "test-only-random-vercel-credential-encryption-key-1234567890",
   VERCEL_TEAM_ID: "team_abcdef123456",
   VERCEL_ENV_ENCRYPTION_KEY: "test-only-random-environment-encryption-key-1234567890",
 });
@@ -42,8 +49,50 @@ class MemoryStore {
     this.policies = new Map();
     this.activity = [];
     this.limits = new Map();
+    this.connections = new Map();
+    this.connectStates = new Map();
   }
   policyKey(owner, teamId, projectId, action, target) { return [owner, teamId || "", projectId || "", action, target].join("|"); }
+  async saveConnectState(owner, stateHash, expiresAt) { this.connectStates.set(stateHash, { ownerUserId: owner, expiresAt }); }
+  async getConnectState(stateHash, _env, now = this.now()) {
+    const row = this.connectStates.get(stateHash);
+    return row && Number(row.expiresAt) > Number(now) ? { ...row } : null;
+  }
+  async consumeConnectState(stateHash, owner, _env, now = this.now()) {
+    const row = this.connectStates.get(stateHash);
+    if (!row || row.ownerUserId !== owner || Number(row.expiresAt) <= Number(now)) return false;
+    this.connectStates.delete(stateHash);
+    return true;
+  }
+  async getConnection(owner) { return this.connections.get(owner) ? structuredClone(this.connections.get(owner)) : null; }
+  async saveConnection(owner, connection) {
+    const current = this.connections.get(owner);
+    if (current?.vercelUserId !== connection.vercelUserId) {
+      for (const proposal of this.proposals.values()) if (proposal.ownerUserId === owner && proposal.status === "pending") {
+        Object.assign(proposal, { status: "cancelled", decision: "deny", decidedAt: new Date(this.now()), payload: {}, preview: {}, resultSummary: "Vercel account changed; no Vercel change was made." });
+      }
+      for (const [key, policy] of this.policies) if (policy.ownerUserId === owner) this.policies.delete(key);
+    }
+    const row = { ownerUserId: owner, ...structuredClone(connection), connectedAt: current?.connectedAt || new Date(this.now()).toISOString() };
+    this.connections.set(owner, row);
+    return structuredClone(row);
+  }
+  async updateAccessToken(owner, installationId, vercelUserId, accessTokenEnvelope, accessTokenExpiresAt) {
+    const current = this.connections.get(owner);
+    if (!current || current.installationId !== installationId || current.vercelUserId !== vercelUserId) return null;
+    const updated = { ...current, accessTokenEnvelope: structuredClone(accessTokenEnvelope), accessTokenExpiresAt, updatedAt: new Date(this.now()).toISOString() };
+    this.connections.set(owner, updated);
+    return structuredClone(updated);
+  }
+  async disconnect(owner, _env, now = this.now()) {
+    const existed = this.connections.delete(owner);
+    for (const [id, proposal] of this.proposals) if (proposal.ownerUserId === owner && proposal.status === "pending") {
+      Object.assign(proposal, { status: "cancelled", decision: "deny", decidedAt: new Date(now), payload: {}, preview: {}, resultSummary: "Vercel account disconnected; no Vercel change was made." });
+    }
+    for (const [key, policy] of this.policies) if (policy.ownerUserId === owner) this.policies.delete(key);
+    for (const [hash, state] of this.connectStates) if (state.ownerUserId === owner) this.connectStates.delete(hash);
+    return existed;
+  }
   async saveProposal(value) {
     if ([...this.proposals.values()].filter(item => item.ownerUserId === value.ownerUserId && item.status === "pending" && new Date(item.expiresAt).getTime() > Number(value.createdAt)).length >= 10) {
       const error = new Error("Approval queue full");
@@ -137,9 +186,16 @@ function mockVercelFetch({ project = projectRecord(), envRows, deploymentRows, o
   const fetchImpl = async (urlValue, init = {}) => {
     const url = new URL(urlValue);
     const method = String(init.method || "GET").toUpperCase();
-    const body = init.body ? JSON.parse(init.body) : null;
-    calls.push({ url, method, headers: new Headers(init.headers || {}), body });
+    const requestHeaders = new Headers(init.headers || {});
+    const body = !init.body ? null : requestHeaders.get("content-type")?.includes("application/x-www-form-urlencoded")
+      ? Object.fromEntries(new URLSearchParams(String(init.body)))
+      : JSON.parse(String(init.body));
+    calls.push({ url, method, headers: requestHeaders, body });
     if (url.origin !== "https://api.vercel.com") return jsonResponse({ error: "bad origin" }, 500);
+    if (method === "POST" && url.pathname === "/v2/oauth/access_token") {
+      if (body?.grant_type === "client_credentials") return jsonResponse({ access_token: VERCEL_REFRESHED_TOKEN, token_type: "Bearer", installation_id: body.installation_id, expires_in: 3600 });
+      return jsonResponse({ access_token: VERCEL_USER_TOKEN, token_type: "Bearer", installation_id: "icfg_install_123", user_id: "usr_123", team_id: null, expires_in: 3600 });
+    }
     if (method === "GET" && url.pathname === "/v2/user") return jsonResponse({ user: { id: "usr_123", username: "nish-admin", name: "Nish Admin", email: "admin@example.test" } });
     if (method === "GET" && url.pathname === "/v2/teams") return jsonResponse({ teams: [{ id: ENV.VERCEL_TEAM_ID, slug: "nish-team", name: "Nish Team" }] });
     if (method === "GET" && url.pathname === "/v9/projects") return jsonResponse({ projects: [project] });
@@ -191,7 +247,19 @@ function serviceFixture(options = {}) {
   const store = options.store || new MemoryStore(options.now);
   const env = options.env || ENV;
   const mock = options.mock || mockVercelFetch(options);
-  const service = createVercelConnectorService({ store, env, fetchImpl: mock.fetchImpl, now: options.now || (() => 1_800_000_000_000) });
+  if (options.withoutConnection !== true) {
+    store.connections.set(options.userId || USER_ID, {
+      ownerUserId: options.userId || USER_ID,
+      accessTokenEnvelope: encryptVercelAccessToken(VERCEL_USER_TOKEN, env),
+      installationId: "icfg_install_123",
+      accessTokenExpiresAt: null,
+      vercelUserId: "usr_123",
+      username: "nish-admin",
+      name: "Nish Admin",
+      connectedAt: new Date((options.now || (() => 1_800_000_000_000))()).toISOString(),
+    });
+  }
+  const service = createVercelConnectorService({ store, env, fetchImpl: mock.fetchImpl, oauthFetchImpl: options.oauthFetchImpl || mock.fetchImpl, now: options.now || (() => 1_800_000_000_000) });
   return { store, mock, service };
 }
 
@@ -212,6 +280,91 @@ test("Vercel connector tool catalog exposes bounded operations and never accepts
   assert.equal(environmentTool.function.parameters.additionalProperties, false);
 });
 
+test("Vercel OAuth uses one-time user-bound state and stores each user's access token only as an encrypted grant", async () => {
+  const { service, store, mock } = serviceFixture({ withoutConnection: true });
+  const started = await service.beginConnection(USER_ID);
+  const authorizeUrl = new URL(started.authorizeUrl);
+  assert.equal(authorizeUrl.origin, "https://vercel.com");
+  assert.equal(authorizeUrl.pathname, "/integrations/nish-ai-chat-test/new");
+  assert.equal(authorizeUrl.searchParams.has("redirectUri"), false, "Vercel uses its registered Redirect Login URL; the callback URL is not a Marketplace URL override");
+  const state = authorizeUrl.searchParams.get("state");
+  assert.match(state, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(JSON.stringify([...store.connectStates.keys()]).includes(state), false, "only a one-way state hash is persisted");
+  const stateHash = [...store.connectStates.keys()][0];
+  assert.equal(store.connectStates.get(stateHash).ownerUserId, USER_ID);
+  await assert.rejects(() => service.completeConnection(OTHER_USER_ID, { state, code: "oauth-test-code" }), error => error.code === "VERCEL_OAUTH_STATE_INVALID");
+
+  const connected = await service.completeConnection(USER_ID, { state, code: "oauth-test-code" });
+  assert.equal(connected.connected, true);
+  assert.equal(connected.account.username, "nish-admin");
+  const saved = store.connections.get(USER_ID);
+  assert.equal(saved.vercelUserId, "usr_123");
+  assert.doesNotMatch(JSON.stringify(saved), new RegExp(VERCEL_USER_TOKEN));
+  assert.equal(JSON.stringify(saved.accessTokenEnvelope).includes(VERCEL_USER_TOKEN), false);
+  const exchange = mock.calls.find(call => call.url.pathname === "/v2/oauth/access_token");
+  assert.ok(exchange);
+  assert.equal(exchange.url.search, "", "OAuth client secrets and authorization codes stay out of request URLs");
+  assert.equal(exchange.body.client_id, ENV.VERCEL_OAUTH_CLIENT_ID);
+  assert.equal(exchange.body.client_secret, ENV.VERCEL_OAUTH_CLIENT_SECRET);
+  assert.equal(exchange.body.grant_type, "authorization_code");
+  assert.equal(exchange.body.code, "oauth-test-code");
+  assert.equal(exchange.body.redirect_uri, ENV.VERCEL_OAUTH_REDIRECT_URI);
+  assert.equal(saved.installationId, "icfg_install_123");
+  assert.equal(saved.accessTokenExpiresAt.getTime(), 1_800_000_000_000 + 3_600_000);
+  assert.ok(mock.calls.some(call => call.url.pathname === "/v2/user" && call.headers.get("authorization") === `Bearer ${VERCEL_USER_TOKEN}`));
+  await assert.rejects(() => service.completeConnection(USER_ID, { state, code: "oauth-test-code" }), error => error.code === "VERCEL_OAUTH_STATE_INVALID");
+
+  const status = await service.getStatus(USER_ID);
+  assert.equal(status.connected, true);
+  assert.equal(status.account.username, "nish-admin");
+  assert.doesNotMatch(JSON.stringify([connected, status]), new RegExp(VERCEL_USER_TOKEN));
+});
+
+test("Vercel API calls use only the connected site user's own credential", async () => {
+  const { service, mock, store } = serviceFixture();
+  const otherToken = "different-site-user-vercel-oauth-token-only";
+  store.connections.set(OTHER_USER_ID, {
+    ownerUserId: OTHER_USER_ID,
+    accessTokenEnvelope: encryptVercelAccessToken(otherToken, ENV),
+    installationId: "icfg_other_123",
+    accessTokenExpiresAt: null,
+    vercelUserId: "usr_other",
+    username: "other-user",
+    name: "Other User",
+  });
+  await service.getStatus(USER_ID);
+  await service.getStatus(OTHER_USER_ID);
+  const userOneCalls = mock.calls.filter(call => call.headers.get("authorization") === `Bearer ${VERCEL_USER_TOKEN}`);
+  const userTwoCalls = mock.calls.filter(call => call.headers.get("authorization") === `Bearer ${otherToken}`);
+  assert.equal(userOneCalls.length, 3);
+  assert.equal(userTwoCalls.length, 3);
+  assert.equal(mock.calls.some(call => call.headers.get("authorization") === `Bearer ${ENV.VERCEL_OAUTH_CLIENT_SECRET}`), false);
+});
+
+test("short-lived Vercel grants renew with the matching installation ID and persist only an encrypted replacement", async () => {
+  const now = () => 1_800_000_000_000;
+  const { service, mock, store } = serviceFixture({ now });
+  const connection = store.connections.get(USER_ID);
+  connection.accessTokenExpiresAt = new Date(now() + 30_000);
+
+  const status = await service.getStatus(USER_ID);
+  assert.equal(status.connected, true);
+  const renewal = mock.calls.find(call => call.url.pathname === "/v2/oauth/access_token" && call.body?.grant_type === "client_credentials");
+  assert.ok(renewal);
+  assert.deepEqual(renewal.body, {
+    client_id: ENV.VERCEL_OAUTH_CLIENT_ID,
+    client_secret: ENV.VERCEL_OAUTH_CLIENT_SECRET,
+    grant_type: "client_credentials",
+    installation_id: "icfg_install_123",
+  });
+  const updated = store.connections.get(USER_ID);
+  assert.equal(updated.accessTokenExpiresAt.getTime(), now() + 3_600_000);
+  assert.doesNotMatch(JSON.stringify(updated), new RegExp(VERCEL_REFRESHED_TOKEN));
+  assert.ok(mock.calls.some(call => call.url.pathname === "/v2/user" && call.headers.get("authorization") === `Bearer ${VERCEL_REFRESHED_TOKEN}`));
+  assert.ok(mock.calls.some(call => call.url.pathname === "/v2/teams" && call.headers.get("authorization") === `Bearer ${VERCEL_REFRESHED_TOKEN}`));
+  assert.doesNotMatch(JSON.stringify(status), new RegExp(VERCEL_REFRESHED_TOKEN));
+});
+
 test("Vercel read tools return safe metadata and redact environment and deployment-log secrets", async () => {
   const { service, mock } = serviceFixture();
   const status = await service.getStatus(USER_ID);
@@ -219,7 +372,7 @@ test("Vercel read tools return safe metadata and redact environment and deployme
   assert.equal(status.account.username, "nish-admin");
   assert.equal(status.defaultTeamId, ENV.VERCEL_TEAM_ID);
   assert.equal(status.environmentEncryptionConfigured, true);
-  assert.ok(mock.calls.every(call => call.headers.get("authorization") === `Bearer ${ENV.VERCEL_TOKEN}`));
+  assert.ok(mock.calls.every(call => call.headers.get("authorization") === `Bearer ${VERCEL_USER_TOKEN}`));
 
   const envList = await service.executeTool("vercel_list_project_environment_variables", { project: "my-app" }, { userId: USER_ID });
   assert.equal(envList.variables[0].name, "EXISTING_KEY");
@@ -231,7 +384,7 @@ test("Vercel read tools return safe metadata and redact environment and deployme
   assert.doesNotMatch(JSON.stringify(logs), /production-secret-value-1234567890/);
   assert.match(JSON.stringify(logs), /Build completed/);
   assert.equal(logs.note.includes("untrusted deployment output"), true);
-  assert.doesNotMatch(JSON.stringify([status, envList, logs]), new RegExp(ENV.VERCEL_TOKEN));
+  assert.doesNotMatch(JSON.stringify([status, envList, logs]), new RegExp(VERCEL_USER_TOKEN));
 });
 
 test("Vercel account, teams, projects, deployment status, and domains can be discovered with safe metadata", async () => {
@@ -308,7 +461,7 @@ test("environment changes cannot be automatically approved, and denied values ar
   assert.deepEqual(store.proposals.get(proposal.approvalId).payload, {});
   assert.doesNotMatch(JSON.stringify([...store.proposals.values(), ...store.activity, ...mock.calls]), /ignored-and-not-stored|should-never-be-sent/);
 
-  const withoutKey = serviceFixture({ env: { VERCEL_TOKEN: ENV.VERCEL_TOKEN } }).service;
+  const withoutKey = serviceFixture({ env: { ...ENV, VERCEL_ENV_ENCRYPTION_KEY: "" } }).service;
   await assert.rejects(() => withoutKey.executeTool("vercel_propose_set_environment_variable", { project: "my-app", name: "API_SECRET" }, { userId: USER_ID }), error => error.code === "VERCEL_ENV_ENCRYPTION_KEY_MISSING");
 });
 
@@ -476,7 +629,7 @@ test("team scopes reject other teams and Vercel API redirects and non-API origin
   assert.throws(() => encryptVercelEnvironmentValue("x", { VERCEL_ENV_ENCRYPTION_KEY: "short" }), error => error.code === "VERCEL_ENV_ENCRYPTION_KEY_MISSING");
 });
 
-test("Vercel API handlers authenticate an administrator, enforce same-origin writes, and omit cacheable responses", async () => {
+test("Vercel API handlers authorize any signed-in site user, enforce same-origin writes, and omit cacheable responses", async () => {
   const invoked = [];
   const fakeService = {
     getStatus: async id => { invoked.push(["status", id]); return { ok: true, configured: true }; },
@@ -485,11 +638,65 @@ test("Vercel API handlers authenticate an administrator, enforce same-origin wri
     listWritePolicies: async id => ({ ok: true, policies: [] }),
     decideProposal: async (...args) => { invoked.push(["decide", ...args]); return { ok: true, status: "executed" }; },
     removeWritePolicy: async (...args) => ({ ok: true, removed: true, args }),
+    beginConnection: async id => { invoked.push(["connect", id]); return { ok: true, authorizeUrl: `https://vercel.com/integrations/nish-ai-chat/new?state=${"a".repeat(43)}` }; },
+    disconnectAccount: async id => { invoked.push(["disconnect", id]); return { ok: true, disconnected: true }; },
+    completeConnection: async (...args) => { invoked.push(["callback", ...args]); return { ok: true, connected: true }; },
   };
   const nonAdmin = createVercelHandlers({ serviceFactory: () => fakeService, getUserImpl: async () => ({ id: USER_ID, role: "user" }) });
-  const denied = await nonAdmin.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/status"), {}, ["status"], "GET");
-  assert.equal(denied.status, 403);
-  assert.equal(invoked.length, 0);
+  const userStatus = await nonAdmin.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/status"), {}, ["status"], "GET");
+  assert.equal(userStatus.status, 200, "a non-admin site account can manage its own Vercel authorization");
+  assert.deepEqual(invoked[0], ["status", USER_ID]);
+  const connectResponse = await nonAdmin.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/connect", {
+    method: "POST", headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" }, body: "{}",
+  }), {}, ["connect"], "POST");
+  assert.equal(connectResponse.status, 200);
+  assert.deepEqual(invoked.at(-1), ["connect", USER_ID]);
+  const connectBody = await connectResponse.json();
+  const connectCookie = connectResponse.headers.get("set-cookie");
+  const connectState = new URL(connectBody.authorizeUrl).searchParams.get("state");
+  assert.match(connectCookie, /HttpOnly; Secure; SameSite=Lax/);
+  assert.equal(connectCookie.split(";")[0], `vercel_connect_state=${connectState}`);
+  const disconnectResponse = await nonAdmin.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/disconnect", {
+    method: "POST", headers: { origin: "https://nishproductions.pages.dev", "content-type": "application/json" }, body: "{}",
+  }), {}, ["disconnect"], "POST");
+  assert.equal(disconnectResponse.status, 200);
+  assert.deepEqual(invoked.at(-1), ["disconnect", USER_ID]);
+  const callback = await nonAdmin.dispatch(new Request(`https://nishproductions.pages.dev/api/vercel/callback?code=oauth-code&state=${connectState}`, {
+    headers: { cookie: connectCookie.split(";")[0] },
+  }), {
+    VERCEL_OAUTH_REDIRECT_URI: "https://nishproductions.pages.dev/api/vercel/callback",
+  }, ["callback"], "GET");
+  assert.equal(callback.status, 303);
+  assert.equal(new URL(callback.headers.get("location")).searchParams.get("vercel"), "connected");
+  assert.match(callback.headers.get("set-cookie"), /Max-Age=0/);
+  assert.deepEqual(invoked.at(-1), ["callback", USER_ID, { state: connectState, code: "oauth-code", error: "" }]);
+  const officialCallbackShape = await nonAdmin.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/callback?code=oauth-code&next=https%3A%2F%2Fvercel.com%2Fintegrations%2Fnish-ai-chat%2Fsetup", {
+    headers: { cookie: connectCookie.split(";")[0] },
+  }), { VERCEL_OAUTH_REDIRECT_URI: "https://nishproductions.pages.dev/api/vercel/callback" }, ["callback"], "GET");
+  assert.equal(officialCallbackShape.headers.get("location"), "https://vercel.com/integrations/nish-ai-chat/setup", "callback supports Vercel's documented code-and-next parameters");
+  assert.deepEqual(invoked.at(-1), ["callback", USER_ID, { state: connectState, code: "oauth-code", error: "" }]);
+  const proxyConnectionKey = "test-pages-vercel-connection-key-1234567890-abcdef";
+  const backendCallback = await nonAdmin.dispatch(new Request("https://nishcloudphone.vercel.app/api/vercel/callback?code=oauth-code", {
+    headers: {
+      cookie: connectCookie.split(";")[0],
+      "x-ncp-api-proxy": "cloudflare-pages",
+      "x-database-connection-key": proxyConnectionKey,
+      "x-ncp-public-origin": "https://nishproductions.pages.dev",
+    },
+  }), {
+    DATABASE_CONNECTION_KEY: proxyConnectionKey,
+    VERCEL_OAUTH_REDIRECT_URI: "https://nishproductions.pages.dev/api/vercel/callback",
+  }, ["callback"], "GET");
+  assert.equal(backendCallback.headers.get("location"), "https://nishproductions.pages.dev/nishaichat?vercel=connected");
+  assert.deepEqual(invoked.at(-1), ["callback", USER_ID, { state: connectState, code: "oauth-code", error: "" }]);
+  const finishInstall = await nonAdmin.dispatch(new Request(`https://nishproductions.pages.dev/api/vercel/callback?code=oauth-code&state=${connectState}&next=https%3A%2F%2Fvercel.com%2Fintegrations%2Fnish-ai-chat%2Fsetup`, {
+    headers: { cookie: connectCookie.split(";")[0] },
+  }), { VERCEL_OAUTH_REDIRECT_URI: "https://nishproductions.pages.dev/api/vercel/callback" }, ["callback"], "GET");
+  assert.equal(finishInstall.headers.get("location"), "https://vercel.com/integrations/nish-ai-chat/setup");
+  const blockedNext = await nonAdmin.dispatch(new Request(`https://nishproductions.pages.dev/api/vercel/callback?code=oauth-code&state=${connectState}&next=https%3A%2F%2Fattacker.example%2F`, {
+    headers: { cookie: connectCookie.split(";")[0] },
+  }), { VERCEL_OAUTH_REDIRECT_URI: "https://nishproductions.pages.dev/api/vercel/callback" }, ["callback"], "GET");
+  assert.equal(new URL(blockedNext.headers.get("location")).origin, "https://nishproductions.pages.dev", "OAuth callback never redirects to a foreign next URL");
 
   const handlers = createVercelHandlers({ serviceFactory: () => fakeService, getUserImpl: async () => ({ id: USER_ID, role: "admin" }) });
   const status = await handlers.dispatch(new Request("https://nishproductions.pages.dev/api/vercel/status"), {}, ["status"], "GET");

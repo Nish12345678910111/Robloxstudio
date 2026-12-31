@@ -39,6 +39,26 @@ function poolFor(env) {
 
 const DDL = [
   "CREATE SCHEMA IF NOT EXISTS nish_vercel",
+  `CREATE TABLE IF NOT EXISTS nish_vercel.user_connections (
+    owner_user_id UUID PRIMARY KEY REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    access_token_envelope JSONB NOT NULL,
+    installation_id TEXT NOT NULL DEFAULT '',
+    access_token_expires_at TIMESTAMPTZ,
+    vercel_user_id TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    connected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  "ALTER TABLE nish_vercel.user_connections ADD COLUMN IF NOT EXISTS installation_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE nish_vercel.user_connections ADD COLUMN IF NOT EXISTS access_token_expires_at TIMESTAMPTZ",
+  `CREATE TABLE IF NOT EXISTS nish_vercel.connect_states (
+    state_hash TEXT PRIMARY KEY CHECK (state_hash ~ '^[0-9a-f]{64}$'),
+    owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  "CREATE INDEX IF NOT EXISTS nish_vercel_connect_states_expiry_idx ON nish_vercel.connect_states(expires_at)",
   `CREATE TABLE IF NOT EXISTS nish_vercel.write_proposals (
     id UUID PRIMARY KEY,
     owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
@@ -153,6 +173,21 @@ function mapProposal(row) {
   };
 }
 
+function mapConnection(row) {
+  if (!row) return null;
+  return {
+    ownerUserId: String(row.owner_user_id),
+    accessTokenEnvelope: row.access_token_envelope && typeof row.access_token_envelope === "object" ? row.access_token_envelope : null,
+    installationId: String(row.installation_id || ""),
+    accessTokenExpiresAt: row.access_token_expires_at ?? null,
+    vercelUserId: String(row.vercel_user_id || ""),
+    username: String(row.username || ""),
+    name: String(row.name || ""),
+    connectedAt: row.connected_at ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
+
 function safeCount(value) {
   const number = Number(value);
   return Number.isSafeInteger(number) && number >= 0 ? number : 0;
@@ -167,6 +202,99 @@ function validEncryptedValueEnvelope(value) {
 }
 
 export const vercelConnectorStore = Object.freeze({
+  async saveConnectState(ownerUserId, stateHash, expiresAt, env) {
+    if (typeof stateHash !== "string" || !/^[0-9a-f]{64}$/.test(stateHash)) throw new TypeError("Vercel OAuth state hash must be SHA-256 hex.");
+    await query(env, `DELETE FROM nish_vercel.connect_states WHERE expires_at <= now()
+      OR state_hash IN (SELECT state_hash FROM nish_vercel.connect_states WHERE owner_user_id=$1 ORDER BY created_at DESC OFFSET 5)`, [ownerUserId]);
+    await query(env, "INSERT INTO nish_vercel.connect_states(state_hash,owner_user_id,expires_at) VALUES($1,$2,$3)", [stateHash, ownerUserId, dateValue(expiresAt, "Vercel connect-state expiry")]);
+    await query(env, `DELETE FROM nish_vercel.connect_states
+      WHERE state_hash IN (SELECT state_hash FROM nish_vercel.connect_states WHERE owner_user_id=$1 ORDER BY created_at DESC OFFSET 5)`, [ownerUserId]);
+  },
+
+  async getConnectState(stateHash, env, now = Date.now()) {
+    if (typeof stateHash !== "string" || !/^[0-9a-f]{64}$/.test(stateHash)) return null;
+    const { rows } = await query(env, "SELECT owner_user_id,expires_at FROM nish_vercel.connect_states WHERE state_hash=$1 AND expires_at > $2 LIMIT 1", [stateHash, new Date(now)]);
+    return rows[0] ? { ownerUserId: String(rows[0].owner_user_id), expiresAt: rows[0].expires_at } : null;
+  },
+
+  async consumeConnectState(stateHash, ownerUserId, env, now = Date.now()) {
+    if (typeof stateHash !== "string" || !/^[0-9a-f]{64}$/.test(stateHash)) return false;
+    const { rows } = await query(env, `DELETE FROM nish_vercel.connect_states
+      WHERE state_hash=$1 AND owner_user_id=$2 AND expires_at > $3 RETURNING owner_user_id`, [stateHash, ownerUserId, new Date(now)]);
+    return Boolean(rows[0]);
+  },
+
+  async getConnection(ownerUserId, env) {
+    const { rows } = await query(env, "SELECT * FROM nish_vercel.user_connections WHERE owner_user_id=$1 LIMIT 1", [ownerUserId]);
+    return mapConnection(rows[0]);
+  },
+
+  async saveConnection(ownerUserId, connection, env) {
+    if (!validEncryptedValueEnvelope(connection?.accessTokenEnvelope)) throw new TypeError("Vercel OAuth access tokens must be stored as a valid encrypted envelope.");
+    if (typeof connection?.installationId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(connection.installationId)) throw new TypeError("Vercel installation ID is invalid.");
+    if (typeof connection?.vercelUserId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(connection.vercelUserId)) throw new TypeError("Vercel account ID is invalid.");
+    const accessTokenExpiresAt = connection.accessTokenExpiresAt == null ? null : dateValue(connection.accessTokenExpiresAt, "Vercel access-token expiry");
+    await ensureVercelConnectorSchema(env);
+    const client = await poolFor(env).connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE", [ownerUserId]);
+      const existing = await client.query("SELECT vercel_user_id FROM nish_vercel.user_connections WHERE owner_user_id=$1 FOR UPDATE", [ownerUserId]);
+      const currentVercelUserId = String(existing.rows[0]?.vercel_user_id || "");
+      if (currentVercelUserId !== connection.vercelUserId) {
+        await client.query(`UPDATE nish_vercel.write_proposals SET status='cancelled',decision='deny',decided_by_user_id=$1,
+          decided_at=now(),result_summary='Vercel account changed; no Vercel change was made.',payload='{}'::jsonb,preview='{}'::jsonb
+          WHERE owner_user_id=$1 AND status='pending'`, [ownerUserId]);
+        await client.query("DELETE FROM nish_vercel.write_policies WHERE owner_user_id=$1", [ownerUserId]);
+      }
+      const { rows } = await client.query(`INSERT INTO nish_vercel.user_connections
+        (owner_user_id,access_token_envelope,installation_id,access_token_expires_at,vercel_user_id,username,name,connected_at,updated_at)
+        VALUES($1,$2::jsonb,$3,$4,$5,$6,$7,now(),now())
+        ON CONFLICT(owner_user_id) DO UPDATE SET access_token_envelope=EXCLUDED.access_token_envelope,
+          installation_id=EXCLUDED.installation_id,access_token_expires_at=EXCLUDED.access_token_expires_at,
+          vercel_user_id=EXCLUDED.vercel_user_id,username=EXCLUDED.username,name=EXCLUDED.name,updated_at=now()
+        RETURNING *`, [ownerUserId, JSON.stringify(connection.accessTokenEnvelope), connection.installationId, accessTokenExpiresAt, connection.vercelUserId, connection.username || "", connection.name || ""]);
+      await client.query("COMMIT");
+      return mapConnection(rows[0]);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  },
+
+  async updateAccessToken(ownerUserId, installationId, vercelUserId, accessTokenEnvelope, accessTokenExpiresAt, env) {
+    if (typeof installationId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(installationId)) throw new TypeError("Vercel installation ID is invalid.");
+    if (typeof vercelUserId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(vercelUserId)) throw new TypeError("Vercel account ID is invalid.");
+    if (!validEncryptedValueEnvelope(accessTokenEnvelope)) throw new TypeError("Vercel OAuth access tokens must be stored as a valid encrypted envelope.");
+    const expiry = dateValue(accessTokenExpiresAt, "Vercel access-token expiry");
+    const { rows } = await query(env, `UPDATE nish_vercel.user_connections SET access_token_envelope=$4::jsonb,
+      access_token_expires_at=$5,updated_at=now()
+      WHERE owner_user_id=$1 AND installation_id=$2 AND vercel_user_id=$3 RETURNING *`,
+    [ownerUserId, installationId, vercelUserId, JSON.stringify(accessTokenEnvelope), expiry]);
+    return mapConnection(rows[0]);
+  },
+
+  async disconnect(ownerUserId, env, now = Date.now()) {
+    await ensureVercelConnectorSchema(env);
+    const client = await poolFor(env).connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE", [ownerUserId]);
+      await client.query("SELECT owner_user_id FROM nish_vercel.user_connections WHERE owner_user_id=$1 FOR UPDATE", [ownerUserId]);
+      await client.query(`UPDATE nish_vercel.write_proposals SET status='cancelled',decision='deny',decided_by_user_id=$1,
+        decided_at=$2,result_summary='Vercel account disconnected; no Vercel change was made.',payload='{}'::jsonb,preview='{}'::jsonb
+        WHERE owner_user_id=$1 AND status='pending'`, [ownerUserId, new Date(Number(now))]);
+      await client.query("DELETE FROM nish_vercel.write_policies WHERE owner_user_id=$1", [ownerUserId]);
+      const { rowCount } = await client.query("DELETE FROM nish_vercel.user_connections WHERE owner_user_id=$1", [ownerUserId]);
+      await client.query("DELETE FROM nish_vercel.connect_states WHERE owner_user_id=$1", [ownerUserId]);
+      await client.query("COMMIT");
+      return safeCount(rowCount) > 0;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  },
+
   async saveProposal(proposal, env) {
     const createdAt = dateValue(proposal.createdAt, "Vercel proposal creation time");
     const expiresAt = dateValue(proposal.expiresAt, "Vercel proposal expiry");

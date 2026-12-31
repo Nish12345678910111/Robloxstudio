@@ -42,9 +42,9 @@ function streamOptions(extra = {}) {
   };
 }
 
-test("the authenticated AI route enables the shared Vercel connector only for site administrators on the website path", async () => {
+test("the authenticated AI route enables per-user Vercel tools for signed-in accounts on the website path, not direct/bearer calls", async () => {
   for (const mode of [
-    { role: "user", trustedTempAIChat: false, expected: false },
+    { role: "user", trustedTempAIChat: false, expected: true },
     { role: "admin", trustedTempAIChat: false, expected: true },
     { role: "admin", trustedTempAIChat: true, expected: false },
   ]) {
@@ -71,7 +71,7 @@ test("the authenticated AI route enables the shared Vercel connector only for si
   }
 });
 
-test("an authorized admin gets Vercel proposal events while the private preview stays out of model tool results", async () => {
+test("a connected site user gets Vercel proposal events while the private preview stays out of model tool results", async () => {
   const requests = [];
   let executedTools = 0;
   const proposal = {
@@ -125,7 +125,7 @@ test("an authorized admin gets Vercel proposal events while the private preview 
   assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /no Vercel change was made/i);
 });
 
-test("Vercel server tools are rejected for non-admin chat and direct/bearer calls even if a model forges a tool call", async () => {
+test("Vercel tools stay unavailable to disallowed chat and direct/bearer calls even if a model forges a tool call", async () => {
   for (const mode of [{ directApiClient: false, allowVercelTools: false }, { directApiClient: true, allowVercelTools: true }]) {
     const requests = [];
     let executedTools = 0;

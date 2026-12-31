@@ -126,7 +126,16 @@ test("GitHub and Vercel connector cards expose review, repository access, secret
   assert.match(vercelApproval, /\{!needsSecretValue && <button/);
   assert.match(vercelCard, /VERCEL_ENV_ENCRYPTION_KEY/);
   assert.match(vercelCard, /\/api\/vercel\/policies\/revoke/);
-  assert.match(vercelCard, /Server token/);
+  assert.match(vercelCard, /Connect Vercel account/);
+  assert.match(vercelCard, /Personal authorization/);
+  assert.doesNotMatch(vercelCard, /account\?\.role === "admin"/);
+  const vercelSetup = read("../docs/vercel-connector-setup.md");
+  assert.match(vercelSetup, /VERCEL_OAUTH_CLIENT_ID/);
+  assert.match(vercelSetup, /VERCEL_CREDENTIAL_ENCRYPTION_KEY/);
+  assert.match(vercelSetup, /Redirect Login URL/);
+  assert.match(vercelSetup, /grant_type=authorization_code/);
+  assert.match(vercelSetup, /grant_type=client_credentials/);
+  assert.match(vercelSetup, /github.com\/vercel\/example-marketplace-integration/);
 });
 
 test("open streaming code fences and tildes remain visible as code until the response completes", () => {

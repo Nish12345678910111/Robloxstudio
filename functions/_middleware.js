@@ -197,6 +197,7 @@ async function cleanProxyHeaders(request, connectionKey, { includeClientIp = tru
   // Browser-supplied proxy credentials are never trusted or forwarded.
   headers.delete("x-ncp-api-proxy");
   headers.delete("x-ncp-tempaichat-proxy");
+  headers.delete("x-ncp-public-origin");
   headers.delete("x-ncp-client-ip");
   headers.delete("x-ncp-client-ip-timestamp");
   headers.delete("x-ncp-client-ip-signature");
@@ -289,7 +290,8 @@ async function proxyGitHubWebhookRequest(request, env, sourceUrl) {
 async function proxyApiRequest(request, env) {
   const sourceUrl = new URL(request.url);
   if (sourceUrl.pathname === "/api/github/webhook") return proxyGitHubWebhookRequest(request, env, sourceUrl);
-  if (!sameOrigin(request)) return json({ error: "Request blocked." }, 403);
+  const isVercelOAuthCallback = sourceUrl.pathname === "/api/vercel/callback" && request.method.toUpperCase() === "GET";
+  if (!isVercelOAuthCallback && !sameOrigin(request)) return json({ error: "Request blocked." }, 403);
   if (/^\/api\/files(?:\/|$)/.test(sourceUrl.pathname)) {
     return json({ error: "Not found." }, 404, { "cache-control": "no-store" });
   }
@@ -306,6 +308,12 @@ async function proxyApiRequest(request, env) {
   if (isReadOnlyAggregateRead) headers.delete("cookie");
   headers.set("x-ncp-api-proxy", "cloudflare-pages");
   headers.set("x-database-connection-key", connectionKey);
+  if (sourceUrl.pathname === "/api/vercel/callback" && method === "GET") {
+    // OAuth must return through the browser's Pages origin so its session and
+    // callback-state cookies are present; the backend validates this proxy-set
+    // origin against the registered Vercel Redirect Login URL.
+    headers.set("x-ncp-public-origin", sourceUrl.origin);
+  }
 
   // The backend verifies the same-origin request against its own HTTPS host.
   if (headers.has("origin")) headers.set("origin", VERCEL_API_ORIGIN);

@@ -134,6 +134,38 @@ test("production API requests proxy to Vercel with trusted auth and sanitized fo
   }
 });
 
+test("Vercel OAuth callbacks return through the public Pages origin with the signed-in browser cookie", async () => {
+  let upstreamRequest;
+  globalThis.fetch = async request => {
+    upstreamRequest = request;
+    return new Response(null, { status: 303, headers: {
+      location: "https://nishproductions.pages.dev/nishaichat?vercel=connected",
+      "set-cookie": "vercel_connect_state=; Path=/api/vercel/callback; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+    } });
+  };
+  try {
+    const response = await onRequest({
+      request: new Request("https://nishproductions.pages.dev/api/vercel/callback?code=one-time-code&next=https%3A%2F%2Fvercel.com%2Fintegrations%2Fnish-ai-chat%2Fsetup", {
+        headers: {
+          cookie: "ncp_session=signed-in-user; vercel_connect_state=opaque-state",
+          origin: "https://vercel.com",
+          "x-ncp-public-origin": "https://attacker.example",
+        },
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: proxyKey("pages-to-vercel-oauth-key") },
+      next: async () => new Response("unexpected Pages route", { status: 404 }),
+    });
+    assert.equal(upstreamRequest.url, "https://nishcloudphone.vercel.app/api/vercel/callback?code=one-time-code&next=https%3A%2F%2Fvercel.com%2Fintegrations%2Fnish-ai-chat%2Fsetup");
+    assert.equal(upstreamRequest.headers.get("cookie"), "ncp_session=signed-in-user; vercel_connect_state=opaque-state");
+    assert.equal(upstreamRequest.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+    assert.equal(upstreamRequest.headers.get("x-database-connection-key"), proxyKey("pages-to-vercel-oauth-key"));
+    assert.equal(upstreamRequest.headers.get("x-ncp-public-origin"), "https://nishproductions.pages.dev", "the trusted proxy replaces browser-supplied origin metadata");
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), "https://nishproductions.pages.dev/nishaichat?vercel=connected");
+    assert.match(response.headers.get("set-cookie"), /vercel_connect_state=;/);
+  } finally { globalThis.fetch = realFetch; }
+});
+
 test("read-only presence snapshots proxy to Vercel without forwarding client identity headers", async () => {
   let upstreamRequest;
   const snapshot = { totalVisits: 71, liveNow: 3, observedAt: "2026-12-12T12:00:00.000Z" };
