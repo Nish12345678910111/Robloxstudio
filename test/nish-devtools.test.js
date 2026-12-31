@@ -256,7 +256,7 @@ test("sitemap and SEO metadata cover canonical public pages, all DevTools routes
   assert.doesNotMatch(`${freeAIPage}${freeAIModelsPage}`, /Groq|OpenRouter|Cloudflare|BazaarLink|AI Horde|Kilo|Gemini|Providers &amp; capabilities/);
   assert.ok(seoModule.includes("Free Online"));
   assert.ok(seoModule.includes("Base64 Encoder & Decoder"));
-  assert.equal(CLOUDFLARE_HOME_SEO.title, "Nish Productions | Cloud Phone, Nish Chat & AI Chat");
+  assert.equal(CLOUDFLARE_HOME_SEO.title, "Nish Productions | Official Website");
   assert.ok(CLOUDFLARE_HOME_SEO.description.includes("Nish AI Chat"));
   assert.ok(CLOUDFLARE_HOME_SEO.description.includes("Cloud Phone and Nish Chat are restricted to administrators"));
   assert.ok(homeSeoModule.includes("Nish Cloud Phone"));
