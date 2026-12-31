@@ -129,6 +129,72 @@ test("the authenticated API handler enables GitHub only on the website path, nev
   }
 });
 
+test("malformed provider JSON for a GitHub proposal is diagnosed before the connector or GitHub API is called", async () => {
+  const malformedArguments = String.raw`{"path":".github/workflows/temporary-cloudflare-tunnel.yml","content":"name: Temporary Tunnel\non:\n  workflow_dispatch:\njobs:\n  tunnel:\n    steps:\n      - run: echo "trycloudflare"\n"}`;
+  let executedTools = 0;
+  const requests = [];
+  const response = await createAIStreamResponse(streamOptions({
+    allowGitHubTools: true,
+    strictToolAllowlist: true,
+    providerToolsOverride: [githubEditTool],
+    githubToolImpl: async () => { executedTools++; return { ok: true }; },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (requests.length === 1) {
+        return providerResponse({ tool_calls: [{
+          id: "github-malformed-yaml",
+          type: "function",
+          function: { name: "github_propose_file_edit", arguments: malformedArguments },
+        }] }, "tool_calls");
+      }
+      const toolResult = JSON.parse(body.messages.find(message => message.role === "tool" && message.tool_call_id === "github-malformed-yaml").content);
+      assert.equal(toolResult.ok, false);
+      assert.match(toolResult.error, /malformed JSON.*no GitHub request was sent/i);
+      assert.match(toolResult.hint, /valid JSON.*quotes and newlines/i);
+      return providerResponse({ content: "The workflow preview was not created because the tool arguments were malformed." });
+    },
+  }));
+  const output = await response.text();
+  const events = serverEvents(output);
+  assert.equal(requests.length, 2);
+  assert.equal(executedTools, 0, "invalid provider JSON is rejected before the GitHub connector runs");
+  assert.ok(events.some(event => event.type === "tool" && event.name === "github_propose_file_edit" && event.state === "failed"));
+  assert.doesNotMatch(output, /trycloudflare/, "raw malformed arguments are not echoed into the browser stream");
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("last-resort GitHub failure text names the failed preview without exposing raw runtime diagnostics", async () => {
+  const requests = [];
+  const internalDiagnostic = "TypeError: internal-token-secret at /home/worker/functions/api/github.js:42";
+  const response = await createAIStreamResponse(streamOptions({
+    allowGitHubTools: true,
+    strictToolAllowlist: true,
+    providerToolsOverride: [githubEditTool],
+    githubToolImpl: async () => { throw new Error(internalDiagnostic); },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (requests.length === 1) return providerResponse({ tool_calls: [{
+        id: "github-internal-failure",
+        type: "function",
+        function: { name: "github_propose_file_edit", arguments: JSON.stringify({ path: ".github/workflows/temporary.yml", content: "name: Temporary\n" }) },
+      }] }, "tool_calls");
+      return providerResponse({ content: "" });
+    },
+  }));
+  const output = await response.text();
+  const events = serverEvents(output);
+  const content = events.filter(event => event.type === "content").map(event => event.delta || "").join("");
+  const failedEvent = events.find(event => event.type === "tool" && event.name === "github_propose_file_edit" && event.state === "failed");
+  assert.equal(requests.length, 3, "the ordinary completion and text-only synthesis pass both ran");
+  assert.match(content, /GitHub file preview failed: The tool could not complete safely\./);
+  assert.match(content, /No GitHub change was made because the preview was not created\./);
+  assert.doesNotMatch(output, /internal-token-secret|TypeError|\/home\/worker/);
+  assert.equal(failedEvent?.summary, "Failed · The tool could not complete safely.");
+  assert.equal(events.at(-1).type, "done");
+});
+
 test("direct API mode cannot expose or execute GitHub tools, even with a signed-in user and provider override", async () => {
   const requests = [];
   let executedTools = 0;

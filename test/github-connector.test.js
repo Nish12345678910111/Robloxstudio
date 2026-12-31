@@ -230,8 +230,13 @@ function successApiFetch({ writeFile, workflowYaml = DEFAULT_WORKFLOW_YAML, work
       return jsonResponse({ type: "file", name: "app.js", path: "src/app.js", sha: "c".repeat(40), size: Buffer.byteLength(text), encoding: "base64", content: Buffer.from(text).toString("base64") });
     }
     if (url.pathname === "/repos/octo-team/project/contents/src/app.js" && method === "PUT") {
-      writeFile?.(body);
+      writeFile?.(body, url);
       return jsonResponse({ content: { path: "src/app.js" }, commit: { sha: "d".repeat(40) } });
+    }
+    if (url.pathname.startsWith("/repos/octo-team/project/contents/") && method === "PUT") {
+      const path = decodeURIComponent(url.pathname.slice("/repos/octo-team/project/contents/".length));
+      writeFile?.(body, url);
+      return jsonResponse({ content: { path }, commit: { sha: "d".repeat(40) } });
     }
     return jsonResponse({ message: "not found" }, 404);
   };
@@ -243,13 +248,18 @@ function getCookieValue(header, name) {
   return match ? decodeURIComponent(match.slice(name.length + 1)) : "";
 }
 
-test("App JWT uses the private key server-side and installation tokens are single-repository scoped and redacted", async () => {
-  const jwt = createGitHubAppJwt(APP_ENV, 1_700_000_000_000);
+test("App JWT claims use current Unix seconds with a bounded GitHub-valid lifetime, and tokens remain scoped and redacted", async () => {
+  const fixedNow = 1_700_000_000_000;
+  const jwt = createGitHubAppJwt(APP_ENV, fixedNow);
   const [headerPart, payloadPart, signaturePart] = jwt.split(".");
   const header = JSON.parse(Buffer.from(headerPart, "base64url").toString("utf8"));
   const payload = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf8"));
   assert.deepEqual(header, { alg: "RS256", typ: "JWT" });
   assert.equal(payload.iss, APP_ENV.GITHUB_APP_CLIENT_ID);
+  assert.equal(payload.iat, Math.floor(fixedNow / 1_000) - 60, "iat is seconds, not the millisecond Date.now() value");
+  assert.equal(payload.exp, Math.floor(fixedNow / 1_000) + 480);
+  assert.ok(Number.isSafeInteger(payload.iat) && Number.isSafeInteger(payload.exp));
+  assert.ok(payload.iat > 1_000_000_000 && payload.exp < 10_000_000_000, "claims remain in the Unix-seconds range accepted by GitHub");
   assert.equal(payload.exp - payload.iat, 540);
   assert.equal(verifySignature("RSA-SHA256", Buffer.from(`${headerPart}.${payloadPart}`), publicKey, Buffer.from(signaturePart, "base64url")), true);
 
@@ -404,6 +414,26 @@ jobs:
   assert.equal(base.calls.some(call => call.url.pathname.endsWith("/dispatches") && call.method === "POST"), false, "no run starts if the inspected workflow changed after preview");
 });
 
+test("invalid GitHub branch refs and repository paths fail before any GitHub API call", async () => {
+  const mock = successApiFetch();
+  const { service } = serviceFixture({ fetchImpl: mock.fetchImpl });
+  const invalidBranches = [
+    ["github_propose_file_edit", { path: "src/app.js", content: "safe", branch: "feature/bad name" }],
+    ["github_propose_create_pull_request", { title: "Review", head: "feature/good", base: "/main" }],
+    ["github_read_file", { path: "README.md", ref: "release\\\\bad" }],
+  ];
+  for (const [name, args] of invalidBranches) {
+    await assert.rejects(() => service.executeTool(name, args, { userId: USER_ID }), error =>
+      error.code === "GITHUB_BRANCH_NAME_INVALID" && /Git-compatible name/i.test(error.message), name);
+  }
+  assert.equal(mock.calls.length, 0, "validation must precede installation-token exchange and repository requests");
+
+  await assert.rejects(() => service.executeTool("github_propose_file_edit", {
+    path: "/.github/workflows/invalid.yml", content: "name: invalid", branch: "main",
+  }, { userId: USER_ID }), error => error.code === "GITHUB_REPOSITORY_PATH_INVALID" && /Nested paths.*supported/i.test(error.message));
+  assert.equal(mock.calls.length, 0, "invalid paths are rejected before GitHub API calls too");
+});
+
 test("write tools only create previews until explicit approval and record the approving account", async () => {
   let clock = 1_700_000_000_000;
   let writtenBody = null;
@@ -435,6 +465,52 @@ test("write tools only create previews until explicit approval and record the ap
   assert.equal(store.audit[0].approvedAt.getTime(), clock);
   assert.equal(store.audit[0].outcome, "executed");
   assert.equal([...store.proposals.values()][0].status, "executed");
+});
+
+test("a realistic nested Cloudflare Quick Tunnel workflow survives proposal preview and GitHub JSON serialization", async () => {
+  let writtenBody = null;
+  let writtenUrl = null;
+  const workflow = [
+    "name: Temporary Cloudflare Quick Tunnel",
+    "on:",
+    "  workflow_dispatch:",
+    "    inputs:",
+    "      port:",
+    "        description: \"Local HTTP port to expose: quote-safe and user supplied\"",
+    "        required: true",
+    "        default: \"3000\"",
+    "jobs:",
+    "  tunnel:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - name: Start a temporary trycloudflare tunnel",
+    "        run: |",
+    "          cloudflared tunnel --url \"http://127.0.0.1:${{ inputs.port }}\"",
+    "          echo \"Cloudflare returns a random trycloudflare.com URL.\"",
+  ].join("\n") + "\n";
+  const mock = successApiFetch({ writeFile: (body, url) => { writtenBody = body; writtenUrl = url; } });
+  const store = new MemoryStore();
+  const { service } = serviceFixture({ store, fetchImpl: mock.fetchImpl });
+  const proposed = await service.executeTool("github_propose_file_edit", {
+    path: ".github/workflows/temporary-cloudflare-tunnel.yml",
+    content: workflow,
+    branch: "main",
+    message: "Add temporary trycloudflare workflow",
+  }, { userId: USER_ID });
+  assert.equal(proposed.ok, true);
+  assert.equal(proposed.uiProposal.target, ".github/workflows/temporary-cloudflare-tunnel.yml");
+  assert.equal(proposed.uiProposal.preview.after, workflow);
+  assert.equal(mock.calls.some(call => call.method === "PUT"), false, "a proposal never writes before explicit approval");
+
+  const approved = await service.decideProposal(USER_ID, proposed.approvalId, "approve");
+  assert.equal(approved.ok, true);
+  assert.equal(approved.status, "executed");
+  assert.equal(writtenUrl.pathname, "/repos/octo-team/project/contents/.github/workflows/temporary-cloudflare-tunnel.yml");
+  assert.equal(writtenBody.message, "Add temporary trycloudflare workflow");
+  assert.equal(Buffer.from(writtenBody.content, "base64").toString("utf8"), workflow,
+    "the entire JSON request body round-trips colons, quotes, expressions, and newlines without manual concatenation");
+  assert.equal(mock.calls.filter(call => call.method === "PUT").length, 1);
+  assert.equal(store.audit[0].target, ".github/workflows/temporary-cloudflare-tunnel.yml");
 });
 
 test("connect flow is one-time, account-bound, and stores no installation token", async () => {

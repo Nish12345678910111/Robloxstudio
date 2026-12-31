@@ -155,4 +155,5 @@ test("public GitHub and package lookups sanitize paths and summarize registry me
   const pypi = await runExtraBrowserTool("npm_pypi_package_lookup", { ecosystem: "pypi", package: "demo-package" }, deps);
   assert.match(pypi.content, /Demo PyPI/);
   await assert.rejects(runExtraBrowserTool("github_repo_info", { owner: "../private", repository: "x" }, deps), /simple public/);
+  await assert.rejects(runExtraBrowserTool("github_repo_info", { owner: "", repository: "x" }, deps), /Provide both a public GitHub owner and repository name.*selected-repository GitHub tools/i);
 });

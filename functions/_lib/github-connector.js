@@ -211,25 +211,79 @@ function normalizeRepository(row) {
 }
 
 function safeBranch(value, fallback = "") {
-  const branch = typeof value === "string" ? value.trim() : "";
-  if (!branch || branch.length > 150 || branch.startsWith("/") || branch.endsWith("/") || branch.endsWith(".")
+  const branch = typeof value === "string" ? value : "";
+  const invalid = !branch || branch.length > 150 || branch === "@"
+    || branch.startsWith("/") || branch.endsWith("/") || branch.endsWith(".")
     || branch.includes("..") || branch.includes("//") || branch.includes("@{")
-    || /[\u0000-\u0020\u007f~^:?*\\\[]/.test(branch) || branch.split("/").some(part => !part || part.startsWith(".") || part.endsWith(".lock"))) {
+    || /[\u0000-\u0020\u007f~^:?*\\\[]/.test(branch)
+    || branch.split("/").some(part => !part || part.startsWith(".") || part.endsWith(".lock"));
+  if (invalid) {
     if (fallback) return fallback;
-    throw new GitHubConnectorError("Branch name is invalid.");
+    throw new GitHubConnectorError(
+      "Branch name is invalid. Use a Git-compatible name up to 150 characters with no spaces, control characters, '..', '~', '^', ':', '?', '*', '[', backslashes, leading/trailing slashes, or path components that start with '.' or end with '.lock'.",
+      400,
+      "GITHUB_BRANCH_NAME_INVALID",
+    );
   }
   return branch;
 }
 
+const TOOL_BRANCH_FIELDS = Object.freeze({
+  github_read_file: ["ref"],
+  github_list_directory: ["ref"],
+  github_compare_refs: ["base", "head"],
+  github_list_commits: ["ref"],
+  github_get_workflow_dispatch_options: ["ref"],
+  github_list_workflow_runs: ["branch"],
+  github_propose_workflow_dispatch: ["ref"],
+  github_propose_file_edit: ["branch"],
+  github_propose_file_delete: ["branch"],
+  github_propose_create_branch: ["name", "from_branch"],
+  github_propose_create_pull_request: ["head", "base"],
+  github_propose_create_folder: ["branch"],
+});
+
+function validateRequestedToolBranches(name, args) {
+  for (const field of TOOL_BRANCH_FIELDS[name] || []) {
+    if (args?.[field] !== undefined) safeBranch(args[field]);
+  }
+}
+
+const TOOL_PATH_FIELDS = Object.freeze({
+  github_read_file: ["path"],
+  github_list_directory: ["path"],
+  github_list_commits: ["path"],
+  github_propose_file_edit: ["path"],
+  github_propose_file_delete: ["path"],
+  github_propose_create_folder: ["path"],
+});
+
+function validateRequestedToolPaths(name, args) {
+  for (const field of TOOL_PATH_FIELDS[name] || []) {
+    const allowEmpty = name === "github_list_directory" || name === "github_list_commits";
+    if (args?.[field] === undefined) {
+      if (allowEmpty) continue;
+      safeRepoPath(undefined);
+    }
+    if (args?.[field] === "" && allowEmpty) continue;
+    safeRepoPath(args[field], { allowEmpty });
+  }
+}
+
 function safeRepoPath(value, { allowEmpty = false } = {}) {
-  if (typeof value !== "string") throw new GitHubConnectorError("Repository path must be text.");
+  if (typeof value !== "string") throw new GitHubConnectorError("Repository path must be text.", 400, "GITHUB_REPOSITORY_PATH_INVALID");
   const path = value.trim().replaceAll("\\", "/");
   if (!path && allowEmpty) return "";
-  if (!path || path.length > 300 || path.startsWith("/") || /^[A-Za-z]:/.test(path)
-    || /[\u0000-\u001f\u007f]/.test(path)) throw new GitHubConnectorError("Repository path is invalid.");
-  const parts = path.split("/");
-  if (parts.some(part => !part || part === "." || part === "..")) throw new GitHubConnectorError("Repository path is invalid.");
-  return parts.join("/");
+  const invalid = !path || path.length > 300 || path.startsWith("/") || /^[A-Za-z]:/.test(path)
+    || /[\u0000-\u001f\u007f]/.test(path) || path.split("/").some(part => !part || part === "." || part === "..");
+  if (invalid) {
+    throw new GitHubConnectorError(
+      "Use a relative GitHub repository path up to 300 characters, with no leading slash, drive prefix, control characters, empty path segments, or '.'/'..' segments. Nested paths such as .github/workflows/example.yml are supported.",
+      400,
+      "GITHUB_REPOSITORY_PATH_INVALID",
+    );
+  }
+  return path;
 }
 
 function safeText(value, maximum, label, { allowEmpty = false } = {}) {
@@ -976,6 +1030,9 @@ export function createGitHubConnectorService({
 
   async function executeTool(name, args = {}, { userId, signal } = {}) {
     if (!GITHUB_CONNECTOR_TOOL_NAMES.has(name)) throw new GitHubConnectorError("Unknown GitHub connector tool.");
+    if (!args || typeof args !== "object" || Array.isArray(args)) throw new GitHubConnectorError("GitHub tool arguments must be a JSON object.", 400, "GITHUB_TOOL_ARGUMENTS_INVALID");
+    validateRequestedToolBranches(name, args);
+    validateRequestedToolPaths(name, args);
     const ownerId = await requireUserId(userId);
     const writing = GITHUB_WRITE_TOOL_NAMES.has(name);
     await rateLimit(ownerId, writing ? "write" : "read", writing ? 12 : 60);

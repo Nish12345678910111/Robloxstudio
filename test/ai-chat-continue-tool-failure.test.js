@@ -142,7 +142,8 @@ test("Continue after a successful search: a failed search retry still returns as
       "(omitted)",
     ], `Continue attempt ${attempt} gives the model an automatic pass and a text-only synthesis pass`);
     // …and when both produce nothing, the user still gets real assistant text.
-    assert.match(result.content, /Web search failed, so I couldn't verify current information/i, `Continue attempt ${attempt} must not end in silence`);
+    assert.match(result.content, /web search failed: Web search is temporarily unavailable/i, `Continue attempt ${attempt} must explain the actual failed step instead of ending in silence`);
+    assert.match(result.content, /Next step: Use another safe source or continue without unverified current information/i);
     assert.doesNotMatch(result.output, /private search backend detail/);
     assert.equal(result.events.some(event => event.type === "error"), false, `Continue attempt ${attempt} must not end with a terminal error event`);
     assert.equal(result.events.at(-1).type, "done");
@@ -196,7 +197,9 @@ test("a failed browser-tool result carried in on continuation also falls back to
   const events = parseEvents(await resumed.text());
   const content = events.filter(event => event.type === "content").map(event => event.delta || "").join("");
   assert.equal(continuationCalls, 2, "the continuation gets an automatic pass and a text-only synthesis pass");
-  assert.match(content, /couldn't finish using run virtual CLI/i);
+  assert.match(content, /browser command failed: File not found: src\/config\.js/i);
+  assert.match(content, /Inspect the workspace tree and use the actual configuration file path/i);
+  assert.doesNotMatch(content, /cat: src\/config\.js: No such file or directory/i, "raw stderr is not copied into the last-resort assistant response");
   assert.equal(events.some(event => event.type === "error"), false);
   assert.equal(events.at(-1).type, "done");
 });

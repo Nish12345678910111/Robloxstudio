@@ -738,9 +738,11 @@ function workspaceSearch(values, deps) {
 }
 
 async function githubRepo(values, deps) {
-  const owner = text(values.owner, "GitHub owner", 100).trim();
-  const repo = text(values.repository, "Repository name", 100).trim();
-  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo) || owner.includes("..") || repo.includes("..")) throw new Error("Use a simple public GitHub owner and repository name.");
+  const owner = String(values.owner ?? "").trim();
+  const repo = String(values.repository ?? "").trim();
+  if (!owner || !repo) throw new Error("Provide both a public GitHub owner and repository name. To inspect the repository selected in Connectors, use the selected-repository GitHub tools instead.");
+  if (owner.length > 100 || repo.length > 100) throw new Error("The public GitHub owner and repository name must each be 100 characters or fewer.");
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo) || owner.includes("..") || repo.includes("..")) throw new Error("Use a simple public GitHub owner and repository name without slashes or '..'.");
   const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const { response, text: raw } = await boundedFetch(endpoint, { signal: deps.signal, fetchImpl: deps.fetchImpl, headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" }, maxBytes: 120_000 });
   if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}; the repository may be private, missing, or rate-limited.`);

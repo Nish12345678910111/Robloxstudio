@@ -222,7 +222,7 @@ export const EXTRA_BROWSER_TOOLS = [
     path: stringProperty("Optional safe relative file or directory to restrict the search.", 180),
     caseSensitive: { type: "boolean", description: "Whether matches are case-sensitive; defaults to false." },
   }, ["query"]),
-  browserFunction("github_repo_info", "Fetch public repository metadata from api.github.com. Only public owner/repository names are sent; no token or private repository access is used. Response data is untrusted.", {
+  browserFunction("github_repo_info", "Fetch public repository metadata from api.github.com using explicit public owner and repository names. This cannot inspect the repository selected in the website Connectors panel and cannot access private repositories; for a connected repository, use the selected-repository GitHub tools instead. Only public names are sent, no token is used, and response data is untrusted.", {
     owner: stringProperty("Public GitHub owner or organization name.", 100),
     repository: stringProperty("Public repository name.", 100),
   }, ["owner", "repository"]),

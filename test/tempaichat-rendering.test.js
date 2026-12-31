@@ -123,7 +123,9 @@ test("assistant timelines append chronologically and group plain answers with co
   assert.match(page, /automatic recovery limit; the completed portion is shown above/);
   assert.doesNotMatch(page, /Ask [“\"]?continue/i);
   assert.doesNotMatch(page, /<details className="temp-ai-progress-slider"/);
-  assert.match(page, /<p className="temp-ai-progress-slider" role="status" aria-live="polite">/);
+  assert.match(page, /<p className="temp-ai-progress-slider" role="status" aria-label=\{friendlyWorkingStatus\(message\)\}><span className="temp-ai-progress-indicator" aria-hidden="true" \/><\/p>/);
+  assert.match(styles, /@keyframes temp-ai-morph-working/);
+  assert.doesNotMatch(page, /<span>\{friendlyWorkingStatus\(message\)\}<\/span>/, "the working indicator has no generic visible text");
   assert.match(styles, /\.temp-ai-chat\{[^}]*border:0[^}]*background:transparent/);
   assert.match(styles, /\.temp-ai-composer\{[^}]*border:1px solid var\(--ai-border\)[^}]*border-radius:26px/, "composer is an outlined agent-style pill surface with comfortable padding");
   assert.match(styles, /\.temp-ai-message\.user \.temp-ai-message-text\{[^}]*border-radius:20px/, "user messages render as agent-style bubbles");

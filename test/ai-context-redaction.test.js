@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { redactCredentialContext } from "../functions/_lib/ai-context-redaction.js";
+import { redactCredentialContext, sanitizeUserFacingToolDiagnostic } from "../functions/_lib/ai-context-redaction.js";
 
 test("credential context redaction masks assignment values and complete Authorization headers", () => {
   const source = [
@@ -46,4 +46,12 @@ test("ordinary prose and non-secret values remain unchanged", () => {
   const ordinary = "The project is ready for review; owner: Ada; status: complete.";
   assert.equal(redactCredentialContext(ordinary), ordinary);
   assert.equal(redactCredentialContext("API_KEY"), "API_KEY");
+});
+
+test("user-facing tool diagnostics retain actionable guidance but hide credentials and runtime internals", () => {
+  assert.equal(sanitizeUserFacingToolDiagnostic("Use a Git-compatible branch name with no spaces."), "Use a Git-compatible branch name with no spaces.");
+  assert.equal(sanitizeUserFacingToolDiagnostic("API_KEY=private-tool-secret-value"), "The tool could not be completed safely.");
+  assert.equal(sanitizeUserFacingToolDiagnostic("TypeError: connect failed at /home/worker/server.js:42"), "The tool could not be completed safely.");
+  assert.equal(sanitizeUserFacingToolDiagnostic("No such file: config.json", { maxLength: 14 }), "No such file:");
+  assert.equal(sanitizeUserFacingToolDiagnostic("", { fallback: "" }), "");
 });
