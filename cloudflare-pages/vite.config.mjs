@@ -181,15 +181,30 @@ async function verifyStaticSeoRoutes() {
       throw new Error(`Open Graph or Twitter metadata mismatch for ${route}`);
     }
 
-    if (toolRoutes.has(route)) {
+    if (toolRoutes.has(route) || route === "/home") {
       const jsonLdPrefix = '<script id="nish-seo-jsonld" type="application/ld+json">';
       const jsonLdStart = html.indexOf(jsonLdPrefix);
       const jsonLdEnd = jsonLdStart < 0 ? -1 : html.indexOf("</script>", jsonLdStart + jsonLdPrefix.length);
       let graph;
       try { graph = JSON.parse(jsonLdEnd < 0 ? "null" : html.slice(jsonLdStart + jsonLdPrefix.length, jsonLdEnd)); }
-      catch { throw new Error(`Invalid JSON-LD for tool route ${route}`); }
+      catch { throw new Error(`Invalid JSON-LD for indexed route ${route}`); }
       const nodes = Array.isArray(graph?.["@graph"]) ? graph["@graph"] : [graph];
-      if (!nodes.some(node => node?.["@type"] === "SoftwareApplication" || node?.["@type"] === "WebApplication" || (Array.isArray(node?.["@type"]) && node["@type"].some(type => type === "SoftwareApplication" || type === "WebApplication")))) {
+      if (route === "/home") {
+        const website = nodes.find(node => node?.["@type"] === "WebSite");
+        const organization = nodes.find(node => node?.["@type"] === "Organization");
+        if (website?.name !== metadata.siteName || website?.url !== metadata.canonical
+          || website?.publisher?.["@id"] !== organization?.["@id"]
+          || organization?.name !== metadata.siteName || organization?.url !== metadata.canonical) {
+          throw new Error("Cloudflare homepage must publish consistent Nish Productions WebSite and Organization JSON-LD");
+        }
+        if (metaValue("name", "application-name") !== "Nish Productions"
+          || !html.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any" />')) {
+          throw new Error("Cloudflare homepage is missing Nish Productions application identity or its branded favicon");
+        }
+        const icon = await readFile(path.join(outputDirectory, "favicon.svg"), "utf8");
+        if (!icon.includes("<title>Nish Productions</title>")) throw new Error("The published favicon must identify Nish Productions");
+      }
+      if (toolRoutes.has(route) && !nodes.some(node => node?.["@type"] === "SoftwareApplication" || node?.["@type"] === "WebApplication" || (Array.isArray(node?.["@type"]) && node["@type"].some(type => type === "SoftwareApplication" || type === "WebApplication")))) {
         throw new Error(`Tool route ${route} is missing SoftwareApplication/WebApplication JSON-LD`);
       }
     }
