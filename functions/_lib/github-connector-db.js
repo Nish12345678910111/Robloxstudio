@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { randomUUID } from "node:crypto";
 import { getPostgresPoolRegistry } from "./postgres-pools.js";
 
 const pools = getPostgresPoolRegistry("github");
@@ -51,6 +52,16 @@ const DDL = [
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     revoked_at TIMESTAMPTZ
   )`,
+  `CREATE TABLE IF NOT EXISTS nish_github.repository_permissions (
+    owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    installation_id BIGINT NOT NULL CHECK (installation_id > 0),
+    repository_id BIGINT NOT NULL CHECK (repository_id > 0),
+    repository_full_name TEXT NOT NULL CHECK (char_length(repository_full_name) BETWEEN 3 AND 202),
+    default_branch TEXT NOT NULL DEFAULT 'main' CHECK (char_length(default_branch) BETWEEN 1 AND 150),
+    granted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner_user_id,installation_id,repository_id)
+  )`,
+  "CREATE INDEX IF NOT EXISTS nish_github_repository_permissions_name_idx ON nish_github.repository_permissions(owner_user_id,installation_id,lower(repository_full_name))",
   `CREATE TABLE IF NOT EXISTS nish_github.connect_states (
     state_hash TEXT PRIMARY KEY CHECK (state_hash ~ '^[0-9a-f]{64}$'),
     owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
@@ -78,6 +89,24 @@ const DDL = [
   )`,
   "ALTER TABLE nish_github.write_proposals DROP CONSTRAINT IF EXISTS write_proposals_action_check",
   "ALTER TABLE nish_github.write_proposals ADD CONSTRAINT write_proposals_action_check CHECK (action IN ('file_edit','file_delete','create_branch','create_pull_request','issue_comment','create_folder','workflow_dispatch'))",
+  "ALTER TABLE nish_github.write_proposals ADD COLUMN IF NOT EXISTS decision TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE nish_github.write_proposals ADD COLUMN IF NOT EXISTS decided_by_user_id UUID REFERENCES public.users_cloudphone(id) ON DELETE SET NULL",
+  "ALTER TABLE nish_github.write_proposals ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ",
+  "ALTER TABLE nish_github.write_proposals DROP CONSTRAINT IF EXISTS write_proposals_decision_check",
+  "ALTER TABLE nish_github.write_proposals ADD CONSTRAINT write_proposals_decision_check CHECK (decision IN ('','allow_once','deny','always_approve','automatic'))",
+  `CREATE TABLE IF NOT EXISTS nish_github.write_policies (
+    id UUID PRIMARY KEY,
+    owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    installation_id BIGINT NOT NULL CHECK (installation_id > 0),
+    repository_id BIGINT NOT NULL CHECK (repository_id > 0),
+    repository_full_name TEXT NOT NULL CHECK (char_length(repository_full_name) BETWEEN 3 AND 202),
+    action TEXT NOT NULL CHECK (action IN ('file_edit','file_delete','create_branch','create_pull_request','issue_comment','create_folder','workflow_dispatch')),
+    target TEXT NOT NULL CHECK (char_length(target) BETWEEN 1 AND 300),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (owner_user_id,installation_id,repository_id,action,target)
+  )`,
+  "CREATE INDEX IF NOT EXISTS nish_github_write_policies_owner_idx ON nish_github.write_policies(owner_user_id,updated_at DESC)",
   "CREATE INDEX IF NOT EXISTS nish_github_write_proposals_owner_status_idx ON nish_github.write_proposals(owner_user_id,status,created_at DESC)",
   "CREATE INDEX IF NOT EXISTS nish_github_write_proposals_expiry_idx ON nish_github.write_proposals(expires_at) WHERE status='pending'",
   `CREATE TABLE IF NOT EXISTS nish_github.audit_log (
@@ -184,10 +213,12 @@ function mapProposal(row) {
     payload: row.payload && typeof row.payload === "object" ? row.payload : {},
     preview: row.preview && typeof row.preview === "object" ? row.preview : {},
     status: String(row.status),
+    decision: String(row.decision || ""),
     resultSummary: String(row.result_summary || ""),
     createdAt: row.created_at ?? null,
     expiresAt: row.expires_at ?? null,
     approvedAt: row.approved_at ?? null,
+    decidedAt: row.decided_at ?? null,
     executedAt: row.executed_at ?? null,
   };
 }
@@ -202,6 +233,47 @@ export const githubConnectorStore = Object.freeze({
     await query(env, `DELETE FROM nish_github.connect_states WHERE expires_at <= now()
       OR state_hash IN (SELECT state_hash FROM nish_github.connect_states WHERE owner_user_id=$1 ORDER BY created_at DESC OFFSET 5)`, [ownerUserId]);
     await query(env, "INSERT INTO nish_github.connect_states(state_hash,owner_user_id,expires_at) VALUES($1,$2,$3)", [stateHash, ownerUserId, timestampDate(expiresAt, "GitHub connect-state expiry")]);
+  },
+
+  async listRepositoryPermissions(ownerUserId, installationId, env) {
+    const { rows } = await query(env, `SELECT repository_id,repository_full_name,default_branch,granted_at
+      FROM nish_github.repository_permissions WHERE owner_user_id=$1 AND installation_id=$2
+      ORDER BY lower(repository_full_name) LIMIT 1_000`, [ownerUserId, installationId]);
+    return rows.map(row => ({
+      id: String(row.repository_id),
+      fullName: String(row.repository_full_name),
+      defaultBranch: String(row.default_branch || "main"),
+      grantedAt: row.granted_at ?? null,
+    }));
+  },
+
+  async saveRepositoryPermission(ownerUserId, installationId, repository, env) {
+    const { rows } = await query(env, `INSERT INTO nish_github.repository_permissions
+      (owner_user_id,installation_id,repository_id,repository_full_name,default_branch)
+      VALUES($1,$2,$3,$4,$5)
+      ON CONFLICT(owner_user_id,installation_id,repository_id) DO UPDATE SET
+        repository_full_name=EXCLUDED.repository_full_name,default_branch=EXCLUDED.default_branch,granted_at=now()
+      RETURNING repository_id,repository_full_name,default_branch,granted_at`,
+    [ownerUserId, installationId, repository.id, repository.fullName, repository.defaultBranch || "main"]);
+    const row = rows[0];
+    return row ? { id: String(row.repository_id), fullName: String(row.repository_full_name), defaultBranch: String(row.default_branch || "main"), grantedAt: row.granted_at ?? null } : null;
+  },
+
+  async removeRepositoryPermission(ownerUserId, installationId, repositoryId, env) {
+    const { rows } = await query(env, `DELETE FROM nish_github.repository_permissions
+      WHERE owner_user_id=$1 AND installation_id=$2 AND repository_id=$3 RETURNING repository_id`, [ownerUserId, installationId, repositoryId]);
+    return Boolean(rows[0]);
+  },
+
+  async isRepositoryAuthorized(ownerUserId, installationId, repositoryId, env) {
+    const { rows } = await query(env, `SELECT 1 FROM nish_github.installations i
+      WHERE i.owner_user_id=$1 AND i.installation_id=$2 AND i.status='active' AND i.selected_repository_id=$3
+      UNION ALL
+      SELECT 1 FROM nish_github.repository_permissions p JOIN nish_github.installations i
+        ON i.owner_user_id=p.owner_user_id AND i.installation_id=p.installation_id
+      WHERE p.owner_user_id=$1 AND p.installation_id=$2 AND p.repository_id=$3 AND i.status='active' LIMIT 1`,
+    [ownerUserId, installationId, repositoryId]);
+    return Boolean(rows[0]);
   },
 
   async getConnectState(stateHash, env, now = Date.now()) {
@@ -282,7 +354,8 @@ export const githubConnectorStore = Object.freeze({
     try {
       await client.query("BEGIN");
       await client.query("SELECT owner_user_id FROM nish_github.installations WHERE owner_user_id=$1 FOR UPDATE", [ownerUserId]);
-      await client.query("UPDATE nish_github.write_proposals SET status='cancelled',payload='{}'::jsonb,preview='{}'::jsonb WHERE owner_user_id=$1 AND status='pending'", [ownerUserId]);
+      await client.query("UPDATE nish_github.write_proposals SET status='cancelled',decision='deny',decided_by_user_id=$1,decided_at=now(),payload='{}'::jsonb,preview='{}'::jsonb WHERE owner_user_id=$1 AND status='pending'", [ownerUserId]);
+      await client.query("DELETE FROM nish_github.write_policies WHERE owner_user_id=$1", [ownerUserId]);
       const { rowCount } = await client.query("DELETE FROM nish_github.installations WHERE owner_user_id=$1", [ownerUserId]);
       await client.query("COMMIT");
       return safeCount(rowCount) > 0;
@@ -302,9 +375,18 @@ export const githubConnectorStore = Object.freeze({
       const installed = await client.query(`SELECT installation_id,status,selected_repository_id
         FROM nish_github.installations WHERE owner_user_id=$1 FOR UPDATE`, [proposal.ownerUserId]);
       const activeInstallation = installed.rows[0];
+      let explicitlyAllowed = false;
+      if (activeInstallation && activeInstallation.status === "active"
+        && String(activeInstallation.installation_id) === String(proposal.installationId)
+        && String(activeInstallation.selected_repository_id || "") !== String(proposal.repositoryId)) {
+        const grant = await client.query(`SELECT repository_id FROM nish_github.repository_permissions
+          WHERE owner_user_id=$1 AND installation_id=$2 AND repository_id=$3 FOR UPDATE`,
+        [proposal.ownerUserId, proposal.installationId, proposal.repositoryId]);
+        explicitlyAllowed = Boolean(grant.rows[0]);
+      }
       if (!activeInstallation || activeInstallation.status !== "active"
         || String(activeInstallation.installation_id) !== String(proposal.installationId)
-        || String(activeInstallation.selected_repository_id || "") !== String(proposal.repositoryId)) {
+        || (String(activeInstallation.selected_repository_id || "") !== String(proposal.repositoryId) && !explicitlyAllowed)) {
         const error = new Error("The selected GitHub repository changed before the preview could be saved.");
         error.code = "GITHUB_REPOSITORY_CHANGED";
         throw error;
@@ -345,7 +427,8 @@ export const githubConnectorStore = Object.freeze({
     return rows.map(mapProposal);
   },
 
-  async claimProposal(ownerUserId, proposalId, now, env) {
+  async claimProposal(ownerUserId, proposalId, now, env, options = {}) {
+    const decision = ["allow_once", "always_approve", "automatic"].includes(options?.decision) ? options.decision : "allow_once";
     await ensureGitHubConnectorSchema(env);
     const client = await poolFor(env).connect();
     try {
@@ -369,20 +452,44 @@ export const githubConnectorStore = Object.freeze({
         await client.query("COMMIT");
         return { proposal: { ...proposal, status: "expired" }, reason: "expired" };
       }
+      let explicitlyAllowed = false;
+      if (installation && installation.status === "active" && String(installation.installation_id) === proposal.installationId
+        && String(installation.selected_repository_id || "") !== proposal.repositoryId) {
+        const grant = await client.query(`SELECT repository_id FROM nish_github.repository_permissions
+          WHERE owner_user_id=$1 AND installation_id=$2 AND repository_id=$3 FOR UPDATE`, [ownerUserId, proposal.installationId, proposal.repositoryId]);
+        explicitlyAllowed = Boolean(grant.rows[0]);
+      }
       if (!installation || installation.status !== "active" || String(installation.installation_id) !== proposal.installationId
-        || String(installation.selected_repository_id || "") !== proposal.repositoryId) {
+        || (String(installation.selected_repository_id || "") !== proposal.repositoryId && !explicitlyAllowed)) {
         await client.query("COMMIT");
         return { proposal, reason: "repository_changed" };
       }
-      const approvedAt = new Date(Number(now));
-      await client.query(`UPDATE nish_github.write_proposals SET status='executing',approved_at=$3,approved_by_user_id=$1
-        WHERE owner_user_id=$1 AND id=$2 AND status='pending'`, [ownerUserId, proposalId, approvedAt]);
+      if (decision === "automatic") {
+        const policy = await client.query(`SELECT id FROM nish_github.write_policies
+          WHERE owner_user_id=$1 AND installation_id=$2 AND repository_id=$3 AND action=$4 AND target=$5 FOR UPDATE`,
+        [ownerUserId, proposal.installationId, proposal.repositoryId, proposal.action, proposal.target]);
+        if (!policy.rows[0]) {
+          await client.query("COMMIT");
+          return { proposal, reason: "policy_missing" };
+        }
+      }
+      const decidedAt = new Date(Number(now));
+      if (decision === "always_approve") {
+        await client.query(`INSERT INTO nish_github.write_policies
+          (id,owner_user_id,installation_id,repository_id,repository_full_name,action,target,created_at,updated_at)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8)
+          ON CONFLICT(owner_user_id,installation_id,repository_id,action,target) DO UPDATE SET updated_at=EXCLUDED.updated_at`,
+        [randomUUID(), ownerUserId, proposal.installationId, proposal.repositoryId, proposal.repository, proposal.action, proposal.target, decidedAt]);
+      }
+      await client.query(`UPDATE nish_github.write_proposals SET status='executing',approved_at=$3,approved_by_user_id=$1,
+        decision=$4,decided_by_user_id=$1,decided_at=$3
+        WHERE owner_user_id=$1 AND id=$2 AND status='pending'`, [ownerUserId, proposalId, decidedAt, decision]);
       await client.query(`INSERT INTO nish_github.audit_log
         (owner_user_id,approved_by_user_id,proposal_id,installation_id,repository_id,repository_full_name,action,target,approved_at,outcome)
         VALUES($1,$1,$2,$3,$4,$5,$6,$7,$8,'approved')`, [ownerUserId, proposalId, proposal.installationId, proposal.repositoryId,
-        proposal.repository, proposal.action, proposal.target, approvedAt]);
+        proposal.repository, proposal.action, proposal.target, decidedAt]);
       await client.query("COMMIT");
-      return { proposal: { ...proposal, status: "executing", approvedAt }, reason: "claimed" };
+      return { proposal: { ...proposal, status: "executing", decision, approvedAt: decidedAt, decidedAt }, reason: "claimed" };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;
@@ -409,9 +516,29 @@ export const githubConnectorStore = Object.freeze({
     } finally { client.release(); }
   },
 
-  async cancelProposal(ownerUserId, proposalId, env) {
-    const { rows } = await query(env, `UPDATE nish_github.write_proposals SET status='cancelled',payload='{}'::jsonb,preview='{}'::jsonb
-      WHERE owner_user_id=$1 AND id=$2 AND status='pending' RETURNING id`, [ownerUserId, proposalId]);
+  async cancelProposal(ownerUserId, proposalId, env, now = Date.now()) {
+    const { rows } = await query(env, `UPDATE nish_github.write_proposals SET status='cancelled',decision='deny',
+      decided_by_user_id=$1,decided_at=$3,result_summary='Denied by the signed-in user; no GitHub change was made.',payload='{}'::jsonb,preview='{}'::jsonb
+      WHERE owner_user_id=$1 AND id=$2 AND status='pending' RETURNING id`, [ownerUserId, proposalId, new Date(Number(now))]);
+    return Boolean(rows[0]);
+  },
+
+  async getWritePolicy(ownerUserId, installationId, repositoryId, action, target, env) {
+    const { rows } = await query(env, `SELECT id,repository_full_name,action,target,created_at,updated_at
+      FROM nish_github.write_policies WHERE owner_user_id=$1 AND installation_id=$2 AND repository_id=$3 AND action=$4 AND target=$5 LIMIT 1`,
+    [ownerUserId, installationId, repositoryId, action, target]);
+    const row = rows[0];
+    return row ? { id: String(row.id), repository: String(row.repository_full_name), action: String(row.action), target: String(row.target), createdAt: row.created_at ?? null, updatedAt: row.updated_at ?? null } : null;
+  },
+
+  async listWritePolicies(ownerUserId, env) {
+    const { rows } = await query(env, `SELECT id,repository_full_name,action,target,created_at,updated_at
+      FROM nish_github.write_policies WHERE owner_user_id=$1 ORDER BY updated_at DESC LIMIT 100`, [ownerUserId]);
+    return rows.map(row => ({ id: String(row.id), repository: String(row.repository_full_name), action: String(row.action), target: String(row.target), createdAt: row.created_at ?? null, updatedAt: row.updated_at ?? null }));
+  },
+
+  async removeWritePolicy(ownerUserId, policyId, env) {
+    const { rows } = await query(env, "DELETE FROM nish_github.write_policies WHERE owner_user_id=$1 AND id=$2 RETURNING id", [ownerUserId, policyId]);
     return Boolean(rows[0]);
   },
 

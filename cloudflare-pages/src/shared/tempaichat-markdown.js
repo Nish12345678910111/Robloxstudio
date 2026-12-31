@@ -52,7 +52,8 @@ function parseSelectableQuestion(source) {
     type: "question",
     prompt,
     options,
-    allowCustomAnswer: value.allowCustomAnswer === true,
+    allowMultiple: value.allowMultiple !== false && value.multipleSelection !== false,
+    allowCustomAnswer: true,
     ...(typeof value.customAnswerLabel === "string" && value.customAnswerLabel.trim()
       ? { customAnswerLabel: cleanRichText(value.customAnswerLabel, 60) }
       : {}),

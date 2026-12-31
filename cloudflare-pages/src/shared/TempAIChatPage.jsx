@@ -25,6 +25,7 @@ import { NISH_AI_PROMPT_HANDOFF_HASH_PREFIX, buildNishPromptHandoffLoginNext, re
 import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import GitHubConnectorsPanel from "./GitHubConnectorsPanel.jsx";
 import GitHubApprovalPreview from "./GitHubApprovalPreview.jsx";
+import VercelApprovalPreview from "./VercelApprovalPreview.jsx";
 import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
 import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 import "./tempaichat.css";
@@ -495,32 +496,51 @@ function DataTableBlock({ block, onOpenFileLink }) {
 }
 
 function SelectableQuestionBlock({ block, onSelectAnswer }) {
+  const [selected, setSelected] = useState([]);
   const [customAnswer, setCustomAnswer] = useState("");
   const [status, setStatus] = useState("");
   const customAnswerId = useId();
-  const choose = answer => {
-    const value = String(answer || "").trim().slice(0, 8_000);
-    if (!value || typeof onSelectAnswer !== "function") return;
-    if (onSelectAnswer(value) === false) return;
-    setStatus("Added to the message box. Review your answer, then choose Send.");
+  const isDisabled = typeof onSelectAnswer !== "function";
+  const toggleOption = option => {
+    setStatus("");
+    setSelected(current => current.includes(option)
+      ? current.filter(value => value !== option)
+      : block.allowMultiple ? [...current, option] : [option]);
   };
-  return <section className="temp-ai-question-card" aria-label="Selectable question">
+  const submit = event => {
+    event?.preventDefault?.();
+    const selectedOptions = block.options.filter(option => selected.includes(option));
+    const custom = customAnswer.trim();
+    const parts = [];
+    if (selectedOptions.length) parts.push(`Selected: ${selectedOptions.join("; ")}`);
+    if (custom) parts.push(parts.length ? `Additional details: ${custom}` : custom);
+    const answer = parts.join("\n").trim().slice(0, 8_000);
+    if (!answer || isDisabled) return;
+    if (onSelectAnswer(answer) === false) return;
+    setStatus("Follow-up submitted.");
+  };
+  return <section className="temp-ai-question-card" aria-label="AI follow-up question">
     <h3>{block.prompt}</h3>
+    <p className="temp-ai-question-hint">{block.allowMultiple ? "Choose any that fit, add context, then send." : "Choose one, add context, then send."}</p>
     <div className="temp-ai-question-options" role="group" aria-label="Answer options">
-      {block.options.map((option, index) => <button key={`option-${index}`} type="button" disabled={!onSelectAnswer} onClick={() => choose(option)}>{option}</button>)}
+      {block.options.map((option, index) => {
+        const pressed = selected.includes(option);
+        return <button key={`option-${index}`} type="button" className={pressed ? "is-selected" : ""} aria-pressed={pressed} disabled={isDisabled} onClick={() => toggleOption(option)}><span aria-hidden="true">{pressed ? "✓" : ""}</span>{option}</button>;
+      })}
     </div>
-    {block.allowCustomAnswer && <form className="temp-ai-question-custom" onSubmit={event => { event.preventDefault(); choose(customAnswer); }}>
-      <label htmlFor={customAnswerId}>{block.customAnswerLabel || "Or write your own answer"}</label>
-      <div><input
+    <form className="temp-ai-question-custom" onSubmit={submit}>
+      <label htmlFor={customAnswerId}>{block.customAnswerLabel || "Your answer or extra details"} <small>(optional if you chose an option)</small></label>
+      <textarea
         id={customAnswerId}
-        type="text"
-        maxLength={500}
+        rows={3}
+        maxLength={1_000}
         value={customAnswer}
-        onChange={event => setCustomAnswer(event.target.value)}
-        placeholder="Type a custom answer"
-        disabled={!onSelectAnswer}
-      /><button type="submit" disabled={!onSelectAnswer || !customAnswer.trim()}>Use answer</button></div>
-    </form>}
+        onChange={event => { setCustomAnswer(event.target.value); setStatus(""); }}
+        placeholder="Add a detail, constraint, or your own answer"
+        disabled={isDisabled}
+      />
+      <button type="submit" disabled={isDisabled || (!selected.length && !customAnswer.trim())}>Send answer <span aria-hidden="true">↑</span></button>
+    </form>
     {status && <p className="temp-ai-question-status" role="status" aria-live="polite">{status}</p>}
   </section>;
 }
@@ -976,6 +996,9 @@ export default function TempAIChatPage() {
   const [githubApprovals, setGitHubApprovals] = useState([]);
   const [githubApprovalBusyId, setGitHubApprovalBusyId] = useState("");
   const [githubApprovalNotice, setGitHubApprovalNotice] = useState("");
+  const [vercelApprovals, setVercelApprovals] = useState([]);
+  const [vercelApprovalBusyId, setVercelApprovalBusyId] = useState("");
+  const [vercelApprovalNotice, setVercelApprovalNotice] = useState("");
   const [chatMenuId, setChatMenuId] = useState("");
   const [chatDialog, setChatDialog] = useState(null);
   const [chatTitleDraft, setChatTitleDraft] = useState("");
@@ -1028,8 +1051,10 @@ export default function TempAIChatPage() {
     setAccountStatus("guest");
     setGitHubStatus(null);
     setGitHubApprovals([]);
+    setVercelApprovals([]);
     setGitHubConnectorsOpen(false);
     setGitHubApprovalBusyId("");
+    setVercelApprovalBusyId("");
     chatsRef.current = [];
     messagesRef.current = [];
     activeChatRef.current = null;
@@ -1057,6 +1082,53 @@ export default function TempAIChatPage() {
     } catch { /* Pending approvals are refreshed again when Connectors is opened. */ }
   }, []);
 
+  const refreshVercelApprovals = useCallback(async () => {
+    try {
+      const response = await fetch("/api/vercel/approvals", { cache: "no-store", credentials: "same-origin" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (response.status === 401) return;
+        throw new Error(typeof data.error === "string" ? data.error : "Vercel approvals could not be loaded.");
+      }
+      setVercelApprovals(Array.isArray(data.proposals) ? data.proposals.slice(0, 10) : []);
+    } catch { /* Approval cards refresh when the Connectors panel is reopened. */ }
+  }, []);
+
+  async function decideVercelApproval(proposalId, decision, environmentValue) {
+    const id = String(proposalId || "");
+    if (!id || vercelApprovalBusyId) return;
+    setVercelApprovalBusyId(id);
+    setVercelApprovalNotice("");
+    try {
+      const response = await fetch("/api/vercel/approvals", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ proposalId: id, decision, ...(typeof environmentValue === "string" ? { environmentValue } : {}) }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      if (data.status) {
+        const settled = ["executed", "failed", "cancelled", "expired", "executing"].includes(data.status);
+        setVercelApprovals(current => current.map(proposal => proposal.id === id
+          ? { ...proposal, status: data.status, ...(data.decision ? { decision: data.decision } : {}), ...(data.summary ? { resultSummary: data.summary } : {}), ...(data.error ? { resultSummary: data.error } : {}) }
+          : proposal));
+        if (data.ok === true) setVercelApprovalNotice(data.summary || (decision === "deny" ? "Vercel change denied." : "Approved Vercel action completed."));
+        else if (data.error) setVercelApprovalNotice(data.error);
+        if (!response.ok && !settled) throw new Error(data.error || "The Vercel approval could not be completed.");
+        void refreshVercelApprovals();
+        return;
+      }
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "The Vercel approval could not be completed.");
+      void refreshVercelApprovals();
+    } catch (reason) {
+      setVercelApprovalNotice(reason?.message || "The Vercel approval could not be completed.");
+      void refreshVercelApprovals();
+    } finally { setVercelApprovalBusyId(""); }
+  }
+
   async function decideGitHubApproval(proposalId, decision) {
     const id = String(proposalId || "");
     if (!id || githubApprovalBusyId) return;
@@ -1076,7 +1148,7 @@ export default function TempAIChatPage() {
       if (data.status) {
         const settled = ["executed", "failed", "cancelled", "expired", "executing"].includes(data.status);
         setGitHubApprovals(current => current.map(proposal => proposal.id === id
-          ? { ...proposal, status: data.status, ...(data.summary ? { resultSummary: data.summary } : {}), ...(data.error ? { resultSummary: data.error } : {}) }
+          ? { ...proposal, status: data.status, ...(data.decision ? { decision: data.decision } : {}), ...(data.summary ? { resultSummary: data.summary } : {}), ...(data.error ? { resultSummary: data.error } : {}) }
           : proposal));
         if (data.ok === true) setGitHubApprovalNotice(data.summary || (decision === "approve" ? "Approved GitHub action completed." : "GitHub proposal cancelled."));
         else if (data.error) setGitHubApprovalNotice(data.error);
@@ -1184,10 +1256,12 @@ export default function TempAIChatPage() {
   useEffect(() => {
     if (!account?.id) {
       setGitHubApprovals([]);
+      setVercelApprovals([]);
       return;
     }
     void refreshGitHubApprovals();
-  }, [account?.id, refreshGitHubApprovals]);
+    void refreshVercelApprovals();
+  }, [account?.id, refreshGitHubApprovals, refreshVercelApprovals]);
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -1854,7 +1928,12 @@ export default function TempAIChatPage() {
             const proposal = event.proposal;
             if (!proposal || typeof proposal.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(proposal.id)) return;
             setGitHubApprovals(current => [proposal, ...current.filter(item => item.id !== proposal.id)].slice(0, 10));
-            setGitHubApprovalNotice("A GitHub write preview is ready. Review it below; nothing changes until you approve.");
+            setGitHubApprovalNotice(proposal.decision === "automatic" ? "This GitHub action ran under a saved exact-action/target rule." : "A GitHub write preview is ready. Nothing changes until you approve it.");
+          } else if (event.type === "vercel_proposal") {
+            const proposal = event.proposal;
+            if (!proposal || typeof proposal.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(proposal.id)) return;
+            setVercelApprovals(current => [proposal, ...current.filter(item => item.id !== proposal.id)].slice(0, 10));
+            setVercelApprovalNotice(proposal.decision === "automatic" ? "This Vercel action ran under a saved exact-action/target rule." : "A Vercel write preview is ready. No Vercel change occurs until you approve it.");
           } else if (event.type === "tool") {
             closeTimelinePhase();
             const name = event.name;
@@ -2148,10 +2227,11 @@ export default function TempAIChatPage() {
     setVisionImage(file);
   }
 
-  async function sendMessage(event) {
+  async function sendMessage(event, contentOverride) {
     event?.preventDefault?.();
-    const typedContent = draft.trim();
-    const selectedImage = visionImage;
+    const hasAnswerOverride = typeof contentOverride === "string";
+    const typedContent = hasAnswerOverride ? contentOverride.trim() : draft.trim();
+    const selectedImage = hasAnswerOverride ? null : visionImage;
     if (aiServiceUnavailable) { setError("Nish AI Chat is offline. Account-backed requests are paused; use public Free AI or return later."); return; }
     if ((!typedContent && !selectedImage) || busy || imageProcessing || visionAbortRef.current || storageCleaning || workspaceClearing || !account || !memoryLoaded) return;
     if (blockDuringCooldown()) return;
@@ -2186,8 +2266,10 @@ export default function TempAIChatPage() {
     const userPromptInstructions = String(promptHandoff?.systemPrompt || "");
     const previousMessages = messagesRef.current;
     const continuationTask = findExplicitContinuationTask(previousMessages, content, Boolean(selectedImage));
-    setDraft("");
-    setVisionImage(null);
+    if (!hasAnswerOverride) {
+      setDraft("");
+      setVisionImage(null);
+    }
     promptHandoffRef.current = null;
     setPromptHandoff(null);
     const userMessage = { id: makeId(), role: "user", content };
@@ -2209,6 +2291,13 @@ export default function TempAIChatPage() {
       ...(visionImagePayload ? { visionImage: visionImagePayload } : {}),
       ...(userPromptInstructions ? { userPromptInstructions } : {}),
     });
+  }
+
+  function sendQuestionAnswer(value) {
+    const answer = String(value || "").trim().slice(0, 8_000);
+    if (!answer || busy || imageProcessing || storageCleaning || workspaceClearing || retrySeconds > 0 || aiServiceUnavailable || !account || !memoryLoaded) return false;
+    void sendMessage(null, answer);
+    return true;
   }
 
   function selectSuggestedAnswer(value) {
@@ -2732,7 +2821,7 @@ export default function TempAIChatPage() {
         <a className="temp-ai-sidebar-free-ai" href={FREE_AI_SIDEBAR_PATH} aria-label="Open Free AI API page">
           <span className="temp-ai-sidebar-free-ai-icon" aria-hidden="true">✦</span><span><b>Free AI API</b><small>Public chat · API guide</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">↗</span>
         </a>
-        <button type="button" className="temp-ai-sidebar-connectors" onClick={() => { setSidebarOpen(false); setGitHubConnectorsOpen(true); void refreshGitHubApprovals(); }} aria-haspopup="dialog">
+        <button type="button" className="temp-ai-sidebar-connectors" onClick={() => { setSidebarOpen(false); setGitHubConnectorsOpen(true); void refreshGitHubApprovals(); void refreshVercelApprovals(); }} aria-haspopup="dialog">
           <span className="temp-ai-sidebar-connectors-icon" aria-hidden="true">⑂</span><span><b>Connectors</b><small>{githubStatus?.connected ? `GitHub · @${githubStatus.accountLogin || "connected"}` : "Search and connect tools"}</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">›</span>
         </button>
         <a className="temp-ai-pdf-studio-link" href="/nishaichat/pdf-studio">
@@ -2771,6 +2860,12 @@ export default function TempAIChatPage() {
           {githubApprovals.map(proposal => <GitHubApprovalPreview key={proposal.id} proposal={proposal} busy={githubApprovalBusyId === proposal.id} onDecide={decideGitHubApproval} />)}
         </section>}
         {githubApprovalNotice && githubApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{githubApprovalNotice}<button type="button" aria-label="Dismiss GitHub notice" onClick={() => setGitHubApprovalNotice("")}>×</button></p>}
+        {vercelApprovals.length > 0 && <section className="temp-ai-vercel-approval-queue" aria-label="Vercel approvals">
+          <div className="temp-ai-github-approval-queue-heading"><span><b>Vercel approval needed</b><small>Review the exact project and effect. Environment-variable values remain hidden; nothing changes until you approve.</small></span><button type="button" aria-label="Dismiss Vercel approval notice" onClick={() => setVercelApprovalNotice("")}>×</button></div>
+          {vercelApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{vercelApprovalNotice}</p>}
+          {vercelApprovals.map(proposal => <VercelApprovalPreview key={proposal.id} proposal={proposal} busy={vercelApprovalBusyId === proposal.id} onDecide={decideVercelApproval} />)}
+        </section>}
+        {vercelApprovalNotice && vercelApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{vercelApprovalNotice}<button type="button" aria-label="Dismiss Vercel notice" onClick={() => setVercelApprovalNotice("")}>×</button></p>}
         {messages.length === 0 ? <div className="temp-ai-welcome">
           <h1>What can I help<br /><em>you make today?</em></h1>
           <p className="temp-ai-welcome-copy">Ask a question, research the web, create files, or work with a browser-only virtual workspace. Your chat history stays saved on this browser.</p>
@@ -2791,7 +2886,7 @@ export default function TempAIChatPage() {
               retryDisabled={hasRetryRequest && (busy || retrySeconds > 0)}
               retryLabel={hasRetryRequest && retrySeconds > 0 ? `${retryActionLabel} in ${retrySeconds}s` : retryActionLabel}
               regenerateDisabled={canRegenerate && busy} editingDisabled={busy || !memoryLoaded} databaseActionsAvailable={!fileVaultUnavailable} artifactDownloadsAvailable={!aiArtifactsUnavailable}
-              onOpenFileLink={openSavedFile} onSelectAnswer={selectSuggestedAnswer} onPreviewArtifact={setPreviewArtifact}
+              onOpenFileLink={openSavedFile} onSelectAnswer={sendQuestionAnswer} onPreviewArtifact={setPreviewArtifact}
               onDownloadArtifact={downloadArtifact} onDownloadSvgPng={downloadSvgPng}
               onReadAloud={readAloud} onRetry={invokeRetryLastRequest} onRegenerate={invokeRegenerateMessage}
               onSaveEdit={saveEditedMessage} onSwitchVersion={changeTurnVersion} />;

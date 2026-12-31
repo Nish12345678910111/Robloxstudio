@@ -21,6 +21,7 @@ import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 import { dispatchAIDatabaseRequest } from "../../../functions/api/ai-database.js";
 import { dispatchGitHubRequest } from "../../../functions/api/github.js";
+import { dispatchVercelRequest } from "../../../functions/api/vercel.js";
 import { dispatchAutoPingerRequest } from "../../../functions/api/autopinger.js";
 import { onRequestGet as serviceStatusGet } from "../../../functions/api/service-status.js";
 import { onRequestGet as turnstileSiteKeyGet } from "../../../functions/api/turnstile/site-key.js";
@@ -61,6 +62,9 @@ async function dispatch(request, context, method) {
   }
   if (parts[0] === "github") {
     return dispatchGitHubRequest(request, env, parts.slice(1), method);
+  }
+  if (parts[0] === "vercel") {
+    return dispatchVercelRequest(request, env, parts.slice(1), method);
   }
   if (parts[0] === "autopinger") {
     if (!trustedPagesProxy) return json({ error: "not found" }, 404);

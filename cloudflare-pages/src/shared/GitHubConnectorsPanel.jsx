@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import VercelConnectorsCard from "./VercelConnectorsCard.jsx";
 
 function messageFrom(data, fallback) {
   return typeof data?.error === "string" && data.error.trim() ? data.error.slice(0, 240) : fallback;
@@ -9,6 +10,7 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
   const [repositorySearch, setRepositorySearch] = useState("");
   const [status, setStatus] = useState(null);
   const [activity, setActivity] = useState([]);
+  const [policies, setPolicies] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selecting, setSelecting] = useState(false);
   const [error, setError] = useState("");
@@ -28,10 +30,16 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
       if (!response.ok) throw new Error(messageFrom(data, response.status === 401 ? "Sign in to manage connectors." : "GitHub status is unavailable."));
       updateStatus(data);
       if (data.connected) {
-        const activityResponse = await fetch("/api/github/activity", { cache: "no-store", credentials: "same-origin" });
-        const activityData = await activityResponse.json().catch(() => ({}));
+        const [activityResponse, policyResponse] = await Promise.all([
+          fetch("/api/github/activity", { cache: "no-store", credentials: "same-origin" }),
+          fetch("/api/github/policies", { cache: "no-store", credentials: "same-origin" }),
+        ]);
+        const [activityData, policyData] = await Promise.all([
+          activityResponse.json().catch(() => ({})), policyResponse.json().catch(() => ({})),
+        ]);
         if (activityResponse.ok) setActivity(Array.isArray(activityData.activity) ? activityData.activity.slice(0, 8) : []);
-      } else setActivity([]);
+        if (policyResponse.ok) setPolicies(Array.isArray(policyData.policies) ? policyData.policies.slice(0, 100) : []);
+      } else { setActivity([]); setPolicies([]); }
     } catch (reason) {
       setError(reason?.message || "GitHub status is unavailable.");
     } finally { setLoading(false); }
@@ -45,8 +53,10 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
   }, [loadStatus]);
 
   const connectors = useMemo(() => [
-    { id: "github", name: "GitHub", keywords: "github code repository pull request issue commits actions workflows runs", description: "Read a selected repository, inspect Actions workflows, and propose reviewed changes or workflow runs." },
+    { id: "github", name: "GitHub", keywords: "github code repository pull request issue commits actions workflows runs", description: "Read selected or explicitly granted repositories, inspect Actions workflows, and propose reviewed changes or workflow runs." },
   ].filter(item => `${item.name} ${item.keywords} ${item.description}`.toLowerCase().includes(search.trim().toLowerCase())), [search]);
+  const vercelKeywords = "vercel hosting deployment project environment variable domain";
+  const showVercel = !search.trim() || vercelKeywords.includes(search.trim().toLowerCase());
 
   const repositories = useMemo(() => {
     const rows = Array.isArray(status?.repositories) ? status.repositories : [];
@@ -70,6 +80,45 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
       setNotice(`Active repository: ${data.selectedRepository?.fullName || "updated"}`);
       await loadStatus();
     } catch (reason) { setError(reason?.message || "The active repository could not be changed."); }
+    finally { setSelecting(false); }
+  }
+
+  async function setRepositoryAccess(repository, allowed) {
+    const repositoryId = String(repository?.id || "");
+    if (!repositoryId || selecting) return;
+    setSelecting(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/github/repository-access", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repositoryId, allowed }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(messageFrom(data, "Repository access could not be updated."));
+      setNotice(data.explicitlyAllowed ? `Explicit access granted for ${repository.fullName}.` : `Explicit access revoked for ${repository.fullName}.`);
+      await loadStatus();
+    } catch (reason) { setError(reason?.message || "Repository access could not be updated."); }
+    finally { setSelecting(false); }
+  }
+
+  async function revokePolicy(policyId) {
+    const id = String(policyId || "");
+    if (!id || selecting) return;
+    setSelecting(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/github/policies/revoke", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ policyId: id }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(messageFrom(data, "The GitHub approval rule could not be revoked."));
+      setNotice(data.removed ? "Always-approve rule revoked. Future matching writes will ask again." : "That approval rule was already removed.");
+      await loadStatus();
+    } catch (reason) { setError(reason?.message || "The GitHub approval rule could not be revoked."); }
     finally { setSelecting(false); }
   }
 
@@ -109,7 +158,7 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
           {connected ? <span className={`temp-ai-connector-status is-${connectorStatus}`}>{connectorStatus === "active" ? "Connected" : connectorStatus === "suspended" ? "Suspended" : "Revoked"}</span> : <span className="temp-ai-connector-status">Not connected</span>}
         </div>
         {loading ? <p className="temp-ai-connectors-muted" role="status">Checking GitHub connection…</p> : <>
-          {status?.configured === false && <p className="temp-ai-connectors-warning">GitHub App setup is not complete. Ask the Nish AI Chat administrator to configure the encrypted Vercel settings.</p>}
+          {status?.configured === false && <p className="temp-ai-connectors-warning">GitHub App setup is not complete. Ask the Nish AI Chat administrator to configure the required GitHub App server settings.</p>}
           {connected && <>
             <div className="temp-ai-connector-account"><span>GitHub account</span><b>@{status.accountLogin || "unknown"}</b><span className={`temp-ai-connector-status is-${status.status || "active"}`}>{status.status === "suspended" ? "Suspended" : status.status === "revoked" ? "Revoked" : "Active"}</span></div>
             {status.status === "active" && <div className="temp-ai-repository-picker">
@@ -119,7 +168,15 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
                 <option value="">{repositories.length ? "Select a repository before using GitHub tools" : "No repositories are available to this installation"}</option>
                 {repositories.map(repository => <option key={repository.id} value={repository.id}>{repository.fullName}{repository.private ? " · private" : ""}</option>)}
               </select>
-              <small>Tools receive an installation token scoped to this one active repository. Change the GitHub App's installed repository access in GitHub Settings.</small>
+              <small>The active repository is selected explicitly. Tools receive an installation token scoped to only this one repository. Other installed repositories stay unavailable unless you grant them below.</small>
+              {Array.isArray(status.repositories) && status.repositories.some(repository => !repository.selected) && <div className="temp-ai-github-repository-grants">
+                <b>Additional repository access</b>
+                <small>Only repositories you explicitly check are available as additional targets. This grant does not change GitHub App installation permissions.</small>
+                <ul>{repositories.filter(repository => !repository.selected).map(repository => <li key={repository.id}>
+                  <label><input type="checkbox" checked={repository.explicitlyAllowed === true} disabled={selecting} onChange={event => void setRepositoryAccess(repository, event.target.checked)} /><span>{repository.fullName}{repository.private ? " · private" : ""}</span></label>
+                  <small>{repository.explicitlyAllowed ? "Explicitly granted" : "Not granted"}</small>
+                </li>)}</ul>
+              </div>}
             </div>}
             {status.status === "suspended" && <p className="temp-ai-connectors-warning">This App installation is suspended. Restore it in GitHub, then refresh this panel.</p>}
             {status.status === "revoked" && <p className="temp-ai-connectors-warning">The installation was removed or revoked. Reconnect the GitHub App to continue.</p>}
@@ -128,16 +185,25 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
               {status.status === "revoked" && <a href="/api/github/connect" target="_blank" rel="noopener noreferrer">Reconnect ↗</a>}
               <button type="button" className="is-danger" disabled={selecting} onClick={disconnect}>Disconnect</button>
             </div>
+            {policies.length > 0 && <section className="temp-ai-github-policy-list" aria-label="GitHub always-approve rules">
+              <h3>Always-approve rules</h3>
+              <p>Rules match one exact action and target in one repository. Revoke a rule to require approval again.</p>
+              <ul>{policies.map(policy => <li key={policy.id}>
+                <span><b>{String(policy.action || "GitHub action").replaceAll("_", " ")}</b><small>{policy.repository} · {policy.target}</small></span>
+                <button type="button" disabled={selecting} onClick={() => void revokePolicy(policy.id)}>{selecting ? "Working…" : "Revoke"}</button>
+              </li>)}</ul>
+            </section>}
           </>}
           {!connected && <div className="temp-ai-connector-actions">
             <button type="button" disabled={!isSignedIn || status?.configured !== true} onClick={() => window.open("/api/github/connect", "_blank", "noopener,noreferrer")}>Connect GitHub</button>
             {!isSignedIn && <small>Sign in to connect a GitHub App installation.</small>}
           </div>}
         </>}
-      </article>) : <p className="temp-ai-connectors-empty">No connectors match “{search.trim()}”.</p>}
+      </article>) : !showVercel ? <p className="temp-ai-connectors-empty">No connectors match “{search.trim()}”.</p> : null}
+      {showVercel && <VercelConnectorsCard account={account} />}
       {notice && <p className="temp-ai-connectors-notice" role="status">{notice}</p>}
       {error && <p className="temp-ai-connectors-error" role="alert">{error}</p>}
-      <div className="temp-ai-connectors-footer"><span>Only GitHub App installations and repositories granted in GitHub are available.</span><button type="button" onClick={() => void loadStatus()} disabled={loading}>Refresh status</button></div>
+      <div className="temp-ai-connectors-footer"><span>GitHub reads use the selected repository or one you explicitly grant; Vercel credentials remain server-side.</span><button type="button" onClick={() => void loadStatus()} disabled={loading}>Refresh GitHub status</button></div>
       {connected && activity.length > 0 && <section className="temp-ai-github-activity" aria-label="Recent GitHub connector activity">
         <h3>Recent approved activity</h3>
         <ul>{activity.map(entry => <li key={entry.id}><span><b>{String(entry.action || "GitHub action").replaceAll("_", " ")}</b><small>{entry.repository} · {entry.target}</small></span><small className={`is-${entry.outcome}`}>{entry.outcome}</small></li>)}</ul>

@@ -47,7 +47,7 @@ test("rich fenced message formats parse large text, bounded tables, selectable a
     { type: "highlight", text: "A focused highlight" },
     { type: "large-text", text: "One prominent line" },
     { type: "data-table", title: "Release checks", headers: ["Check", "Owner"], rows: [["Smoke test", "Asha"], ["Rollback", ""]] },
-    { type: "question", prompt: "Which next step?", options: ["Run a pilot", "Review the plan"], allowCustomAnswer: true },
+    { type: "question", prompt: "Which next step?", options: ["Run a pilot", "Review the plan"], allowMultiple: true, allowCustomAnswer: true },
     { type: "callout", tone: "warning", title: "Before launch", text: "Review the rollback plan." },
     { type: "callout", tone: "info", title: "Note", text: "This remains a short note." },
   ]);
@@ -59,6 +59,18 @@ test("rich fenced message formats parse large text, bounded tables, selectable a
   ]);
 });
 
+test("structured questions support multi-select by default, single-select opt-out, and custom labels", () => {
+  const multiple = parseFencedBlocks(["```question", JSON.stringify({ prompt: "Choose any that apply", options: ["One", "Two", "Three"], customAnswerLabel: "Other details" }), "```"].join("\n"))[0];
+  assert.equal(multiple.type, "question");
+  assert.equal(multiple.allowMultiple, true);
+  assert.equal(multiple.allowCustomAnswer, true);
+  assert.equal(multiple.customAnswerLabel, "Other details");
+  const single = parseFencedBlocks(["```question", JSON.stringify({ question: "Choose one", options: ["A", "B"], allowMultiple: false }), "```"].join("\n"))[0];
+  assert.equal(single.allowMultiple, false);
+  const legacySingleAlias = parseFencedBlocks(["```question", JSON.stringify({ prompt: "Choose one", options: ["A", "B"], multipleSelection: false }), "```"].join("\n"))[0];
+  assert.equal(legacySingleAlias.allowMultiple, false);
+});
+
 test("malformed or oversized rich blocks stay visible as inert code instead of rendering partial widgets", () => {
   const malformedQuestion = parseFencedBlocks("```question\n{bad json}\n```")[0];
   assert.deepEqual(malformedQuestion, { type: "code", language: "question", text: "{bad json}" });
@@ -67,12 +79,16 @@ test("malformed or oversized rich blocks stay visible as inert code instead of r
   assert.equal(parseFencedBlocks(oversizedTable)[0].type, "code");
 });
 
-test("rich message rendering keeps generated markup inert and choices enter the composer for review", () => {
+test("rich message rendering keeps generated markup inert and structured questions submit multi-select/custom answers", () => {
   const page = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
   const styles = read("../cloudflare-pages/src/shared/tempaichat.css");
   assert.match(page, /function SelectableQuestionBlock/);
-  assert.match(page, /onSelectAnswer\(value\)/);
-  assert.match(page, /Review your answer, then choose Send/);
+  assert.match(page, /onSelectAnswer\(answer\)/);
+  assert.match(page, /allowMultiple \? \[\.\.\.current, option\] : \[option\]/);
+  assert.match(page, /Selected: \$\{selectedOptions\.join\("; "\)\}/);
+  assert.match(page, /Additional details: \$\{custom\}/);
+  assert.match(page, /Follow-up submitted\./);
+  assert.doesNotMatch(page, /Review your answer, then choose Send/);
   assert.match(page, /<table className="temp-ai-data-table">/);
   assert.match(page, /<aside key=\{`callout-/);
   assert.doesNotMatch(page, /dangerouslySetInnerHTML/);
@@ -83,6 +99,34 @@ test("rich message rendering keeps generated markup inert and choices enter the 
   for (const selector of [".temp-ai-large-text", ".temp-ai-data-table", ".temp-ai-question-card", ".temp-ai-callout", ".temp-ai-highlight-block"]) {
     assert.ok(styles.includes(selector), `visible styles include ${selector}`);
   }
+});
+
+test("GitHub and Vercel connector cards expose review, repository access, secret-handling, and revocation controls", () => {
+  const githubApproval = read("../cloudflare-pages/src/shared/GitHubApprovalPreview.jsx");
+  const githubPanel = read("../cloudflare-pages/src/shared/GitHubConnectorsPanel.jsx");
+  const vercelApproval = read("../cloudflare-pages/src/shared/VercelApprovalPreview.jsx");
+  const vercelCard = read("../cloudflare-pages/src/shared/VercelConnectorsCard.jsx");
+  const styles = read("../cloudflare-pages/src/shared/tempaichat.css");
+
+  for (const decision of ["deny", "allow_once", "always_approve"]) assert.ok(githubApproval.includes(`onDecide?.(proposal.id, "${decision}")`));
+  assert.match(githubApproval, /file_delete: "Delete file"/);
+  assert.match(githubApproval, /preview\.after \|\| preview\.content/);
+  assert.match(githubPanel, /Additional repository access/);
+  assert.match(githubPanel, /explicitlyAllowed === true/);
+  assert.match(githubPanel, /\/api\/github\/repository-access/);
+  assert.match(githubPanel, /\/api\/github\/policies\/revoke/);
+  assert.match(githubPanel, /Other installed repositories stay unavailable unless you grant them below/);
+
+  for (const decision of ["deny", "allow_once", "always_approve"]) assert.ok(vercelApproval.includes(`decide("${decision}")`));
+  assert.match(vercelApproval, /className=\{showEnvironmentValue \? "is-revealed" : "is-masked"\}/);
+  assert.match(vercelApproval, /className="temp-ai-vercel-secret-field"/);
+  assert.match(styles, /\.temp-ai-vercel-secret-field textarea\.is-masked\{-webkit-text-security:disc;filter:blur\(8px\)\}/);
+  assert.match(styles, /\.temp-ai-vercel-secret-field textarea\.is-revealed\{filter:none;-webkit-text-security:none\}/);
+  assert.match(vercelApproval, /Submitted only to the approval API, encrypted while pending/);
+  assert.match(vercelApproval, /\{!needsSecretValue && <button/);
+  assert.match(vercelCard, /VERCEL_ENV_ENCRYPTION_KEY/);
+  assert.match(vercelCard, /\/api\/vercel\/policies\/revoke/);
+  assert.match(vercelCard, /Server token/);
 });
 
 test("open streaming code fences and tildes remain visible as code until the response completes", () => {

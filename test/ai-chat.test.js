@@ -8,6 +8,7 @@ import { AI_CLIENT_TOOL_DEFINITIONS, AI_EXTENDED_CLIENT_TOOL_IDS, AI_MAX_COMPLET
 import { getAIProviderHealthSnapshot } from "../functions/api/ai-chat.js";
 import { AI_CLIENT_TOOL_IDS, AI_CLIENT_TOOLS, normalizeAIClientToolArguments } from "../functions/_lib/ai-client-tools.js";
 import { AI_UTILITY_TOOL_IDS } from "../functions/_lib/ai-utility-tools.js";
+import { VERCEL_CONNECTOR_TOOL_NAMES } from "../functions/_lib/vercel-connector.js";
 import { NISH_KNOWLEDGE_TOOL_IDS } from "../functions/_lib/nish-knowledge-tools.js";
 import { EXTRA_BROWSER_TOOL_IDS, EXTRA_BROWSER_TOOLS, sanitizeClientToolArguments } from "../cloudflare-pages/src/shared/nish-ai-browser-tools.js";
 import { NISH_AI_INTERNAL_ROUTE_MAP, NISH_EXTERNAL_MARKDOWN_TIMEOUT_MS, resolveNishAIInternalRoute, runBrowserTool } from "../cloudflare-pages/src/shared/tempaichat-tools.js";
@@ -529,8 +530,9 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(!AI_PROVIDER_TOOLS.some(tool => tool.function.name === "image_generate"), "the retired Pollinations tool is not exposed to the model");
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
-  assert.deepEqual(tools.filter(name => !name.startsWith("github_")), ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
+  assert.deepEqual(tools.filter(name => !name.startsWith("github_") && !name.startsWith("vercel_")), ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
   assert.deepEqual(tools.filter(name => name.startsWith("github_")), ["github_read_file", "github_list_directory", "github_search_code", "github_compare_refs", "github_list_pull_requests", "github_get_pull_request", "github_list_commits", "github_list_issues", "github_get_issue", "github_list_issue_comments", "github_list_workflows", "github_get_workflow_dispatch_options", "github_list_workflow_runs", "github_propose_workflow_dispatch", "github_propose_file_edit", "github_propose_file_delete", "github_propose_create_branch", "github_propose_create_pull_request", "github_propose_issue_comment", "github_propose_create_folder"]);
+  assert.deepEqual(tools.filter(name => name.startsWith("vercel_")), [...VERCEL_CONNECTOR_TOOL_NAMES]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
   const textTypes = AI_TOOLS.find(item => item.function.name === "create_text_file").function.parameters.properties.mediaType.enum;
   assert.deepEqual(textTypes, SAFE_TEXT_FILE_MEDIA_TYPES);
@@ -726,7 +728,7 @@ test("Nish AI Chat renders tool activity chronologically, preserves response pha
   assert.match(page, /if \(reason\?\.name !== "AbortError" \|\| serviceInterrupted\) \{/);
   assert.doesNotMatch(page, /REQUEST_(?:IDLE|TOTAL)_TIMEOUT_MS|timeoutMessage|abortForTimeout/);
   assert.equal((page.match(/className="temp-ai-suggestions"[\s\S]*?<\/div>/)?.[0].match(/<button /g) || []).length, 4);
-  assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Vercel [^`]+|Cloudflare [^`]+/i);
+  assert.doesNotMatch(page, /AI service is active|Trying another AI service|provider switch|failover|Cloudflare [^`]+/i, "connector-specific Vercel approval messaging is separate from provider-status banners");
   assert.doesNotMatch(styles, /provider-banner|failover-banner|ai-service-active/);
   assert.doesNotMatch(styles, /thinking-accordion/);
 });
@@ -1246,9 +1248,9 @@ test("composer keeps Enter for newlines and sends only from click or Ctrl/Cmd+En
   assert.match(page, /<form className="temp-ai-composer" onSubmit=\{sendMessage\}>/);
   assert.match(page, /type="button" className="temp-ai-send-button" onClick=\{sendMessage\} disabled=\{\(!draft\.trim\(\) && !visionImage\) \|\| !memoryLoaded \|\| busy \|\| imageProcessing \|\| storageCleaning \|\| workspaceClearing \|\| retrySeconds > 0 \|\| aiServiceUnavailable\}>\{imageProcessing \? "Preparing…" : "Send"\} \{!imageProcessing && <b>↑<\/b>\}/);
   assert.match(page, /if \(\(!typedContent && !selectedImage\) \|\| busy \|\| imageProcessing \|\| visionAbortRef\.current \|\| storageCleaning \|\| workspaceClearing \|\| !account \|\| !memoryLoaded\) return;/);
-  const sendHandler = page.match(/async function sendMessage\(event\) \{([\s\S]*?)\n  \}\n\n  function saveEditedMessage/);
+  const sendHandler = page.match(/async function sendMessage\(event, contentOverride\) \{([\s\S]*?)\n  \}\n\n  function sendQuestionAnswer/);
   assert.ok(sendHandler, "the send handler should remain extractable for focused regressions");
-  assert.match(sendHandler[1], /const selectedImage = visionImage;/);
+  assert.match(sendHandler[1], /const selectedImage = hasAnswerOverride \? null : visionImage;/);
   assert.doesNotMatch(sendHandler[1], /\b(?:const|let|var)\s+visionImage\b/, "the handler must not shadow the React attachment state and trigger a temporal-dead-zone error");
   assert.match(sendHandler[1], /let visionImagePayload = null;/);
   assert.match(page, /className="temp-ai-sidebar-free-ai" href=\{FREE_AI_SIDEBAR_PATH\} aria-label="Open Free AI API page"/);
@@ -4308,7 +4310,7 @@ test("all server tools execute successfully and return usable results or artifac
     } },
   ];
   const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...REALTIME_DATA_TOOL_NAMES, ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
-  assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !name.startsWith("github_") && !separatelyTestedTools.has(name)).sort());
+  assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !name.startsWith("github_") && !name.startsWith("vercel_") && !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
     const execution = await runToolCall(exercise.name, exercise.args, {
       generateTitle: exercise.generateTitle === true,

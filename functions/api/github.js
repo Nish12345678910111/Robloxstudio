@@ -147,6 +147,10 @@ export function createGitHubHandlers({
       try { return json(await service.listActivity(user.id), 200, noStoreHeaders()); }
       catch (error) { return errorResponse(error); }
     }
+    if (method === "GET" && route === "policies") {
+      try { return json(await service.listWritePolicies(user.id), 200, noStoreHeaders()); }
+      catch (error) { return errorResponse(error); }
+    }
 
     if (["POST", "PATCH", "DELETE"].includes(method) && !sameOrigin(request)) {
       return json({ ok: false, error: "Request blocked." }, 403, noStoreHeaders());
@@ -155,6 +159,18 @@ export function createGitHubHandlers({
       try {
         const body = await readJson(request);
         return json(await service.selectRepository(user.id, body.repositoryId), 200, noStoreHeaders());
+      } catch (error) { return errorResponse(error); }
+    }
+    if (method === "POST" && route === "repository-access") {
+      try {
+        const body = await readJson(request);
+        return json(await service.setRepositoryAccess(user.id, body.repositoryId, body.allowed), 200, noStoreHeaders());
+      } catch (error) { return errorResponse(error); }
+    }
+    if (method === "POST" && route === "policies/revoke") {
+      try {
+        const body = await readJson(request);
+        return json(await service.removeWritePolicy(user.id, body.policyId), 200, noStoreHeaders());
       } catch (error) { return errorResponse(error); }
     }
     if (method === "POST" && route === "disconnect") {
