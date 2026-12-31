@@ -2871,7 +2871,7 @@ test("direct API does not hand off unsupported browser tools even if a provider 
   }], [], new Set(DIRECT_API_CLIENT_TOOL_IDS)), /pending tool unavailable to this API client/);
 });
 
-test("identical browser-tool calls are allowed once per turn and duplicates are blocked before final synthesis", async () => {
+test("identical browser-tool calls are handed off once while resumed requests may use distinct tools", async () => {
   let providerCalls = 0;
   const sameCall = index => ({
     id: `repeat-${index}`,
@@ -2910,8 +2910,8 @@ test("identical browser-tool calls are allowed once per turn and duplicates are 
     },
   });
   const finalEvents = serverEvents(await resumed.text());
-  assert.equal(Object.hasOwn(finalProviderRequest, "tool_choice"), false);
-  assert.equal(Object.hasOwn(finalProviderRequest, "tools"), false);
+  assert.equal(finalProviderRequest.tool_choice, "auto", "a repeated browser call must not disable distinct follow-up tools");
+  assert.ok(finalProviderRequest.tools.some(tool => tool.function.name === "run_virtual_cli"));
   assert.ok(finalProviderRequest.messages.some(message => message.role === "tool" && message.content.includes("correct the specific issue with changed arguments")));
   assert.match(finalEvents.filter(event => event.type === "content").map(event => event.delta).join(""), /virtual results are ready/);
   assert.equal(finalEvents.at(-1).type, "done");
