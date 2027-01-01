@@ -26,6 +26,7 @@ import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import GitHubConnectorsPanel from "./GitHubConnectorsPanel.jsx";
 import GitHubApprovalPreview from "./GitHubApprovalPreview.jsx";
 import VercelApprovalPreview from "./VercelApprovalPreview.jsx";
+import GoogleApprovalPreview from "./GoogleApprovalPreview.jsx";
 import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
 import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 import "./tempaichat.css";
@@ -999,6 +1000,9 @@ export default function TempAIChatPage() {
   const [vercelApprovals, setVercelApprovals] = useState([]);
   const [vercelApprovalBusyId, setVercelApprovalBusyId] = useState("");
   const [vercelApprovalNotice, setVercelApprovalNotice] = useState("");
+  const [googleApprovals, setGoogleApprovals] = useState([]);
+  const [googleApprovalBusyId, setGoogleApprovalBusyId] = useState("");
+  const [googleApprovalNotice, setGoogleApprovalNotice] = useState("");
   const [chatMenuId, setChatMenuId] = useState("");
   const [chatDialog, setChatDialog] = useState(null);
   const [chatTitleDraft, setChatTitleDraft] = useState("");
@@ -1052,9 +1056,11 @@ export default function TempAIChatPage() {
     setGitHubStatus(null);
     setGitHubApprovals([]);
     setVercelApprovals([]);
+    setGoogleApprovals([]);
     setGitHubConnectorsOpen(false);
     setGitHubApprovalBusyId("");
     setVercelApprovalBusyId("");
+    setGoogleApprovalBusyId("");
     chatsRef.current = [];
     messagesRef.current = [];
     activeChatRef.current = null;
@@ -1094,6 +1100,23 @@ export default function TempAIChatPage() {
     } catch { /* Approval cards refresh when the Connectors panel is reopened. */ }
   }, []);
 
+  const refreshGoogleApprovals = useCallback(async () => {
+    try {
+      const response = await fetch("/api/google/approvals", { cache: "no-store", credentials: "same-origin" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (response.status === 401) return;
+        throw new Error(typeof data.error === "string" ? data.error : "Google file approvals could not be loaded.");
+      }
+      setGoogleApprovals(Array.isArray(data.proposals) ? data.proposals.slice(0, 10) : []);
+    } catch { /* Google approval cards refresh on new proposals and when Connectors opens. */ }
+  }, []);
+
+  useEffect(() => {
+    if (account?.id) void refreshGoogleApprovals();
+    else setGoogleApprovals([]);
+  }, [account?.id, refreshGoogleApprovals]);
+
   async function decideVercelApproval(proposalId, decision, environmentValue) {
     const id = String(proposalId || "");
     if (!id || vercelApprovalBusyId) return;
@@ -1127,6 +1150,40 @@ export default function TempAIChatPage() {
       setVercelApprovalNotice(reason?.message || "The Vercel approval could not be completed.");
       void refreshVercelApprovals();
     } finally { setVercelApprovalBusyId(""); }
+  }
+
+  async function decideGoogleApproval(proposalId, decision) {
+    const id = String(proposalId || "");
+    if (!id || googleApprovalBusyId) return;
+    setGoogleApprovalBusyId(id);
+    setGoogleApprovalNotice("");
+    try {
+      const response = await fetch("/api/google/approvals", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ proposalId: id, decision }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      if (data.status) {
+        const settled = ["executed", "failed", "cancelled", "expired", "executing"].includes(data.status);
+        setGoogleApprovals(current => current.map(proposal => proposal.id === id
+          ? { ...proposal, status: data.status, ...(data.summary ? { resultSummary: data.summary } : {}), ...(data.error ? { resultSummary: data.error } : {}), ...(data.file ? { file: data.file } : {}) }
+          : proposal));
+        if (data.ok === true) setGoogleApprovalNotice(data.summary || (decision === "deny" ? "Google file creation denied." : "Google file created."));
+        else if (data.error) setGoogleApprovalNotice(data.error);
+        if (!response.ok && !settled) throw new Error(data.error || "The Google file approval could not be completed.");
+        return;
+      }
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "The Google file approval could not be completed.");
+      void refreshGoogleApprovals();
+    } catch (reason) {
+      setGoogleApprovalNotice(reason?.message || "The Google file approval could not be completed.");
+      void refreshGoogleApprovals();
+    } finally { setGoogleApprovalBusyId(""); }
   }
 
   async function decideGitHubApproval(proposalId, decision) {
@@ -1934,6 +1991,11 @@ export default function TempAIChatPage() {
             if (!proposal || typeof proposal.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(proposal.id)) return;
             setVercelApprovals(current => [proposal, ...current.filter(item => item.id !== proposal.id)].slice(0, 10));
             setVercelApprovalNotice(proposal.decision === "automatic" ? "This Vercel action ran under a saved exact-action/target rule." : "A Vercel write preview is ready. No Vercel change occurs until you approve it.");
+          } else if (event.type === "google_proposal") {
+            const proposal = event.proposal;
+            if (!proposal || typeof proposal.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(proposal.id)) return;
+            setGoogleApprovals(current => [proposal, ...current.filter(item => item.id !== proposal.id)].slice(0, 10));
+            setGoogleApprovalNotice("Review the exact Google file title and content below. Nothing is created until you approve.");
           } else if (event.type === "tool") {
             closeTimelinePhase();
             const name = event.name;
@@ -2821,7 +2883,7 @@ export default function TempAIChatPage() {
         <a className="temp-ai-sidebar-free-ai" href={FREE_AI_SIDEBAR_PATH} aria-label="Open Free AI API page">
           <span className="temp-ai-sidebar-free-ai-icon" aria-hidden="true">✦</span><span><b>Free AI API</b><small>Public chat · API guide</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">↗</span>
         </a>
-        <button type="button" className="temp-ai-sidebar-connectors" onClick={() => { setSidebarOpen(false); setGitHubConnectorsOpen(true); void refreshGitHubApprovals(); void refreshVercelApprovals(); }} aria-haspopup="dialog">
+        <button type="button" className="temp-ai-sidebar-connectors" onClick={() => { setSidebarOpen(false); setGitHubConnectorsOpen(true); void refreshGitHubApprovals(); void refreshVercelApprovals(); void refreshGoogleApprovals(); }} aria-haspopup="dialog">
           <span className="temp-ai-sidebar-connectors-icon" aria-hidden="true">⑂</span><span><b>Connectors</b><small>Google Workspace · GitHub · Vercel</small></span><span className="temp-ai-sidebar-free-ai-arrow" aria-hidden="true">›</span>
         </button>
         <a className="temp-ai-pdf-studio-link" href="/nishaichat/pdf-studio">
@@ -2854,6 +2916,12 @@ export default function TempAIChatPage() {
         <a className="temp-ai-sidebar-home" href="/home">← Home</a>
       </aside>
       <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">
+        {googleApprovals.length > 0 && <section className="temp-ai-google-approval-queue" aria-label="Pending Google file approvals">
+          <div className="temp-ai-github-approval-queue-heading"><span><b>Google file approval needed</b><small>Review the exact content. New Docs, Sheets, and Slides are created only after your approval.</small></span><button type="button" aria-label="Dismiss Google approval notice" onClick={() => setGoogleApprovalNotice("")}>×</button></div>
+          {googleApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{googleApprovalNotice}</p>}
+          {googleApprovals.map(proposal => <GoogleApprovalPreview key={proposal.id} proposal={proposal} busy={googleApprovalBusyId === proposal.id} onDecide={decideGoogleApproval} />)}
+        </section>}
+        {googleApprovalNotice && googleApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{googleApprovalNotice}<button type="button" aria-label="Dismiss Google notice" onClick={() => setGoogleApprovalNotice("")}>×</button></p>}
         {githubApprovals.length > 0 && <section className="temp-ai-github-approval-queue" aria-label="Pending GitHub approvals">
           <div className="temp-ai-github-approval-queue-heading"><span><b>GitHub approval needed</b><small>Review the exact action before it runs. Every GitHub write requires your approval.</small></span><button type="button" aria-label="Dismiss GitHub approval notice" onClick={() => setGitHubApprovalNotice("")}>×</button></div>
           {githubApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{githubApprovalNotice}</p>}

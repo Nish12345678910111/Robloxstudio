@@ -209,7 +209,7 @@ export default function GitHubConnectorsPanel({ account = null, onClose, onStatu
       {showVercel && <VercelConnectorsCard account={account} />}
       {notice && <p className="temp-ai-connectors-notice" role="status">{notice}</p>}
       {error && <p className="temp-ai-connectors-error" role="alert">{error}</p>}
-      <div className="temp-ai-connectors-footer"><span>Google OAuth grants and Vercel credentials are encrypted server-side. Google Workspace access is read-only; GitHub scopes remain repository-specific.</span><button type="button" onClick={() => void loadStatus()} disabled={loading}>Refresh GitHub status</button></div>
+      <div className="temp-ai-connectors-footer"><span>Google OAuth grants and Vercel credentials are encrypted server-side. Existing Google files are read-only; new Docs, Sheets, and Slides require explicit approval. GitHub scopes remain repository-specific.</span><button type="button" onClick={() => void loadStatus()} disabled={loading}>Refresh GitHub status</button></div>
       {connected && activity.length > 0 && <section className="temp-ai-github-activity" aria-label="Recent GitHub connector activity">
         <h3>Recent approved activity</h3>
         <ul>{activity.map(entry => <li key={entry.id}><span><b>{String(entry.action || "GitHub action").replaceAll("_", " ")}</b><small>{entry.repository} · {entry.target}</small></span><small className={`is-${entry.outcome}`}>{entry.outcome}</small></li>)}</ul>

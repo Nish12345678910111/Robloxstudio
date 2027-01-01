@@ -114,6 +114,17 @@ test("Google Workspace is the first visible connector and named in the Connector
     "the sidebar should identify Google Workspace as an available connector");
 });
 
+test("Google approval cards display the full reviewable document, grid, and slide payload and block an unreadable preview", () => {
+  const preview = read("../cloudflare-pages/src/shared/GoogleApprovalPreview.jsx");
+  assert.match(preview, /Complete document content/);
+  assert.match(preview, /Complete sheet values/);
+  assert.match(preview, /Complete Google Slides text preview/);
+  assert.match(preview, /approvalAvailable = proposal\.approvalAvailable !== false/);
+  assert.match(preview, /This preview could not be decrypted/);
+  assert.match(preview, /disabled=\{busy \|\| !approvalAvailable\}/);
+  assert.doesNotMatch(preview, /first rows|\.slice\(0,\s*(?:1_200|6|200|240)\)/);
+});
+
 test("GitHub and Vercel connector cards expose review, repository access, secret-handling, and revocation controls", () => {
   const githubApproval = read("../cloudflare-pages/src/shared/GitHubApprovalPreview.jsx");
   const githubPanel = read("../cloudflare-pages/src/shared/GitHubConnectorsPanel.jsx");

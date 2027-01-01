@@ -94,7 +94,7 @@ export default function GoogleWorkspaceConnectorDocumentPage() {
     </header>
     <section className="vercel-doc-intro" aria-label="Documentation overview">
       <span className="free-ai-kicker">NISH AI CHAT · GOOGLE WORKSPACE CONNECTOR</span>
-      <p>Register the Google OAuth web client, set the exact server environment values, and review the read-only Drive, Docs, Sheets, and Slides access.</p>
+      <p>Register the Google OAuth web client, set the exact server environment values, and enable approval-gated creation of new Google Docs, Sheets, and Slides alongside read-only access to existing files.</p>
       <a className="free-ai-button" href={SOURCE_LINK} target="_blank" rel="noreferrer">Open the GitHub Markdown source <span aria-hidden="true">↗</span></a>
     </section>
     <article className="vercel-doc-markdown" aria-label="Google Workspace connector setup documentation">{renderGuide(setupGuideMarkdown)}</article>

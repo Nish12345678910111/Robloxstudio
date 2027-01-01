@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { getPostgresPoolRegistry } from "./postgres-pools.js";
 
 const pools = getPostgresPoolRegistry("google-workspace");
 const schemaRuns = globalThis.__nishGoogleWorkspaceConnectorSchemaRuns || (globalThis.__nishGoogleWorkspaceConnectorSchemaRuns = new Map());
 const dbUrl = env => String(env?.AIVEN_DATABASE_URL || env?.DATABASE_URL || "");
+const GOOGLE_CREATE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
 function poolFor(env) {
   const url = dbUrl(env);
@@ -57,13 +59,32 @@ const DDL = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   "CREATE INDEX IF NOT EXISTS nish_google_connect_states_expiry_idx ON nish_google.connect_states(expires_at)",
+  `CREATE TABLE IF NOT EXISTS nish_google.write_proposals (
+    id UUID PRIMARY KEY,
+    owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    google_subject TEXT NOT NULL CHECK (char_length(google_subject) BETWEEN 1 AND 255),
+    action TEXT NOT NULL CHECK (action IN ('docs_create','sheets_create','slides_create')),
+    target TEXT NOT NULL CHECK (char_length(target) BETWEEN 1 AND 260),
+    payload_envelope JSONB NOT NULL,
+    preview JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','executing','executed','failed','cancelled','expired')),
+    result_summary TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    decided_at TIMESTAMPTZ,
+    executed_at TIMESTAMPTZ
+  )`,
+  "CREATE INDEX IF NOT EXISTS nish_google_write_proposals_owner_status_idx ON nish_google.write_proposals(owner_user_id,status,created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS nish_google_write_proposals_expiry_idx ON nish_google.write_proposals(expires_at) WHERE status='pending'",
   `CREATE TABLE IF NOT EXISTS nish_google.rate_limits (
     owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
-    bucket TEXT NOT NULL CHECK (bucket IN ('read','status','oauth')),
+    bucket TEXT NOT NULL CHECK (bucket IN ('read','write','approval','status','oauth')),
     window_started_at TIMESTAMPTZ NOT NULL,
     request_count INTEGER NOT NULL CHECK (request_count >= 1),
     PRIMARY KEY (owner_user_id,bucket)
   )`,
+  "ALTER TABLE nish_google.rate_limits DROP CONSTRAINT IF EXISTS rate_limits_bucket_check",
+  "ALTER TABLE nish_google.rate_limits ADD CONSTRAINT rate_limits_bucket_check CHECK (bucket IN ('read','write','approval','status','oauth'))",
 ];
 
 export async function ensureGoogleWorkspaceConnectorSchema(env = {}) {
@@ -123,6 +144,32 @@ function mapConnection(row) {
     connectedAt: row.connected_at ?? null,
     updatedAt: row.updated_at ?? null,
   };
+}
+
+function mapWriteProposal(row) {
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    ownerUserId: String(row.owner_user_id),
+    googleSubject: String(row.google_subject || ""),
+    action: String(row.action || ""),
+    target: String(row.target || ""),
+    payloadEnvelope: row.payload_envelope && typeof row.payload_envelope === "object" ? row.payload_envelope : null,
+    preview: row.preview && typeof row.preview === "object" && !Array.isArray(row.preview) ? row.preview : {},
+    status: String(row.status || "pending"),
+    resultSummary: String(row.result_summary || ""),
+    createdAt: row.created_at ?? null,
+    expiresAt: row.expires_at ?? null,
+    decidedAt: row.decided_at ?? null,
+  };
+}
+
+function validWorkspacePayloadEnvelope(value) {
+  return value && typeof value === "object" && !Array.isArray(value) && value.version === 1
+    && typeof value.iv === "string" && /^[A-Za-z0-9_-]{16}$/.test(value.iv)
+    && typeof value.tag === "string" && /^[A-Za-z0-9_-]{22}$/.test(value.tag)
+    && typeof value.ciphertext === "string" && value.ciphertext.length <= 65_536
+    && /^[A-Za-z0-9_-]+$/.test(value.ciphertext);
 }
 
 function safeCount(value) {
@@ -194,6 +241,9 @@ export const googleWorkspaceConnectorStore = Object.freeze({
       await client.query("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE", [ownerUserId]);
       const { rows } = await client.query("DELETE FROM nish_google.user_connections WHERE owner_user_id=$1 RETURNING owner_user_id", [ownerUserId]);
       await client.query("DELETE FROM nish_google.connect_states WHERE owner_user_id=$1", [ownerUserId]);
+      await client.query(`UPDATE nish_google.write_proposals SET status='cancelled',payload_envelope='{}'::jsonb,
+        result_summary='Cancelled because the Google connection was disconnected.'
+        WHERE owner_user_id=$1 AND status='pending'`, [ownerUserId]);
       await client.query("COMMIT");
       return Boolean(rows[0]);
     } catch (error) {
@@ -202,8 +252,108 @@ export const googleWorkspaceConnectorStore = Object.freeze({
     } finally { client.release(); }
   },
 
+  async saveWriteProposal(proposal, env) {
+    const createdAt = timestamp(proposal.createdAt, "Google write proposal creation time");
+    const expiresAt = timestamp(proposal.expiresAt, "Google write proposal expiry");
+    const action = ["docs_create", "sheets_create", "slides_create"].includes(proposal.action) ? proposal.action : "";
+    const googleSubject = String(proposal.googleSubject || "");
+    const target = String(proposal.target || "").trim().replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 260);
+    const envelope = proposal.payloadEnvelope;
+    const preview = proposal.preview && typeof proposal.preview === "object" && !Array.isArray(proposal.preview) ? proposal.preview : {};
+    if (!action || !/^[A-Za-z0-9_-]{1,255}$/.test(googleSubject) || !target || !validWorkspacePayloadEnvelope(envelope)) throw new TypeError("Google write proposal is invalid.");
+    if (Buffer.byteLength(JSON.stringify(preview), "utf8") > 12_000) throw new TypeError("Google write proposal preview is too large.");
+    await ensureGoogleWorkspaceConnectorSchema(env);
+    const client = await poolFor(env).connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE", [proposal.ownerUserId]);
+      const { rows: connectionRows } = await client.query("SELECT google_subject,granted_scopes FROM nish_google.user_connections WHERE owner_user_id=$1 FOR UPDATE", [proposal.ownerUserId]);
+      const currentConnection = connectionRows[0];
+      if (!currentConnection || currentConnection.google_subject !== googleSubject) {
+        const error = new Error("The connected Google account changed while preparing this file. Start a new proposal.");
+        error.code = "GOOGLE_ACCOUNT_CHANGED";
+        throw error;
+      }
+      if (!Array.isArray(currentConnection.granted_scopes) || !currentConnection.granted_scopes.includes(GOOGLE_CREATE_SCOPE)) {
+        const error = new Error("Grant Google file-creation access in Connectors before preparing a file.");
+        error.code = "GOOGLE_WRITE_SCOPE_REQUIRED";
+        throw error;
+      }
+      await client.query(`UPDATE nish_google.write_proposals SET status='expired',payload_envelope='{}'::jsonb
+        WHERE owner_user_id=$1 AND status='pending' AND expires_at <= $2`, [proposal.ownerUserId, createdAt]);
+      const count = await client.query("SELECT count(*)::integer AS pending_count FROM nish_google.write_proposals WHERE owner_user_id=$1 AND status='pending'", [proposal.ownerUserId]);
+      if (safeCount(count.rows[0]?.pending_count) >= 10) {
+        const error = new Error("There are already 10 pending Google file approvals. Approve or cancel one before proposing another file.");
+        error.code = "GOOGLE_APPROVAL_QUEUE_FULL";
+        throw error;
+      }
+      const { rows } = await client.query(`INSERT INTO nish_google.write_proposals
+        (id,owner_user_id,google_subject,action,target,payload_envelope,preview,status,created_at,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,'pending',$8,$9) RETURNING *`, [
+        proposal.id || randomUUID(), proposal.ownerUserId, googleSubject, action, target,
+        JSON.stringify(envelope), JSON.stringify(preview), createdAt, expiresAt,
+      ]);
+      await client.query("COMMIT");
+      return mapWriteProposal(rows[0]);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  },
+
+  async listPendingWriteProposals(ownerUserId, env, now = Date.now()) {
+    const time = new Date(Number(now));
+    await query(env, `UPDATE nish_google.write_proposals SET status='expired',payload_envelope='{}'::jsonb
+      WHERE owner_user_id=$1 AND status='pending' AND expires_at <= $2`, [ownerUserId, time]);
+    const { rows } = await query(env, `SELECT * FROM nish_google.write_proposals
+      WHERE owner_user_id=$1 AND status='pending' AND expires_at > $2 ORDER BY created_at DESC LIMIT 10`, [ownerUserId, time]);
+    return rows.map(mapWriteProposal);
+  },
+
+  async claimWriteProposal(ownerUserId, proposalId, now, env) {
+    await ensureGoogleWorkspaceConnectorSchema(env);
+    const client = await poolFor(env).connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query("SELECT * FROM nish_google.write_proposals WHERE owner_user_id=$1 AND id=$2 FOR UPDATE", [ownerUserId, proposalId]);
+      const proposal = mapWriteProposal(rows[0]);
+      if (!proposal) { await client.query("COMMIT"); return { proposal: null, reason: "not_found" }; }
+      if (proposal.status !== "pending") { await client.query("COMMIT"); return { proposal, reason: proposal.status }; }
+      if (new Date(proposal.expiresAt).getTime() <= Number(now)) {
+        await client.query("UPDATE nish_google.write_proposals SET status='expired',payload_envelope='{}'::jsonb WHERE owner_user_id=$1 AND id=$2", [ownerUserId, proposalId]);
+        await client.query("COMMIT");
+        return { proposal: { ...proposal, status: "expired", payloadEnvelope: null }, reason: "expired" };
+      }
+      const { rows: claimedRows } = await client.query(`UPDATE nish_google.write_proposals SET status='executing',decided_at=$3
+        WHERE owner_user_id=$1 AND id=$2 AND status='pending' RETURNING *`, [ownerUserId, proposalId, new Date(Number(now))]);
+      await client.query("COMMIT");
+      return { proposal: mapWriteProposal(claimedRows[0]), reason: "claimed" };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  },
+
+  async cancelWriteProposal(ownerUserId, proposalId, env, now = Date.now()) {
+    const decidedAt = new Date(Number(now));
+    const { rows } = await query(env, `UPDATE nish_google.write_proposals SET status='cancelled',decided_at=$3,
+      result_summary='Denied by the signed-in user; no Google file was created.',payload_envelope='{}'::jsonb
+      WHERE owner_user_id=$1 AND id=$2 AND status='pending' RETURNING id`, [ownerUserId, proposalId, decidedAt]);
+    return Boolean(rows[0]);
+  },
+
+  async finalizeWriteProposal(ownerUserId, proposalId, status, resultSummary, env, now = Date.now()) {
+    const nextStatus = status === "executed" ? "executed" : "failed";
+    const summary = String(resultSummary || "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300);
+    const finishedAt = new Date(Number(now));
+    const { rows } = await query(env, `UPDATE nish_google.write_proposals SET status=$3,result_summary=$4,
+      payload_envelope='{}'::jsonb,executed_at=$5 WHERE owner_user_id=$1 AND id=$2 AND status='executing' RETURNING id`,
+    [ownerUserId, proposalId, nextStatus, summary, finishedAt]);
+    return Boolean(rows[0]);
+  },
+
   async consumeRateLimit(ownerUserId, bucket, maximum, windowMs, now, env) {
-    const normalizedBucket = ["read", "status", "oauth"].includes(bucket) ? bucket : "read";
+    const normalizedBucket = ["read", "write", "approval", "status", "oauth"].includes(bucket) ? bucket : "read";
     const time = new Date(Number(now));
     const { rows } = await query(env, `INSERT INTO nish_google.rate_limits(owner_user_id,bucket,window_started_at,request_count)
       VALUES($1,$2,$3,1)

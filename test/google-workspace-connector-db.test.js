@@ -27,12 +27,13 @@ function createPgFixture() {
   const connections = new Map();
   const states = new Map();
   const limits = new Map();
+  const proposals = new Map();
 
   const respond = async (sqlValue, params = []) => {
     const sql = String(sqlValue);
     const normalized = sql.replace(/\s+/g, " ").trim().toLowerCase();
     calls.push({ sql, params });
-    if (["begin", "commit", "rollback"].includes(normalized) || normalized.startsWith("create ")) return { rows: [], rowCount: 0 };
+    if (["begin", "commit", "rollback"].includes(normalized) || normalized.startsWith("create ") || normalized.startsWith("alter table")) return { rows: [], rowCount: 0 };
 
     if (normalized.startsWith("delete from nish_google.connect_states where expires_at <= now()")) {
       const owner = params[0];
@@ -70,7 +71,8 @@ function createPgFixture() {
       for (const [hash, row] of states) if (row.owner_user_id === params[0]) states.delete(hash);
       return { rows: [], rowCount: 0 };
     }
-    if (normalized.startsWith("select * from nish_google.user_connections where owner_user_id=$1")) {
+    if (normalized.startsWith("select * from nish_google.user_connections where owner_user_id=$1")
+      || normalized.startsWith("select google_subject,granted_scopes from nish_google.user_connections where owner_user_id=$1")) {
       const row = connections.get(String(params[0]));
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
@@ -105,6 +107,63 @@ function createPgFixture() {
       const existed = connections.delete(String(params[0]));
       return { rows: existed ? [{ owner_user_id: params[0] }] : [], rowCount: existed ? 1 : 0 };
     }
+    if (normalized.startsWith("update nish_google.write_proposals set status='expired'")) {
+      const [ownerUserId, now] = params;
+      let count = 0;
+      for (const row of proposals.values()) {
+        if (row.owner_user_id === ownerUserId && row.status === "pending" && new Date(row.expires_at).getTime() <= new Date(now).getTime()) {
+          row.status = "expired"; row.payload_envelope = {}; count++;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+    if (normalized.startsWith("select count(*)::integer as pending_count from nish_google.write_proposals")) {
+      const count = [...proposals.values()].filter(row => row.owner_user_id === params[0] && row.status === "pending").length;
+      return { rows: [{ pending_count: count }], rowCount: 1 };
+    }
+    if (normalized.startsWith("insert into nish_google.write_proposals")) {
+      const [id, ownerUserId, googleSubject, action, target, payloadEnvelope, preview, createdAt, expiresAt] = params;
+      const row = { id, owner_user_id: ownerUserId, google_subject: googleSubject, action, target, payload_envelope: JSON.parse(payloadEnvelope), preview: JSON.parse(preview), status: "pending", result_summary: "", created_at: createdAt, expires_at: expiresAt, decided_at: null };
+      proposals.set(id, row);
+      return { rows: [row], rowCount: 1 };
+    }
+    if (normalized.startsWith("select * from nish_google.write_proposals where owner_user_id=$1 and id=$2 for update")) {
+      const row = proposals.get(String(params[1]));
+      return { rows: row && row.owner_user_id === params[0] ? [row] : [], rowCount: row && row.owner_user_id === params[0] ? 1 : 0 };
+    }
+    if (normalized.startsWith("update nish_google.write_proposals set status='executing'")) {
+      const [ownerUserId, proposalId, decidedAt] = params;
+      const row = proposals.get(String(proposalId));
+      if (!row || row.owner_user_id !== ownerUserId || row.status !== "pending") return { rows: [], rowCount: 0 };
+      row.status = "executing"; row.decided_at = decidedAt;
+      return { rows: [row], rowCount: 1 };
+    }
+    if (normalized.startsWith("update nish_google.write_proposals set status='cancelled'")) {
+      const [ownerUserId, proposalId, decidedAt] = params;
+      const row = proposals.get(String(proposalId));
+      if (row && row.owner_user_id === ownerUserId && row.status === "pending") {
+        row.status = "cancelled"; row.decided_at = decidedAt; row.payload_envelope = {}; row.result_summary = "Denied by the signed-in user; no Google file was created.";
+        return { rows: [{ id: row.id }], rowCount: 1 };
+      }
+      if (params.length === 1) {
+        let count = 0;
+        for (const proposal of proposals.values()) if (proposal.owner_user_id === ownerUserId && proposal.status === "pending") { proposal.status = "cancelled"; proposal.payload_envelope = {}; count++; }
+        return { rows: [], rowCount: count };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (normalized.startsWith("update nish_google.write_proposals set status=$3,result_summary=$4")) {
+      const [ownerUserId, proposalId, status, summary, executedAt] = params;
+      const row = proposals.get(String(proposalId));
+      if (!row || row.owner_user_id !== ownerUserId || row.status !== "executing") return { rows: [], rowCount: 0 };
+      row.status = status; row.result_summary = summary; row.payload_envelope = {}; row.executed_at = executedAt;
+      return { rows: [{ id: row.id }], rowCount: 1 };
+    }
+    if (normalized.startsWith("select * from nish_google.write_proposals where owner_user_id=$1 and status='pending'")) {
+      const [ownerUserId, now] = params;
+      const rows = [...proposals.values()].filter(row => row.owner_user_id === ownerUserId && row.status === "pending" && new Date(row.expires_at).getTime() > new Date(now).getTime());
+      return { rows, rowCount: rows.length };
+    }
     if (normalized.startsWith("insert into nish_google.rate_limits")) {
       const [owner, bucket, proposedStart, windowMs] = params;
       const key = `${owner}:${bucket}`;
@@ -122,7 +181,7 @@ function createPgFixture() {
     query: respond,
     async connect() { return { query: respond, release() {} }; },
   };
-  return { calls, connections, states, limits, pool };
+  return { calls, connections, states, limits, proposals, pool };
 }
 
 test("Google connector PostgreSQL schema stores encrypted per-user grants, hashed one-use states, and bounded rate counters", async () => {
@@ -134,7 +193,7 @@ test("Google connector PostgreSQL schema stores encrypted per-user grants, hashe
   try {
     await ensureGoogleWorkspaceConnectorSchema(ENV);
     const ddlCalls = fixture.calls.filter(call => call.sql.trim().toLowerCase().startsWith("create "));
-    assert.equal(ddlCalls.length, 5);
+    assert.equal(ddlCalls.length, 8);
     const ddl = ddlCalls.map(call => call.sql).join("\n");
     assert.match(ddl, /CREATE SCHEMA IF NOT EXISTS nish_google/i);
     assert.match(ddl, /owner_user_id UUID PRIMARY KEY REFERENCES public\.users_cloudphone\(id\) ON DELETE CASCADE/i);
@@ -143,7 +202,8 @@ test("Google connector PostgreSQL schema stores encrypted per-user grants, hashe
     assert.match(ddl, /access_token_expires_at TIMESTAMPTZ NOT NULL/i);
     assert.doesNotMatch(ddl, /access_token\s+TEXT|refresh_token\s+TEXT/i, "raw OAuth credentials must never be schema columns");
     assert.match(ddl, /state_hash TEXT PRIMARY KEY CHECK \(state_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/i);
-    assert.match(ddl, /bucket TEXT NOT NULL CHECK \(bucket IN \('read','status','oauth'\)\)/i);
+    assert.match(ddl, /bucket TEXT NOT NULL CHECK \(bucket IN \('read','write','approval','status','oauth'\)\)/i);
+    assert.ok(ddl.includes("nish_google.write_proposals"));
     const createCallsBefore = ddlCalls.length;
     await ensureGoogleWorkspaceConnectorSchema(ENV);
     assert.equal(fixture.calls.filter(call => call.sql.trim().toLowerCase().startsWith("create ")).length, createCallsBefore, "schema DDL is cached per database URL after success");
@@ -184,6 +244,7 @@ test("Google database store owner-binds and consumes OAuth states once, persists
       grantedScopes: [
         "https://www.googleapis.com/auth/documents.readonly",
         "https://www.googleapis.com/auth/drive.metadata.readonly",
+        "https://www.googleapis.com/auth/drive.file",
         "openid",
         "https://evil.example/auth/all",
         "https://www.googleapis.com/auth/documents.readonly",
@@ -196,7 +257,7 @@ test("Google database store owner-binds and consumes OAuth states once, persists
     assert.deepEqual(connection.accessTokenEnvelope, ACCESS_ENVELOPE);
     assert.deepEqual(connection.refreshTokenEnvelope, REFRESH_ENVELOPE);
     assert.equal(new Date(connection.accessTokenExpiresAt).getTime(), expiresAt.getTime());
-    assert.deepEqual(connection.grantedScopes, ["https://www.googleapis.com/auth/documents.readonly", "https://www.googleapis.com/auth/drive.metadata.readonly"]);
+    assert.deepEqual(connection.grantedScopes, ["https://www.googleapis.com/auth/documents.readonly", "https://www.googleapis.com/auth/drive.metadata.readonly", "https://www.googleapis.com/auth/drive.file"]);
     const savedRow = fixture.connections.get(OWNER);
     assert.equal(JSON.stringify(savedRow).includes("access_token"), true, "database fixture retains only envelope column labels and encrypted values");
     assert.equal(JSON.stringify(savedRow).includes("raw-google-token"), false);
@@ -222,6 +283,73 @@ test("Google database store owner-binds and consumes OAuth states once, persists
     assert.equal((await googleWorkspaceConnectorStore.consumeRateLimit(OWNER, "read", 2, 60_000, NOW + 60_000, ENV)).count, 1, "a rate-limit window starts over after the configured duration");
     assert.equal((await googleWorkspaceConnectorStore.consumeRateLimit(OTHER_OWNER, "read", 2, 60_000, NOW + 60_000, ENV)).count, 1, "rate counters are scoped to each account");
 
+    const grantedScopes = fixture.connections.get(OWNER).granted_scopes;
+    fixture.connections.get(OWNER).granted_scopes = grantedScopes.filter(scope => scope !== "https://www.googleapis.com/auth/drive.file");
+    await assert.rejects(googleWorkspaceConnectorStore.saveWriteProposal({
+      id: "77777777-7777-4777-8777-777777777777", ownerUserId: OWNER, googleSubject: "google-subject_123", action: "docs_create", target: "Google Doc",
+      payloadEnvelope: ACCESS_ENVELOPE, preview: { kind: "Google Doc" }, createdAt: NOW, expiresAt: NOW + 600_000,
+    }, ENV), error => error.code === "GOOGLE_WRITE_SCOPE_REQUIRED");
+    assert.equal(fixture.proposals.has("77777777-7777-4777-8777-777777777777"), false, "the database store fails closed if the connection lost its write scope before proposal insertion");
+    fixture.connections.get(OWNER).granted_scopes = grantedScopes;
+
+    const proposalId = "55555555-5555-4555-8555-555555555555";
+    const pendingProposal = await googleWorkspaceConnectorStore.saveWriteProposal({
+      id: proposalId,
+      ownerUserId: OWNER,
+      googleSubject: "google-subject_123",
+      action: "docs_create",
+      target: "Google Doc",
+      payloadEnvelope: ACCESS_ENVELOPE,
+      preview: { kind: "Google Doc", characterCount: 40 },
+      createdAt: NOW,
+      expiresAt: NOW + 600_000,
+    }, ENV);
+    assert.equal(pendingProposal.id, proposalId);
+    assert.equal(pendingProposal.status, "pending");
+    assert.deepEqual(pendingProposal.payloadEnvelope, ACCESS_ENVELOPE);
+    assert.equal(JSON.stringify(fixture.proposals.get(proposalId)).includes("tree body plaintext"), false);
+    assert.equal(JSON.stringify(fixture.proposals.get(proposalId)).includes("Trees guide"), false, "file titles are not persisted in plaintext proposal metadata");
+    assert.equal((await googleWorkspaceConnectorStore.listPendingWriteProposals(OWNER, ENV, NOW)).length, 1);
+    assert.deepEqual(await googleWorkspaceConnectorStore.claimWriteProposal(OTHER_OWNER, proposalId, NOW, ENV), { proposal: null, reason: "not_found" });
+    const claimedProposal = await googleWorkspaceConnectorStore.claimWriteProposal(OWNER, proposalId, NOW, ENV);
+    assert.equal(claimedProposal.reason, "claimed");
+    assert.equal(claimedProposal.proposal.status, "executing");
+    assert.equal((await googleWorkspaceConnectorStore.claimWriteProposal(OWNER, proposalId, NOW, ENV)).reason, "executing", "a Google write proposal can only be claimed once");
+    assert.equal(await googleWorkspaceConnectorStore.finalizeWriteProposal(OWNER, proposalId, "executed", "Created a Doc.", ENV, NOW + 1), true);
+    assert.equal(fixture.proposals.get(proposalId).payload_envelope.constructor, Object);
+    assert.equal(fixture.proposals.get(proposalId).status, "executed");
+
+    const cancelledId = "66666666-6666-4666-8666-666666666666";
+    await googleWorkspaceConnectorStore.saveWriteProposal({
+      id: cancelledId,
+      ownerUserId: OWNER,
+      googleSubject: "google-subject_123",
+      action: "sheets_create",
+      target: "Google Sheet",
+      payloadEnvelope: REFRESH_ENVELOPE,
+      preview: { kind: "Google Sheet", rowCount: 1, columnCount: 1 },
+      createdAt: NOW,
+      expiresAt: NOW + 600_000,
+    }, ENV);
+    assert.equal(await googleWorkspaceConnectorStore.cancelWriteProposal(OTHER_OWNER, cancelledId, ENV, NOW), false);
+    assert.equal(await googleWorkspaceConnectorStore.cancelWriteProposal(OWNER, cancelledId, ENV, NOW), true);
+    assert.equal(fixture.proposals.get(cancelledId).status, "cancelled");
+    assert.deepEqual(fixture.proposals.get(cancelledId).payload_envelope, {});
+
+    for (let index = 0; index < 10; index++) {
+      const id = `00000000-0000-4000-8000-${String(index + 100).padStart(12, "0")}`;
+      await googleWorkspaceConnectorStore.saveWriteProposal({
+        id, ownerUserId: OWNER, googleSubject: "google-subject_123", action: "docs_create", target: "Google Doc",
+        payloadEnvelope: ACCESS_ENVELOPE, preview: { kind: "Google Doc", characterCount: 1 }, createdAt: NOW, expiresAt: NOW + 600_000,
+      }, ENV);
+    }
+    await assert.rejects(googleWorkspaceConnectorStore.saveWriteProposal({
+      id: "00000000-0000-4000-8000-000000000999", ownerUserId: OWNER, googleSubject: "google-subject_123", action: "docs_create", target: "Google Doc",
+      payloadEnvelope: ACCESS_ENVELOPE, preview: { kind: "Google Doc", characterCount: 1 }, createdAt: NOW, expiresAt: NOW + 600_000,
+    }, ENV), error => error.code === "GOOGLE_APPROVAL_QUEUE_FULL");
+    assert.ok(fixture.calls.some(call => call.sql.includes("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE")), "proposal creation serializes queue-cap checks per signed-in owner");
+    assert.ok(fixture.calls.some(call => call.sql.includes("SELECT google_subject,granted_scopes FROM nish_google.user_connections WHERE owner_user_id=$1 FOR UPDATE")), "proposal creation rechecks the connected Google identity and scope under lock");
+
     await googleWorkspaceConnectorStore.saveConnectState(OWNER, "c".repeat(64), NOW + 600_000, ENV);
     const disconnected = await googleWorkspaceConnectorStore.disconnect(OWNER, ENV);
     assert.equal(disconnected, true);
@@ -230,6 +358,9 @@ test("Google database store owner-binds and consumes OAuth states once, persists
     assert.equal(fixture.connections.has(OTHER_OWNER), false);
     assert.equal(fixture.states.has("c".repeat(64)), false, "disconnect deletes the owner's pending OAuth state");
     assert.equal(fixture.states.has(otherStateHash), true, "disconnect does not delete another user's OAuth state");
+    const queuedProposals = [...fixture.proposals.values()].filter(row => row.id.startsWith("00000000-0000-4000-8000-0000000001"));
+    assert.equal(queuedProposals.length, 10);
+    assert.ok(queuedProposals.every(row => row.status === "cancelled" && Object.keys(row.payload_envelope).length === 0), "disconnect cancels and clears the owner's pending create payloads");
     assert.ok(fixture.calls.some(call => /SELECT id FROM public\.users_cloudphone WHERE id=\$1 FOR UPDATE/i.test(call.sql)));
     const transactionCommands = fixture.calls.filter(call => ["begin", "commit"].includes(call.sql.trim().toLowerCase())).map(call => call.sql.trim().toUpperCase());
     assert.ok(transactionCommands.includes("BEGIN"));

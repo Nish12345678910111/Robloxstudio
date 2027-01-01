@@ -284,7 +284,7 @@ function renderVercelConnectorDocumentationFallback() {
 
 function renderGoogleWorkspaceConnectorDocumentationFallback() {
   const githubUrl = "https://github.com/Nish12345678910111/Robloxstudio/blob/main/docs/google-workspace-connector-setup.md";
-  return `<noscript><main><h1>Nish AI Chat Google Workspace Connector Setup</h1><p>Configure a per-user, read-only Google Drive, Docs, Sheets, and Slides integration with encrypted server-side OAuth tokens and least-privilege scopes.</p><p><a href="${escapeHtml(githubUrl)}">Read the complete setup guide on GitHub</a> · <a href="/nishaichat">Return to Nish AI Chat</a></p></main></noscript>`;
+  return `<noscript><main><h1>Nish AI Chat Google Workspace Connector Setup</h1><p>Configure per-user Google Workspace read access and approval-gated creation of new Docs, Sheets, and Slides with encrypted server-side OAuth tokens.</p><p><a href="${escapeHtml(githubUrl)}">Read the complete setup guide on GitHub</a> · <a href="/nishaichat">Return to Nish AI Chat</a></p></main></noscript>`;
 }
 
 function renderFreeAIModelsFallback() {
