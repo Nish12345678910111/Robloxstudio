@@ -21,6 +21,7 @@ const ENV = Object.freeze({
   DATABASE_URL,
 });
 const NOW = 1_800_000_000_000;
+const ALL_GRANTED_SCOPES = "openid email profile https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/presentations.readonly https://www.googleapis.com/auth/drive.file";
 
 function jsonResponse(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -103,7 +104,7 @@ class MemoryStore {
   }
 }
 
-function createMockGoogleApi({ store, nowRef, failDocPopulate = false, failDocCleanup = false, expectedDocTitle = "Trees: A Brief Guide" } = {}) {
+function createMockGoogleApi({ store, nowRef, failDocPopulate = false, failDocCleanup = false, expectedDocTitle = "Trees: A Brief Guide", omitAuthorizationScope = false, authorizationScopeResponse = ALL_GRANTED_SCOPES } = {}) {
   const oauthCalls = [];
   const apiCalls = [];
   let currentAccessToken = ACCESS_TOKEN;
@@ -119,7 +120,7 @@ function createMockGoogleApi({ store, nowRef, failDocPopulate = false, failDocCl
         refresh_token: REFRESH_TOKEN,
         expires_in: 3_600,
         token_type: "Bearer",
-        scope: "openid email profile https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/presentations.readonly https://www.googleapis.com/auth/drive.file",
+        ...(!omitAuthorizationScope ? { scope: authorizationScopeResponse } : {}),
       });
     }
     if (form.get("grant_type") === "refresh_token") {
@@ -275,10 +276,47 @@ test("per-user OAuth state is single-use, account-bound, and encrypted tokens ne
   const status = await mock.service.getStatus(USER_ID);
   assert.equal(status.connected, true);
   assert.equal(status.canCreateFiles, true);
+  assert.equal(status.scopeStatusKnown, true);
+  assert.equal(status.permissions.length, 5);
+  assert.deepEqual(status.missingPermissions, []);
   assert.equal(status.account.email, "workspace-user@example.test");
   assert.equal(JSON.stringify(status).includes(ACCESS_TOKEN), false);
   assert.equal(JSON.stringify(status).includes(REFRESH_TOKEN), false);
   await assert.rejects(mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" }), error => error.code === "GOOGLE_OAUTH_STATE_INVALID");
+});
+
+test("an OAuth token response with omitted scope records the requested scopes instead of leaving the connector falsely read-only", async () => {
+  const store = new MemoryStore();
+  const nowRef = { value: NOW };
+  const mock = createMockGoogleApi({ store, nowRef, omitAuthorizationScope: true });
+  const { state } = await connect(mock);
+  await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
+  const status = await mock.service.getStatus(USER_ID);
+  assert.equal(status.canCreateFiles, true);
+  assert.equal(status.scopeStatusKnown, true);
+  assert.deepEqual(status.missingPermissions, []);
+  assert.ok(status.permissions.every(permission => permission.granted));
+});
+
+test("Google Workspace status names every requested scope missing from the saved account grant", async () => {
+  const store = new MemoryStore();
+  const nowRef = { value: NOW };
+  const mock = createMockGoogleApi({
+    store,
+    nowRef,
+    authorizationScopeResponse: "openid email profile https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/drive.file",
+  });
+  const { state } = await connect(mock);
+  await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
+  const status = await mock.service.getStatus(USER_ID);
+  assert.equal(status.canCreateFiles, true);
+  assert.deepEqual(status.missingPermissions.map(permission => permission.key), ["docs_read", "sheets_read", "slides_read"]);
+  assert.deepEqual(status.missingPermissions.map(permission => permission.scope), [
+    "https://www.googleapis.com/auth/documents.readonly",
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/presentations.readonly",
+  ]);
+  assert.ok(status.missingPermissions.every(permission => permission.granted === false));
 });
 
 test("Drive search and file metadata are bounded, read-only, and sanitize unsafe links", async () => {
@@ -399,7 +437,9 @@ test("a connected read-only Google grant is explicitly prompted to reauthorize b
   await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
   const saved = store.connections.get(USER_ID);
   saved.grantedScopes = saved.grantedScopes.filter(scope => scope !== "https://www.googleapis.com/auth/drive.file");
-  assert.equal((await mock.service.getStatus(USER_ID)).canCreateFiles, false);
+  const readOnlyStatus = await mock.service.getStatus(USER_ID);
+  assert.equal(readOnlyStatus.canCreateFiles, false);
+  assert.deepEqual(readOnlyStatus.missingPermissions.map(permission => permission.key), ["create_files"]);
   await assert.rejects(mock.service.executeTool("google_docs_create_document", { title: "Trees", content: "A tree guide." }, { userId: USER_ID }), error => error.code === "GOOGLE_WRITE_SCOPE_REQUIRED");
   assert.equal(mock.apiCalls.length, 1, "the read-only grant cannot call a Google write endpoint");
 
