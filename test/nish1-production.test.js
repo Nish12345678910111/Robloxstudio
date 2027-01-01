@@ -45,6 +45,14 @@ test("directory, suite, and global navigation can find individual tool names", (
   const documentStudio = DIRECTORY_ITEMS.find(item => item.suiteSlug === "nish1/document-studio");
   assert.ok(documentStudio.searchTerms.toLowerCase().includes("pdf optimizer"));
   assert.ok(documentStudio.searchTerms.toLowerCase().includes("pdf workbench"));
+  const fileShare = DIRECTORY_ITEMS.find(item => item.href === "/nish1/file-share/");
+  assert.equal(fileShare?.name, "Nish File Share");
+  assert.equal(fileShare?.badge, "Account");
+  assert.match(fileShare.searchTerms, /file sharing.*upload files/i);
+  const telemetry = read("../cloudflare-pages/src/shared/LiveTelemetryDashboard.jsx");
+  assert.match(telemetry, /TRACKED_ACCOUNT_PRODUCTIONS/);
+  assert.match(telemetry, /productionCounts\?\.\[production\.slug\]/);
+  assert.match(telemetry, /production\.href \|\| getProductionPath\(production\.slug\)/);
   assert.match(directory, /item\.searchTerms/);
   assert.match(directoryData, /tool\.title[\s\S]*tool\.description[\s\S]*tool\.keywords/);
   assert.ok(suitePage.includes("tool.title} ${tool.description} ${tool.keywords.join"));

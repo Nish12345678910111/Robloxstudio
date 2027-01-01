@@ -16,6 +16,7 @@ import { NISH_AI_CHAT_META, NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_META, NISH_AI_
 import { AUTO_PINGER_PAGE_META } from "./src/shared/autopinger-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./src/shared/autopinger-routes.js";
 import { TEXT_SHARE_PAGE_META, TEXT_SHARE_PAGE_PATH } from "./src/shared/text-share-seo.js";
+import { FILE_SHARE_PAGE_META, FILE_SHARE_PAGE_PATH } from "./src/shared/file-share-seo.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./src/shared/liveTelemetryRoutes.js";
 import { LIVE_TELEMETRY_PAGE_META } from "./src/shared/live-telemetry-seo.js";
 import { getProductionPath, getProductionSeo, PRODUCTION_SUITES } from "./src/shared/productionsRegistry.ts";
@@ -96,6 +97,7 @@ function expectedSeoMetadataByPath() {
     FREE_AI_MODELS_META,
     AUTO_PINGER_PAGE_META,
     TEXT_SHARE_PAGE_META,
+    FILE_SHARE_PAGE_META,
     LIVE_TELEMETRY_PAGE_META,
     getLegalSeo(false),
     getLegalSeo(true),
@@ -125,6 +127,7 @@ function getStaticSeoToolRoutes() {
     NISH_AI_PDF_STUDIO_PATH,
     AUTO_PINGER_PAGE_PATH,
     TEXT_SHARE_PAGE_PATH,
+    FILE_SHARE_PAGE_PATH,
   ];
   return new Set(paths);
 }
@@ -449,6 +452,11 @@ function staticToolSeoPages() {
       const autoPingerHtml = renderSeoHead(template, AUTO_PINGER_PAGE_META)
         .replace('<div id="root"></div>', `<div id="root"></div>${renderAutoPingerFallback()}`);
       await writeFile(autoPingerPath, autoPingerHtml, "utf8");
+      const fileShareDirectory = path.join(outputDirectory, FILE_SHARE_PAGE_PATH.slice(1));
+      await mkdir(fileShareDirectory, { recursive: true });
+      const fileShareHtml = renderSeoHead(template, FILE_SHARE_PAGE_META)
+        .replace('<div id="root"></div>', '<div id="root"></div><noscript><main><h1>Nish File Share</h1><p>Upload files to a selected storage account and create optional-password links that expire after 30 days.</p><p><a href="/home/productions">Browse all Productions</a></p></main></noscript>');
+      await writeFile(path.join(fileShareDirectory, "index.html"), fileShareHtml, "utf8");
       const textShareDirectory = path.join(outputDirectory, TEXT_SHARE_PAGE_PATH.slice(1));
       await mkdir(textShareDirectory, { recursive: true });
       const textShareHtml = renderSeoHead(template, TEXT_SHARE_PAGE_META)

@@ -6,6 +6,7 @@ import { BROWSER_TOOL_PATHS } from "../cloudflare-pages/src/shared/browser-tools
 import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "../cloudflare-pages/src/shared/productionsExpansionCatalog.js";
 import { NISH1_PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/nish1-production-catalog.js";
 import { AUTO_PINGER_PAGE_PATH } from "../cloudflare-pages/src/shared/autopinger-routes.js";
+import { FILE_SHARE_PAGE_PATH } from "../cloudflare-pages/src/shared/file-share-seo.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "../cloudflare-pages/src/shared/liveTelemetryRoutes.js";
 import { NISH_VERCEL_CONNECTOR_DOCUMENT_PATH, NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH } from "../cloudflare-pages/src/shared/nish-ai-seo.js";
 import {
@@ -100,7 +101,7 @@ const FREE_AI_CANONICAL_ROUTES = new Map([
 const PUBLIC_BROWSER_TOOL_PATHS = new Set(BROWSER_TOOL_PATHS);
 const PUBLIC_PRODUCTIONS_MORE_PATHS = new Set(PRODUCTIONS_MORE_ROUTE_PATHS);
 const PUBLIC_NISH1_PRODUCTION_PATHS = new Set(NISH1_PRODUCTION_SUITES.flatMap(suite => [`/${suite.slug}`, ...suite.tools.map(tool => `/${suite.slug}/${tool.slug}`)]));
-const PUBLIC_ACCOUNT_APP_PATHS = new Set([AUTO_PINGER_PAGE_PATH]);
+const PUBLIC_ACCOUNT_APP_PATHS = new Set([AUTO_PINGER_PAGE_PATH, FILE_SHARE_PAGE_PATH.replace(/\/+$/, "")]);
 
 function canonicalFreeAIRoute(pathname) {
   const normalizedPath = String(pathname || "").replace(/\/+$/, "").toLowerCase() || "/";
