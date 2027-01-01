@@ -125,12 +125,13 @@ class MemoryStore {
     row.resultSummary = "Denied. No Google file was created.";
     return true;
   }
-  async finalizeWriteProposal(ownerUserId, proposalId, status, resultSummary) {
+  async finalizeWriteProposal(ownerUserId, proposalId, status, resultSummary, _env, _now, resultFile = null) {
     const row = this.writeProposals.get(proposalId);
     if (!row || row.ownerUserId !== ownerUserId || row.status !== "executing") return false;
     row.status = status === "executed" ? "executed" : "failed";
     row.payloadEnvelope = null;
     row.resultSummary = resultSummary;
+    row.resultFile = status === "executed" && resultFile ? structuredClone(resultFile) : null;
     return true;
   }
   async consumeRateLimit(ownerUserId, bucket, maximum, windowMs, now) {
@@ -438,7 +439,12 @@ test("Google file creation stages encrypted owner-bound proposals and writes Doc
   assert.equal(createdDoc.status, "executed");
   assert.equal(createdDoc.file.url, "https://docs.google.com/document/d/created-doc-001/edit");
   assert.equal(store.writeProposals.get(docProposal.uiProposal.id).payloadEnvelope, null);
-  await assert.rejects(mock.service.decideProposal(USER_ID, docProposal.uiProposal.id, "approve"), error => error.code === "GOOGLE_APPROVAL_NOT_PENDING");
+  const writesAfterFirstApproval = mock.apiCalls.length;
+  const retriedDoc = await mock.service.decideProposal(USER_ID, docProposal.uiProposal.id, "approve");
+  assert.equal(retriedDoc.status, "executed");
+  assert.equal(retriedDoc.idempotent, true);
+  assert.deepEqual(retriedDoc.file, createdDoc.file, "a repeated approval returns the existing file instead of creating a duplicate");
+  assert.equal(mock.apiCalls.length, writesAfterFirstApproval, "an idempotent approval retry makes no second Google write");
 
   const sheetProposal = await mock.service.executeTool("google_sheets_create_spreadsheet", {
     title: "Trees",
@@ -601,6 +607,11 @@ test("a Google file is reported as created if saving the approval result fails a
   assert.ok(result.file.url.includes("created-doc-001"));
   assert.match(result.summary, /file was created, but Nish could not save the approval result/);
   assert.equal(store.writeProposals.get(proposal.uiProposal.id).status, "executing");
+  const writesAfterFirstAttempt = mock.apiCalls.length;
+  const retry = await mock.service.decideProposal(USER_ID, proposal.uiProposal.id, "approve");
+  assert.equal(retry.status, "executing");
+  assert.equal(retry.idempotent, true);
+  assert.equal(mock.apiCalls.length, writesAfterFirstAttempt, "an unpersisted completion is not re-executed, preventing duplicate Google files");
 });
 
 test("expired access tokens refresh server-side and the refresh token remains encrypted", async () => {

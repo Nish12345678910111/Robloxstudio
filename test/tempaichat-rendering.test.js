@@ -117,9 +117,15 @@ test("Google Workspace is the first visible connector and named in the Connector
 test("Google approval cards reveal action metadata only, support saved choices, and fit narrow mobile widths", () => {
   const preview = read("../cloudflare-pages/src/shared/GoogleApprovalPreview.jsx");
   const connector = read("../cloudflare-pages/src/shared/GoogleWorkspaceConnectorCard.jsx");
+  const chat = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
   const styles = read("../cloudflare-pages/src/shared/tempaichat.css");
 
   assert.match(preview, /ACTION_LABELS/);
+  assert.match(preview, /export function safeGoogleFileUrl/);
+  assert.match(preview, /hostname === "docs\.google\.com"/);
+  assert.match(preview, /supportedDocumentPath/);
+  assert.match(preview, /processing \? "Being created"/);
+  assert.match(preview, /Check result/);
   assert.match(preview, /Document text, cell values, and slide content are hidden/);
   assert.match(preview, /approvalAvailable = proposal\.approvalAvailable !== false/);
   assert.match(preview, /onDecide\?\.\(proposal\.id, "deny"\)/);
@@ -128,6 +134,9 @@ test("Google approval cards reveal action metadata only, support saved choices, 
   assert.match(preview, /onDecide\?\.\(proposal\.id, "always_google"\)/);
   assert.match(preview, /disabled=\{busy \|\| !approvalAvailable\}/);
   assert.doesNotMatch(preview, /preview\.excerpt|preview\.values|preview\.slides|Complete document content|Complete sheet values|Complete Google Slides text preview/);
+  assert.match(chat, /const fileUrl = safeGoogleFileUrl\(data\.file\?\.url, data\.file\?\.kind\)/);
+  assert.match(chat, /setConversation\(current => current\.some\(message => message\.role === "assistant" && String\(message\.content \|\| ""\)\.includes\(fileUrl\)\)/);
+  assert.match(chat, /Retry this same card to check it; do not submit a new creation request/);
 
   assert.match(connector, /Saved file-creation rules/);
   assert.match(connector, /\/api\/google\/policies\/revoke/);

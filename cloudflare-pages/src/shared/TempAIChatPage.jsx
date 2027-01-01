@@ -26,7 +26,7 @@ import WorkspaceFileViewerModal from "./WorkspaceFileViewerModal.jsx";
 import GitHubConnectorsPanel from "./GitHubConnectorsPanel.jsx";
 import GitHubApprovalPreview from "./GitHubApprovalPreview.jsx";
 import VercelApprovalPreview from "./VercelApprovalPreview.jsx";
-import GoogleApprovalPreview from "./GoogleApprovalPreview.jsx";
+import GoogleApprovalPreview, { safeGoogleFileUrl } from "./GoogleApprovalPreview.jsx";
 import ProductionAvailabilityState from "./ProductionAvailabilityState.jsx";
 import { clearClientIssue, getClientIssuesServerSnapshot, getClientIssuesSnapshot, reportClientIssue, resolveClientIssue, subscribeToClientIssues } from "./client-issue-feed.js";
 import "./tempaichat.css";
@@ -1175,14 +1175,27 @@ export default function TempAIChatPage() {
           : proposal));
         if (data.ok === true) setGoogleApprovalNotice(data.summary || (decision === "deny" ? "Google file creation denied." : "Google file created."));
         else if (data.error) setGoogleApprovalNotice(data.error);
+        if (data.ok === true && data.status === "executed") {
+          const fileUrl = safeGoogleFileUrl(data.file?.url, data.file?.kind);
+          if (fileUrl) {
+            const kind = String(data.file?.kind || "");
+            const openLabel = kind === "Google Doc" ? "Open it in Google Docs"
+              : kind === "Google Sheet" ? "Open it in Google Sheets"
+                : kind === "Google Slides presentation" ? "Open it in Google Slides" : "Open the Google file";
+            const resultText = `${data.idempotent ? "The Google file was already created; this is the same file." : "Google file created."} [${openLabel}](${fileUrl})`;
+            setConversation(current => current.some(message => message.role === "assistant" && String(message.content || "").includes(fileUrl))
+              ? current
+              : [...current, { id: makeId(), role: "assistant", content: resultText }]);
+          }
+        }
         if (!response.ok && !settled) throw new Error(data.error || "The Google file approval could not be completed.");
         return;
       }
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "The Google file approval could not be completed.");
       void refreshGoogleApprovals();
     } catch (reason) {
-      setGoogleApprovalNotice(reason?.message || "The Google file approval could not be completed.");
-      void refreshGoogleApprovals();
+      const detail = typeof reason?.message === "string" && reason.message.trim() ? ` ${reason.message.trim()}` : "";
+      setGoogleApprovalNotice(`Google did not confirm the result. Retry this same card to check it; do not submit a new creation request.${detail}`);
     } finally { setGoogleApprovalBusyId(""); }
   }
 
@@ -2916,24 +2929,26 @@ export default function TempAIChatPage() {
         <a className="temp-ai-sidebar-home" href="/home">← Home</a>
       </aside>
       <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">
-        {googleApprovals.length > 0 && <section className="temp-ai-google-approval-queue" aria-label="Pending Google file approvals">
-          <div className="temp-ai-github-approval-queue-heading"><span><b>Google file approval needed</b><small>Confirm the action without revealing document text, sheet values, or slide content. Choose once, this tool, or all current file-creation tools.</small></span><button type="button" aria-label="Dismiss Google approval notice" onClick={() => setGoogleApprovalNotice("")}>×</button></div>
-          {googleApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{googleApprovalNotice}</p>}
-          {googleApprovals.map(proposal => <GoogleApprovalPreview key={proposal.id} proposal={proposal} busy={googleApprovalBusyId === proposal.id} onDecide={decideGoogleApproval} />)}
-        </section>}
-        {googleApprovalNotice && googleApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{googleApprovalNotice}<button type="button" aria-label="Dismiss Google notice" onClick={() => setGoogleApprovalNotice("")}>×</button></p>}
-        {githubApprovals.length > 0 && <section className="temp-ai-github-approval-queue" aria-label="Pending GitHub approvals">
-          <div className="temp-ai-github-approval-queue-heading"><span><b>GitHub approval needed</b><small>Review the exact action before it runs. Every GitHub write requires your approval.</small></span><button type="button" aria-label="Dismiss GitHub approval notice" onClick={() => setGitHubApprovalNotice("")}>×</button></div>
-          {githubApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{githubApprovalNotice}</p>}
-          {githubApprovals.map(proposal => <GitHubApprovalPreview key={proposal.id} proposal={proposal} busy={githubApprovalBusyId === proposal.id} onDecide={decideGitHubApproval} />)}
-        </section>}
-        {githubApprovalNotice && githubApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{githubApprovalNotice}<button type="button" aria-label="Dismiss GitHub notice" onClick={() => setGitHubApprovalNotice("")}>×</button></p>}
-        {vercelApprovals.length > 0 && <section className="temp-ai-vercel-approval-queue" aria-label="Vercel approvals">
-          <div className="temp-ai-github-approval-queue-heading"><span><b>Vercel approval needed</b><small>Review the exact project and effect. Environment-variable values remain hidden; nothing changes until you approve.</small></span><button type="button" aria-label="Dismiss Vercel approval notice" onClick={() => setVercelApprovalNotice("")}>×</button></div>
-          {vercelApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{vercelApprovalNotice}</p>}
-          {vercelApprovals.map(proposal => <VercelApprovalPreview key={proposal.id} proposal={proposal} busy={vercelApprovalBusyId === proposal.id} onDecide={decideVercelApproval} />)}
-        </section>}
-        {vercelApprovalNotice && vercelApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{vercelApprovalNotice}<button type="button" aria-label="Dismiss Vercel notice" onClick={() => setVercelApprovalNotice("")}>×</button></p>}
+        {(googleApprovals.length > 0 || githubApprovals.length > 0 || vercelApprovals.length > 0 || googleApprovalNotice || githubApprovalNotice || vercelApprovalNotice) && <div className="temp-ai-approval-queues" role="region" aria-label="Connector approval requests">
+          {googleApprovals.length > 0 && <section className="temp-ai-google-approval-queue" aria-label="Pending Google file approvals">
+            <div className="temp-ai-github-approval-queue-heading"><span><b>Google file approval needed</b><small>Confirm the action without revealing document text, sheet values, or slide content. Choose once, this tool, or all current file-creation tools.</small></span><button type="button" aria-label="Dismiss Google approval notice" onClick={() => setGoogleApprovalNotice("")}>×</button></div>
+            {googleApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{googleApprovalNotice}</p>}
+            {googleApprovals.map(proposal => <GoogleApprovalPreview key={proposal.id} proposal={proposal} busy={googleApprovalBusyId === proposal.id} onDecide={decideGoogleApproval} />)}
+          </section>}
+          {googleApprovalNotice && googleApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{googleApprovalNotice}<button type="button" aria-label="Dismiss Google notice" onClick={() => setGoogleApprovalNotice("")}>×</button></p>}
+          {githubApprovals.length > 0 && <section className="temp-ai-github-approval-queue" aria-label="Pending GitHub approvals">
+            <div className="temp-ai-github-approval-queue-heading"><span><b>GitHub approval needed</b><small>Review the exact action before it runs. Every GitHub write requires your approval.</small></span><button type="button" aria-label="Dismiss GitHub approval notice" onClick={() => setGitHubApprovalNotice("")}>×</button></div>
+            {githubApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{githubApprovalNotice}</p>}
+            {githubApprovals.map(proposal => <GitHubApprovalPreview key={proposal.id} proposal={proposal} busy={githubApprovalBusyId === proposal.id} onDecide={decideGitHubApproval} />)}
+          </section>}
+          {githubApprovalNotice && githubApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{githubApprovalNotice}<button type="button" aria-label="Dismiss GitHub notice" onClick={() => setGitHubApprovalNotice("")}>×</button></p>}
+          {vercelApprovals.length > 0 && <section className="temp-ai-vercel-approval-queue" aria-label="Vercel approvals">
+            <div className="temp-ai-github-approval-queue-heading"><span><b>Vercel approval needed</b><small>Review the exact project and effect. Environment-variable values remain hidden; nothing changes until you approve.</small></span><button type="button" aria-label="Dismiss Vercel approval notice" onClick={() => setVercelApprovalNotice("")}>×</button></div>
+            {vercelApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{vercelApprovalNotice}</p>}
+            {vercelApprovals.map(proposal => <VercelApprovalPreview key={proposal.id} proposal={proposal} busy={vercelApprovalBusyId === proposal.id} onDecide={decideVercelApproval} />)}
+          </section>}
+          {vercelApprovalNotice && vercelApprovals.length === 0 && <p className="temp-ai-github-approval-notice" role="status">{vercelApprovalNotice}<button type="button" aria-label="Dismiss Vercel notice" onClick={() => setVercelApprovalNotice("")}>×</button></p>}
+        </div>}
         {messages.length === 0 ? <div className="temp-ai-welcome">
           <h1>What can I help<br /><em>you make today?</em></h1>
           <p className="temp-ai-welcome-copy">Ask a question, research the web, create files, or work with a browser-only virtual workspace. Your chat history stays saved on this browser.</p>

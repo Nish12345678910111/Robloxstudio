@@ -69,11 +69,13 @@ const DDL = [
     preview JSONB NOT NULL DEFAULT '{}'::jsonb,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','executing','executed','failed','cancelled','expired')),
     result_summary TEXT NOT NULL DEFAULT '',
+    result_file JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ NOT NULL,
     decided_at TIMESTAMPTZ,
     executed_at TIMESTAMPTZ
   )`,
+  "ALTER TABLE nish_google.write_proposals ADD COLUMN IF NOT EXISTS result_file JSONB NOT NULL DEFAULT '{}'::jsonb",
   "CREATE INDEX IF NOT EXISTS nish_google_write_proposals_owner_status_idx ON nish_google.write_proposals(owner_user_id,status,created_at DESC)",
   "CREATE INDEX IF NOT EXISTS nish_google_write_proposals_expiry_idx ON nish_google.write_proposals(expires_at) WHERE status='pending'",
   `CREATE TABLE IF NOT EXISTS nish_google.write_policies (
@@ -154,6 +156,24 @@ function mapConnection(row) {
   };
 }
 
+function mapWriteProposalResultFile(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const id = String(value.id || "");
+  const kind = String(value.kind || "");
+  const title = String(value.title || "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 160);
+  if (!/^[A-Za-z0-9_-]{5,256}$/.test(id) || !title) return null;
+  const path = kind === "Google Doc" ? `/document/d/${id}/edit`
+    : kind === "Google Sheet" ? `/spreadsheets/d/${id}/edit`
+      : kind === "Google Slides presentation" ? `/presentation/d/${id}/edit` : "";
+  if (!path) return null;
+  try {
+    const url = new URL(String(value.url || ""));
+    if (url.protocol !== "https:" || url.hostname !== "docs.google.com" || url.port || url.pathname !== path
+      || url.username || url.password || url.search || url.hash) return null;
+    return { id, title, kind, url: url.toString() };
+  } catch { return null; }
+}
+
 function mapWriteProposal(row) {
   if (!row) return null;
   return {
@@ -166,6 +186,7 @@ function mapWriteProposal(row) {
     preview: row.preview && typeof row.preview === "object" && !Array.isArray(row.preview) ? row.preview : {},
     status: String(row.status || "pending"),
     resultSummary: String(row.result_summary || ""),
+    resultFile: mapWriteProposalResultFile(row.result_file),
     createdAt: row.created_at ?? null,
     expiresAt: row.expires_at ?? null,
     decidedAt: row.decided_at ?? null,
@@ -423,13 +444,14 @@ export const googleWorkspaceConnectorStore = Object.freeze({
     return Boolean(rows[0]);
   },
 
-  async finalizeWriteProposal(ownerUserId, proposalId, status, resultSummary, env, now = Date.now()) {
+  async finalizeWriteProposal(ownerUserId, proposalId, status, resultSummary, env, now = Date.now(), resultFile = null) {
     const nextStatus = status === "executed" ? "executed" : "failed";
     const summary = String(resultSummary || "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300);
+    const safeResultFile = nextStatus === "executed" ? mapWriteProposalResultFile(resultFile) : null;
     const finishedAt = new Date(Number(now));
-    const { rows } = await query(env, `UPDATE nish_google.write_proposals SET status=$3,result_summary=$4,
-      payload_envelope='{}'::jsonb,executed_at=$5 WHERE owner_user_id=$1 AND id=$2 AND status='executing' RETURNING id`,
-    [ownerUserId, proposalId, nextStatus, summary, finishedAt]);
+    const { rows } = await query(env, `UPDATE nish_google.write_proposals SET status=$3,result_summary=$4,result_file=$5::jsonb,
+      payload_envelope='{}'::jsonb,executed_at=$6 WHERE owner_user_id=$1 AND id=$2 AND status='executing' RETURNING id`,
+    [ownerUserId, proposalId, nextStatus, summary, JSON.stringify(safeResultFile || {}), finishedAt]);
     return Boolean(rows[0]);
   },
 

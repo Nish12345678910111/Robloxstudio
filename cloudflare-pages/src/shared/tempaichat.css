@@ -819,3 +819,200 @@
   .temp-ai-google-approval-queue{padding:6px}
   .temp-ai-google-approval footer{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Keep every chat overlay inside the live mobile viewport, including when the
+   browser chrome or on-screen keyboard changes the available height. */
+.temp-ai-dialog-backdrop,.temp-ai-preview-backdrop,.temp-ai-connectors-backdrop{
+  box-sizing:border-box;
+  width:100%;
+  height:100vh;
+  height:100dvh;
+  overflow-x:hidden;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+.temp-ai-dialog,.temp-ai-preview-dialog,.temp-ai-connectors-panel,.workspace-viewer-dialog{
+  box-sizing:border-box;
+  min-width:0;
+  max-width:100%;
+}
+.temp-ai-dialog,.temp-ai-preview-dialog,.temp-ai-connectors-panel{
+  max-height:min(92dvh,calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px));
+}
+.temp-ai-connectors-panel{width:min(100%,690px);min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
+.temp-ai-connectors-panel *{box-sizing:border-box;min-width:0}
+.temp-ai-connectors-panel p,.temp-ai-connectors-panel small,.temp-ai-connectors-panel b,.temp-ai-connectors-panel strong,.temp-ai-connectors-panel li,.temp-ai-connectors-panel a,.temp-ai-connectors-panel span,.temp-ai-connectors-panel code{overflow-wrap:anywhere}
+.temp-ai-connector-card{width:100%;max-width:100%;min-width:0}
+.temp-ai-connector-card-top{min-width:0;flex-wrap:wrap}
+.temp-ai-connector-account{min-width:0;flex-wrap:wrap}
+.temp-ai-connector-account b{min-width:0;overflow-wrap:anywhere}
+.temp-ai-connector-status{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.temp-ai-connector-actions a,.temp-ai-connector-actions button{box-sizing:border-box;max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.temp-ai-connectors-footer{min-width:0;flex-wrap:wrap}
+.temp-ai-connectors-footer>span{min-width:0;overflow-wrap:anywhere}
+.temp-ai-connectors-footer button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.temp-ai-github-approval-queue,.temp-ai-vercel-approval-queue,.temp-ai-google-approval-queue{
+  box-sizing:border-box;
+  width:min(100%,980px);
+  max-width:100%;
+  min-width:0;
+  max-height:min(43dvh,520px);
+  display:grid;
+  grid-auto-rows:max-content;
+  align-content:start;
+  overflow-x:hidden;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+.temp-ai-github-approval,.temp-ai-vercel-approval,.temp-ai-google-approval{
+  box-sizing:border-box;
+  width:100%;
+  max-width:100%;
+  min-width:0;
+  justify-self:stretch;
+  align-self:start;
+}
+.temp-ai-github-approval header,.temp-ai-vercel-approval header,.temp-ai-google-approval header,
+.temp-ai-github-approval-body,.temp-ai-vercel-approval-body,.temp-ai-google-approval-body,
+.temp-ai-github-approval footer,.temp-ai-vercel-approval footer,.temp-ai-google-approval footer{
+  box-sizing:border-box;
+  min-width:0;
+  max-width:100%;
+}
+.temp-ai-github-approval header h3,.temp-ai-github-approval header p,.temp-ai-github-approval-body>p,
+.temp-ai-vercel-approval header h3,.temp-ai-vercel-approval header p,.temp-ai-vercel-approval-body>p,
+.temp-ai-google-approval header h3,.temp-ai-google-approval header p,.temp-ai-google-approval-body>p,
+.temp-ai-github-approval-body>p span,.temp-ai-vercel-approval-body>p span,.temp-ai-google-approval-body>p span{
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+.temp-ai-github-approval footer button,.temp-ai-vercel-approval footer button,.temp-ai-google-approval footer button{
+  box-sizing:border-box;
+  min-width:0;
+  max-width:100%;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.temp-ai-github-approval-body>p b,.temp-ai-vercel-approval-body>p b,.temp-ai-google-approval-body>p b{flex:0 0 clamp(62px,24%,95px)}
+.temp-ai-vercel-approval-body>p span{flex:1 1 0}
+.temp-ai-github-approval-state,.temp-ai-vercel-approval-state,.temp-ai-google-approval-state{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.temp-ai-github-approval footer,.temp-ai-vercel-approval footer{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.temp-ai-vercel-secret-entry{grid-column:1/-1;min-width:0;max-width:100%}
+.temp-ai-vercel-secret-field,.temp-ai-vercel-secret-field textarea{box-sizing:border-box;max-width:100%;min-width:0}
+
+@media(max-width:650px){
+  .temp-ai-dialog-backdrop,.temp-ai-preview-backdrop,.temp-ai-connectors-backdrop{
+    padding:calc(8px + env(safe-area-inset-top,0px)) calc(8px + env(safe-area-inset-right,0px)) calc(8px + env(safe-area-inset-bottom,0px)) calc(8px + env(safe-area-inset-left,0px));
+  }
+  .temp-ai-dialog,.temp-ai-preview-dialog,.temp-ai-connectors-panel{
+    max-height:min(92dvh,calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px));
+    min-height:0;
+  }
+  .temp-ai-dialog{width:100%;padding:clamp(12px,4vw,16px)}
+  .temp-ai-dialog footer{flex-wrap:wrap}
+  .temp-ai-dialog footer button{flex:1 1 120px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  .temp-ai-preview-dialog{width:100%;height:min(92dvh,calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px));}
+  .workspace-viewer-dialog{width:100%;height:min(92dvh,calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px));max-height:min(92dvh,calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px))}
+  .temp-ai-connectors-backdrop{place-items:end center;padding:calc(8px + env(safe-area-inset-top,0px)) calc(8px + env(safe-area-inset-right,0px)) calc(8px + env(safe-area-inset-bottom,0px)) calc(8px + env(safe-area-inset-left,0px))}
+  .temp-ai-connectors-panel{width:100%;padding:clamp(12px,4vw,17px);border-radius:16px}
+  .temp-ai-connectors-header{gap:8px}
+  .temp-ai-connectors-header>div{min-width:0;flex:1 1 0}
+  .temp-ai-connectors-header h2{font-size:clamp(20px,6vw,24px);overflow-wrap:anywhere}
+  .temp-ai-connectors-header>button{flex:0 0 34px}
+  .temp-ai-connector-card{padding:clamp(10px,3.5vw,12px)}
+  .temp-ai-connector-card-top{gap:8px}
+  .temp-ai-connector-title{flex:1 1 calc(100% - 54px)}
+  .temp-ai-connector-actions{justify-content:stretch;align-items:stretch;gap:7px}
+  .temp-ai-connector-actions a,.temp-ai-connector-actions button{flex:1 1 calc(50% - 7px);padding:7px 8px;text-align:center}
+  .temp-ai-connectors-footer{align-items:stretch;flex-direction:column;gap:8px}
+  .temp-ai-connectors-footer button{align-self:flex-start}
+  .temp-ai-github-approval-queue,.temp-ai-vercel-approval-queue,.temp-ai-google-approval-queue{
+    max-height:68vh;
+    max-height:min(68dvh,max(120px,calc(100dvh - 150px)));
+    padding:8px;
+  }
+  .temp-ai-github-approval header,.temp-ai-vercel-approval header,.temp-ai-google-approval header{flex-wrap:wrap}
+  .temp-ai-github-approval-state,.temp-ai-vercel-approval-state,.temp-ai-google-approval-state{margin-left:40px;flex-basis:auto}
+  .temp-ai-github-approval-body,.temp-ai-vercel-approval-body,.temp-ai-google-approval-body{padding:9px 10px}
+  .temp-ai-github-approval-body>p,.temp-ai-vercel-approval-body>p,.temp-ai-google-approval-body>p{flex-wrap:wrap;gap:5px}
+  .temp-ai-github-approval-body>p b,.temp-ai-vercel-approval-body>p b,.temp-ai-google-approval-body>p b{flex-basis:70px}
+  .temp-ai-github-approval footer,.temp-ai-vercel-approval footer,.temp-ai-google-approval footer{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:0 10px 10px}
+  .temp-ai-github-approval footer button,.temp-ai-vercel-approval footer button,.temp-ai-google-approval footer button{min-height:42px;padding:6px 7px}
+  .temp-ai-google-approval footer .temp-ai-google-approval-policy-note{grid-column:1/-1}
+  .temp-ai-vercel-secret-entry{grid-column:1/-1}
+  .temp-ai-vercel-secret-entry-controls{align-items:flex-start;flex-wrap:wrap}
+  .temp-ai-vercel-secret-entry-controls small{min-width:0;flex:1 1 100%}
+  .temp-ai-vercel-secret-entry-controls button{min-height:36px}
+  .temp-ai-vercel-team-list li,.temp-ai-github-repository-grants li,.temp-ai-github-policy-list li,.temp-ai-vercel-policy-list li,.temp-ai-vercel-activity li{align-items:flex-start;min-width:0}
+  .temp-ai-vercel-team-list li small{max-width:48%;overflow-wrap:anywhere;text-align:right}
+}
+@media(max-width:360px){
+  .temp-ai-connectors-panel{padding:11px;border-radius:13px}
+  .temp-ai-connectors-search{gap:7px;padding:0 9px}
+  .temp-ai-connectors-footer{gap:6px}
+  .temp-ai-github-approval-queue,.temp-ai-vercel-approval-queue,.temp-ai-google-approval-queue{padding:6px}
+  .temp-ai-github-approval footer,.temp-ai-vercel-approval footer,.temp-ai-google-approval footer{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .temp-ai-github-approval footer button,.temp-ai-vercel-approval footer button,.temp-ai-google-approval footer button{font-size:8px}
+}
+
+/* The empty-state welcome panel has a large intrinsic height (heading,
+   explainer, and suggestion buttons). Let it give up space to the composer
+   and scroll locally instead of pushing the composer off a short phone screen. */
+.temp-ai-welcome{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+
+/* Keep multiple pending connector approvals together in one independently
+   scrollable region; individual cards must not collapse as flex siblings. */
+.temp-ai-approval-queues{
+  box-sizing:border-box;
+  width:min(100%,980px);
+  max-width:100%;
+  min-width:0;
+  min-height:0;
+  max-height:min(42dvh,520px);
+  flex:0 1 auto;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin:0 auto 8px;
+  overflow-x:hidden;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+}
+.temp-ai-approval-queues>.temp-ai-github-approval-queue,
+.temp-ai-approval-queues>.temp-ai-vercel-approval-queue,
+.temp-ai-approval-queues>.temp-ai-google-approval-queue{
+  box-sizing:border-box;
+  display:grid;
+  flex:0 0 auto;
+  width:100%;
+  max-height:none;
+  min-width:0;
+  overflow:visible;
+  margin:0;
+  padding:10px;
+  align-content:start;
+}
+.temp-ai-approval-queues>.temp-ai-github-approval-queue>*,
+.temp-ai-approval-queues>.temp-ai-vercel-approval-queue>*,
+.temp-ai-approval-queues>.temp-ai-google-approval-queue>*{min-width:0;max-width:100%}
+.temp-ai-approval-queues>.temp-ai-github-approval-queue .temp-ai-github-approval,
+.temp-ai-approval-queues>.temp-ai-vercel-approval-queue .temp-ai-vercel-approval,
+.temp-ai-approval-queues>.temp-ai-google-approval-queue .temp-ai-google-approval{width:100%;min-width:0;max-width:100%}
+.temp-ai-approval-queues>.temp-ai-github-approval-queue>.temp-ai-github-approval-queue-heading,
+.temp-ai-approval-queues>.temp-ai-vercel-approval-queue>.temp-ai-github-approval-queue-heading,
+.temp-ai-approval-queues>.temp-ai-google-approval-queue>.temp-ai-github-approval-queue-heading{min-width:0}
+.temp-ai-approval-queues>.temp-ai-github-approval-queue>.temp-ai-github-approval-notice,
+.temp-ai-approval-queues>.temp-ai-vercel-approval-queue>.temp-ai-github-approval-notice,
+.temp-ai-approval-queues>.temp-ai-google-approval-queue>.temp-ai-github-approval-notice{min-width:0;overflow-wrap:anywhere}
+.temp-ai-approval-queues>p.temp-ai-github-approval-notice{flex:0 0 auto;min-width:0;overflow-wrap:anywhere}
+@media(max-width:650px){
+  .temp-ai-approval-queues{max-height:min(42dvh,360px);margin-bottom:7px}
+  .temp-ai-approval-queues>.temp-ai-github-approval-queue,
+  .temp-ai-approval-queues>.temp-ai-vercel-approval-queue,
+  .temp-ai-approval-queues>.temp-ai-google-approval-queue{padding:8px}
+  .temp-ai-welcome{justify-content:flex-start}
+}
+@media(max-height:600px){
+  .temp-ai-approval-queues{max-height:min(36dvh,280px)}
+}

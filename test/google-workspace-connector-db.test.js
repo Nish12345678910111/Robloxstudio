@@ -167,7 +167,7 @@ function createPgFixture() {
     }
     if (normalized.startsWith("insert into nish_google.write_proposals")) {
       const [id, ownerUserId, googleSubject, action, target, payloadEnvelope, preview, createdAt, expiresAt] = params;
-      const row = { id, owner_user_id: ownerUserId, google_subject: googleSubject, action, target, payload_envelope: JSON.parse(payloadEnvelope), preview: JSON.parse(preview), status: "pending", result_summary: "", created_at: createdAt, expires_at: expiresAt, decided_at: null };
+      const row = { id, owner_user_id: ownerUserId, google_subject: googleSubject, action, target, payload_envelope: JSON.parse(payloadEnvelope), preview: JSON.parse(preview), status: "pending", result_summary: "", result_file: {}, created_at: createdAt, expires_at: expiresAt, decided_at: null };
       proposals.set(id, row);
       return { rows: [row], rowCount: 1 };
     }
@@ -196,11 +196,11 @@ function createPgFixture() {
       }
       return { rows: [], rowCount: 0 };
     }
-    if (normalized.startsWith("update nish_google.write_proposals set status=$3,result_summary=$4")) {
-      const [ownerUserId, proposalId, status, summary, executedAt] = params;
+    if (normalized.startsWith("update nish_google.write_proposals set status=$3,result_summary=$4,result_file=$5::jsonb")) {
+      const [ownerUserId, proposalId, status, summary, resultFile, executedAt] = params;
       const row = proposals.get(String(proposalId));
       if (!row || row.owner_user_id !== ownerUserId || row.status !== "executing") return { rows: [], rowCount: 0 };
-      row.status = status; row.result_summary = summary; row.payload_envelope = {}; row.executed_at = executedAt;
+      row.status = status; row.result_summary = summary; row.result_file = JSON.parse(resultFile); row.payload_envelope = {}; row.executed_at = executedAt;
       return { rows: [{ id: row.id }], rowCount: 1 };
     }
     if (normalized.startsWith("select * from nish_google.write_proposals where owner_user_id=$1 and status='pending'")) {
@@ -239,6 +239,7 @@ test("Google connector PostgreSQL schema stores encrypted per-user grants, hashe
     const ddlCalls = fixture.calls.filter(call => call.sql.trim().toLowerCase().startsWith("create "));
     assert.equal(ddlCalls.length, 10);
     const ddl = ddlCalls.map(call => call.sql).join("\n");
+    const schemaSql = fixture.calls.map(call => call.sql).join("\n");
     assert.match(ddl, /CREATE SCHEMA IF NOT EXISTS nish_google/i);
     assert.match(ddl, /owner_user_id UUID PRIMARY KEY REFERENCES public\.users_cloudphone\(id\) ON DELETE CASCADE/i);
     assert.match(ddl, /access_token_envelope JSONB NOT NULL/i);
@@ -248,6 +249,8 @@ test("Google connector PostgreSQL schema stores encrypted per-user grants, hashe
     assert.match(ddl, /state_hash TEXT PRIMARY KEY CHECK \(state_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/i);
     assert.match(ddl, /bucket TEXT NOT NULL CHECK \(bucket IN \('read','write','approval','status','oauth'\)\)/i);
     assert.ok(ddl.includes("nish_google.write_proposals"));
+    assert.match(ddl, /result_file JSONB NOT NULL DEFAULT '\{\}'::jsonb/i);
+    assert.match(schemaSql, /ALTER TABLE nish_google\.write_proposals ADD COLUMN IF NOT EXISTS result_file JSONB NOT NULL DEFAULT '\{\}'::jsonb/i);
     assert.match(ddl, /CREATE TABLE IF NOT EXISTS nish_google\.write_policies/i);
     assert.match(ddl, /PRIMARY KEY \(owner_user_id,google_subject,policy_scope\)/i);
     assert.match(ddl, /policy_scope TEXT NOT NULL CHECK \(policy_scope IN \('all_create','docs_create','sheets_create','slides_create'\)\)/i);
@@ -393,9 +396,12 @@ test("Google database store owner-binds and consumes OAuth states once, persists
     assert.equal(claimedProposal.reason, "claimed");
     assert.equal(claimedProposal.proposal.status, "executing");
     assert.equal((await googleWorkspaceConnectorStore.claimWriteProposal(OWNER, proposalId, NOW, ENV)).reason, "executing", "a Google write proposal can only be claimed once");
-    assert.equal(await googleWorkspaceConnectorStore.finalizeWriteProposal(OWNER, proposalId, "executed", "Created a Doc.", ENV, NOW + 1), true);
+    const createdFile = { id: "created-doc-001", title: "Trees guide", kind: "Google Doc", url: "https://docs.google.com/document/d/created-doc-001/edit" };
+    assert.equal(await googleWorkspaceConnectorStore.finalizeWriteProposal(OWNER, proposalId, "executed", "Created a Doc.", ENV, NOW + 1, createdFile), true);
     assert.equal(fixture.proposals.get(proposalId).payload_envelope.constructor, Object);
     assert.equal(fixture.proposals.get(proposalId).status, "executed");
+    assert.deepEqual((await googleWorkspaceConnectorStore.claimWriteProposal(OWNER, proposalId, NOW + 2, ENV)).proposal.resultFile, createdFile, "an owner-scoped approval retry can recover the same validated Google file link");
+    assert.equal((await googleWorkspaceConnectorStore.claimWriteProposal(OTHER_OWNER, proposalId, NOW + 2, ENV)).reason, "not_found", "approval results stay owner-scoped");
 
     const cancelledId = "66666666-6666-4666-8666-666666666666";
     await googleWorkspaceConnectorStore.saveWriteProposal({

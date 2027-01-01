@@ -13,11 +13,19 @@ function readableDate(value) {
     : "soon";
 }
 
-function safeGoogleFileUrl(value) {
+export function safeGoogleFileUrl(value, kind) {
   if (typeof value !== "string" || value.length > 2_048) return "";
+  const pathPatterns = {
+    "Google Doc": /^\/document\/d\/[A-Za-z0-9_-]{5,256}\/edit$/,
+    "Google Sheet": /^\/spreadsheets\/d\/[A-Za-z0-9_-]{5,256}\/edit$/,
+    "Google Slides presentation": /^\/presentation\/d\/[A-Za-z0-9_-]{5,256}\/edit$/,
+  };
+  const supportedDocumentPath = pathPatterns[kind];
+  if (!supportedDocumentPath) return "";
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === "docs.google.com" && !url.username && !url.password && !url.search && !url.hash ? url.toString() : "";
+    return url.protocol === "https:" && url.hostname === "docs.google.com" && !url.port && supportedDocumentPath.test(url.pathname)
+      && !url.username && !url.password && !url.search && !url.hash ? url.toString() : "";
   } catch { return ""; }
 }
 
@@ -27,10 +35,11 @@ export default function GoogleApprovalPreview({ proposal, busy = false, onDecide
   const status = String(proposal.status || "pending");
   const waiting = status === "pending";
   const action = ACTION_LABELS[proposal.action] || "Google Workspace file";
-  const fileUrl = safeGoogleFileUrl(proposal.file?.url);
+  const fileUrl = safeGoogleFileUrl(proposal.file?.url, proposal.file?.kind);
   const approvalAvailable = proposal.approvalAvailable !== false;
   const savedRule = RULE_DECISIONS.has(String(proposal.decision || ""));
-  const stateLabel = waiting ? "Needs your choice" : savedRule ? "Saved rule" : status;
+  const processing = status === "executing";
+  const stateLabel = waiting ? "Needs your choice" : processing ? "Being created" : savedRule ? "Saved rule" : status;
 
   return <article className={`temp-ai-google-approval${waiting ? " is-pending" : " is-settled"}`} aria-label={`Google Workspace action confirmation: ${action}`}>
     <header>
@@ -53,6 +62,10 @@ export default function GoogleApprovalPreview({ proposal, busy = false, onDecide
       <button type="button" className="temp-ai-google-always-tool" title="Save an automatic rule for this Google file-creation tool only." disabled={busy || !approvalAvailable} onClick={() => onDecide?.(proposal.id, "always_tool")}>{busy ? "Saving…" : "Always allow this tool"}</button>
       <button type="button" className="temp-ai-google-always-all" title="Save an automatic rule for Docs, Sheets, and Slides creation tools." disabled={busy || !approvalAvailable} onClick={() => onDecide?.(proposal.id, "always_google")}>{busy ? "Saving…" : "Always allow all creation tools"}</button>
       <p className="temp-ai-google-approval-policy-note">Saved rules apply only to new Google Docs, Sheets, and Slides—not edits to existing files, sharing, or deletion.</p>
+    </footer>}
+    {processing && <footer>
+      <button type="button" className="temp-ai-google-approve" disabled={busy} onClick={() => onDecide?.(proposal.id, "approve")}>{busy ? "Checking…" : "Check result"}</button>
+      <p className="temp-ai-google-approval-policy-note">This retries the same approval safely; it will not create a duplicate file.</p>
     </footer>}
   </article>;
 }
