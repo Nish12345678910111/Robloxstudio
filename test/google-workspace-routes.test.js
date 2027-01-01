@@ -331,6 +331,10 @@ test("Google setup documentation is a public SEO route with a canonical sitemap 
   const card = read("../cloudflare-pages/src/shared/GoogleWorkspaceConnectorCard.jsx");
   assert.match(card, /Grant file creation/);
   assert.match(card, /Read access only/);
+  assert.match(card, /scopeStatusKnown/);
+  assert.match(card, /missingPermissions/);
+  assert.match(card, /Google Workspace permission checklist/);
+  assert.match(card, /do not treat an unavailable checklist as proof that your account is read-only/i);
   assert.match(card, /approval/);
   for (const provider of ["google-drive.svg", "google-docs.svg", "google-sheets.svg", "google-slides.svg"]) assert.ok(card.includes(provider));
 });

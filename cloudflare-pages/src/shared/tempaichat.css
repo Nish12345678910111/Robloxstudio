@@ -749,6 +749,18 @@
 .temp-ai-google-connector-actions button.is-danger{color:#ffb8c0}
 .temp-ai-google-connector-actions button:disabled{opacity:.5;cursor:wait}
 .temp-ai-google-safety-note{margin:11px 0 0;padding:9px;border:1px solid rgba(105,171,255,.14);border-radius:9px;background:rgba(67,126,193,.045);color:#adc1df;font-size:8px;line-height:1.5}
+.temp-ai-google-permission-checklist{display:grid;gap:7px;margin-top:11px;padding:10px;border:1px solid rgba(105,171,255,.15);border-radius:10px;background:rgba(6,12,24,.46)}
+.temp-ai-google-permission-checklist h3{margin:0;color:#dce8ff;font-size:9px}
+.temp-ai-google-permission-checklist ul{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.temp-ai-google-permission-checklist li{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:7px;border:1px solid rgba(160,175,235,.08);border-radius:8px;background:rgba(255,255,255,.018)}
+.temp-ai-google-permission-checklist li>span{display:grid;gap:4px;min-width:0}
+.temp-ai-google-permission-checklist li b{color:#c7d5ef;font-size:8px;font-weight:750}
+.temp-ai-google-permission-checklist li code{color:#8496b8;font:7px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.temp-ai-google-permission-checklist li strong{flex:0 0 auto;color:#95e0bd;font-size:7px;text-transform:uppercase;letter-spacing:.06em}
+.temp-ai-google-permission-checklist li.is-missing{border-color:rgba(255,192,100,.18);background:rgba(255,192,100,.035)}
+.temp-ai-google-permission-checklist li.is-missing strong{color:#ffd28d}
+.temp-ai-google-permission-note{margin:0;color:#8292b0;font-size:7px;line-height:1.45;overflow-wrap:anywhere}
+.temp-ai-google-permission-success{margin:10px 0 0;padding:8px;border:1px solid rgba(73,199,150,.2);border-radius:8px;background:rgba(54,177,124,.06);color:#a7e4c5;font-size:8px;line-height:1.45}
 .temp-ai-google-connector-footer-actions{justify-content:space-between;padding-top:9px;border-top:1px solid rgba(160,175,235,.08)}
 @media(max-width:600px){
   .temp-ai-google-connector-actions{align-items:stretch}
