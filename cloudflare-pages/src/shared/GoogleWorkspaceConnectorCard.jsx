@@ -10,10 +10,26 @@ function messageFrom(data, fallback) {
   return typeof data?.error === "string" && data.error.trim() ? data.error.slice(0, 240) : fallback;
 }
 
+function approvalPolicyLabel(policyScope) {
+  return policyScope === "all_create" ? "All Google file-creation tools"
+    : policyScope === "docs_create" ? "Create Google Docs"
+      : policyScope === "sheets_create" ? "Create Google Sheets"
+        : policyScope === "slides_create" ? "Create Google Slides presentations"
+          : "Unknown Google tool";
+}
+
+function policyDate(value) {
+  const date = new Date(value || 0);
+  return Number.isFinite(date.getTime()) && date.getTime() > 0
+    ? `Saved ${date.toLocaleDateString([], { dateStyle: "medium" })}`
+    : "Saved approval rule";
+}
+
 export default function GoogleWorkspaceConnectorCard({ account = null }) {
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [connectBusy, setConnectBusy] = useState(false);
+  const [busyPolicyScope, setBusyPolicyScope] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -79,20 +95,42 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
       const missingPermissions = Array.isArray(status?.missingPermissions) ? status.missingPermissions : [];
       const missingCreateGrant = missingPermissions.some(permission => permission?.key === "create_files");
       setNotice(status?.connected && missingCreateGrant && missingPermissions.length === 1
-        ? "Finish Google authorization in the new tab and grant the missing drive.file permission. File creation becomes available after the consent is saved; every file still requires your approval."
+        ? "Finish Google authorization in the new tab and grant the missing drive.file permission. File creation becomes available after Google saves the consent; Nish's saved approval rules still apply."
         : status?.connected && missingPermissions.length
           ? "Finish Google authorization in the new tab and approve the missing Google Workspace permissions listed in this panel."
           : status?.connected && status?.scopeStatusKnown !== true
             ? "Finish Google authorization in the new tab. This server did not report scope details; refresh this panel after returning to check the current deployment."
-            : "Finish Google authorization in the new tab. The connector can read existing supported files and prepare new Docs, Sheets, and Slides only after you approve their previews.");
+            : "Finish Google authorization in the new tab. The connector can read existing supported files and create new Docs, Sheets, and Slides using one-time confirmation or a matching saved rule.");
     } catch (reason) {
       try { authorizationWindow.close(); } catch {}
       setError(reason?.message || "Google connection could not be started.");
     } finally { setConnectBusy(false); }
   }
 
+  async function revokeApprovalPolicy(policyScopeValue) {
+    const policyScope = String(policyScopeValue || "");
+    if (!policyScope || busyPolicyScope) return;
+    setBusyPolicyScope(policyScope);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/google/policies/revoke", {
+        method: "POST", cache: "no-store", credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ policyScope }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(messageFrom(data, "The Google automatic-approval rule could not be revoked."));
+      if (Array.isArray(data.approvalPolicies)) {
+        setStatus(current => current ? { ...current, approvalPolicies: data.approvalPolicies } : current);
+      }
+      setNotice(data.summary || (data.removed ? "Saved rule revoked. Future matching file creations will ask again." : "That saved Google rule was already removed."));
+    } catch (reason) { setError(reason?.message || "The Google automatic-approval rule could not be revoked."); }
+    finally { setBusyPolicyScope(""); }
+  }
+
   async function disconnectAccount() {
-    if (connectBusy || !window.confirm("Disconnect Google Workspace from this Nish account? The saved encrypted authorization will be removed.")) return;
+    if (connectBusy || !window.confirm("Disconnect Google Workspace from this Nish account? The encrypted authorization, pending proposals, and saved automatic-approval rules will be removed.")) return;
     setConnectBusy(true);
     setError("");
     setNotice("");
@@ -103,7 +141,7 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(messageFrom(data, "Google Workspace could not be disconnected."));
-      setNotice("The encrypted Google authorization was removed from this Nish account. To revoke Google's grant too, remove Nish AI Chat from your Google Account connections.");
+      setNotice("The encrypted Google authorization, pending proposals, and saved approval rules were removed from this Nish account. To revoke Google's grant too, remove Nish AI Chat from your Google Account connections.");
       await load();
     } catch (reason) { setError(reason?.message || "Google Workspace could not be disconnected."); }
     finally { setConnectBusy(false); }
@@ -127,19 +165,22 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
   const connectorStatusLabel = loading ? "Checking…"
     : connected ? !scopeStatusKnown ? "Permissions unverified"
       : missingPermissions.length ? "Google permissions missing"
-        : "Connected · create by approval"
+        : "Connected · file creation enabled"
       : configured ? "Ready to connect" : "Setup required";
   const connectorStatusActive = connected && scopeStatusKnown && missingPermissions.length === 0;
   const accountPermissionLabel = !scopeStatusKnown ? "Permissions unverified"
-    : missingPermissions.length === 0 ? "Create after approval"
+    : missingPermissions.length === 0 ? "Create with approval rules"
       : !canCreateFiles && missingReadPermissions.length === 0 ? "Read access only"
         : "Permissions incomplete";
   const accountName = status?.account?.name || status?.account?.email || "Google account";
+  const approvalPolicies = Array.isArray(status?.approvalPolicies)
+    ? status.approvalPolicies.filter(policy => ["all_create", "docs_create", "sheets_create", "slides_create"].includes(policy?.policyScope))
+    : [];
 
   return <article className="temp-ai-connector-card temp-ai-google-connector-card">
     <div className="temp-ai-connector-card-top">
       <span className="temp-ai-google-connector-icon" aria-hidden="true"><img src={googleDriveIcon} alt="" /></span>
-      <div className="temp-ai-connector-title"><b>Google Workspace</b><small>Search and read existing Drive files. Create new Docs, Sheets, and Slides after you approve each preview.</small></div>
+      <div className="temp-ai-connector-title"><b>Google Workspace</b><small>Search and read existing Drive files. Confirm each new file once or save a creation rule for this Google account.</small></div>
       <span className={`temp-ai-connector-status ${connectorStatusActive ? "is-active" : ""}`}>{connectorStatusLabel}</span>
     </div>
     <div className="temp-ai-google-product-icons" aria-label="Included Google Workspace apps">
@@ -155,7 +196,7 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
       {configured && !connected && <div className="temp-ai-google-connector-actions"><p className="temp-ai-connectors-muted">Each Nish account connects its own Google identity. OAuth tokens stay encrypted on the server and are never sent to this browser or the AI model.</p><button type="button" disabled={connectBusy || !account?.id} onClick={() => void connectAccount()}>{connectBusy ? "Opening Google…" : "Connect Google account"}</button></div>}
       {connected && <>
         <div className="temp-ai-connector-account"><span>Your Google account</span><b>{accountName}</b><span className={`temp-ai-connector-status ${connectorStatusActive ? "is-active" : ""}`}>{accountPermissionLabel}</span></div>
-        <p className="temp-ai-google-safety-note">Existing Drive files remain read-only. New Docs, Sheets, and Slides are created only after you approve the exact preview. There are no general edit, share, or delete tools; cleanup may only target a just-created incomplete file.</p>
+        <p className="temp-ai-google-safety-note">Existing Drive files remain read-only. New files need your one-time confirmation unless a saved rule for this Google account matches the creation tool. Rules are scoped to this Nish account and Google identity; future or unknown tool types do not inherit permission. There are no general edit, share, or delete tools; internal cleanup may only target a just-created incomplete file.</p>
         <section className="temp-ai-google-permission-checklist" aria-label="Google Workspace permission checklist">
           <h3>Google Workspace permissions</h3>
           {scopeStatusKnown ? <ul>{permissions.map(permission => <li key={permission.key} className={permission.granted ? "is-granted" : "is-missing"}>
@@ -165,8 +206,16 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
           {scopeStatusKnown && <p className="temp-ai-google-permission-note">This list reflects the scopes Google returned for this saved account authorization. Project-level scopes are managed separately in Google Auth Platform → Data Access.</p>}
         </section>
         {scopeStatusKnown && missingPermissions.length > 0 && <p className="temp-ai-connectors-warning">Missing from this saved Google authorization: <b>{missingPermissions.map(permission => permission.label).join("; ")}</b>. Verify these exact scopes are listed under Google Auth Platform → Data Access for the same Cloud project as this OAuth client, then choose the button below and approve them for this Google account.</p>}
-        {scopeStatusKnown && missingPermissions.length === 0 && <p className="temp-ai-google-permission-success">Google reports all requested Workspace scopes are present for this account. File creation still requires your approval.</p>}
+        {scopeStatusKnown && missingPermissions.length === 0 && <p className="temp-ai-google-permission-success">Google reports all requested Workspace scopes are present for this account. File creation follows your one-time choice or any active saved rule.</p>}
         {!scopeStatusKnown && <p className="temp-ai-connectors-warning">If this message remains after refreshing, the latest Google connector backend may not be deployed. Do not treat an unavailable checklist as proof that your account is read-only.</p>}
+        <section className="temp-ai-google-policy-list" aria-label="Saved Google file-creation rules">
+          <h3>Saved file-creation rules</h3>
+          <p>Rules apply only to the Google account shown above and only to new-file creation. Revoke a rule to require confirmation again.</p>
+          {approvalPolicies.length ? <ul>{approvalPolicies.map(policy => <li key={policy.policyScope}>
+            <span><b>{approvalPolicyLabel(policy.policyScope)}</b><small>{policyDate(policy.createdAt)}</small></span>
+            <button type="button" disabled={Boolean(busyPolicyScope)} onClick={() => void revokeApprovalPolicy(policy.policyScope)}>{busyPolicyScope === policy.policyScope ? "Revoking…" : "Revoke"}</button>
+          </li>)}</ul> : <p className="temp-ai-google-policy-empty">No saved rules. Each new Google file will ask for confirmation.</p>}
+        </section>
         <div className="temp-ai-google-connector-actions">
           {needsPermissionUpdate && <button type="button" disabled={connectBusy} onClick={() => void connectAccount()}>{connectBusy ? "Opening Google…" : permissionActionLabel}</button>}
           <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Manage Google access ↗</a>

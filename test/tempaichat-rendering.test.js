@@ -114,15 +114,37 @@ test("Google Workspace is the first visible connector and named in the Connector
     "the sidebar should identify Google Workspace as an available connector");
 });
 
-test("Google approval cards display the full reviewable document, grid, and slide payload and block an unreadable preview", () => {
+test("Google approval cards reveal action metadata only, support saved choices, and fit narrow mobile widths", () => {
   const preview = read("../cloudflare-pages/src/shared/GoogleApprovalPreview.jsx");
-  assert.match(preview, /Complete document content/);
-  assert.match(preview, /Complete sheet values/);
-  assert.match(preview, /Complete Google Slides text preview/);
+  const connector = read("../cloudflare-pages/src/shared/GoogleWorkspaceConnectorCard.jsx");
+  const chat = read("../cloudflare-pages/src/shared/TempAIChatPage.jsx");
+  const styles = read("../cloudflare-pages/src/shared/tempaichat.css");
+
+  assert.match(preview, /ACTION_LABELS/);
+  assert.match(preview, /export function safeGoogleFileUrl/);
+  assert.match(preview, /hostname === "docs\.google\.com"/);
+  assert.match(preview, /supportedDocumentPath/);
+  assert.match(preview, /processing \? "Being created"/);
+  assert.match(preview, /Check result/);
+  assert.match(preview, /Document text, cell values, and slide content are hidden/);
   assert.match(preview, /approvalAvailable = proposal\.approvalAvailable !== false/);
-  assert.match(preview, /This preview could not be decrypted/);
+  assert.match(preview, /onDecide\?\.\(proposal\.id, "deny"\)/);
+  assert.match(preview, /onDecide\?\.\(proposal\.id, "approve"\)/);
+  assert.match(preview, /onDecide\?\.\(proposal\.id, "always_tool"\)/);
+  assert.match(preview, /onDecide\?\.\(proposal\.id, "always_google"\)/);
   assert.match(preview, /disabled=\{busy \|\| !approvalAvailable\}/);
-  assert.doesNotMatch(preview, /first rows|\.slice\(0,\s*(?:1_200|6|200|240)\)/);
+  assert.doesNotMatch(preview, /preview\.excerpt|preview\.values|preview\.slides|Complete document content|Complete sheet values|Complete Google Slides text preview/);
+  assert.match(chat, /const fileUrl = safeGoogleFileUrl\(data\.file\?\.url, data\.file\?\.kind\)/);
+  assert.match(chat, /setConversation\(current => current\.some\(message => message\.role === "assistant" && String\(message\.content \|\| ""\)\.includes\(fileUrl\)\)/);
+  assert.match(chat, /Retry this same card to check it; do not submit a new creation request/);
+
+  assert.match(connector, /Saved file-creation rules/);
+  assert.match(connector, /\/api\/google\/policies\/revoke/);
+  assert.match(connector, /Revoke a rule to require confirmation again/);
+  assert.match(styles, /\.temp-ai-google-approval-queue\{box-sizing:border-box;width:100%/);
+  assert.match(styles, /\.temp-ai-google-approval footer\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+  assert.match(styles, /@media\(max-width:600px\)[\s\S]*\.temp-ai-google-approval footer\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(styles, /@media\(max-width:360px\)[\s\S]*\.temp-ai-google-approval footer\{grid-template-columns:minmax\(0,1fr\)\}/);
 });
 
 test("GitHub and Vercel connector cards expose review, repository access, secret-handling, and revocation controls", () => {

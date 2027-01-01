@@ -124,6 +124,31 @@ test("Google file approval routes remain same-origin and dispatch only owner-sco
   assert.deepEqual(users, [USER_ID, USER_ID]);
 });
 
+test("Google automatic-approval rules are revoked only through the owner-scoped same-origin handler", async () => {
+  const calls = [];
+  const service = {
+    async revokeApprovalPolicy(userId, policyScope) {
+      calls.push([userId, policyScope]);
+      return { ok: true, removed: true, policyScope, approvalPolicies: [], summary: "Saved rule revoked." };
+    },
+  };
+  const { handlers, users } = handlersFor(service);
+  const blocked = await handlers.dispatch(request("policies/revoke", {
+    method: "POST", origin: "https://attacker.example", body: { policyScope: "all_create" },
+  }), ENV, ["policies", "revoke"], "POST");
+  assert.equal(blocked.status, 403);
+  assert.deepEqual(calls, []);
+
+  const revoked = await handlers.dispatch(request("policies/revoke", {
+    method: "POST", body: { policyScope: "all_create" },
+  }), ENV, ["policies", "revoke"], "POST");
+  assert.equal(revoked.status, 200);
+  assert.equal(revoked.headers.get("cache-control"), "no-store, no-cache, must-revalidate");
+  assert.deepEqual(await revoked.json(), { ok: true, removed: true, policyScope: "all_create", approvalPolicies: [], summary: "Saved rule revoked." });
+  assert.deepEqual(calls, [[USER_ID, "all_create"]]);
+  assert.deepEqual(users, [USER_ID]);
+});
+
 test("Google connect and disconnect reject malformed or oversized JSON before starting OAuth work", async () => {
   let starts = 0;
   let disconnects = 0;
