@@ -64,7 +64,7 @@ export const NISH_VERCEL_CONNECTOR_DOCUMENT_META = Object.freeze({
 
 export const NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META = Object.freeze({
   title: "Google Workspace Connector Setup | Nish AI Chat",
-  description: "Configure a per-user, read-only Google Drive, Docs, Sheets, and Slides connector with encrypted server-side OAuth tokens and least-privilege scopes.",
+  description: "Configure per-user Google Drive, Docs, Sheets, and Slides read access plus encrypted, approval-gated creation of new Workspace files.",
   keywords: ["Nish AI Chat Google Workspace connector", "Google OAuth setup", "Drive Docs Sheets Slides integration", "encrypted Google OAuth tokens"],
   canonical: `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH}`,
   siteName: "Nish Productions",
@@ -72,7 +72,7 @@ export const NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META = Object.freeze({
     "@context": "https://schema.org",
     "@type": "TechArticle",
     headline: "Nish AI Chat Google Workspace Connector Setup",
-    description: "Configure a per-user, read-only Google Drive, Docs, Sheets, and Slides connector with encrypted server-side OAuth tokens and least-privilege scopes.",
+    description: "Configure per-user Google Drive, Docs, Sheets, and Slides read access plus encrypted, approval-gated creation of new Workspace files.",
     url: `${NISH_DEVTOOLS_SITE_ORIGIN}${NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH}`,
     publisher: { "@type": "Organization", name: "Nish Productions", url: NISH_DEVTOOLS_SITE_ORIGIN },
   },

@@ -755,3 +755,40 @@
   .temp-ai-google-connector-actions a,.temp-ai-google-connector-actions button{flex:1 1 auto}
   .temp-ai-google-connector-footer-actions{justify-content:space-between}
 }
+.temp-ai-google-approval-queue{width:min(100%,980px);max-height:43vh;overflow:auto;display:grid;gap:9px;margin:0 auto 12px;padding:12px;border:1px solid rgba(105,171,255,.2);border-radius:16px;background:rgba(15,22,40,.84)}
+.temp-ai-google-approval{overflow:hidden;border:1px solid rgba(105,171,255,.18);border-radius:13px;background:rgba(255,255,255,.025)}
+.temp-ai-google-approval.is-pending{border-color:rgba(105,171,255,.34);background:linear-gradient(135deg,rgba(61,116,190,.1),rgba(255,255,255,.02))}
+.temp-ai-google-approval header{display:flex;align-items:flex-start;gap:10px;padding:12px 13px;border-bottom:1px solid rgba(160,175,235,.09)}
+.temp-ai-google-approval-mark{display:grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border:1px solid rgba(105,171,255,.25);border-radius:9px;background:rgba(66,133,244,.12);color:#d6e7ff;font-size:15px;font-weight:900}
+.temp-ai-google-approval header>div{display:grid;gap:3px;min-width:0;flex:1}
+.temp-ai-google-approval header small{color:#9dc8ff;font-size:7.5px;font-weight:900;letter-spacing:.13em}
+.temp-ai-google-approval header h3{margin:2px 0 0;color:#e4eaff;font-size:11px}
+.temp-ai-google-approval header p{margin:0;color:#95a2bf;font-size:8.5px;overflow-wrap:anywhere}
+.temp-ai-google-approval-body{display:grid;gap:8px;padding:11px 13px}
+.temp-ai-google-approval-body>p{display:flex;gap:8px;margin:0;color:#bcc7df;font-size:8.5px;line-height:1.45;overflow-wrap:anywhere}
+.temp-ai-google-approval-body>p b{flex:0 0 95px;color:#8e9bb7;font-size:8px}
+.temp-ai-google-approval-preview{display:grid;gap:5px;min-width:0}
+.temp-ai-google-approval-preview>b{color:#aebbe0;font-size:8px}
+.temp-ai-google-approval-preview pre{max-height:150px;overflow:auto;margin:0;padding:9px;border:1px solid rgba(160,175,235,.09);border-radius:8px;background:rgba(3,7,16,.65);color:#c5d0e7;font:8px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.temp-ai-google-approval-table-wrap{max-width:100%;max-height:180px;overflow:auto;border:1px solid rgba(160,175,235,.1);border-radius:8px}
+.temp-ai-google-approval-table-wrap table{border-collapse:collapse;min-width:100%;font-size:8px}
+.temp-ai-google-approval-table-wrap td{max-width:240px;padding:6px 8px;border:1px solid rgba(160,175,235,.08);color:#c5d0e7;overflow-wrap:anywhere}
+.temp-ai-google-approval-slides{display:grid;gap:6px;margin:0;padding-left:22px;color:#b8c7e2;font-size:8.5px}
+.temp-ai-google-approval-slides li{display:grid;gap:3px}
+.temp-ai-google-approval-slides span{color:#98a6c0;white-space:pre-wrap;overflow-wrap:anywhere}
+.temp-ai-google-approval-expiry{color:#7887a4!important;font-size:7.5px!important}
+.temp-ai-google-approval-result{color:#b6c4e2!important;font-size:8.5px!important}
+.temp-ai-google-approval-result a{color:#9dc8ff;font-weight:800}
+.temp-ai-google-approval footer{display:flex;justify-content:flex-end;gap:8px;padding:0 13px 12px}
+.temp-ai-google-approval footer button{min-height:32px;padding:0 11px;border:1px solid rgba(160,175,235,.16);border-radius:8px;background:rgba(255,255,255,.025);color:#cbd5ec;font-size:8px;font-weight:850;cursor:pointer}
+.temp-ai-google-approval footer .temp-ai-google-approve{border-color:rgba(102,218,166,.32);background:rgba(54,177,124,.13);color:#a7f0cd}
+.temp-ai-google-approval footer .temp-ai-google-deny{color:#ffb8c0}
+.temp-ai-google-approval footer button:disabled{opacity:.5;cursor:wait}
+@media(max-width:600px){
+  .temp-ai-google-approval-queue{max-height:50vh;padding:8px}
+  .temp-ai-google-approval header{flex-wrap:wrap}
+  .temp-ai-google-approval-state{margin-left:40px}
+  .temp-ai-google-approval-body>p b{flex-basis:75px}
+  .temp-ai-google-approval footer{justify-content:stretch}
+  .temp-ai-google-approval footer button{flex:1 1 auto}
+}

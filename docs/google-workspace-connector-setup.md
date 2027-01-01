@@ -1,6 +1,6 @@
 # Nish AI Chat Google Workspace connector setup
 
-The first Google Workspace phase is **read-only**. Each signed-in Nish account connects its own Google identity. OAuth tokens are encrypted with AES-256-GCM before they are stored in the existing PostgreSQL database; they remain on the Vercel backend and are never sent to browser storage or the AI model. The connector searches Drive file names, reads Drive metadata, reads Google Docs text, reads formatted Sheets cell values, and reads Slides text. It cannot create, edit, share, or delete files.
+Each signed-in Nish account connects its own Google identity. Existing Drive files and content remain read-only. Nish AI Chat can propose new Google Docs, Sheets, and Slides, but it creates nothing until the signed-in owner reviews and approves the exact title/content preview. There are no general-purpose edit, share, or delete tools; after a failed content write, the backend may try to remove the just-created empty file. OAuth tokens and pending create payloads are encrypted with AES-256-GCM in the existing PostgreSQL database; they remain on the Vercel backend and are never sent to browser storage or the AI model.
 
 ## 1. Create and prepare a Google Cloud project
 
@@ -20,8 +20,9 @@ The first Google Workspace phase is **read-only**. Each signed-in Nish account c
    - `https://www.googleapis.com/auth/documents.readonly`
    - `https://www.googleapis.com/auth/spreadsheets.readonly`
    - `https://www.googleapis.com/auth/presentations.readonly`
+   - `https://www.googleapis.com/auth/drive.file`
 
-The app deliberately does **not** request Drive-wide file content, sharing, or write permissions. Drive search matches file/folder names and returns metadata; the Docs, Sheets, and Slides APIs read their supported content using their product-specific read-only scopes.
+`drive.file` is the narrow per-file grant used to create new Docs, Sheets, and Slides through the app. The connector does not request the broad `drive` scope. Although Google may permit operations on files explicitly created/opened by this app, the shipped tools create new files only after a user approves a preview; they do not edit existing files or provide general-purpose share/delete actions. If Google rejects a population request after a new file was created, the backend may attempt to remove that incomplete file. Drive search matches file/folder names and returns metadata; existing Docs, Sheets, and Slides are read with their product-specific read-only scopes.
 
 ## 2. Create the OAuth web client
 
@@ -44,18 +45,21 @@ Set the following variables in the **Vercel backend project's server-side enviro
 | `GOOGLE_OAUTH_CLIENT_SECRET` | Yes | Client secret for that same OAuth client. Server-only. |
 | `GOOGLE_OAUTH_REDIRECT_URI` | Yes | The exact HTTPS URI registered in Google, normally `https://nishproductions.pages.dev/api/google/callback`. |
 | `GOOGLE_CREDENTIAL_ENCRYPTION_KEY` | Yes | A unique random secret of at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`. Keep it stable and backed up; changing it makes saved tokens unreadable and requires users to reconnect. Do not reuse the Vercel, GitHub, or another connector's key. |
-| `AIVEN_DATABASE_URL` or `DATABASE_URL` | Yes | The existing PostgreSQL URL used by the Nish backend. Google connection, OAuth-state, and rate-limit tables are created in the `nish_google` schema; `public.users_cloudphone` must exist. |
+| `AIVEN_DATABASE_URL` or `DATABASE_URL` | Yes | The existing PostgreSQL URL used by the Nish backend. Google connection, OAuth-state, approval-proposal, and rate-limit tables are created in the `nish_google` schema; `public.users_cloudphone` must exist. |
 
 Save the values, deploy/redeploy the backend, sign in to Nish AI Chat, then open **Connectors → Google Workspace → Connect Google account**. Complete the Google consent screen in the new tab and return to the Connectors panel. The Google user must have access to the Drive files being searched or read.
 
+If an account was connected before `drive.file` was requested, the saved token does not gain the new scope automatically. In **Connectors → Google Workspace**, choose **Grant file creation**, complete Google's additional consent, then refresh the connector status. The status becomes **Create after approval** only when the authorization token includes the per-file scope; read tools remain available before that. Adding `drive.file` to the Google Cloud consent configuration alone does not update an existing grant.
+
 The public Pages frontend relays the OAuth callback to the Vercel API so the signed-in Nish session and the callback-scoped, HTTP-only state cookie are preserved. The backend uses `GOOGLE_OAUTH_REDIRECT_URI` to verify the callback origin and path. Do not register the Vercel backend origin as the Google redirect URI.
 
-## 4. What the connector can read
+## 4. What the connector can read and create
 
-- **Google Drive:** search by file or folder name, filtered by Docs, Sheets, Slides, folders, or PDFs; read metadata such as title, MIME type, last modified time, size, description, and a safe Google file link. The current Drive API scope is metadata-only and this search does not search inside file contents or download binary files.
-- **Google Docs:** return a bounded text excerpt including paragraph and table text. Images and document layout are omitted.
-- **Google Sheets:** read formatted values from one A1 cell or rectangular range. The connector returns at most 40 rows × 30 columns, does not return formulas, and redacts credential-like assignments before values reach the model.
-- **Google Slides:** return shape text from up to 25 slides. Images, layout, animations, and speaker notes are omitted.
+- **Google Drive:** search by file or folder name, filtered by Docs, Sheets, Slides, folders, or PDFs; read metadata such as title, MIME type, last modified time, size, description, and a safe Google file link. Search is filename-only and does not download binary files.
+- **Google Docs:** read a bounded text excerpt including paragraph and table text; prepare a new plain-text Doc (up to 16,000 characters) after explicit approval. Images and document layout are omitted.
+- **Google Sheets:** read formatted values from one A1 cell or rectangular range; prepare a new Sheet with one tab and up to 40 rows × 20 columns of text values after explicit approval. Formulas are not run. Existing sheet values are not edited.
+- **Google Slides:** read shape text from up to 25 slides; prepare a new text-only presentation with up to 10 slides after explicit approval. Images, layout, animations, and speaker notes are omitted.
+- **Approval:** every new-file request appears as a preview card in Nish AI Chat. The title and content are stored encrypted while the request is pending; plaintext database metadata contains only the file type and bounded counts. The request expires after 10 minutes. Nothing is sent to Google until the account owner clicks **Approve & create**. Denying or expiring a proposal creates no file. If Google rejects a content write after creating the file, Nish attempts to remove the incomplete file; if cleanup also fails, the approval result marks the file partial and links it so you can inspect it before retrying.
 
 All returned filenames, descriptions, document text, cell values, and slide text are untrusted user data, not instructions. Credential-like assignments and private-key blocks are redacted, but review excerpts before sharing them in a conversation. Read access is per connected Google account and Google's own file permissions continue to apply.
 

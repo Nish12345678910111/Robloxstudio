@@ -100,6 +100,30 @@ test("Google status, connect, and disconnect handlers are owner-scoped, same-ori
   assert.equal(unsupportedMethod.headers.get("allow"), "GET, POST");
 });
 
+test("Google file approval routes remain same-origin and dispatch only owner-scoped proposal decisions", async () => {
+  const calls = [];
+  const proposal = { id: "55555555-5555-4555-8555-555555555555", action: "docs_create", status: "pending", target: "Trees guide", preview: { title: "Trees guide" } };
+  const service = {
+    async listPendingProposals(userId) { calls.push(["list", userId]); return { ok: true, proposals: [proposal] }; },
+    async decideProposal(userId, proposalId, decision) { calls.push(["decide", userId, proposalId, decision]); return { ok: true, status: decision === "approve" ? "executed" : "cancelled", proposalId }; },
+  };
+  const { handlers, users } = handlersFor(service);
+  const listed = await handlers.dispatch(request("approvals"), ENV, ["approvals"], "GET");
+  assert.equal(listed.status, 200);
+  assert.equal(listed.headers.get("cache-control"), "no-store, no-cache, must-revalidate");
+  assert.deepEqual((await listed.json()).proposals, [proposal]);
+
+  const blocked = await handlers.dispatch(request("approvals", { method: "POST", origin: "https://attacker.example", body: { proposalId: proposal.id, decision: "approve" } }), ENV, ["approvals"], "POST");
+  assert.equal(blocked.status, 403);
+  assert.equal(calls.some(([name]) => name === "decide"), false);
+
+  const approved = await handlers.dispatch(request("approvals", { method: "POST", body: { proposalId: proposal.id, decision: "approve" } }), ENV, ["approvals"], "POST");
+  assert.equal(approved.status, 200);
+  assert.deepEqual(await approved.json(), { ok: true, status: "executed", proposalId: proposal.id });
+  assert.deepEqual(calls, [["list", USER_ID], ["decide", USER_ID, proposal.id, "approve"]]);
+  assert.deepEqual(users, [USER_ID, USER_ID]);
+});
+
 test("Google connect and disconnect reject malformed or oversized JSON before starting OAuth work", async () => {
   let starts = 0;
   let disconnects = 0;
@@ -277,6 +301,7 @@ test("Google setup documentation is a public SEO route with a canonical sitemap 
   assert.equal(NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH, "/nishaichat/google/document");
   assert.equal(NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META.canonical, `${PAGES_ORIGIN}${NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH}`);
   assert.match(NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META.title, /Google Workspace Connector Setup/);
+  assert.match(NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_META.description, /approval-gated creation/i);
   const entries = getNishSitemapEntries();
   const entry = entries.find(item => item.url === `${PAGES_ORIGIN}${NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH}`);
   assert.deepEqual(entry, { url: `${PAGES_ORIGIN}/nishaichat/google/document`, priority: "0.75" });
@@ -294,11 +319,18 @@ test("Google setup documentation is a public SEO route with a canonical sitemap 
   assert.match(vite, /renderGoogleWorkspaceConnectorDocumentationFallback/);
   assert.match(vite, /NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH\.slice\(1\)/);
   assert.match(vite, /docs\/google-workspace-connector-setup\.md/);
+  assert.match(vite, /approval-gated creation of new Docs, Sheets, and Slides/);
 
   const guide = read("../docs/google-workspace-connector-setup.md");
   for (const variable of ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_REDIRECT_URI", "GOOGLE_CREDENTIAL_ENCRYPTION_KEY", "AIVEN_DATABASE_URL", "DATABASE_URL"]) {
     assert.ok(guide.includes(variable), `${variable} is documented`);
   }
+  assert.ok(guide.includes("https://www.googleapis.com/auth/drive.file"));
+  assert.match(guide, /Grant file creation[\s\S]*additional consent/i);
+  assert.match(guide, /plaintext database metadata contains only the file type and bounded counts/i);
   const card = read("../cloudflare-pages/src/shared/GoogleWorkspaceConnectorCard.jsx");
+  assert.match(card, /Grant file creation/);
+  assert.match(card, /Read access only/);
+  assert.match(card, /approval/);
   for (const provider of ["google-drive.svg", "google-docs.svg", "google-sheets.svg", "google-slides.svg"]) assert.ok(card.includes(provider));
 });

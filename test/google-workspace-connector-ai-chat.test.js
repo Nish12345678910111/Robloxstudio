@@ -18,6 +18,7 @@ const MOCK_PROVIDERS = [{
   priority: 0,
 }];
 const GOOGLE_TOOL = GOOGLE_WORKSPACE_TOOL_DEFINITIONS.find(item => item.function.name === "google_drive_search_files");
+const GOOGLE_CREATE_TOOL = GOOGLE_WORKSPACE_TOOL_DEFINITIONS.find(item => item.function.name === "google_docs_create_document");
 
 function providerResponse(message, finishReason = "stop") {
   return new Response(JSON.stringify({ choices: [{ finish_reason: finishReason, message: { role: "assistant", ...message } }] }), {
@@ -85,7 +86,7 @@ test("a signed-in website AI request executes only the current user's Google rea
         assert.ok(body.tools.some(tool => tool.function.name === "google_drive_search_files"));
         const system = body.messages.find(message => message.role === "system")?.content || "";
         assert.match(system, /Google Workspace connector rules/);
-        assert.match(system, /strictly read-only/);
+        assert.match(system, /no file is created until the owner reviews and explicitly approves/);
         assert.match(system, /untrusted user data/);
         return providerResponse({ tool_calls: [{
           id: "google-drive-search-1",
@@ -109,6 +110,61 @@ test("a signed-in website AI request executes only the current user's Google rea
   assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Quarterly Budget/);
   assert.ok(events.some(event => event.type === "tool" && event.name === "google_drive_search_files"));
   assert.equal(JSON.stringify(events).includes("google-access-token"), false);
+});
+
+test("Google AI create tools emit an encrypted approval proposal and do not create a file during the model tool call", async () => {
+  const requests = [];
+  let createCalls = 0;
+  const proposalId = "55555555-5555-4555-8555-555555555555";
+  const response = await createAIStreamResponse(streamOptions({
+    messages: [{ role: "user", content: "Create a Google Doc about trees." }],
+    currentUserRequest: "Create a Google Doc about trees.",
+    allowGoogleTools: true,
+    strictToolAllowlist: true,
+    providerToolsOverride: [GOOGLE_CREATE_TOOL],
+    googleToolImpl: async (name, args, context) => {
+      createCalls++;
+      assert.equal(name, "google_docs_create_document");
+      assert.equal(args.title, "Trees: A Brief Guide");
+      assert.equal(context.userId, USER_ID);
+      return {
+        ok: true,
+        pending: true,
+        approvalRequired: true,
+        status: "pending",
+        title: args.title,
+        summary: "Create a new Google Doc after approval.",
+        uiProposal: { id: proposalId, action: "docs_create", target: args.title, status: "pending", preview: { title: args.title, summary: "Create a new Google Doc after approval.", excerpt: args.content }, expiresAt: new Date(Date.now() + 600_000).toISOString() },
+      };
+    },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (requests.length === 1) {
+        const system = body.messages.find(message => message.role === "system")?.content || "";
+        assert.match(system, /Google Workspace connector rules/);
+        assert.match(system, /explicitly approves its exact preview card/);
+        assert.ok(body.tools.some(tool => tool.function.name === "google_docs_create_document"));
+        return providerResponse({ tool_calls: [{
+          id: "google-create-doc-1",
+          type: "function",
+          function: { name: "google_docs_create_document", arguments: JSON.stringify({ title: "Trees: A Brief Guide", content: "Trees shelter wildlife and protect soil." }) },
+        }] }, "tool_calls");
+      }
+      const toolResult = body.messages.find(message => message.role === "tool" && message.tool_call_id === "google-create-doc-1");
+      assert.ok(toolResult);
+      const parsed = JSON.parse(toolResult.content);
+      assert.equal(parsed.pending, true);
+      assert.equal(parsed.approvalRequired, true);
+      assert.equal("uiProposal" in parsed, false, "the full approval preview is sent to the website UI, not back into model context");
+      return providerResponse({ content: "I prepared the Google Doc proposal. Review and approve the card to create it." });
+    },
+  }));
+  const events = serverEvents(await response.text());
+  assert.equal(createCalls, 1);
+  const proposalEvent = events.find(event => event.type === "google_proposal");
+  assert.equal(proposalEvent?.proposal.id, proposalId);
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Review and approve/);
 });
 
 test("Google OAuth tools stay unavailable to direct API calls or invalid website account IDs even if a model forges a tool call", async () => {

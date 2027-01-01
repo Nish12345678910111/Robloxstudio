@@ -123,6 +123,12 @@ export function createGoogleWorkspaceHandlers({
       }
       if (method === "POST" && route === "disconnect") return json(await service.disconnectAccount(user.id), 200, noStoreHeaders());
       if (method === "GET" && route === "status") return json(await service.getStatus(user.id), 200, noStoreHeaders());
+      if (method === "GET" && route === "approvals") return json(await service.listPendingProposals(user.id), 200, noStoreHeaders());
+      if (method === "POST" && route === "approvals") {
+        const body = await readJson(request);
+        const result = await service.decideProposal(user.id, body.proposalId, body.decision);
+        return json(result, result?.ok === false ? 502 : 200, noStoreHeaders());
+      }
       return json({ ok: false, error: "Not found." }, 404, noStoreHeaders());
     } catch (error) { return errorResponse(error); }
   }
