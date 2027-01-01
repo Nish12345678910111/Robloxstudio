@@ -124,7 +124,11 @@ test("Google approval cards reveal action metadata only, support saved choices, 
   assert.match(preview, /export function safeGoogleFileUrl/);
   assert.match(preview, /hostname === "docs\.google\.com"/);
   assert.match(preview, /supportedDocumentPath/);
-  assert.match(preview, /processing \? "Being created"/);
+  assert.match(preview, /gmailSend \? "Being sent" : "Being created"/);
+  assert.match(preview, /gmail_draft: "Create Gmail draft"/);
+  assert.match(preview, /gmail_send: "Send Gmail message"/);
+  assert.match(preview, /Message body/);
+  assert.match(preview, /!gmailAction &&/);
   assert.match(preview, /Check result/);
   assert.match(preview, /Document text, cell values, and slide content are hidden/);
   assert.match(preview, /approvalAvailable = proposal\.approvalAvailable !== false/);
@@ -169,7 +173,8 @@ test("GitHub and Vercel connector cards expose review, repository access, secret
   assert.match(styles, /\.temp-ai-vercel-secret-field textarea\.is-masked\{-webkit-text-security:disc;filter:blur\(8px\)\}/);
   assert.match(styles, /\.temp-ai-vercel-secret-field textarea\.is-revealed\{filter:none;-webkit-text-security:none\}/);
   assert.match(vercelApproval, /Submitted only to the approval API, encrypted while pending/);
-  assert.match(vercelApproval, /\{!needsSecretValue && <button/);
+  assert.match(vercelApproval, /const requiresIndividualApproval = needsSecretValue \|\| proposal\.action === "project_delete"/);
+  assert.match(vercelApproval, /\{!requiresIndividualApproval && <button/);
   assert.match(vercelCard, /VERCEL_ENV_ENCRYPTION_KEY/);
   assert.match(vercelCard, /\/api\/vercel\/policies\/revoke/);
   assert.match(vercelCard, /Connect Vercel account/);

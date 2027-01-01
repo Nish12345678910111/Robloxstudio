@@ -18,6 +18,14 @@ export const AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES = AI_DATABASE_DIRECT_UP
 export const AI_DATABASE_UPLOAD_CHUNK_BYTES = 3 * MIB;
 export const AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES = 8 * KIB;
 
+// File Share uploads are relayed through Vercel. Raw 3 MiB chunks stay below
+// Vercel's 4.5 MB function ingress ceiling; completed files are capped at 45 MiB.
+export const FILE_SHARE_MAX_FILE_BYTES = 45 * MIB;
+export const FILE_SHARE_UPLOAD_CHUNK_BYTES = 3 * MIB;
+export const FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES = FILE_SHARE_UPLOAD_CHUNK_BYTES;
+export const FILE_SHARE_SHARE_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
+export const FILE_SHARE_UPLOAD_SESSION_TTL_MS = 24 * 60 * 60 * 1_000;
+
 // Vercel's 4.5 MB function ingress is the tightest hop for JSON/Base64 vision
 // requests. A 3 MiB image encodes to 4 MiB of Base64, leaving room for JSON.
 export const MAX_VISION_SOURCE_BYTES = 25 * MIB;

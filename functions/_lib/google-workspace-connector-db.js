@@ -6,6 +6,8 @@ const pools = getPostgresPoolRegistry("google-workspace");
 const schemaRuns = globalThis.__nishGoogleWorkspaceConnectorSchemaRuns || (globalThis.__nishGoogleWorkspaceConnectorSchemaRuns = new Map());
 const dbUrl = env => String(env?.AIVEN_DATABASE_URL || env?.DATABASE_URL || "");
 const GOOGLE_CREATE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+const GOOGLE_GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose";
+const GOOGLE_GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 
 function poolFor(env) {
   const url = dbUrl(env);
@@ -63,7 +65,7 @@ const DDL = [
     id UUID PRIMARY KEY,
     owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
     google_subject TEXT NOT NULL CHECK (char_length(google_subject) BETWEEN 1 AND 255),
-    action TEXT NOT NULL CHECK (action IN ('docs_create','sheets_create','slides_create')),
+    action TEXT NOT NULL CHECK (action IN ('docs_create','sheets_create','slides_create','gmail_draft','gmail_send')),
     target TEXT NOT NULL CHECK (char_length(target) BETWEEN 1 AND 260),
     payload_envelope JSONB NOT NULL,
     preview JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -76,6 +78,8 @@ const DDL = [
     executed_at TIMESTAMPTZ
   )`,
   "ALTER TABLE nish_google.write_proposals ADD COLUMN IF NOT EXISTS result_file JSONB NOT NULL DEFAULT '{}'::jsonb",
+  "ALTER TABLE nish_google.write_proposals DROP CONSTRAINT IF EXISTS write_proposals_action_check",
+  "ALTER TABLE nish_google.write_proposals ADD CONSTRAINT write_proposals_action_check CHECK (action IN ('docs_create','sheets_create','slides_create','gmail_draft','gmail_send'))",
   "CREATE INDEX IF NOT EXISTS nish_google_write_proposals_owner_status_idx ON nish_google.write_proposals(owner_user_id,status,created_at DESC)",
   "CREATE INDEX IF NOT EXISTS nish_google_write_proposals_expiry_idx ON nish_google.write_proposals(expires_at) WHERE status='pending'",
   `CREATE TABLE IF NOT EXISTS nish_google.write_policies (
@@ -357,7 +361,9 @@ export const googleWorkspaceConnectorStore = Object.freeze({
   async saveWriteProposal(proposal, env) {
     const createdAt = timestamp(proposal.createdAt, "Google write proposal creation time");
     const expiresAt = timestamp(proposal.expiresAt, "Google write proposal expiry");
-    const action = ["docs_create", "sheets_create", "slides_create"].includes(proposal.action) ? proposal.action : "";
+    const action = ["docs_create", "sheets_create", "slides_create", "gmail_draft", "gmail_send"].includes(proposal.action) ? proposal.action : "";
+    const requiredScope = action === "gmail_draft" ? GOOGLE_GMAIL_COMPOSE_SCOPE
+      : action === "gmail_send" ? GOOGLE_GMAIL_SEND_SCOPE : GOOGLE_CREATE_SCOPE;
     const googleSubject = String(proposal.googleSubject || "");
     const target = String(proposal.target || "").trim().replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 260);
     const envelope = proposal.payloadEnvelope;
@@ -376,16 +382,19 @@ export const googleWorkspaceConnectorStore = Object.freeze({
         error.code = "GOOGLE_ACCOUNT_CHANGED";
         throw error;
       }
-      if (!Array.isArray(currentConnection.granted_scopes) || !currentConnection.granted_scopes.includes(GOOGLE_CREATE_SCOPE)) {
-        const error = new Error("Grant Google file-creation access in Connectors before preparing a file.");
-        error.code = "GOOGLE_WRITE_SCOPE_REQUIRED";
+      if (!Array.isArray(currentConnection.granted_scopes) || !currentConnection.granted_scopes.includes(requiredScope)) {
+        const gmailAction = action === "gmail_draft" || action === "gmail_send";
+        const error = new Error(gmailAction
+          ? `Grant Gmail ${action === "gmail_send" ? "send" : "draft creation"} permission in Connectors before preparing this action.`
+          : "Grant Google file-creation access in Connectors before preparing a file.");
+        error.code = gmailAction ? "GOOGLE_GMAIL_SCOPE_REQUIRED" : "GOOGLE_WRITE_SCOPE_REQUIRED";
         throw error;
       }
       await client.query(`UPDATE nish_google.write_proposals SET status='expired',payload_envelope='{}'::jsonb
         WHERE owner_user_id=$1 AND status='pending' AND expires_at <= $2`, [proposal.ownerUserId, createdAt]);
       const count = await client.query("SELECT count(*)::integer AS pending_count FROM nish_google.write_proposals WHERE owner_user_id=$1 AND status='pending'", [proposal.ownerUserId]);
       if (safeCount(count.rows[0]?.pending_count) >= 10) {
-        const error = new Error("There are already 10 pending Google file approvals. Approve or cancel one before proposing another file.");
+        const error = new Error("There are already 10 pending Google or Gmail approvals. Approve or cancel one before preparing another action.");
         error.code = "GOOGLE_APPROVAL_QUEUE_FULL";
         throw error;
       }
@@ -439,7 +448,7 @@ export const googleWorkspaceConnectorStore = Object.freeze({
   async cancelWriteProposal(ownerUserId, proposalId, env, now = Date.now()) {
     const decidedAt = new Date(Number(now));
     const { rows } = await query(env, `UPDATE nish_google.write_proposals SET status='cancelled',decided_at=$3,
-      result_summary='Denied by the signed-in user; no Google file was created.',payload_envelope='{}'::jsonb
+      result_summary='Denied by the signed-in user; no Google or Gmail action was performed.',payload_envelope='{}'::jsonb
       WHERE owner_user_id=$1 AND id=$2 AND status='pending' RETURNING id`, [ownerUserId, proposalId, decidedAt]);
     return Boolean(rows[0]);
   },

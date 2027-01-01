@@ -180,7 +180,7 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
   return <article className="temp-ai-connector-card temp-ai-google-connector-card">
     <div className="temp-ai-connector-card-top">
       <span className="temp-ai-google-connector-icon" aria-hidden="true"><img src={googleDriveIcon} alt="" /></span>
-      <div className="temp-ai-connector-title"><b>Google Workspace</b><small>Search and read existing Drive files. Confirm each new file once or save a creation rule for this Google account.</small></div>
+      <div className="temp-ai-connector-title"><b>Google Workspace</b><small>Search and read Drive files and Gmail. Confirm each new file once or save a file-creation rule; Gmail drafts and sends always need your individual approval.</small></div>
       <span className={`temp-ai-connector-status ${connectorStatusActive ? "is-active" : ""}`}>{connectorStatusLabel}</span>
     </div>
     <div className="temp-ai-google-product-icons" aria-label="Included Google Workspace apps">
@@ -188,6 +188,7 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
       <span><img src={googleDocsIcon} alt="" />Docs</span>
       <span><img src={googleSheetsIcon} alt="" />Sheets</span>
       <span><img src={googleSlidesIcon} alt="" />Slides</span>
+      <span className="temp-ai-google-gmail-product">Gmail</span>
     </div>
     {!account?.id && <p className="temp-ai-connectors-muted">Sign in to connect your own Google account.</p>}
     {loading && account?.id && <p className="temp-ai-connectors-muted" role="status">Checking Google Workspace status…</p>}
@@ -196,7 +197,7 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
       {configured && !connected && <div className="temp-ai-google-connector-actions"><p className="temp-ai-connectors-muted">Each Nish account connects its own Google identity. OAuth tokens stay encrypted on the server and are never sent to this browser or the AI model.</p><button type="button" disabled={connectBusy || !account?.id} onClick={() => void connectAccount()}>{connectBusy ? "Opening Google…" : "Connect Google account"}</button></div>}
       {connected && <>
         <div className="temp-ai-connector-account"><span>Your Google account</span><b>{accountName}</b><span className={`temp-ai-connector-status ${connectorStatusActive ? "is-active" : ""}`}>{accountPermissionLabel}</span></div>
-        <p className="temp-ai-google-safety-note">Existing Drive files remain read-only. New files need your one-time confirmation unless a saved rule for this Google account matches the creation tool. Rules are scoped to this Nish account and Google identity; future or unknown tool types do not inherit permission. There are no general edit, share, or delete tools; internal cleanup may only target a just-created incomplete file.</p>
+        <p className="temp-ai-google-safety-note">Existing Drive files and Gmail messages are read-only. New Docs, Sheets, and Slides need your confirmation unless a saved file-creation rule matches. Every Gmail draft or send always needs its own approval showing the exact account, recipients, subject, and body; Gmail never inherits a file-creation rule. There are no general Drive edit, share, or delete tools.</p>
         <section className="temp-ai-google-permission-checklist" aria-label="Google Workspace permission checklist">
           <h3>Google Workspace permissions</h3>
           {scopeStatusKnown ? <ul>{permissions.map(permission => <li key={permission.key} className={permission.granted ? "is-granted" : "is-missing"}>
@@ -206,7 +207,7 @@ export default function GoogleWorkspaceConnectorCard({ account = null }) {
           {scopeStatusKnown && <p className="temp-ai-google-permission-note">This list reflects the scopes Google returned for this saved account authorization. Project-level scopes are managed separately in Google Auth Platform → Data Access.</p>}
         </section>
         {scopeStatusKnown && missingPermissions.length > 0 && <p className="temp-ai-connectors-warning">Missing from this saved Google authorization: <b>{missingPermissions.map(permission => permission.label).join("; ")}</b>. Verify these exact scopes are listed under Google Auth Platform → Data Access for the same Cloud project as this OAuth client, then choose the button below and approve them for this Google account.</p>}
-        {scopeStatusKnown && missingPermissions.length === 0 && <p className="temp-ai-google-permission-success">Google reports all requested Workspace scopes are present for this account. File creation follows your one-time choice or any active saved rule.</p>}
+        {scopeStatusKnown && missingPermissions.length === 0 && <p className="temp-ai-google-permission-success">Google reports all requested Workspace scopes are present for this account. File creation follows your saved rule or one-time approval; Gmail drafts and sends still require individual approval every time.</p>}
         {!scopeStatusKnown && <p className="temp-ai-connectors-warning">If this message remains after refreshing, the latest Google connector backend may not be deployed. Do not treat an unavailable checklist as proof that your account is read-only.</p>}
         <section className="temp-ai-google-policy-list" aria-label="Saved Google file-creation rules">
           <h3>Saved file-creation rules</h3>

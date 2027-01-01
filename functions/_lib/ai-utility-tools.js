@@ -238,6 +238,29 @@ export const AI_UTILITY_TOOL_CANDIDATES = [
       required: ["name", "features"],
     }, 2, 10),
   }, ["products"]),
+  functionTool("date_add_calendar_days", "Add or subtract a whole number of UTC calendar days from a strict YYYY-MM-DD date. No local timezone, business-day calendar, or holiday rules are applied.", {
+    date: string("Start date in YYYY-MM-DD form, years 0001-9999.", 10),
+    days: integer("Calendar days to add (negative values subtract days; range -365,000 through 365,000).", -365_000, 365_000),
+  }, ["date", "days"]),
+  functionTool("date_calendar_info", "Return deterministic UTC calendar facts for one strict YYYY-MM-DD date: weekday, ordinal day, month length, and leap-year status. No timezone conversion is performed.", {
+    date: string("Date in YYYY-MM-DD form, years 0001-9999.", 10),
+  }, ["date"]),
+  functionTool("duration_format", "Split a non-negative integer millisecond duration into days, hours, minutes, seconds, and milliseconds, with a readable label. This is elapsed time, not a calendar duration.", {
+    milliseconds: integer("Whole milliseconds from zero through Number.MAX_SAFE_INTEGER.", 0, Number.MAX_SAFE_INTEGER),
+  }, ["milliseconds"]),
+  functionTool("text_extract_emails", "Extract email-like strings from supplied text using a bounded heuristic. The result is not validation and does not check deliverability or ownership.", {
+    text: string("Text to scan, maximum 20,000 characters.", 20_000),
+    unique: { type: "boolean", description: "Return only the first occurrence of each case-insensitive address; defaults to true." },
+    maxResults: integer("Maximum addresses to return (1-100); defaults to 50.", 1, 100),
+  }, ["text"]),
+  functionTool("url_query_redact", "Redact common secret-bearing query parameters in an HTTP(S) URL and remove its fragment. This is a heuristic; inspect the result before sharing because unknown parameter names may still contain private data.", {
+    url: string("HTTP or HTTPS URL to sanitize; credentials in the URL are rejected.", 4_000),
+    additionalNames: arrayOf("Optional extra query-parameter names to redact, compared without case sensitivity.", string("Parameter name, maximum 64 characters.", 64), 0, 20),
+  }, ["url"]),
+  functionTool("json_sort_keys", "Recursively sort object keys in valid JSON while preserving array order and values. This is a formatting transform, not a semantic comparison.", {
+    json: string("Valid JSON source, maximum 50,000 characters.", 50_000),
+    indent: integer("Spaces per indentation level from 0-8; defaults to 2.", 0, 8),
+  }, ["json"]),
   ...AI_PRODUCTIVITY_TOOLS,
 ];
 
@@ -254,6 +277,29 @@ export const AI_ADDITIONAL_UTILITY_TOOL_IDS = Object.freeze([
   "json_to_yaml",
   "csv_summarize",
   "json_diff",
+]);
+
+export const AI_NEW_UTILITY_TOOL_IDS = Object.freeze([
+  "word_frequency_count",
+  "strip_html_tags",
+  "number_to_words",
+  "roman_numeral_convert",
+  "ascii_art_text",
+  "text_redact",
+  "statistics_summary",
+  "bmi_calculate",
+  "http_status_explain",
+  "semver_compare",
+  "semver_bump",
+  "sql_query_format",
+  "meeting_agenda_generate",
+  "project_timeline_draft",
+  "date_add_calendar_days",
+  "date_calendar_info",
+  "duration_format",
+  "text_extract_emails",
+  "url_query_redact",
+  "json_sort_keys",
 ]);
 
 export const AI_UTILITY_TOOL_IDS = Object.freeze([
@@ -276,8 +322,9 @@ export const AI_UTILITY_TOOL_IDS = Object.freeze([
   "elevator_pitch_draft",
   "competitive_feature_matrix",
   ...AI_ADDITIONAL_UTILITY_TOOL_IDS,
-  // Fifty new bounded productivity tools use the shared stateless executor.
+  // Fifty bounded productivity tools and twenty additional utilities use the shared stateless executor.
   ...AI_PRODUCTIVITY_TOOL_IDS,
+  ...AI_NEW_UTILITY_TOOL_IDS,
 ]);
 const utilityCandidatesByName = new Map(AI_UTILITY_TOOL_CANDIDATES.map(tool => [tool.function.name, tool]));
 export const AI_UTILITY_TOOLS = Object.freeze(AI_UTILITY_TOOL_IDS.map(name => utilityCandidatesByName.get(name)).filter(Boolean));
@@ -563,6 +610,26 @@ function flattenJson(value) {
 
 function pathKey(path) { return JSON.stringify(path); }
 function isPlainJsonObject(value) { return value && typeof value === "object" && !Array.isArray(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null); }
+
+function parseUtilityCalendarDate(value, label) {
+  const text = requireString(value, label, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) throw new Error(`${label} must use YYYY-MM-DD form.`);
+  const [year, month, day] = text.split("-").map(Number);
+  if (year < 1 || year > 9_999 || month < 1 || month > 12 || day < 1 || day > 31) throw new Error(`${label} must be a valid calendar date in years 0001-9999.`);
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== text) throw new Error(`${label} must be a valid calendar date.`);
+  return date;
+}
+
+function sortJsonObjectKeys(value) {
+  if (Array.isArray(value)) return value.map(sortJsonObjectKeys);
+  if (!isPlainJsonObject(value)) return value;
+  const sorted = Object.create(null);
+  for (const key of Object.keys(value).sort()) sorted[key] = sortJsonObjectKeys(value[key]);
+  return sorted;
+}
 
 function unflattenJson(envelope) {
   if (!isPlainJsonObject(envelope) || envelope.format !== "nish-flat-json-v1" || !["object", "array", "value"].includes(envelope.rootType) || !Array.isArray(envelope.containers) || !Array.isArray(envelope.entries) || envelope.containers.length + envelope.entries.length > 20_000) {
@@ -1462,6 +1529,83 @@ const handlers = {
     const featureNames = [...new Set(products.flatMap(product => product.features.map(item => item.feature)))];
     const matrix = featureNames.map(feature => ({ feature, products: products.map(product => ({ name: product.name, status: product.features.find(item => item.feature === feature)?.status || "not supplied" })) }));
     return { ok: true, products: products.map(({ name }) => name), featureMatrix: matrix, note: "Feature statuses come only from the user-supplied data; no market research or verification was performed." };
+  },
+  date_add_calendar_days(args) {
+    const startDate = parseUtilityCalendarDate(args.date, "date");
+    const days = requireInteger(args.days, "days", -365_000, 365_000);
+    const resultDate = new Date(startDate.getTime());
+    resultDate.setUTCDate(resultDate.getUTCDate() + days);
+    if (!Number.isFinite(resultDate.getTime()) || resultDate.getUTCFullYear() < 1 || resultDate.getUTCFullYear() > 9_999) throw new Error("The resulting date is outside years 0001-9999.");
+    return { ok: true, startDate: startDate.toISOString().slice(0, 10), daysAdded: days, resultDate: resultDate.toISOString().slice(0, 10), timezone: "UTC" };
+  },
+  date_calendar_info(args) {
+    const date = parseUtilityCalendarDate(args.date, "date");
+    const year = date.getUTCFullYear();
+    const month = date.getUTCMonth();
+    const yearStart = new Date(0);
+    yearStart.setUTCHours(0, 0, 0, 0);
+    yearStart.setUTCFullYear(year, 0, 1);
+    const monthEnd = new Date(0);
+    monthEnd.setUTCHours(0, 0, 0, 0);
+    monthEnd.setUTCFullYear(year, month + 1, 0);
+    const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    return { ok: true, date: date.toISOString().slice(0, 10), weekday: weekdays[date.getUTCDay()], dayOfYear: Math.floor((date.getTime() - yearStart.getTime()) / 86_400_000) + 1, daysInMonth: monthEnd.getUTCDate(), leapYear, timezone: "UTC" };
+  },
+  duration_format(args) {
+    const milliseconds = requireInteger(args.milliseconds, "milliseconds", 0, Number.MAX_SAFE_INTEGER);
+    let remaining = milliseconds;
+    const days = Math.floor(remaining / 86_400_000); remaining %= 86_400_000;
+    const hours = Math.floor(remaining / 3_600_000); remaining %= 3_600_000;
+    const minutes = Math.floor(remaining / 60_000); remaining %= 60_000;
+    const seconds = Math.floor(remaining / 1_000); remaining %= 1_000;
+    const components = { days, hours, minutes, seconds, milliseconds: remaining };
+    const parts = [[days, "day"], [hours, "hour"], [minutes, "minute"], [seconds, "second"], [remaining, "millisecond"]]
+      .filter(([value]) => value !== 0).map(([value, unit]) => `${value} ${unit}${value === 1 ? "" : "s"}`);
+    return { ok: true, inputMilliseconds: milliseconds, components, formatted: parts.length ? parts.join(", ") : "0 milliseconds" };
+  },
+  text_extract_emails(args) {
+    const text = requireString(args.text, "text", 20_000, { empty: true });
+    const unique = args.unique === undefined ? true : args.unique;
+    if (typeof unique !== "boolean") throw new Error("unique must be a boolean.");
+    const maxResults = args.maxResults === undefined ? 50 : requireInteger(args.maxResults, "maxResults", 1, 100);
+    const matches = text.match(/[A-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+/giu) || [];
+    const candidates = [];
+    const seen = new Set();
+    for (const address of matches) {
+      const key = address.toLowerCase();
+      if (!unique || !seen.has(key)) candidates.push(address);
+      seen.add(key);
+    }
+    const addresses = candidates.slice(0, maxResults);
+    return { ok: true, addresses, matchedCount: matches.length, returnedCount: addresses.length, truncated: candidates.length > maxResults, note: "Email-like syntax was matched heuristically; addresses and ownership were not validated." };
+  },
+  url_query_redact(args) {
+    const rawUrl = requireString(args.url, "url", 4_000);
+    let parsed;
+    try { parsed = new URL(rawUrl); } catch { throw new Error("url must be a valid HTTP or HTTPS URL."); }
+    if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || !parsed.hostname) throw new Error("url must be HTTP or HTTPS and must not include credentials.");
+    const additionalNames = requireStringArray(args.additionalNames, "additionalNames", { min: 0, max: 20, itemLength: 64 });
+    const sensitiveNames = new Set(["token", "access_token", "refresh_token", "api_key", "apikey", "key", "secret", "password", "passwd", "auth", "authorization", "signature", "sig", "session", "sessionid", "jwt", "code"]);
+    for (const name of additionalNames) sensitiveNames.add(name.trim().toLowerCase());
+    const redactedNames = new Set();
+    const safeSearch = new URLSearchParams();
+    for (const [name, value] of parsed.searchParams) {
+      const redact = sensitiveNames.has(name.toLowerCase());
+      safeSearch.append(name, redact ? "REDACTED" : value);
+      if (redact) redactedNames.add(name);
+    }
+    parsed.search = safeSearch.toString();
+    const removedFragment = Boolean(parsed.hash);
+    parsed.hash = "";
+    return { ok: true, sanitizedUrl: parsed.toString(), redactedParameterNames: [...redactedNames].slice(0, 50), removedFragment, note: "Common secret-bearing parameter names are redacted; review unknown query names before sharing this URL." };
+  },
+  json_sort_keys(args) {
+    const value = parseJson(args.json, "JSON");
+    const indent = args.indent === undefined ? 2 : requireInteger(args.indent, "indent", 0, 8);
+    const json = JSON.stringify(sortJsonObjectKeys(value), null, indent);
+    if (json.length > MAX_RESULT_CHARS) throw new Error("Sorted JSON output exceeds the supported size.");
+    return { ok: true, json, indent, note: "Object keys were sorted recursively; array order and values were preserved." };
   },
 };
 

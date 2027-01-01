@@ -9,7 +9,9 @@ const TOKEN_REFRESH_MARGIN_MS = 90_000;
 const RATE_WINDOW_MS = 60_000;
 const MAX_RESPONSE_BYTES = 1_000_000;
 const MAX_ENV_VALUE_CHARS = 20_000;
-const SAFE_ACTIONS = new Set(["project_create", "git_link", "git_disconnect", "env_set", "env_delete", "deployment_create", "deployment_delete", "domain_add", "domain_delete"]);
+export const CONFIRMED_VERCEL_PROJECT_DELETE_ID = "prj_TMfGas6NiYbChfocQbZHpqyc6EuW";
+export const CONFIRMED_VERCEL_PROJECT_DELETE_NAME = "3d-game-project";
+const SAFE_ACTIONS = new Set(["project_create", "project_delete", "git_link", "git_disconnect", "env_set", "env_delete", "deployment_create", "deployment_delete", "domain_add", "domain_delete"]);
 const ENVIRONMENTS = new Set(["production", "preview", "development"]);
 const SECRET_VALUE_RE = /(?:\b(?:bearer|token|password|secret|api[_-]?key|authorization|credential)\s*[:=]?\s*)[A-Za-z0-9._~+/-]{12,}={0,2}/gi;
 
@@ -53,6 +55,10 @@ export const VERCEL_CONNECTOR_TOOL_DEFINITIONS = Object.freeze([
     rootDirectory: property("string", "Optional safe relative project root directory."),
     gitRepository: property("string", "Optional GitHub owner/repo, such as octo-org/site."),
   }, ["name"]),
+  tool("vercel_propose_delete_project", `Permanently delete only the pre-confirmed Vercel project ${CONFIRMED_VERCEL_PROJECT_DELETE_NAME} with exact ID ${CONFIRMED_VERCEL_PROJECT_DELETE_ID}. Pass that exact ID as project; project names and every other ID are rejected. This is destructive and cannot use saved automatic approval; the signed-in user must approve this exact one-time preview. It does not delete the linked GitHub repository. ${HOSTING_GUIDANCE}`, {
+    project: property("string", `Exact confirmed project ID ${CONFIRMED_VERCEL_PROJECT_DELETE_ID}; names and all other IDs are not allowed.`),
+    teamId: TEAM_PROPERTY,
+  }, ["project"]),
   tool("vercel_propose_link_github_repository", `Link a Vercel project to a GitHub repository. This is a reviewed write; the Vercel GitHub integration must already authorize that repository. ${HOSTING_GUIDANCE}`, {
     project: PROJECT_PROPERTY, teamId: TEAM_PROPERTY,
     repository: property("string", "GitHub owner/repo name."),
@@ -270,6 +276,7 @@ function safeProject(row) {
     createdAt: row.createdAt ?? row.created_at ?? null,
     updatedAt: row.updatedAt ?? row.updated_at ?? null,
     teamId: String(row.teamId || row.team?.id || "").slice(0, 100),
+    teamName: String(row.team?.name || row.team?.slug || "").slice(0, 120),
     gitRepository: row.link?.type === "github" || row.gitRepository?.type === "github"
       ? String(row.link?.repo || row.gitRepository?.repo || "").slice(0, 202)
       : "",
@@ -730,10 +737,11 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
       if (error?.code === "VERCEL_APPROVAL_QUEUE_FULL") throw new VercelConnectorError(error.message, 409, "VERCEL_APPROVAL_QUEUE_FULL");
       throw error;
     }
-    // Environment-variable values are entered by the user only in the approval
-    // card, never through the model tool. Keep each secret-setting action
-    // approval-gated rather than matching it to an automatic policy.
-    const policy = proposal.action !== "env_set" && typeof store.getWritePolicy === "function"
+    // Secret-setting and project-deletion actions are always individually
+    // approved. A saved rule must never silently send a secret or remove a
+    // project, even if an old or manually inserted policy exists.
+    const requiresIndividualApproval = ["env_set", "project_delete"].includes(proposal.action);
+    const policy = !requiresIndividualApproval && typeof store.getWritePolicy === "function"
       ? await store.getWritePolicy(userId, proposal.teamId, proposal.projectId, proposal.action, proposal.target, env)
       : null;
     if (policy) {
@@ -866,6 +874,39 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
       });
     }
 
+    if (name === "vercel_propose_delete_project") {
+      const requestedProjectId = safeProjectRef(args.project);
+      if (requestedProjectId !== CONFIRMED_VERCEL_PROJECT_DELETE_ID) {
+        throw new VercelConnectorError("Deletion is restricted to the one pre-confirmed Vercel project ID. Use its exact ID; no preview was created for any other project.", 403, "VERCEL_PROJECT_DELETE_TARGET_NOT_CONFIRMED");
+      }
+      const { project, teamId } = await getProjectInternal(CONFIRMED_VERCEL_PROJECT_DELETE_ID, args.teamId);
+      const projectName = safeProjectName(project.name);
+      if (project.id !== CONFIRMED_VERCEL_PROJECT_DELETE_ID || projectName !== CONFIRMED_VERCEL_PROJECT_DELETE_NAME) {
+        throw new VercelConnectorError("The pre-confirmed Vercel project identity no longer matches its exact ID and name. No deletion preview was created.", 409, "VERCEL_PROJECT_DELETE_TARGET_INVALID");
+      }
+      if (teamId && project.teamId && project.teamId !== teamId) {
+        throw new VercelConnectorError("The Vercel project is not in the selected team/workspace. No deletion preview was created.", 403, "VERCEL_TEAM_OUT_OF_SCOPE");
+      }
+      const target = `${projectName} (${project.id})`;
+      return createProposal(ownerUserId, {
+        teamId,
+        projectId: project.id,
+        projectName,
+        action: "project_delete",
+        target,
+        payload: { projectId: project.id, projectName },
+        preview: {
+          project: projectName,
+          projectId: project.id,
+          teamName: project.teamName,
+          gitRepository: project.gitRepository || "Not linked",
+          framework: project.framework || "Not specified",
+          effect: `Permanently delete only Vercel project ${projectName} (${project.id}) from this team. This cannot be undone from Nish AI Chat. The linked GitHub repository, if any, is not deleted.`,
+          warning: "Destructive action. Review the exact project name, ID, and team before allowing once.",
+        },
+      });
+    }
+
     if (name === "vercel_propose_link_github_repository" || name === "vercel_propose_disconnect_github_repository") {
       const { project, teamId } = await getProjectInternal(args.project, args.teamId);
       const isLink = name === "vercel_propose_link_github_repository";
@@ -960,6 +1001,13 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
   }
 
   async function executeApprovedProposal(proposal, userId) {
+    if (proposal?.action === "project_delete"
+      && (String(proposal.projectId || "") !== CONFIRMED_VERCEL_PROJECT_DELETE_ID
+        || String(proposal.payload?.projectId || "") !== CONFIRMED_VERCEL_PROJECT_DELETE_ID
+        || String(proposal.projectName || "") !== CONFIRMED_VERCEL_PROJECT_DELETE_NAME
+        || String(proposal.payload?.projectName || "") !== CONFIRMED_VERCEL_PROJECT_DELETE_NAME)) {
+      throw new VercelConnectorError("Deletion is restricted to the one pre-confirmed Vercel project ID. No other project can be deleted from Nish AI Chat.", 403, "VERCEL_PROJECT_DELETE_TARGET_NOT_CONFIRMED");
+    }
     const teamId = await resolveTeamId(proposal.teamId);
     const projectPath = projectId => `/v10/projects/${encodeURIComponent(safeProjectRef(projectId))}`;
     let result = {};
@@ -972,6 +1020,21 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
       result = await requestVercel(withQuery("/v11/projects", teamQuery(teamId)), { method: "POST", body });
       const project = safeProject(result?.project || result);
       return { summary: `Created Vercel project ${project?.name || body.name}${project?.id ? ` (${project.id})` : ""}.`, project };
+    }
+    if (proposal.action === "project_delete") {
+      const payload = proposal.payload || {};
+      const projectId = safeProjectRef(payload.projectId);
+      const projectName = safeProjectName(payload.projectName);
+      if (proposal.projectId !== projectId || proposal.projectName !== projectName || proposal.target !== `${projectName} (${projectId})`) {
+        throw new VercelConnectorError("The saved project-deletion preview is incomplete or does not match its exact project ID. Create a fresh preview.", 409, "VERCEL_PROJECT_DELETE_TARGET_INVALID");
+      }
+      const current = await getProjectInternal(projectId, teamId);
+      if (current.project.id !== projectId || current.project.name !== projectName
+        || (teamId && current.project.teamId && current.project.teamId !== teamId)) {
+        throw new VercelConnectorError("The Vercel project changed after the deletion preview. No project was deleted; refresh the project and request a new preview.", 409, "VERCEL_PROJECT_CHANGED");
+      }
+      await requestVercel(withQuery(`/v9/projects/${encodeURIComponent(projectId)}`, teamQuery(teamId)), { method: "DELETE" });
+      return { summary: `Permanently deleted only Vercel project ${projectName} (${projectId}). Its linked GitHub repository was not deleted.` };
     }
     if (proposal.action === "git_link") {
       const payload = proposal.payload || {};
@@ -1064,6 +1127,9 @@ export function createVercelConnectorService({ store = vercelConnectorStore, env
     if (!existing) throw new VercelConnectorError("This Vercel approval was not found for your account.", 404, "VERCEL_APPROVAL_NOT_FOUND");
     if (existing.status !== "pending") {
       return { ok: existing.status === "executed", status: existing.status, decision: existing.decision, summary: existing.resultSummary || `This proposal is already ${existing.status}.` };
+    }
+    if (existing.action === "project_delete" && requestedDecision !== "allow_once") {
+      throw new VercelConnectorError("Project deletion requires an individual Allow once decision; saved automatic approval is not available.", 400, "VERCEL_PROJECT_DELETE_ALWAYS_APPROVE_BLOCKED");
     }
     let encryptedValue;
     if (existing.action === "env_set") {

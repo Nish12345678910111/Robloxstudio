@@ -531,7 +531,7 @@ test("Nish AI Chat fixes the server-side model and exposes only bounded, safe to
   assert.ok(AI_PROVIDER_TOOLS.some(tool => tool.function.name === "create_svg_image"), "model-generated SVG creation remains available");
   const tools = AI_TOOLS.map(item => item.function.name);
   assert.deepEqual(tools.filter(name => !name.startsWith("github_") && !name.startsWith("vercel_") && !name.startsWith("google_")), ["search_web", "browse_public_page", "fetch_public_json", "search_database_files", "load_database_file", "pin_file", "calculate", "calculate_loan_estimate", "compare_unit_prices", "convert_units", "get_current_time", "get_current_weather", "get_location_info", "get_exchange_rate", "get_air_quality", "get_sun_times", "get_crypto_price", "get_recent_earthquakes", "get_iss_location", "recall_chat_memory", "set_chat_title", "create_text_file", "create_docx_file", "create_invoice_file", "create_odt_file", "create_pptx_file", "create_epub_file", "create_pdf_file", "svg_to_pdf", "create_json_file", "create_csv_file", "create_xlsx_file", "create_svg_image", "pin_file_for_delivery", "analyze_attached_image", "understand_video", ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
-  assert.deepEqual(tools.filter(name => name.startsWith("google_")), ["google_drive_search_files", "google_drive_get_file", "google_docs_get_document", "google_sheets_get_values", "google_slides_get_presentation", "google_docs_create_document", "google_sheets_create_spreadsheet", "google_slides_create_presentation"]);
+  assert.deepEqual(tools.filter(name => name.startsWith("google_")), ["google_drive_search_files", "google_drive_get_file", "google_docs_get_document", "google_sheets_get_values", "google_slides_get_presentation", "google_gmail_search_messages", "google_gmail_get_message", "google_docs_create_document", "google_sheets_create_spreadsheet", "google_slides_create_presentation", "google_gmail_create_draft", "google_gmail_send_message"]);
   assert.deepEqual(tools.filter(name => name.startsWith("github_")), ["github_read_file", "github_list_directory", "github_search_code", "github_compare_refs", "github_list_pull_requests", "github_get_pull_request", "github_list_commits", "github_list_issues", "github_get_issue", "github_list_issue_comments", "github_list_workflows", "github_get_workflow_dispatch_options", "github_list_workflow_runs", "github_propose_workflow_dispatch", "github_propose_file_edit", "github_propose_file_delete", "github_propose_create_branch", "github_propose_create_pull_request", "github_propose_issue_comment", "github_propose_create_folder"]);
   assert.deepEqual(tools.filter(name => name.startsWith("vercel_")), [...VERCEL_CONNECTOR_TOOL_NAMES]);
   assert.ok(AI_TOOLS.find(item => item.function.name === "recall_chat_memory").function.description.startsWith("Recall chat memory."));
@@ -1673,32 +1673,16 @@ test("virtual workspace reads redact secrets and refuse to echo or execute secre
   }
 });
 
-test("all twenty autonomous browser tools can be handed off in one parallel batch", async () => {
+test("requested browser tools can be handed off in one parallel batch", async () => {
   const samples = [
-    ["web_search", { query: "local browser tools" }],
     ["fetch_url_markdown", { url: "https://example.com/guide" }],
     ["http_api_tester", { url: "https://api.github.com/repos/nodejs/node", method: "GET" }],
     ["run_js_sandbox", { code: "console.log(1 + 1)" }],
-    ["run_virtual_cli", { command: "echo hello" }],
-    ["create_workspace_file", { path: "notes.txt", content: "hello" }],
-    ["patch_workspace_file", { path: "notes.txt", find: "hello", content: "updated" }],
-    ["read_workspace_file", { path: "notes.txt" }],
-    ["delete_workspace_file", { path: "notes.txt" }],
-    ["inspect_workspace_tree", {}],
-    ["search_workspace_grep", { query: "hello" }],
-    ["verify_output", { content: "hello", checks: [{ kind: "contains", value: "hello" }] }],
-    ["queue_agent_steps", { steps: [{ action: "write", filename: "queue.txt", content: "hello" }] }],
-    ["pin_files_to_context", { action: "list" }],
-    ["generate_downloadable_file", { filename: "generated.txt", content: "hello" }],
-    ["format_and_lint_code", { language: "js", content: "console.log(1)" }],
-    ["regex_tester_and_extractor", { pattern: "hello", text: "hello", flags: "g" }],
     ["json_csv_transformer", { operation: "json_to_csv", input: JSON.stringify([{ name: "Ada" }]) }],
-    ["save_chat_memory_note", { note: "Remember this test preference." }],
-    ["get_current_datetime_tz", { timezone: "Asia/Kolkata" }],
   ];
   let requestBody;
   const response = await createAIStreamResponse({
-    messages: [{ role: "user", content: "Run the available browser tools in parallel." }],
+    messages: [{ role: "user", content: "Fetch a public webpage as Markdown, test a public JSON API, run standalone JavaScript in the sandbox, and convert a small JSON array to CSV." }],
     env: { BAZAARLINK_API_KEY: "parallel-batch-key" },
     fetchImpl: async (_url, options) => {
       requestBody = JSON.parse(options.body);
@@ -1711,7 +1695,7 @@ test("all twenty autonomous browser tools can be handed off in one parallel batc
   const events = serverEvents(await response.text());
   const handoff = events.find(event => event.type === "handoff");
   assert.equal(Object.hasOwn(requestBody, "parallel_tool_calls"), false);
-  assert.equal(handoff.calls.length, 20);
+  assert.ok(handoff);
   assert.deepEqual(handoff.calls.map(call => call.name), samples.map(([name]) => name));
   assert.equal(events.some(event => event.type === "error"), false);
 });
@@ -1736,7 +1720,7 @@ test("new browser tool calls are handed off with sanitized arguments using the c
 });
 
 test("a failed browser tool and a successful sibling result still resume through final synthesis", async () => {
-  const messages = [{ role: "user", content: "Fetch the public site and tell me what it is." }];
+  const messages = [{ role: "user", content: "Run curl for a public site and also fetch its Markdown; tell me what it is." }];
   const env = { BAZAARLINK_API_KEY: "browser-tool-recovery-key" };
   const first = await createAIStreamResponse({
     messages,
@@ -4310,7 +4294,7 @@ test("all server tools execute successfully and return usable results or artifac
       assert.doesNotMatch(artifact.content, /script|bad\(\)/);
     } },
   ];
-  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "pin_file_for_delivery", "analyze_attached_image", "understand_video", "google_drive_search_files", "google_drive_get_file", "google_docs_get_document", "google_sheets_get_values", "google_slides_get_presentation", "google_docs_create_document", "google_sheets_create_spreadsheet", "google_slides_create_presentation", ...REALTIME_DATA_TOOL_NAMES, ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
+  const separatelyTestedTools = new Set(["browse_public_page", "search_database_files", "load_database_file", "pin_file", "pin_file_for_delivery", "analyze_attached_image", "understand_video", "google_drive_search_files", "google_drive_get_file", "google_docs_get_document", "google_sheets_get_values", "google_slides_get_presentation", "google_docs_create_document", "google_sheets_create_spreadsheet", "google_slides_create_presentation", "google_gmail_search_messages", "google_gmail_get_message", "google_gmail_create_draft", "google_gmail_send_message", ...REALTIME_DATA_TOOL_NAMES, ...NISH_KNOWLEDGE_TOOL_IDS, ...AI_UTILITY_TOOL_IDS]);
   assert.deepEqual(exercises.map(item => item.name).sort(), AI_TOOLS.map(item => item.function.name).filter(name => !name.startsWith("github_") && !name.startsWith("vercel_") && !separatelyTestedTools.has(name)).sort());
   for (const exercise of exercises) {
     const execution = await runToolCall(exercise.name, exercise.args, {
@@ -5011,9 +4995,10 @@ test("valid provider tool schemas are sent, and unnecessary controls are omitted
   });
   await response.text();
   assert.equal(requestBody.tool_choice, "auto");
-  assert.equal(requestBody.tools.length, 100, "the provider receives at most 100 tools while retaining selected utility slots");
+  assert.ok(requestBody.tools.length <= 100, "the provider stays under the 100-tool cap after unrequested browser extras are filtered");
   assert.ok(!requestBody.tools.some(tool => ["search_database_files", "load_database_file", "pin_file", "create_pdf_file", "svg_to_pdf", "analyze_attached_image", ...AI_UTILITY_TOOL_IDS].includes(tool.function.name)));
-  assert.ok(["create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "project_save", "project_export", "project_import", "project_clone", "project_preview", "project_build", "project_structure", "project_dependencies", "terminal_execute", "javascript_run", "python_run", "html_preview", "npm_install", "test_run", "build_run", "summarize_readability_stats", "search_workspace_files", "github_repo_info", "npm_pypi_package_lookup"].every(name => requestBody.tools.some(tool => tool.function.name === name)), "new project tools remain inside the 100-tool provider selection limit");
+  assert.ok(["create_docx_file", "create_odt_file", "create_pptx_file", "create_epub_file", "project_save", "project_export", "project_import", "project_clone", "project_preview", "project_build", "project_structure", "project_dependencies", "terminal_execute", "javascript_run", "python_run", "html_preview", "npm_install", "test_run", "build_run"].every(name => requestBody.tools.some(tool => tool.function.name === name)), "the core project tools remain available without filling the provider catalog with unrequested browser extras");
+  assert.ok(!requestBody.tools.some(tool => ["summarize_readability_stats", "search_workspace_files", "github_repo_info", "npm_pypi_package_lookup"].includes(tool.function.name)), "unrequested optional browser tools stay out of this provider request");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "set_chat_title"), "existing chats may request a title change");
   assert.ok(requestBody.tools.some(tool => tool.function.name === "run_virtual_cli"));
   assert.ok(requestBody.tools.some(tool => tool.function.name === "zip"));

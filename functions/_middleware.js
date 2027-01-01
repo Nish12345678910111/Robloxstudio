@@ -12,6 +12,7 @@ import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
   AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES,
+  FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES,
   AI_FILE_MAX_BYTES,
   AI_FILE_MAX_REQUEST_BYTES,
   MAX_AI_CHAT_REQUEST_BYTES,
@@ -335,6 +336,12 @@ async function proxyApiRequest(request, env) {
         const tooLarge = error instanceof RangeError;
         return json({ error: tooLarge ? `File-extraction uploads are limited to ${formatByteLimit(AI_FILE_MAX_BYTES)} each; this request-scoped endpoint does not store originals.` : "Invalid upload request." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
       }
+    } else if (/^\/api\/file-share\/uploads\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/chunks\/\d{1,3}$/i.test(sourceUrl.pathname) && method === "PUT") {
+      try { init.body = await readLimitedArrayBuffer(request, FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES); }
+      catch (error) {
+        const tooLarge = error instanceof RangeError;
+        return json({ ok: false, error: tooLarge ? "File Share upload chunks are limited to 3 MiB each." : "Invalid File Share upload chunk." }, tooLarge ? 413 : 400, { "cache-control": "no-store" });
+      }
     } else if (["/api/ai-database/files", "/api/ai-database/files/"].includes(sourceUrl.pathname) && method === "POST") {
       try { init.body = await readLimitedArrayBuffer(request, AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES); }
       catch (error) {
@@ -424,6 +431,10 @@ export async function onRequest(context) {
     // Text Share needs the Cloudflare Pages D1 binding and stays in the Pages
     // Functions runtime instead of crossing the Vercel account/API relay.
     response = await next();
+  } else if (/^\/api\/file-share(?:\/|$)/.test(requestUrl.pathname) && env.CF_PAGES_BRANCH !== "main") {
+    // File Share provider credentials and provider traffic are Vercel-only.
+    // Preview/local Pages builds fail closed rather than reading provider secrets.
+    response = json({ ok: false, error: "File Share is available through the configured production backend only." }, 503, { "cache-control": "no-store" });
   } else if (isProductionApiRequest(request, env)) {
     const proxyCredentialConfigured = Boolean(String(env?.DATABASE_CONNECTION_KEY || "").trim());
     try {

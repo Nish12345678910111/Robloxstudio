@@ -30,6 +30,7 @@ const ProductionsExpansionCatalog = lazy(() => import("./shared/ProductionsExpan
 const ProductionsExpansionTool = lazy(() => import("./shared/ProductionsExpansionTool.jsx"));
 const ProductionSuitePage = lazy(() => import("./shared/ProductionSuitePage.jsx"));
 const TextSharePage = lazy(() => import("./shared/TextSharePage.jsx"));
+const FileSharePage = lazy(() => import("./shared/FileSharePage.jsx"));
 const NishDevToolsPage = lazy(() => import("./shared/NishDevToolsPage.jsx"));
 const NishDevToolsDocumentsPage = lazy(() => import("./shared/NishDevToolsDocumentsPage.jsx"));
 const NishDiscordToolsPage = lazy(() => import("./shared/NishDiscordToolsPage.jsx"));
@@ -170,6 +171,9 @@ function RouteContent() {
   const autoPingerRedirect = getAutoPingerCanonicalRedirect(path, window.location.search, window.location.hash);
   if (autoPingerRedirect) return <RouteRedirect to={autoPingerRedirect} text="Opening the canonical Auto Pinger dashboard…" />;
   if (lowerPath === AUTO_PINGER_PAGE_PATH) return <Suspense fallback={<Loading text="Loading Auto Pinger…" />}><AutoPingerPage /></Suspense>;
+  if (path === "/nish1/file-share") return <BrowserToolErrorBoundary key={path} title="File Share"><Suspense fallback={<Loading text="Loading File Share…" />}><FileSharePage /></Suspense></BrowserToolErrorBoundary>;
+  const fileShareMatch = path.match(/^\/nish1\/file-share\/s\/([A-Za-z0-9_-]{24})$/);
+  if (fileShareMatch) return <BrowserToolErrorBoundary key={path} title="Shared file"><Suspense fallback={<Loading text="Loading shared file…" />}><FileSharePage shareId={fileShareMatch[1]} /></Suspense></BrowserToolErrorBoundary>;
   if (path === "/nish1/text-share") return <BrowserToolErrorBoundary key={path} title="Text Share"><Suspense fallback={<Loading text="Loading Text Share…" />}><TextSharePage /></Suspense></BrowserToolErrorBoundary>;
   const sharedTextMatch = path.match(/^\/nish1\/text-share\/text\/([^/]+)$/);
   if (sharedTextMatch) return <BrowserToolErrorBoundary key={path} title="Shared text"><Suspense fallback={<Loading text="Loading shared text…" />}><TextSharePage shareId={sharedTextMatch[1]} /></Suspense></BrowserToolErrorBoundary>;

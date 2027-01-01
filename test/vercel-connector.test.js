@@ -128,6 +128,7 @@ class MemoryStore {
       return { proposal: structuredClone(proposal), reason: "expired" };
     }
     const decision = ["allow_once", "always_approve", "automatic"].includes(options.decision) ? options.decision : "allow_once";
+    if (proposal.action === "project_delete" && decision !== "allow_once") return { proposal: structuredClone(proposal), reason: "individual_approval_required" };
     if (proposal.action === "env_set") {
       if (decision !== "allow_once") return { proposal: structuredClone(proposal), reason: "individual_approval_required" };
       if (!options.encryptedValue) return { proposal: structuredClone(proposal), reason: "secret_required" };
@@ -171,7 +172,7 @@ class MemoryStore {
   }
 }
 
-function mockVercelFetch({ project = projectRecord(), envRows, deploymentRows, onEnvironmentWrite, onEnvironmentDelete, onDeploymentCreate, onDeploymentDelete, onDomainWrite, onProjectCreate, onProjectUpdate } = {}) {
+function mockVercelFetch({ project = projectRecord(), envRows, deploymentRows, onEnvironmentWrite, onEnvironmentDelete, onDeploymentCreate, onDeploymentDelete, onDomainWrite, onProjectCreate, onProjectUpdate, onProjectDelete } = {}) {
   const calls = [];
   const variables = envRows || [{
     id: "env_abcdefgh1234",
@@ -199,7 +200,7 @@ function mockVercelFetch({ project = projectRecord(), envRows, deploymentRows, o
     if (method === "GET" && url.pathname === "/v2/user") return jsonResponse({ user: { id: "usr_123", username: "nish-admin", name: "Nish Admin", email: "admin@example.test" } });
     if (method === "GET" && url.pathname === "/v2/teams") return jsonResponse({ teams: [{ id: ENV.VERCEL_TEAM_ID, slug: "nish-team", name: "Nish Team" }] });
     if (method === "GET" && url.pathname === "/v9/projects") return jsonResponse({ projects: [project] });
-    if (method === "GET" && url.pathname === `/v9/projects/${PROJECT_ID}` || method === "GET" && url.pathname === "/v9/projects/my-app") return jsonResponse({ project });
+    if (method === "GET" && [String(project.id || ""), String(project.name || "")].some(ref => ref && url.pathname === `/v9/projects/${ref}`)) return jsonResponse({ project });
     if (method === "GET" && url.pathname === `/v10/projects/${PROJECT_ID}/env`) return jsonResponse({ envs: variables });
     if (method === "GET" && url.pathname === "/v6/deployments") return jsonResponse({ deployments });
     if (method === "GET" && url.pathname.startsWith("/v13/deployments/")) {
@@ -233,6 +234,10 @@ function mockVercelFetch({ project = projectRecord(), envRows, deploymentRows, o
     if (method === "PATCH" && url.pathname === `/v10/projects/${PROJECT_ID}`) {
       onProjectUpdate?.({ body, url });
       return jsonResponse({ project: { ...project, ...body } });
+    }
+    if (method === "DELETE" && url.pathname === `/v9/projects/${project.id}`) {
+      onProjectDelete?.({ method, url });
+      return new Response(null, { status: 204 });
     }
     if (method === "DELETE" && url.pathname.startsWith("/v13/deployments/")) {
       onDeploymentDelete?.({ method, url });
@@ -541,6 +546,118 @@ test("project creation and GitHub repository linking stay pending until the exac
   assert.equal(disconnected.status, "executed");
   assert.deepEqual(projectUpdates[1].body, { gitRepository: null });
   assert.equal(mock.calls.filter(call => call.method === "POST" && call.url.pathname === "/v11/projects").length, 1);
+});
+
+test("Vercel project deletion is exact-target, individually approved, and never deletes the linked repository", async () => {
+  const confirmedProjectId = "prj_TMfGas6NiYbChfocQbZHpqyc6EuW";
+  const confirmedProject = projectRecord({
+    id: confirmedProjectId,
+    name: "3d-game-project",
+    team: { id: ENV.VERCEL_TEAM_ID, name: "Workspace" },
+  });
+  const projectDeletes = [];
+  const { service, store, mock } = serviceFixture({
+    project: confirmedProject,
+    onProjectDelete: request => projectDeletes.push(request),
+  });
+  const target = `${confirmedProject.name} (${confirmedProjectId})`;
+  const networkCallsBeforeUnconfirmedRequests = mock.calls.length;
+  for (const project of ["my-app", PROJECT_ID]) {
+    await assert.rejects(
+      () => service.executeTool("vercel_propose_delete_project", { project, teamId: ENV.VERCEL_TEAM_ID }, { userId: USER_ID }),
+      error => error.code === "VERCEL_PROJECT_DELETE_TARGET_NOT_CONFIRMED",
+      `deletion is rejected for unconfirmed project reference ${project}`,
+    );
+  }
+  assert.equal(mock.calls.length, networkCallsBeforeUnconfirmedRequests, "unconfirmed project references are rejected before any Vercel project lookup");
+  assert.equal(store.proposals.size, 0, "no deletion preview is stored for another project or for a name-only reference");
+
+  store.policies.set(store.policyKey(USER_ID, ENV.VERCEL_TEAM_ID, confirmedProjectId, "project_delete", target), {
+    id: randomUUID(), ownerUserId: USER_ID, teamId: ENV.VERCEL_TEAM_ID,
+    projectId: confirmedProjectId, action: "project_delete", target,
+  });
+
+  const deniedProposal = await service.executeTool("vercel_propose_delete_project", {
+    project: confirmedProjectId, teamId: ENV.VERCEL_TEAM_ID,
+  }, { userId: USER_ID });
+  assert.equal(deniedProposal.approvalRequired, true, "even a matching legacy/manual rule cannot auto-delete a project");
+  assert.equal(deniedProposal.uiProposal.action, "project_delete");
+  assert.equal(deniedProposal.uiProposal.projectId, confirmedProjectId);
+  assert.equal(deniedProposal.uiProposal.teamId, ENV.VERCEL_TEAM_ID);
+  assert.equal(deniedProposal.uiProposal.target, target);
+  assert.equal(deniedProposal.uiProposal.preview.project, "3d-game-project");
+  assert.equal(deniedProposal.uiProposal.preview.projectId, confirmedProjectId);
+  assert.equal(deniedProposal.uiProposal.preview.teamName, "Workspace");
+  assert.equal(deniedProposal.uiProposal.preview.gitRepository, "octo-team/my-app");
+  assert.match(deniedProposal.uiProposal.preview.effect, /only Vercel project 3d-game-project \(prj_TMfGas6NiYbChfocQbZHpqyc6EuW\)/);
+  assert.match(deniedProposal.uiProposal.preview.effect, /linked GitHub repository.*not deleted/i);
+  assert.equal(projectDeletes.length, 0, "preparing a proposal does not delete anything");
+  assert.deepEqual(store.proposals.get(deniedProposal.approvalId).payload, {
+    projectId: confirmedProjectId,
+    projectName: "3d-game-project",
+  });
+
+  await assert.rejects(
+    () => service.decideProposal(USER_ID, deniedProposal.approvalId, "always_approve"),
+    error => error.code === "VERCEL_PROJECT_DELETE_ALWAYS_APPROVE_BLOCKED",
+  );
+  assert.equal(store.proposals.get(deniedProposal.approvalId).status, "pending");
+  const denied = await service.decideProposal(USER_ID, deniedProposal.approvalId, "deny");
+  assert.equal(denied.status, "cancelled");
+  assert.equal(projectDeletes.length, 0, "denial leaves the exact project and linked GitHub repository untouched");
+
+  const staleProposal = await service.executeTool("vercel_propose_delete_project", {
+    project: confirmedProjectId, teamId: ENV.VERCEL_TEAM_ID,
+  }, { userId: USER_ID });
+  confirmedProject.name = "renamed-project-after-preview";
+  const staleApproval = await service.decideProposal(USER_ID, staleProposal.approvalId, "allow_once");
+  assert.equal(staleApproval.status, "failed");
+  assert.equal(staleApproval.code, "VERCEL_PROJECT_CHANGED");
+  assert.equal(projectDeletes.length, 0, "the approval cannot delete a project whose name changed after preview");
+  confirmedProject.name = "3d-game-project";
+
+  const approvedProposal = await service.executeTool("vercel_propose_delete_project", {
+    project: confirmedProjectId, teamId: ENV.VERCEL_TEAM_ID,
+  }, { userId: USER_ID });
+  assert.equal(approvedProposal.approvalRequired, true, "a saved rule remains unable to approve deletion");
+  const approved = await service.decideProposal(USER_ID, approvedProposal.approvalId, "allow_once");
+  assert.equal(approved.status, "executed");
+  assert.equal(approved.decision, "allow_once");
+  assert.match(approved.summary, /Permanently deleted only Vercel project 3d-game-project/);
+  assert.equal(projectDeletes.length, 1);
+  assert.equal(projectDeletes[0].method, "DELETE");
+  assert.equal(projectDeletes[0].url.pathname, `/v9/projects/${confirmedProjectId}`);
+  assert.equal(projectDeletes[0].url.searchParams.get("teamId"), ENV.VERCEL_TEAM_ID);
+  assert.equal(projectDeletes[0].url.pathname.includes("deployments"), false);
+  assert.equal(projectDeletes[0].url.pathname.includes("domains"), false);
+  assert.equal(mock.calls.filter(call => call.method === "DELETE").length, 1);
+  assert.doesNotMatch(JSON.stringify(store.proposals.get(approvedProposal.approvalId)), /encryptedValue/);
+
+  const legacyProposalId = randomUUID();
+  const otherProjectId = PROJECT_ID;
+  const legacyTarget = `my-app (${otherProjectId})`;
+  store.proposals.set(legacyProposalId, {
+    id: legacyProposalId,
+    ownerUserId: USER_ID,
+    teamId: ENV.VERCEL_TEAM_ID,
+    projectId: otherProjectId,
+    projectName: "my-app",
+    action: "project_delete",
+    target: legacyTarget,
+    payload: { projectId: otherProjectId, projectName: "my-app" },
+    preview: {},
+    createdAt: new Date(1_800_000_000_000).toISOString(),
+    expiresAt: new Date(1_800_000_900_000).toISOString(),
+    status: "pending",
+    decision: "",
+    resultSummary: "",
+    decidedAt: null,
+    executedAt: null,
+  });
+  const legacyApproval = await service.decideProposal(USER_ID, legacyProposalId, "allow_once");
+  assert.equal(legacyApproval.status, "failed", "legacy pending proposals are checked again at the approval boundary");
+  assert.equal(legacyApproval.code, "VERCEL_PROJECT_DELETE_TARGET_NOT_CONFIRMED");
+  assert.equal(projectDeletes.length, 1, "an unconfirmed legacy proposal cannot issue another project DELETE request");
 });
 
 test("Vercel environment, deployment, and domain deletions are reviewed before destructive API calls", async () => {
