@@ -28,6 +28,7 @@ function createPgFixture() {
   const states = new Map();
   const limits = new Map();
   const proposals = new Map();
+  const policies = new Map();
 
   const respond = async (sqlValue, params = []) => {
     const sql = String(sqlValue);
@@ -75,6 +76,49 @@ function createPgFixture() {
       || normalized.startsWith("select google_subject,granted_scopes from nish_google.user_connections where owner_user_id=$1")) {
       const row = connections.get(String(params[0]));
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    }
+    if (normalized.startsWith("delete from nish_google.write_policies where owner_user_id=$1 and google_subject<>$2")) {
+      let count = 0;
+      for (const [key, row] of policies) if (row.owner_user_id === params[0] && row.google_subject !== params[1]) { policies.delete(key); count++; }
+      return { rows: [], rowCount: count };
+    }
+    if (normalized.startsWith("delete from nish_google.write_policies where owner_user_id=$1 and google_subject=$2 and policy_scope<>$3")) {
+      let count = 0;
+      for (const [key, row] of policies) if (row.owner_user_id === params[0] && row.google_subject === params[1] && row.policy_scope !== params[2]) { policies.delete(key); count++; }
+      return { rows: [], rowCount: count };
+    }
+    if (normalized.startsWith("delete from nish_google.write_policies where owner_user_id=$1 and google_subject=(select google_subject from nish_google.user_connections where owner_user_id=$1)")) {
+      const connection = connections.get(String(params[0]));
+      const row = connection && [...policies.values()].find(policy => policy.owner_user_id === params[0] && policy.google_subject === connection.google_subject && policy.policy_scope === params[1]);
+      if (!row) return { rows: [], rowCount: 0 };
+      policies.delete(`${row.owner_user_id}:${row.google_subject}:${row.policy_scope}`);
+      return { rows: [{ policy_scope: row.policy_scope, created_at: row.created_at }], rowCount: 1 };
+    }
+    if (normalized.startsWith("delete from nish_google.write_policies where owner_user_id=$1")) {
+      let count = 0;
+      for (const [key, row] of policies) if (row.owner_user_id === params[0]) { policies.delete(key); count++; }
+      return { rows: [], rowCount: count };
+    }
+    if (normalized.startsWith("select p.policy_scope,p.created_at from nish_google.write_policies p")) {
+      const connection = connections.get(String(params[0]));
+      const rows = [...policies.values()].filter(row => row.owner_user_id === params[0] && connection && row.google_subject === connection.google_subject);
+      return { rows, rowCount: rows.length };
+    }
+    if (normalized.startsWith("select policy_scope,created_at from nish_google.write_policies")) {
+      const owner = params[0];
+      const subject = params[1];
+      const rows = [...policies.values()].filter(row => row.owner_user_id === owner && row.google_subject === subject
+        && (normalized.includes("policy_scope in") ? params.length > 2 && (row.policy_scope === params[2] || row.policy_scope === "all_create")
+          : normalized.includes("policy_scope='all_create'") ? row.policy_scope === "all_create" : true))
+        .sort((left, right) => (left.policy_scope === "all_create" ? -1 : 1) - (right.policy_scope === "all_create" ? -1 : 1));
+      return { rows: rows.slice(0, 1), rowCount: Math.min(rows.length, 1) };
+    }
+    if (normalized.startsWith("insert into nish_google.write_policies")) {
+      const [owner, subject, scope] = params;
+      const key = `${owner}:${subject}:${scope}`;
+      const row = { owner_user_id: owner, google_subject: subject, policy_scope: scope, created_at: new Date(NOW) };
+      policies.set(key, row);
+      return { rows: [{ policy_scope: row.policy_scope, created_at: row.created_at }], rowCount: 1 };
     }
     if (normalized.startsWith("insert into nish_google.user_connections")) {
       const previous = connections.get(String(params[0]));
@@ -181,7 +225,7 @@ function createPgFixture() {
     query: respond,
     async connect() { return { query: respond, release() {} }; },
   };
-  return { calls, connections, states, limits, proposals, pool };
+  return { calls, connections, states, limits, proposals, policies, pool };
 }
 
 test("Google connector PostgreSQL schema stores encrypted per-user grants, hashed one-use states, and bounded rate counters", async () => {
@@ -193,7 +237,7 @@ test("Google connector PostgreSQL schema stores encrypted per-user grants, hashe
   try {
     await ensureGoogleWorkspaceConnectorSchema(ENV);
     const ddlCalls = fixture.calls.filter(call => call.sql.trim().toLowerCase().startsWith("create "));
-    assert.equal(ddlCalls.length, 8);
+    assert.equal(ddlCalls.length, 10);
     const ddl = ddlCalls.map(call => call.sql).join("\n");
     assert.match(ddl, /CREATE SCHEMA IF NOT EXISTS nish_google/i);
     assert.match(ddl, /owner_user_id UUID PRIMARY KEY REFERENCES public\.users_cloudphone\(id\) ON DELETE CASCADE/i);
@@ -204,6 +248,9 @@ test("Google connector PostgreSQL schema stores encrypted per-user grants, hashe
     assert.match(ddl, /state_hash TEXT PRIMARY KEY CHECK \(state_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/i);
     assert.match(ddl, /bucket TEXT NOT NULL CHECK \(bucket IN \('read','write','approval','status','oauth'\)\)/i);
     assert.ok(ddl.includes("nish_google.write_proposals"));
+    assert.match(ddl, /CREATE TABLE IF NOT EXISTS nish_google\.write_policies/i);
+    assert.match(ddl, /PRIMARY KEY \(owner_user_id,google_subject,policy_scope\)/i);
+    assert.match(ddl, /policy_scope TEXT NOT NULL CHECK \(policy_scope IN \('all_create','docs_create','sheets_create','slides_create'\)\)/i);
     const createCallsBefore = ddlCalls.length;
     await ensureGoogleWorkspaceConnectorSchema(ENV);
     assert.equal(fixture.calls.filter(call => call.sql.trim().toLowerCase().startsWith("create ")).length, createCallsBefore, "schema DDL is cached per database URL after success");
@@ -292,6 +339,37 @@ test("Google database store owner-binds and consumes OAuth states once, persists
     assert.equal(fixture.proposals.has("77777777-7777-4777-8777-777777777777"), false, "the database store fails closed if the connection lost its write scope before proposal insertion");
     fixture.connections.get(OWNER).granted_scopes = grantedScopes;
 
+    const docsPolicy = await googleWorkspaceConnectorStore.saveWritePolicy({
+      ownerUserId: OWNER, googleSubject: "google-subject_123", policyScope: "docs_create",
+    }, ENV);
+    assert.equal(docsPolicy.policyScope, "docs_create");
+    assert.equal((await googleWorkspaceConnectorStore.getWritePolicy(OWNER, "google-subject_123", "docs_create", ENV)).policyScope, "docs_create");
+    assert.equal(await googleWorkspaceConnectorStore.getWritePolicy(OWNER, "google-subject_123", "slides_create", ENV), null, "a tool-specific rule does not match another create action");
+    assert.equal(await googleWorkspaceConnectorStore.getWritePolicy(OTHER_OWNER, "google-subject_123", "docs_create", ENV), null, "another Nish owner cannot inherit a saved rule");
+    assert.deepEqual((await googleWorkspaceConnectorStore.listWritePolicies(OWNER, ENV)).map(policy => policy.policyScope), ["docs_create"]);
+    await assert.rejects(googleWorkspaceConnectorStore.saveWritePolicy({ ownerUserId: OWNER, googleSubject: "google-subject_123", policyScope: "drive_delete" }, ENV), /policy is invalid/);
+    await assert.rejects(googleWorkspaceConnectorStore.saveWritePolicy({ ownerUserId: OTHER_OWNER, googleSubject: "google-subject_123", policyScope: "docs_create" }, ENV), error => error.code === "GOOGLE_ACCOUNT_CHANGED");
+
+    const withoutCreateScope = grantedScopes.filter(scope => scope !== "https://www.googleapis.com/auth/drive.file");
+    fixture.connections.get(OWNER).granted_scopes = withoutCreateScope;
+    await assert.rejects(googleWorkspaceConnectorStore.saveWritePolicy({ ownerUserId: OWNER, googleSubject: "google-subject_123", policyScope: "all_create" }, ENV), error => error.code === "GOOGLE_WRITE_SCOPE_REQUIRED");
+    fixture.connections.get(OWNER).granted_scopes = grantedScopes;
+
+    const allPolicy = await googleWorkspaceConnectorStore.saveWritePolicy({
+      ownerUserId: OWNER, googleSubject: "google-subject_123", policyScope: "all_create",
+    }, ENV);
+    assert.equal(allPolicy.policyScope, "all_create");
+    assert.equal(fixture.policies.size, 1, "a global rule replaces narrower rules for the same owner and Google identity");
+    assert.equal((await googleWorkspaceConnectorStore.getWritePolicy(OWNER, "google-subject_123", "slides_create", ENV)).policyScope, "all_create");
+    assert.equal((await googleWorkspaceConnectorStore.saveWritePolicy({ ownerUserId: OWNER, googleSubject: "google-subject_123", policyScope: "docs_create" }, ENV)).policyScope, "all_create", "a narrower choice does not weaken an existing all-create rule");
+    assert.equal((await googleWorkspaceConnectorStore.removeWritePolicy(OTHER_OWNER, "all_create", ENV)).removed, false, "another owner cannot revoke a saved rule");
+
+    await googleWorkspaceConnectorStore.saveConnection(OWNER, { ...connection, googleSubject: "replacement-google-subject" }, ENV);
+    assert.deepEqual(await googleWorkspaceConnectorStore.listWritePolicies(OWNER, ENV), [], "switching the connected Google identity removes the prior account's rules");
+    assert.equal(await googleWorkspaceConnectorStore.getWritePolicy(OWNER, "replacement-google-subject", "docs_create", ENV), null, "rules do not transfer to a replacement Google identity");
+    await googleWorkspaceConnectorStore.saveConnection(OWNER, connection, ENV);
+    assert.equal(await googleWorkspaceConnectorStore.getWritePolicy(OWNER, "google-subject_123", "docs_create", ENV), null, "reconnecting an earlier identity does not restore cleared rules");
+
     const proposalId = "55555555-5555-4555-8555-555555555555";
     const pendingProposal = await googleWorkspaceConnectorStore.saveWriteProposal({
       id: proposalId,
@@ -350,11 +428,13 @@ test("Google database store owner-binds and consumes OAuth states once, persists
     assert.ok(fixture.calls.some(call => call.sql.includes("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE")), "proposal creation serializes queue-cap checks per signed-in owner");
     assert.ok(fixture.calls.some(call => call.sql.includes("SELECT google_subject,granted_scopes FROM nish_google.user_connections WHERE owner_user_id=$1 FOR UPDATE")), "proposal creation rechecks the connected Google identity and scope under lock");
 
+    await googleWorkspaceConnectorStore.saveWritePolicy({ ownerUserId: OWNER, googleSubject: "google-subject_123", policyScope: "all_create" }, ENV);
     await googleWorkspaceConnectorStore.saveConnectState(OWNER, "c".repeat(64), NOW + 600_000, ENV);
     const disconnected = await googleWorkspaceConnectorStore.disconnect(OWNER, ENV);
     assert.equal(disconnected, true);
     assert.equal(await googleWorkspaceConnectorStore.getConnection(OWNER, ENV), null);
     assert.equal(await googleWorkspaceConnectorStore.getConnection(OTHER_OWNER, ENV), null);
+    assert.equal(fixture.policies.size, 0, "disconnect removes saved Google automatic-approval rules");
     assert.equal(fixture.connections.has(OTHER_OWNER), false);
     assert.equal(fixture.states.has("c".repeat(64)), false, "disconnect deletes the owner's pending OAuth state");
     assert.equal(fixture.states.has(otherStateHash), true, "disconnect does not delete another user's OAuth state");

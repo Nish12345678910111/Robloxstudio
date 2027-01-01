@@ -28,7 +28,7 @@ function jsonResponse(value, status = 200) {
 }
 
 class MemoryStore {
-  constructor() { this.connections = new Map(); this.connectStates = new Map(); this.writeProposals = new Map(); this.limits = new Map(); }
+  constructor() { this.connections = new Map(); this.connectStates = new Map(); this.writeProposals = new Map(); this.writePolicies = new Map(); this.limits = new Map(); }
   async saveConnectState(ownerUserId, stateHash, expiresAt) { this.connectStates.set(stateHash, { ownerUserId, expiresAt }); }
   async getConnectState(stateHash, _env, now = NOW) {
     const row = this.connectStates.get(stateHash);
@@ -43,9 +43,47 @@ class MemoryStore {
   async getConnection(ownerUserId) { return this.connections.has(ownerUserId) ? structuredClone(this.connections.get(ownerUserId)) : null; }
   async saveConnection(ownerUserId, connection) {
     const previous = this.connections.get(ownerUserId);
-    const row = { ownerUserId, ...structuredClone(connection), connectedAt: previous?.connectedAt || new Date(NOW).toISOString() };
+    if (previous && previous.googleSubject !== connection.googleSubject) {
+      for (const [key, policy] of this.writePolicies) if (policy.ownerUserId === ownerUserId && policy.googleSubject !== connection.googleSubject) this.writePolicies.delete(key);
+    }
+    const row = { ...structuredClone(connection), ownerUserId, connectedAt: previous?.connectedAt || new Date(NOW).toISOString() };
     this.connections.set(ownerUserId, row);
     return structuredClone(row);
+  }
+  policyKey(ownerUserId, googleSubject, policyScope) { return `${ownerUserId}:${googleSubject}:${policyScope}`; }
+  async getWritePolicy(ownerUserId, googleSubject, action) {
+    if (!["docs_create", "sheets_create", "slides_create"].includes(action)) return null;
+    return structuredClone(this.writePolicies.get(this.policyKey(ownerUserId, googleSubject, "all_create"))
+      || this.writePolicies.get(this.policyKey(ownerUserId, googleSubject, action)) || null);
+  }
+  async listWritePolicies(ownerUserId) {
+    const connection = this.connections.get(ownerUserId);
+    if (!connection) return [];
+    return [...this.writePolicies.values()]
+      .filter(policy => policy.ownerUserId === ownerUserId && policy.googleSubject === connection.googleSubject)
+      .map(policy => structuredClone(policy));
+  }
+  async saveWritePolicy({ ownerUserId, googleSubject, policyScope }) {
+    if (!["all_create", "docs_create", "sheets_create", "slides_create"].includes(policyScope)) throw new TypeError("Invalid test policy scope");
+    const connection = this.connections.get(ownerUserId);
+    if (!connection || connection.googleSubject !== googleSubject) throw new Error("Google account changed");
+    if (!connection.grantedScopes.includes("https://www.googleapis.com/auth/drive.file")) throw new Error("Google create scope required");
+    if (policyScope === "all_create") {
+      for (const [key, policy] of this.writePolicies) if (policy.ownerUserId === ownerUserId && policy.googleSubject === googleSubject && policy.policyScope !== "all_create") this.writePolicies.delete(key);
+    } else {
+      const global = this.writePolicies.get(this.policyKey(ownerUserId, googleSubject, "all_create"));
+      if (global) return structuredClone(global);
+    }
+    const key = this.policyKey(ownerUserId, googleSubject, policyScope);
+    const policy = { ownerUserId, googleSubject, policyScope, createdAt: new Date(NOW).toISOString() };
+    this.writePolicies.set(key, policy);
+    return structuredClone(policy);
+  }
+  async removeWritePolicy(ownerUserId, policyScope) {
+    const connection = this.connections.get(ownerUserId);
+    if (!connection) return { removed: false };
+    const removed = this.writePolicies.delete(this.policyKey(ownerUserId, connection.googleSubject, policyScope));
+    return { removed };
   }
   async updateAccessToken(ownerUserId, googleSubject, accessTokenEnvelope, refreshTokenEnvelope, accessTokenExpiresAt) {
     const current = this.connections.get(ownerUserId);
@@ -57,6 +95,7 @@ class MemoryStore {
   }
   async disconnect(ownerUserId) {
     const existed = this.connections.delete(ownerUserId);
+    for (const [key, policy] of this.writePolicies) if (policy.ownerUserId === ownerUserId) this.writePolicies.delete(key);
     for (const [hash, state] of this.connectStates) if (state.ownerUserId === ownerUserId) this.connectStates.delete(hash);
     for (const proposal of this.writeProposals.values()) if (proposal.ownerUserId === ownerUserId && proposal.status === "pending") { proposal.status = "cancelled"; proposal.payloadEnvelope = null; }
     return existed;
@@ -162,7 +201,9 @@ function createMockGoogleApi({ store, nowRef, failDocPopulate = false, failDocCl
     }
     if (url.origin === "https://docs.googleapis.com" && url.pathname === "/v1/documents/created-doc-001:batchUpdate" && init.method === "POST") {
       assert.equal(init.headers.authorization, `Bearer ${currentAccessToken}`);
-      assert.match(JSON.parse(init.body).requests[0].insertText.text, /Trees store carbon|Partial Doc content/);
+      const insertedText = JSON.parse(init.body).requests[0].insertText.text;
+      assert.equal(typeof insertedText, "string");
+      assert.ok(insertedText.length > 0 && insertedText.length <= 16_000);
       return failDocPopulate ? jsonResponse({ error: "populate denied" }, 403) : jsonResponse({ documentId: "created-doc-001", replies: [{}] });
     }
     if (url.origin === "https://docs.googleapis.com") {
@@ -380,7 +421,10 @@ test("Google file creation stages encrypted owner-bound proposals and writes Doc
   assert.equal(docProposal.pending, true);
   assert.equal(docProposal.approvalRequired, true);
   assert.equal(docProposal.uiProposal.approvalAvailable, true);
-  assert.match(docProposal.uiProposal.preview.excerpt, /Trees store carbon/);
+  assert.equal(docProposal.uiProposal.preview.title, "Trees: A Brief Guide");
+  assert.equal(docProposal.uiProposal.preview.characterCount, docContent.length);
+  assert.equal("excerpt" in docProposal.uiProposal.preview, false);
+  assert.equal(JSON.stringify(docProposal.uiProposal).includes(docContent), false, "the action card never receives the document body");
   assert.equal(mock.apiCalls.length, callsAfterConnect, "proposing a file performs no Google write request");
   const storedDocProposal = store.writeProposals.get(docProposal.uiProposal.id);
   assert.equal(storedDocProposal.status, "pending");
@@ -402,7 +446,9 @@ test("Google file creation stages encrypted owner-bound proposals and writes Doc
     values: [["Tree", "Benefit"], ["Oak", "Habitat"]],
   }, { userId: USER_ID });
   assert.equal(sheetProposal.uiProposal.preview.title, "Trees");
-  assert.equal(sheetProposal.uiProposal.preview.sheetName, "Tree Facts");
+  assert.equal(sheetProposal.uiProposal.preview.rowCount, 2);
+  assert.equal("sheetName" in sheetProposal.uiProposal.preview, false);
+  assert.equal(JSON.stringify(sheetProposal.uiProposal).includes("Oak"), false, "sheet cell values never reach the action card");
   assert.equal(JSON.stringify(store.writeProposals.get(sheetProposal.uiProposal.id)).includes("Tree Facts"), false, "sheet tab names are encrypted with the grid");
   const createdSheet = await mock.service.decideProposal(USER_ID, sheetProposal.uiProposal.id, "approve");
   assert.equal(createdSheet.status, "executed");
@@ -413,6 +459,7 @@ test("Google file creation stages encrypted owner-bound proposals and writes Doc
     slides: [{ title: "What is a tree?", body: "Trees are perennial plants with woody stems." }],
   }, { userId: USER_ID });
   assert.equal(slidesProposal.uiProposal.preview.title, "Trees: The Living World");
+  assert.equal(JSON.stringify(slidesProposal.uiProposal).includes("What is a tree?"), false, "slide text never reaches the action card");
   assert.equal(JSON.stringify(store.writeProposals.get(slidesProposal.uiProposal.id)).includes("What is a tree?"), false, "slide titles and bodies are encrypted at rest");
   const createdSlides = await mock.service.decideProposal(USER_ID, slidesProposal.uiProposal.id, "approve");
   assert.equal(createdSlides.status, "executed");
@@ -427,6 +474,68 @@ test("Google file creation stages encrypted owner-bound proposals and writes Doc
   assert.ok(mock.apiCalls.some(call => call.method === "POST" && call.url.includes("documents")));
   assert.ok(mock.apiCalls.some(call => call.method === "PUT" && call.url.includes("spreadsheets")));
   assert.ok(mock.apiCalls.some(call => call.method === "POST" && call.url.includes("presentations")));
+});
+
+test("saved Google file-creation rules match only their owner, Google account, and fixed tool scope and can be revoked", async () => {
+  const store = new MemoryStore();
+  const nowRef = { value: NOW };
+  const mock = createMockGoogleApi({ store, nowRef });
+  const { state } = await connect(mock);
+  await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
+
+  const firstDoc = await mock.service.executeTool("google_docs_create_document", { title: "Trees: A Brief Guide", content: "Trees store carbon and protect soil." }, { userId: USER_ID });
+  assert.equal(firstDoc.pending, true);
+  const allowedTool = await mock.service.decideProposal(USER_ID, firstDoc.uiProposal.id, "always_tool");
+  assert.equal(allowedTool.status, "executed");
+  assert.equal(allowedTool.decision, "always_tool");
+  assert.equal(allowedTool.policySaved, true);
+  assert.equal(allowedTool.policyScope, "docs_create");
+  assert.deepEqual((await mock.service.getStatus(USER_ID)).approvalPolicies.map(policy => policy.policyScope), ["docs_create"]);
+
+  const automaticDoc = await mock.service.executeTool("google_docs_create_document", { title: "Trees: A Brief Guide", content: "A second short guide." }, { userId: USER_ID });
+  assert.equal(automaticDoc.automatic, true);
+  assert.equal(automaticDoc.pending, false);
+  assert.equal(automaticDoc.approvalRequired, false);
+  assert.equal(automaticDoc.decision, "automatic");
+  assert.equal("uiProposal" in automaticDoc, false);
+  assert.match(automaticDoc.summary, /saved rule/);
+
+  const sheetRequest = await mock.service.executeTool("google_sheets_create_spreadsheet", {
+    title: "Trees", sheetName: "Tree Facts", values: [["Tree", "Benefit"], ["Oak", "Habitat"]],
+  }, { userId: USER_ID });
+  assert.equal(sheetRequest.pending, true, "a Docs-only rule does not authorize Sheets creation");
+  assert.equal(JSON.stringify(sheetRequest.uiProposal).includes("Oak"), false);
+  const allowedAll = await mock.service.decideProposal(USER_ID, sheetRequest.uiProposal.id, "always_google");
+  assert.equal(allowedAll.status, "executed");
+  assert.equal(allowedAll.decision, "always_google");
+  assert.equal(allowedAll.policyScope, "all_create");
+  assert.deepEqual((await mock.service.getStatus(USER_ID)).approvalPolicies.map(policy => policy.policyScope), ["all_create"], "the all-tools choice replaces narrower rules");
+
+  const automaticSlides = await mock.service.executeTool("google_slides_create_presentation", {
+    title: "Trees: The Living World", slides: [{ title: "What is a tree?", body: "Trees are perennial plants." }],
+  }, { userId: USER_ID });
+  assert.equal(automaticSlides.automatic, true, "the all-current-creation-tools rule matches the fixed Slides tool");
+  assert.equal(automaticSlides.status, "executed");
+
+  const sameGoogleAccount = await store.getConnection(USER_ID);
+  await store.saveConnection(OTHER_USER_ID, sameGoogleAccount);
+  const otherOwnerService = createGoogleWorkspaceConnectorService({
+    store, env: ENV, fetchImpl: mock.fetchImpl, oauthFetchImpl: mock.oauthFetchImpl, now: () => nowRef.value, userId: OTHER_USER_ID,
+  });
+  const otherOwnerRequest = await otherOwnerService.executeTool("google_docs_create_document", {
+    title: "Trees: A Brief Guide", content: "The other Nish owner must confirm this.",
+  }, { userId: OTHER_USER_ID });
+  assert.equal(otherOwnerRequest.pending, true, "a saved rule is not inherited by another Nish owner, even for the same Google subject");
+  const otherOwnerDenied = await otherOwnerService.decideProposal(OTHER_USER_ID, otherOwnerRequest.uiProposal.id, "deny");
+  assert.equal(otherOwnerDenied.status, "cancelled");
+
+  await assert.rejects(mock.service.executeTool("google_drive_delete_file", {}, { userId: USER_ID }), error => error.code === "GOOGLE_TOOL_NOT_ALLOWED");
+  const revoked = await mock.service.revokeApprovalPolicy(USER_ID, "all_create");
+  assert.equal(revoked.removed, true);
+  assert.deepEqual(revoked.approvalPolicies, []);
+  const afterRevocation = await mock.service.executeTool("google_docs_create_document", { title: "Trees: A Brief Guide", content: "Require confirmation again." }, { userId: USER_ID });
+  assert.equal(afterRevocation.pending, true);
+  await mock.service.decideProposal(USER_ID, afterRevocation.uiProposal.id, "deny");
 });
 
 test("a connected read-only Google grant is explicitly prompted to reauthorize before file creation", async () => {

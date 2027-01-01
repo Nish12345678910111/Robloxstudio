@@ -1171,7 +1171,7 @@ export default function TempAIChatPage() {
       if (data.status) {
         const settled = ["executed", "failed", "cancelled", "expired", "executing"].includes(data.status);
         setGoogleApprovals(current => current.map(proposal => proposal.id === id
-          ? { ...proposal, status: data.status, ...(data.summary ? { resultSummary: data.summary } : {}), ...(data.error ? { resultSummary: data.error } : {}), ...(data.file ? { file: data.file } : {}) }
+          ? { ...proposal, status: data.status, ...(data.decision ? { decision: data.decision } : {}), ...(data.policyScope ? { policyScope: data.policyScope } : {}), ...(data.summary ? { resultSummary: data.summary } : {}), ...(data.error ? { resultSummary: data.error } : {}), ...(data.file ? { file: data.file } : {}) }
           : proposal));
         if (data.ok === true) setGoogleApprovalNotice(data.summary || (decision === "deny" ? "Google file creation denied." : "Google file created."));
         else if (data.error) setGoogleApprovalNotice(data.error);
@@ -1995,7 +1995,7 @@ export default function TempAIChatPage() {
             const proposal = event.proposal;
             if (!proposal || typeof proposal.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(proposal.id)) return;
             setGoogleApprovals(current => [proposal, ...current.filter(item => item.id !== proposal.id)].slice(0, 10));
-            setGoogleApprovalNotice("Review the exact Google file title and content below. Nothing is created until you approve.");
+            setGoogleApprovalNotice("Review the file type, title, and size below. File contents stay hidden; nothing is created until you allow it.");
           } else if (event.type === "tool") {
             closeTimelinePhase();
             const name = event.name;
@@ -2917,7 +2917,7 @@ export default function TempAIChatPage() {
       </aside>
       <section className="temp-ai-chat" aria-label="Nish AI Chat conversation">
         {googleApprovals.length > 0 && <section className="temp-ai-google-approval-queue" aria-label="Pending Google file approvals">
-          <div className="temp-ai-github-approval-queue-heading"><span><b>Google file approval needed</b><small>Review the exact content. New Docs, Sheets, and Slides are created only after your approval.</small></span><button type="button" aria-label="Dismiss Google approval notice" onClick={() => setGoogleApprovalNotice("")}>×</button></div>
+          <div className="temp-ai-github-approval-queue-heading"><span><b>Google file approval needed</b><small>Confirm the action without revealing document text, sheet values, or slide content. Choose once, this tool, or all current file-creation tools.</small></span><button type="button" aria-label="Dismiss Google approval notice" onClick={() => setGoogleApprovalNotice("")}>×</button></div>
           {googleApprovalNotice && <p className="temp-ai-github-approval-notice" role="status">{googleApprovalNotice}</p>}
           {googleApprovals.map(proposal => <GoogleApprovalPreview key={proposal.id} proposal={proposal} busy={googleApprovalBusyId === proposal.id} onDecide={decideGoogleApproval} />)}
         </section>}

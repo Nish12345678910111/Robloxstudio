@@ -76,6 +76,14 @@ const DDL = [
   )`,
   "CREATE INDEX IF NOT EXISTS nish_google_write_proposals_owner_status_idx ON nish_google.write_proposals(owner_user_id,status,created_at DESC)",
   "CREATE INDEX IF NOT EXISTS nish_google_write_proposals_expiry_idx ON nish_google.write_proposals(expires_at) WHERE status='pending'",
+  `CREATE TABLE IF NOT EXISTS nish_google.write_policies (
+    owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
+    google_subject TEXT NOT NULL CHECK (char_length(google_subject) BETWEEN 1 AND 255),
+    policy_scope TEXT NOT NULL CHECK (policy_scope IN ('all_create','docs_create','sheets_create','slides_create')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner_user_id,google_subject,policy_scope)
+  )`,
+  "CREATE INDEX IF NOT EXISTS nish_google_write_policies_owner_idx ON nish_google.write_policies(owner_user_id,google_subject)",
   `CREATE TABLE IF NOT EXISTS nish_google.rate_limits (
     owner_user_id UUID NOT NULL REFERENCES public.users_cloudphone(id) ON DELETE CASCADE,
     bucket TEXT NOT NULL CHECK (bucket IN ('read','write','approval','status','oauth')),
@@ -164,6 +172,11 @@ function mapWriteProposal(row) {
   };
 }
 
+function mapWritePolicy(row) {
+  if (!row) return null;
+  return { policyScope: String(row.policy_scope || ""), createdAt: row.created_at ?? null };
+}
+
 function validWorkspacePayloadEnvelope(value) {
   return value && typeof value === "object" && !Array.isArray(value) && value.version === 1
     && typeof value.iv === "string" && /^[A-Za-z0-9_-]{16}$/.test(value.iv)
@@ -213,6 +226,7 @@ export const googleWorkspaceConnectorStore = Object.freeze({
     const email = String(connection.email || "").trim().slice(0, 254);
     const name = String(connection.name || "").trim().replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 160);
     const grantedScopes = Array.isArray(connection.grantedScopes) ? [...new Set(connection.grantedScopes.map(String).filter(scope => /^https:\/\/www\.googleapis\.com\/auth\/[A-Za-z0-9._-]{1,100}$/.test(scope)))].slice(0, 16) : [];
+    await query(env, "DELETE FROM nish_google.write_policies WHERE owner_user_id=$1 AND google_subject<>$2", [ownerUserId, connection.googleSubject]);
     const { rows } = await query(env, `INSERT INTO nish_google.user_connections
       (owner_user_id,google_subject,email,name,access_token_envelope,refresh_token_envelope,access_token_expires_at,granted_scopes,connected_at,updated_at)
       VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,now(),now())
@@ -233,12 +247,79 @@ export const googleWorkspaceConnectorStore = Object.freeze({
     return mapConnection(rows[0]);
   },
 
+  async getWritePolicy(ownerUserId, googleSubject, action, env) {
+    const validAction = ["docs_create", "sheets_create", "slides_create"].includes(action) ? action : "";
+    if (!validAction || typeof googleSubject !== "string" || !/^[A-Za-z0-9_-]{1,255}$/.test(googleSubject)) return null;
+    const { rows } = await query(env, `SELECT policy_scope,created_at FROM nish_google.write_policies
+      WHERE owner_user_id=$1 AND google_subject=$2 AND policy_scope IN ($3,'all_create')
+      ORDER BY CASE WHEN policy_scope='all_create' THEN 0 ELSE 1 END LIMIT 1`, [ownerUserId, googleSubject, validAction]);
+    return mapWritePolicy(rows[0]);
+  },
+
+  async listWritePolicies(ownerUserId, env) {
+    const { rows } = await query(env, `SELECT p.policy_scope,p.created_at FROM nish_google.write_policies p
+      JOIN nish_google.user_connections c ON c.owner_user_id=p.owner_user_id AND c.google_subject=p.google_subject
+      WHERE p.owner_user_id=$1 ORDER BY p.created_at DESC,p.policy_scope ASC`, [ownerUserId]);
+    return rows.map(mapWritePolicy);
+  },
+
+  async saveWritePolicy({ ownerUserId, googleSubject, policyScope }, env) {
+    const validScope = ["all_create", "docs_create", "sheets_create", "slides_create"].includes(policyScope) ? policyScope : "";
+    if (!validScope || typeof googleSubject !== "string" || !/^[A-Za-z0-9_-]{1,255}$/.test(googleSubject)) throw new TypeError("Google Workspace approval policy is invalid.");
+    await ensureGoogleWorkspaceConnectorSchema(env);
+    const client = await poolFor(env).connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE", [ownerUserId]);
+      const { rows: connectionRows } = await client.query("SELECT google_subject,granted_scopes FROM nish_google.user_connections WHERE owner_user_id=$1 FOR UPDATE", [ownerUserId]);
+      const connection = connectionRows[0];
+      if (!connection || connection.google_subject !== googleSubject) {
+        const error = new Error("The connected Google account changed before the approval rule could be saved.");
+        error.code = "GOOGLE_ACCOUNT_CHANGED";
+        throw error;
+      }
+      if (!Array.isArray(connection.granted_scopes) || !connection.granted_scopes.includes(GOOGLE_CREATE_SCOPE)) {
+        const error = new Error("Grant Google file-creation access before saving an automatic approval rule.");
+        error.code = "GOOGLE_WRITE_SCOPE_REQUIRED";
+        throw error;
+      }
+      if (validScope === "all_create") {
+        await client.query("DELETE FROM nish_google.write_policies WHERE owner_user_id=$1 AND google_subject=$2 AND policy_scope<>$3", [ownerUserId, googleSubject, validScope]);
+      } else {
+        const { rows: globalRows } = await client.query(`SELECT policy_scope,created_at FROM nish_google.write_policies
+          WHERE owner_user_id=$1 AND google_subject=$2 AND policy_scope='all_create' LIMIT 1`, [ownerUserId, googleSubject]);
+        if (globalRows[0]) {
+          await client.query("COMMIT");
+          return mapWritePolicy(globalRows[0]);
+        }
+      }
+      const { rows } = await client.query(`INSERT INTO nish_google.write_policies(owner_user_id,google_subject,policy_scope)
+        VALUES($1,$2,$3) ON CONFLICT(owner_user_id,google_subject,policy_scope) DO UPDATE SET created_at=now()
+        RETURNING policy_scope,created_at`, [ownerUserId, googleSubject, validScope]);
+      await client.query("COMMIT");
+      return mapWritePolicy(rows[0]);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  },
+
+  async removeWritePolicy(ownerUserId, policyScope, env) {
+    const validScope = ["all_create", "docs_create", "sheets_create", "slides_create"].includes(policyScope) ? policyScope : "";
+    if (!validScope) throw new TypeError("Google Workspace approval policy is invalid.");
+    const { rows } = await query(env, `DELETE FROM nish_google.write_policies
+      WHERE owner_user_id=$1 AND google_subject=(SELECT google_subject FROM nish_google.user_connections WHERE owner_user_id=$1)
+        AND policy_scope=$2 RETURNING policy_scope,created_at`, [ownerUserId, validScope]);
+    return { removed: Boolean(rows[0]), policy: mapWritePolicy(rows[0]) };
+  },
+
   async disconnect(ownerUserId, env) {
     await ensureGoogleWorkspaceConnectorSchema(env);
     const client = await poolFor(env).connect();
     try {
       await client.query("BEGIN");
       await client.query("SELECT id FROM public.users_cloudphone WHERE id=$1 FOR UPDATE", [ownerUserId]);
+      await client.query("DELETE FROM nish_google.write_policies WHERE owner_user_id=$1", [ownerUserId]);
       const { rows } = await client.query("DELETE FROM nish_google.user_connections WHERE owner_user_id=$1 RETURNING owner_user_id", [ownerUserId]);
       await client.query("DELETE FROM nish_google.connect_states WHERE owner_user_id=$1", [ownerUserId]);
       await client.query(`UPDATE nish_google.write_proposals SET status='cancelled',payload_envelope='{}'::jsonb,

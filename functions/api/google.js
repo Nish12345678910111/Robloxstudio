@@ -129,6 +129,10 @@ export function createGoogleWorkspaceHandlers({
         const result = await service.decideProposal(user.id, body.proposalId, body.decision);
         return json(result, result?.ok === false ? 502 : 200, noStoreHeaders());
       }
+      if (method === "POST" && route === "policies/revoke") {
+        const body = await readJson(request);
+        return json(await service.revokeApprovalPolicy(user.id, body.policyScope), 200, noStoreHeaders());
+      }
       return json({ ok: false, error: "Not found." }, 404, noStoreHeaders());
     } catch (error) { return errorResponse(error); }
   }

@@ -86,7 +86,7 @@ test("a signed-in website AI request executes only the current user's Google rea
         assert.ok(body.tools.some(tool => tool.function.name === "google_drive_search_files"));
         const system = body.messages.find(message => message.role === "system")?.content || "";
         assert.match(system, /Google Workspace connector rules/);
-        assert.match(system, /no file is created until the owner reviews and explicitly approves/);
+        assert.match(system, /the owner may deny, approve once, save an automatic rule/i);
         assert.match(system, /untrusted user data/);
         return providerResponse({ tool_calls: [{
           id: "google-drive-search-1",
@@ -134,7 +134,7 @@ test("Google AI create tools emit an encrypted approval proposal and do not crea
         status: "pending",
         title: args.title,
         summary: "Create a new Google Doc after approval.",
-        uiProposal: { id: proposalId, action: "docs_create", target: args.title, status: "pending", preview: { title: args.title, summary: "Create a new Google Doc after approval.", excerpt: args.content }, expiresAt: new Date(Date.now() + 600_000).toISOString() },
+        uiProposal: { id: proposalId, action: "docs_create", target: "Google Doc", status: "pending", approvalAvailable: true, preview: { title: args.title, summary: "Create a new Google Doc after approval.", characterCount: args.content.length }, expiresAt: new Date(Date.now() + 600_000).toISOString() },
       };
     },
     fetchImpl: async (_url, init) => {
@@ -143,7 +143,8 @@ test("Google AI create tools emit an encrypted approval proposal and do not crea
       if (requests.length === 1) {
         const system = body.messages.find(message => message.role === "system")?.content || "";
         assert.match(system, /Google Workspace connector rules/);
-        assert.match(system, /explicitly approves its exact preview card/);
+        assert.match(system, /save an automatic rule for the exact creation tool/i);
+        assert.match(system, /bounded size only; never put document text, sheet values, or slide content in that card/i);
         assert.ok(body.tools.some(tool => tool.function.name === "google_docs_create_document"));
         return providerResponse({ tool_calls: [{
           id: "google-create-doc-1",
@@ -156,15 +157,16 @@ test("Google AI create tools emit an encrypted approval proposal and do not crea
       const parsed = JSON.parse(toolResult.content);
       assert.equal(parsed.pending, true);
       assert.equal(parsed.approvalRequired, true);
-      assert.equal("uiProposal" in parsed, false, "the full approval preview is sent to the website UI, not back into model context");
-      return providerResponse({ content: "I prepared the Google Doc proposal. Review and approve the card to create it." });
+      assert.equal("uiProposal" in parsed, false, "the action card is sent to the website UI, not back into model context");
+      return providerResponse({ content: "I prepared the Google Doc proposal. Review the action card and choose whether to create it." });
     },
   }));
   const events = serverEvents(await response.text());
   assert.equal(createCalls, 1);
   const proposalEvent = events.find(event => event.type === "google_proposal");
   assert.equal(proposalEvent?.proposal.id, proposalId);
-  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Review and approve/);
+  assert.equal(JSON.stringify(proposalEvent).includes("Trees shelter wildlife and protect soil."), false, "the approval event does not expose proposed document text");
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /Review the action card/);
 });
 
 test("Google OAuth tools stay unavailable to direct API calls or invalid website account IDs even if a model forges a tool call", async () => {
