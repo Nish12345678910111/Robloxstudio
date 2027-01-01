@@ -160,8 +160,8 @@ test("repeated-call recovery never substitutes canned text when final model synt
     function: { name: "github_read_file", arguments: JSON.stringify({ path: "src/app.js" }) },
   });
   const response = await createAIStreamResponse(streamOptions({
-    messages: [{ role: "user", content: "Read src/app.js and summarize the result." }],
-    currentUserRequest: "Read src/app.js and summarize the result.",
+    messages: [{ role: "user", content: "Read src/app.js from the selected GitHub repository and summarize the result." }],
+    currentUserRequest: "Read src/app.js from the selected GitHub repository and summarize the result.",
     allowGitHubTools: true,
     strictToolAllowlist: true,
     providerToolsOverride: [githubReadFileTool],
@@ -320,7 +320,7 @@ test("last-resort GitHub failure text names the failed preview without exposing 
   assert.equal(events.at(-1).type, "done");
 });
 
-test("direct API mode cannot expose or execute GitHub tools, even with a signed-in user and provider override", async () => {
+test("direct API rejects unoffered GitHub tools and synthesizes from the failure without executing them", async () => {
   const requests = [];
   let executedTools = 0;
   const response = await createAIStreamResponse(streamOptions({
@@ -333,17 +333,25 @@ test("direct API mode cannot expose or execute GitHub tools, even with a signed-
       const body = JSON.parse(init.body);
       requests.push(body);
       assert.equal((body.tools || []).some(tool => tool.function.name.startsWith("github_")), false);
-      // Simulate an upstream model violating its tool schema and returning the
-      // exact server tool anyway. The server must still discard it.
-      return providerResponse({ tool_calls: [{
-        id: "github-edit-forged",
-        type: "function",
-        function: { name: "github_propose_file_edit", arguments: JSON.stringify({ path: "src/app.js", content: "not allowed" }) },
-      }] }, "tool_calls");
+      if (requests.length === 1) {
+        return providerResponse({ tool_calls: [{
+          id: "github-edit-forged",
+          type: "function",
+          function: { name: "github_propose_file_edit", arguments: JSON.stringify({ path: "src/app.js", content: "not allowed" }) },
+        }] }, "tool_calls");
+      }
+      const rejected = body.messages.find(message => message.role === "tool" && message.tool_call_id === "github-edit-forged");
+      assert.ok(rejected, "the rejected action is returned to the model as a tool result");
+      assert.match(JSON.parse(rejected.content).error, /not available for the current request/);
+      return providerResponse({ content: "The GitHub action is unavailable in this direct API request, so no change was made." });
     },
   }));
   const output = await response.text();
-  assert.equal(requests.length, 1);
+  const events = serverEvents(output);
+  assert.equal(requests.length, 2);
   assert.equal(executedTools, 0);
-  assert.equal(serverEvents(output).some(event => event.type === "github_proposal"), false);
+  assert.equal(events.some(event => event.type === "github_proposal"), false);
+  assert.ok(events.some(event => event.type === "tool" && event.name === "github_propose_file_edit" && event.state === "failed"));
+  assert.match(events.filter(event => event.type === "content").map(event => event.delta).join(""), /no change was made/i);
+  assert.equal(events.at(-1).type, "done");
 });

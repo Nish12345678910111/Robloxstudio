@@ -34,6 +34,11 @@ const ISSUE_COPY = Object.freeze({
     message: "Private file access is temporarily unavailable. File and memory actions are paused.",
     severity: "error",
   }),
+  file_share: Object.freeze({
+    label: "File Share",
+    message: "File Share could not complete a recent upload or download. Private links remain guarded.",
+    severity: "error",
+  }),
   ai_chat: Object.freeze({
     label: "Nish AI Chat",
     message: "Nish AI Chat could not complete a recent request. New AI actions may be paused.",
@@ -199,6 +204,7 @@ export function classifyBackendApiPath(pathname) {
   const path = String(pathname || "");
   if (["/api/auth", "/api/me", "/api/logout"].includes(path)) return "account";
   if (path === "/api/ai-database" || path.startsWith("/api/ai-database/")) return "file_vault";
+  if (path === "/api/file-share" || path.startsWith("/api/file-share/")) return "file_share";
   if (path === "/api/ai-chat" || path === "/api/ai-memory") return "ai_chat";
   if (path === "/api/free-ai" || path.startsWith("/api/free-ai/")) return "free_ai";
   if (path === "/api/autopinger" || path.startsWith("/api/autopinger/")) return "autopinger";

@@ -30,8 +30,8 @@ function serverEvents(value) {
 
 function streamOptions(extra = {}) {
   return {
-    messages: [{ role: "user", content: "Prepare the reviewed Vercel domain change." }],
-    currentUserRequest: "Prepare the reviewed Vercel domain change.",
+    messages: [{ role: "user", content: "Add app.example.test as a Vercel domain to my-app." }],
+    currentUserRequest: "Add app.example.test as a Vercel domain to my-app.",
     userId: USER_ID,
     env: {},
     configuredProvidersImpl: () => MOCK_PROVIDERS,

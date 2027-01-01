@@ -20,6 +20,7 @@ import { onRequestGet as aiArtifactGet, onRequestHead as aiArtifactHead } from "
 import { json } from "../../../functions/_lib/http.js";
 import { hasValidDatabaseConnectionKey } from "../../../functions/_lib/connection-key.js";
 import { dispatchAIDatabaseRequest } from "../../../functions/api/ai-database.js";
+import { dispatchFileShareRequest } from "../../../functions/_lib/file-share.js";
 import { dispatchGitHubRequest } from "../../../functions/api/github.js";
 import { dispatchVercelRequest } from "../../../functions/api/vercel.js";
 import { dispatchGoogleWorkspaceRequest } from "../../../functions/api/google.js";
@@ -56,6 +57,9 @@ async function dispatch(request, context, method) {
     const params = { id: parts[1] };
     if (method === "GET") return aiArtifactGet({ request, env, params });
     if (method === "HEAD") return aiArtifactHead({ request, env, params });
+  }
+  if (parts[0] === "file-share") {
+    return dispatchFileShareRequest(request, env, parts.slice(1), method);
   }
   if (parts[0] === "ai-database") {
     if (!trustedPagesProxy) return json({ ok: false, error: "Not found." }, 404);

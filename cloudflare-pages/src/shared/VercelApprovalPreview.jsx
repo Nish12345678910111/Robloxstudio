@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 
 const ACTION_LABELS = Object.freeze({
   project_create: "Create Vercel project",
+  project_delete: "Delete Vercel project",
   git_link: "Link GitHub repository",
   git_disconnect: "Disconnect Git provider",
   env_set: "Set environment variable",
@@ -36,6 +37,8 @@ export default function VercelApprovalPreview({ proposal, busy = false, onDecide
   const decision = String(proposal.decision || "");
   const action = ACTION_LABELS[proposal.action] || "Vercel write";
   const needsSecretValue = proposal.action === "env_set";
+  const requiresIndividualApproval = needsSecretValue || proposal.action === "project_delete";
+  const deletingProject = proposal.action === "project_delete";
   const stateLabel = waiting ? "Waiting for you" : decision === "automatic" ? "Saved rule" : status;
   const deployment = preview.deployment && typeof preview.deployment === "object" ? preview.deployment : null;
 
@@ -57,8 +60,9 @@ export default function VercelApprovalPreview({ proposal, busy = false, onDecide
     </header>
     <div className="temp-ai-vercel-approval-body">
       <PreviewRow label="Project" value={preview.project || proposal.projectName || proposal.projectId} />
-      <PreviewRow label="Team ID" value={proposal.teamId} />
-      <PreviewRow label="Repository" value={preview.repository || preview.gitRepository} />
+      {deletingProject && <PreviewRow label="Project ID" value={preview.projectId || proposal.projectId} />}
+      <PreviewRow label={deletingProject ? "Workspace / team" : "Team ID"} value={deletingProject ? (preview.teamName || proposal.teamId) : proposal.teamId} />
+      <PreviewRow label={deletingProject ? "Git repository (not deleted)" : "Repository"} value={preview.repository || preview.gitRepository} />
       <PreviewRow label="Current link" value={preview.currentRepository} />
       <PreviewRow label="Framework" value={preview.framework} />
       <PreviewRow label="Root directory" value={preview.rootDirectory} />
@@ -73,6 +77,7 @@ export default function VercelApprovalPreview({ proposal, busy = false, onDecide
         <PreviewRow label="Deployment state" value={deployment.state} />
         <PreviewRow label="Deployment URL" value={deployment.url} />
       </>}
+      {deletingProject && <p className="temp-ai-vercel-delete-warning" role="note">{String(preview.warning || "Destructive action. Review this exact project and approve once only if you intend to delete it.").slice(0, 500)}</p>}
       <PreviewRow label="Effect" value={preview.effect} />
       <p className="temp-ai-vercel-approval-expiry">{waiting ? `Preview expires ${readableDate(proposal.expiresAt)}. Nothing changes in Vercel unless you approve.` : "Approval status"}</p>
       {!waiting && decision === "automatic" && <p className="temp-ai-vercel-approval-result">This action matched a saved rule for this exact action and target in this Vercel project/team scope.</p>}
@@ -103,8 +108,8 @@ export default function VercelApprovalPreview({ proposal, busy = false, onDecide
         {validationError && <p className="temp-ai-vercel-secret-error" role="alert">{validationError}</p>}
       </div>}
       <button type="button" className="temp-ai-vercel-deny" disabled={busy} onClick={() => decide("deny")}>{busy ? "Saving…" : "Deny"}</button>
-      <button type="button" className="temp-ai-vercel-allow" disabled={busy} onClick={() => decide("allow_once")}>{busy ? "Working…" : needsSecretValue ? "Approve and set value" : "Allow once"}</button>
-      {!needsSecretValue && <button type="button" className="temp-ai-vercel-always" title="Save an always-approve rule for this exact action and target in this project/team scope." disabled={busy} onClick={() => decide("always_approve")}>{busy ? "Saving rule…" : "Always approve"}</button>}
+      <button type="button" className={`temp-ai-vercel-allow${deletingProject ? " temp-ai-vercel-delete-allow" : ""}`} disabled={busy} onClick={() => decide("allow_once")}>{busy ? "Working…" : deletingProject ? "Permanently delete project" : needsSecretValue ? "Approve and set value" : "Allow once"}</button>
+      {!requiresIndividualApproval && <button type="button" className="temp-ai-vercel-always" title="Save an always-approve rule for this exact action and target in this project/team scope." disabled={busy} onClick={() => decide("always_approve")}>{busy ? "Saving rule…" : "Always approve"}</button>}
     </footer>}
   </article>;
 }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   AI_ADDITIONAL_UTILITY_TOOL_IDS,
+  AI_NEW_UTILITY_TOOL_IDS,
   AI_UTILITY_TOOL_CANDIDATE_IDS,
   AI_UTILITY_TOOL_IDS,
   AI_UTILITY_TOOLS,
@@ -98,6 +99,26 @@ const EXPECTED_REGISTERED_IDS = Object.freeze([
   "color_contrast_ratio",
   "number_base_convert",
   "list_to_markdown",
+  "word_frequency_count",
+  "strip_html_tags",
+  "number_to_words",
+  "roman_numeral_convert",
+  "ascii_art_text",
+  "text_redact",
+  "statistics_summary",
+  "bmi_calculate",
+  "http_status_explain",
+  "semver_compare",
+  "semver_bump",
+  "sql_query_format",
+  "meeting_agenda_generate",
+  "project_timeline_draft",
+  "date_add_calendar_days",
+  "date_calendar_info",
+  "duration_format",
+  "text_extract_emails",
+  "url_query_redact",
+  "json_sort_keys",
 ]);
 
 // These candidates also have browser DevTool counterparts. Ten are explicitly
@@ -312,10 +333,130 @@ const EXERCISES = [
     invalid: { before: "{}", after: "not-json" },
     verify: result => assert.deepEqual(result.differences, [{ path: "/count", kind: "changed", before: "1", after: "2" }]),
   },
+  {
+    name: "word_frequency_count",
+    args: { text: "Hello world hello, world! Hello." },
+    invalid: { text: "x".repeat(20_001) },
+    verify: result => { assert.equal(result.totalWords, 5); assert.deepEqual(result.frequencies[0], { word: "hello", count: 3, percentage: 60 }); },
+  },
+  {
+    name: "strip_html_tags",
+    args: { html: "<h1>Hello</h1><script>secret()</script><p>World</p>" },
+    invalid: { html: "x".repeat(24_001) },
+    verify: result => { assert.match(result.text, /Hello/); assert.match(result.text, /World/); assert.doesNotMatch(result.text, /secret/); },
+  },
+  {
+    name: "number_to_words",
+    args: { number: 1205 },
+    invalid: { number: 1.5 },
+    verify: result => assert.match(result.words, /one thousand two hundred five/i),
+  },
+  {
+    name: "roman_numeral_convert",
+    args: { operation: "to_number", value: "XLIX" },
+    invalid: { operation: "to_number", value: "IIII" },
+    verify: result => assert.equal(result.number, 49),
+  },
+  {
+    name: "ascii_art_text",
+    args: { text: "HI", fill: "#" },
+    invalid: { text: "♥", fill: "#" },
+    verify: result => { assert.ok(Array.isArray(result.rows)); assert.equal(result.rows.length, 5); },
+  },
+  {
+    name: "text_redact",
+    args: { text: "Email ada@example.test", patterns: ["email"] },
+    invalid: { text: "sample", patterns: ["unknown"] },
+    verify: result => { assert.doesNotMatch(result.text, /ada@example\.test/); assert.ok(result.redactionCounts.email >= 1); },
+  },
+  {
+    name: "statistics_summary",
+    args: { values: [1, 2, 2, 5] },
+    invalid: { values: [] },
+    verify: result => { assert.equal(result.count, 4); assert.equal(result.mean, 2.5); },
+  },
+  {
+    name: "bmi_calculate",
+    args: { weightKg: 70, heightCm: 175 },
+    invalid: { weightKg: 1, heightCm: 175 },
+    verify: result => assert.equal(result.bmi, 22.9),
+  },
+  {
+    name: "http_status_explain",
+    args: { status: 404 },
+    invalid: { status: 99 },
+    verify: result => assert.match(result.description, /matching resource/i),
+  },
+  {
+    name: "semver_compare",
+    args: { versionA: "1.2.0", versionB: "1.2.0-rc.1" },
+    invalid: { versionA: "1.2", versionB: "1.2.0" },
+    verify: result => assert.equal(result.comparison, 1),
+  },
+  {
+    name: "semver_bump",
+    args: { version: "v1.2.3-rc.1", part: "patch" },
+    invalid: { version: "1.2", part: "patch" },
+    verify: result => assert.equal(result.version, "v1.2.4"),
+  },
+  {
+    name: "sql_query_format",
+    args: { sql: "select id,name from users where active=1 order by name" },
+    invalid: { sql: "" },
+    verify: result => { assert.match(result.sql, /SELECT/i); assert.match(result.sql, /ORDER BY/i); },
+  },
+  {
+    name: "meeting_agenda_generate",
+    args: { title: "Launch", goal: "Plan release", durationMinutes: 45, topics: ["Status", "Risks"] },
+    invalid: { title: "Launch", goal: "Plan release", durationMinutes: 45, topics: [] },
+    verify: result => { assert.equal(result.agenda.length, 2); assert.equal(result.agenda[0].minutes + result.agenda[1].minutes, 45); },
+  },
+  {
+    name: "project_timeline_draft",
+    args: { tasks: [{ name: "Design", durationDays: 2 }, { name: "Build", durationDays: 3 }], startDate: "2024-02-28" },
+    invalid: { tasks: [] },
+    verify: result => { assert.equal(result.totalDurationDays, 5); assert.equal(result.timeline[1].startDate, "2024-03-01"); },
+  },
+  {
+    name: "date_add_calendar_days",
+    args: { date: "2024-02-28", days: 2 },
+    invalid: { date: "2025-02-29", days: 1 },
+    verify: result => assert.equal(result.resultDate, "2024-03-01"),
+  },
+  {
+    name: "date_calendar_info",
+    args: { date: "2024-02-29" },
+    invalid: { date: "0000-01-01" },
+    verify: result => { assert.equal(result.weekday, "Thursday"); assert.equal(result.dayOfYear, 60); assert.equal(result.daysInMonth, 29); assert.equal(result.leapYear, true); },
+  },
+  {
+    name: "duration_format",
+    args: { milliseconds: 90_061_007 },
+    invalid: { milliseconds: -1 },
+    verify: result => { assert.deepEqual(result.components, { days: 1, hours: 1, minutes: 1, seconds: 1, milliseconds: 7 }); assert.equal(result.formatted, "1 day, 1 hour, 1 minute, 1 second, 7 milliseconds"); },
+  },
+  {
+    name: "text_extract_emails",
+    args: { text: "ADA@example.test and ada@example.test plus bob@example.test" },
+    invalid: { text: "contact ada@example.test", maxResults: 0 },
+    verify: result => assert.deepEqual(result.addresses, ["ADA@example.test", "bob@example.test"]),
+  },
+  {
+    name: "url_query_redact",
+    args: { url: "https://example.test/path?token=secret&view=compact#fragment", additionalNames: ["view"] },
+    invalid: { url: "https://user:pass@example.test/path?token=secret" },
+    verify: result => { assert.match(result.sanitizedUrl, /token=REDACTED/); assert.match(result.sanitizedUrl, /view=REDACTED/); assert.equal(result.removedFragment, true); assert.doesNotMatch(result.sanitizedUrl, /fragment|secret/); },
+  },
+  {
+    name: "json_sort_keys",
+    args: { json: '{"z":1,"nested":{"b":2,"a":1},"a":3}' },
+    invalid: { json: "not-json" },
+    verify: result => assert.equal(result.json, '{\n  "a": 3,\n  "nested": {\n    "a": 1,\n    "b": 2\n  },\n  "z": 1\n}'),
+  },
 ];
 
 test("utility candidates are completely audited and only distinct tools are registered across routes", () => {
-  assert.equal(AI_UTILITY_TOOL_CANDIDATE_IDS.length, 92);
+  assert.equal(AI_UTILITY_TOOL_CANDIDATE_IDS.length, 98);
   assert.equal(new Set(AI_UTILITY_TOOL_CANDIDATE_IDS).size, AI_UTILITY_TOOL_CANDIDATE_IDS.length, "candidate IDs are unique");
   assert.deepEqual(AI_UTILITY_TOOL_IDS, EXPECTED_REGISTERED_IDS);
   assert.deepEqual(AI_UTILITY_TOOLS.map(tool => tool.function.name), AI_UTILITY_TOOL_IDS);
@@ -323,9 +464,12 @@ test("utility candidates are completely audited and only distinct tools are regi
 
   assert.deepEqual(AI_ADDITIONAL_UTILITY_TOOL_IDS, EXPECTED_REGISTERED_IDS.slice(18, 28));
   assert.equal(AI_ADDITIONAL_UTILITY_TOOL_IDS.length, 10, "the original ten server utilities remain registered");
-  assert.deepEqual(AI_PRODUCTIVITY_TOOL_IDS, EXPECTED_REGISTERED_IDS.slice(28));
+  assert.deepEqual(AI_PRODUCTIVITY_TOOL_IDS, EXPECTED_REGISTERED_IDS.slice(28, 78));
   assert.equal(AI_PRODUCTIVITY_TOOL_IDS.length, 50, "the requested 50 productivity utilities are registered");
-  const coveredButNotRegistered = Object.keys(EXISTING_DEVTOOL_COVERAGE).filter(candidate => !AI_ADDITIONAL_UTILITY_TOOL_IDS.includes(candidate));
+  assert.deepEqual(AI_NEW_UTILITY_TOOL_IDS, EXPECTED_REGISTERED_IDS.slice(78));
+  assert.equal(AI_NEW_UTILITY_TOOL_IDS.length, 20, "twenty distinct additional utilities are registered");
+  const selectedAdditionalIds = new Set([...AI_ADDITIONAL_UTILITY_TOOL_IDS, ...AI_NEW_UTILITY_TOOL_IDS]);
+  const coveredButNotRegistered = Object.keys(EXISTING_DEVTOOL_COVERAGE).filter(candidate => !selectedAdditionalIds.has(candidate));
   assert.deepEqual(
     [...AI_UTILITY_TOOL_CANDIDATE_IDS].sort(),
     [...AI_UTILITY_TOOL_IDS, ...coveredButNotRegistered].sort(),
@@ -336,7 +480,7 @@ test("utility candidates are completely audited and only distinct tools are regi
     for (const devtoolSlug of devtoolSlugs) {
       assert.ok(NISH_DEVTOOL_BY_SLUG.has(devtoolSlug), `${candidate} is covered by ${devtoolSlug}`);
     }
-    assert.equal(AI_UTILITY_TOOL_IDS.includes(candidate), AI_ADDITIONAL_UTILITY_TOOL_IDS.includes(candidate), `${candidate} is registered only when selected for server/API/Telegram use`);
+    assert.equal(AI_UTILITY_TOOL_IDS.includes(candidate), selectedAdditionalIds.has(candidate), `${candidate} is registered when selected for server/API/Telegram use`);
   }
 
   const serverNames = AI_TOOLS.map(tool => tool.function.name);
@@ -384,6 +528,26 @@ test("website requests expose only intent-matched utilities and stay within the 
     ["customer_persona_draft", "Create a customer persona draft from this evidence."],
     ["elevator_pitch_draft", "Write an elevator pitch for this product."],
     ["competitive_feature_matrix", "Build a competitive feature matrix from these products."],
+    ["word_frequency_count", "Count the most frequent words in this paragraph."],
+    ["strip_html_tags", "Remove HTML tags from this snippet."],
+    ["number_to_words", "Spell out this integer in English words."],
+    ["roman_numeral_convert", "Convert 49 to a Roman numeral."],
+    ["ascii_art_text", "Create an ASCII banner for this title."],
+    ["text_redact", "Redact phone numbers and email addresses from this text."],
+    ["statistics_summary", "Calculate descriptive statistics for these numbers."],
+    ["bmi_calculate", "Calculate BMI from weight and height."],
+    ["http_status_explain", "What does HTTP 404 mean?"],
+    ["semver_compare", "Compare these semantic versions."],
+    ["semver_bump", "Bump the patch version."],
+    ["sql_query_format", "Format this SQL query."],
+    ["meeting_agenda_generate", "Generate a meeting agenda from these topics."],
+    ["project_timeline_draft", "Draft a project timeline from these tasks and durations."],
+    ["date_add_calendar_days", "Add 3 calendar days to this date."],
+    ["date_calendar_info", "Find the weekday for this date."],
+    ["duration_format", "Format this elapsed duration in milliseconds."],
+    ["text_extract_emails", "Extract email addresses from this text."],
+    ["url_query_redact", "Redact the token query parameter in this URL."],
+    ["json_sort_keys", "Sort JSON object keys alphabetically."],
     ["text_case_convert", "Convert this phrase to snake_case."],
     ["reverse_text", "Reverse the words in this text: one two three."],
     ["palindrome_check", "Is racecar a palindrome?"],

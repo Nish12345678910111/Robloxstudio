@@ -249,6 +249,8 @@ test("Google connector PostgreSQL schema stores encrypted per-user grants, hashe
     assert.match(ddl, /state_hash TEXT PRIMARY KEY CHECK \(state_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/i);
     assert.match(ddl, /bucket TEXT NOT NULL CHECK \(bucket IN \('read','write','approval','status','oauth'\)\)/i);
     assert.ok(ddl.includes("nish_google.write_proposals"));
+    assert.match(ddl, /action TEXT NOT NULL CHECK \(action IN \('docs_create','sheets_create','slides_create','gmail_draft','gmail_send'\)\)/i);
+    assert.match(schemaSql, /ADD CONSTRAINT write_proposals_action_check CHECK \(action IN \('docs_create','sheets_create','slides_create','gmail_draft','gmail_send'\)\)/i);
     assert.match(ddl, /result_file JSONB NOT NULL DEFAULT '\{\}'::jsonb/i);
     assert.match(schemaSql, /ALTER TABLE nish_google\.write_proposals ADD COLUMN IF NOT EXISTS result_file JSONB NOT NULL DEFAULT '\{\}'::jsonb/i);
     assert.match(ddl, /CREATE TABLE IF NOT EXISTS nish_google\.write_policies/i);
@@ -295,6 +297,9 @@ test("Google database store owner-binds and consumes OAuth states once, persists
         "https://www.googleapis.com/auth/documents.readonly",
         "https://www.googleapis.com/auth/drive.metadata.readonly",
         "https://www.googleapis.com/auth/drive.file",
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.compose",
+        "https://www.googleapis.com/auth/gmail.send",
         "openid",
         "https://evil.example/auth/all",
         "https://www.googleapis.com/auth/documents.readonly",
@@ -307,7 +312,7 @@ test("Google database store owner-binds and consumes OAuth states once, persists
     assert.deepEqual(connection.accessTokenEnvelope, ACCESS_ENVELOPE);
     assert.deepEqual(connection.refreshTokenEnvelope, REFRESH_ENVELOPE);
     assert.equal(new Date(connection.accessTokenExpiresAt).getTime(), expiresAt.getTime());
-    assert.deepEqual(connection.grantedScopes, ["https://www.googleapis.com/auth/documents.readonly", "https://www.googleapis.com/auth/drive.metadata.readonly", "https://www.googleapis.com/auth/drive.file"]);
+    assert.deepEqual(connection.grantedScopes, ["https://www.googleapis.com/auth/documents.readonly", "https://www.googleapis.com/auth/drive.metadata.readonly", "https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/gmail.send"]);
     const savedRow = fixture.connections.get(OWNER);
     assert.equal(JSON.stringify(savedRow).includes("access_token"), true, "database fixture retains only envelope column labels and encrypted values");
     assert.equal(JSON.stringify(savedRow).includes("raw-google-token"), false);
@@ -419,6 +424,44 @@ test("Google database store owner-binds and consumes OAuth states once, persists
     assert.equal(await googleWorkspaceConnectorStore.cancelWriteProposal(OWNER, cancelledId, ENV, NOW), true);
     assert.equal(fixture.proposals.get(cancelledId).status, "cancelled");
     assert.deepEqual(fixture.proposals.get(cancelledId).payload_envelope, {});
+
+    const gmailDraftId = "77777777-7777-4777-8777-777777777777";
+    const gmailDraft = await googleWorkspaceConnectorStore.saveWriteProposal({
+      id: gmailDraftId, ownerUserId: OWNER, googleSubject: "google-subject_123", action: "gmail_draft",
+      target: "Gmail draft creation", payloadEnvelope: ACCESS_ENVELOPE, preview: { summary: "One-time approval required." },
+      createdAt: NOW, expiresAt: NOW + 600_000,
+    }, ENV);
+    assert.equal(gmailDraft.action, "gmail_draft");
+    assert.equal(gmailDraft.status, "pending");
+    assert.equal(JSON.stringify(fixture.proposals.get(gmailDraftId)).includes("recipient@example.test"), false);
+    assert.equal(await googleWorkspaceConnectorStore.cancelWriteProposal(OWNER, gmailDraftId, ENV, NOW), true);
+    assert.equal(fixture.proposals.get(gmailDraftId).status, "cancelled");
+    const withoutSendScope = grantedScopes.filter(scope => scope !== "https://www.googleapis.com/auth/gmail.send");
+    fixture.connections.get(OWNER).granted_scopes = withoutSendScope;
+    await assert.rejects(googleWorkspaceConnectorStore.saveWriteProposal({
+      id: "88888888-8888-4888-8888-888888888888", ownerUserId: OWNER, googleSubject: "google-subject_123", action: "gmail_send",
+      target: "Gmail message send", payloadEnvelope: ACCESS_ENVELOPE, preview: { summary: "One-time approval required." },
+      createdAt: NOW, expiresAt: NOW + 600_000,
+    }, ENV), error => error.code === "GOOGLE_GMAIL_SCOPE_REQUIRED");
+    assert.equal(fixture.proposals.has("88888888-8888-4888-8888-888888888888"), false);
+    fixture.connections.get(OWNER).granted_scopes = grantedScopes;
+    const gmailSendId = "99999999-9999-4999-8999-999999999999";
+    const gmailSend = await googleWorkspaceConnectorStore.saveWriteProposal({
+      id: gmailSendId, ownerUserId: OWNER, googleSubject: "google-subject_123", action: "gmail_send",
+      target: "Gmail message send", payloadEnvelope: REFRESH_ENVELOPE, preview: { summary: "One-time approval required." },
+      createdAt: NOW, expiresAt: NOW + 600_000,
+    }, ENV);
+    assert.equal(gmailSend.action, "gmail_send");
+    const gmailClaim = await googleWorkspaceConnectorStore.claimWriteProposal(OWNER, gmailSendId, NOW, ENV);
+    assert.equal(gmailClaim.reason, "claimed");
+    assert.equal(await googleWorkspaceConnectorStore.finalizeWriteProposal(OWNER, gmailSendId, "executed", "Gmail confirmed sending one message.", ENV, NOW + 1), true);
+    const gmailRetry = await googleWorkspaceConnectorStore.claimWriteProposal(OWNER, gmailSendId, NOW + 2, ENV);
+    assert.equal(gmailRetry.reason, "executed", "Gmail approval retries return the saved result without another send");
+    assert.equal(gmailRetry.proposal.resultSummary, "Gmail confirmed sending one message.");
+    await assert.rejects(googleWorkspaceConnectorStore.saveWriteProposal({
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", ownerUserId: OWNER, googleSubject: "google-subject_123", action: "gmail_auto",
+      target: "Gmail automatic send", payloadEnvelope: ACCESS_ENVELOPE, preview: {}, createdAt: NOW, expiresAt: NOW + 600_000,
+    }, ENV), /Google write proposal is invalid/);
 
     for (let index = 0; index < 10; index++) {
       const id = `00000000-0000-4000-8000-${String(index + 100).padStart(12, "0")}`;

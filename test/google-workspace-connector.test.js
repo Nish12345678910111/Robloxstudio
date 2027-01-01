@@ -21,7 +21,7 @@ const ENV = Object.freeze({
   DATABASE_URL,
 });
 const NOW = 1_800_000_000_000;
-const ALL_GRANTED_SCOPES = "openid email profile https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/presentations.readonly https://www.googleapis.com/auth/drive.file";
+const ALL_GRANTED_SCOPES = "openid email profile https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/presentations.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send";
 
 function jsonResponse(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -122,7 +122,7 @@ class MemoryStore {
     if (!row || row.ownerUserId !== ownerUserId || row.status !== "pending") return false;
     row.status = "cancelled";
     row.payloadEnvelope = null;
-    row.resultSummary = "Denied. No Google file was created.";
+    row.resultSummary = "Denied. No Google or Gmail action was performed.";
     return true;
   }
   async finalizeWriteProposal(ownerUserId, proposalId, status, resultSummary, _env, _now, resultFile = null) {
@@ -144,7 +144,7 @@ class MemoryStore {
   }
 }
 
-function createMockGoogleApi({ store, nowRef, failDocPopulate = false, failDocCleanup = false, expectedDocTitle = "Trees: A Brief Guide", omitAuthorizationScope = false, authorizationScopeResponse = ALL_GRANTED_SCOPES } = {}) {
+function createMockGoogleApi({ store, nowRef, failDocPopulate = false, failDocCleanup = false, failGmailSend = false, unknownGmailSend = false, failGmailDraft = false, expectedDocTitle = "Trees: A Brief Guide", omitAuthorizationScope = false, authorizationScopeResponse = ALL_GRANTED_SCOPES } = {}) {
   const oauthCalls = [];
   const apiCalls = [];
   let currentAccessToken = ACCESS_TOKEN;
@@ -178,6 +178,52 @@ function createMockGoogleApi({ store, nowRef, failDocPopulate = false, failDocCl
     if (url.origin === "https://openidconnect.googleapis.com") {
       assert.equal(init.headers.authorization, `Bearer ${currentAccessToken}`);
       return jsonResponse({ sub: "google-subject-009988", email: "workspace-user@example.test", email_verified: true, name: "Workspace User" });
+    }
+    if (url.origin === "https://gmail.googleapis.com" && url.pathname === "/gmail/v1/users/me/messages" && (init.method || "GET") === "GET") {
+      assert.equal(init.headers.authorization, `Bearer ${currentAccessToken}`);
+      assert.equal(url.searchParams.get("fields"), "messages(id,threadId),resultSizeEstimate");
+      return jsonResponse({ resultSizeEstimate: 2, messages: [
+        { id: "gmail-message-001", threadId: "gmail-thread-001" },
+        { id: "gmail-html-001", threadId: "gmail-thread-001" },
+      ] });
+    }
+    if (url.origin === "https://gmail.googleapis.com" && url.pathname === "/gmail/v1/users/me/messages/gmail-message-001" && (init.method || "GET") === "GET") {
+      assert.equal(url.searchParams.get("format"), "full");
+      return jsonResponse({
+        id: "gmail-message-001", threadId: "gmail-thread-001", internalDate: String(NOW),
+        snippet: "Quarterly plans attached",
+        payload: { mimeType: "multipart/mixed", headers: [
+          { name: "From", value: "sender@example.test" },
+          { name: "To", value: "workspace-user@example.test" },
+          { name: "Subject", value: "Quarterly plans" },
+          { name: "Date", value: "Thu, 12 Dec 2026 12:00:00 +0000" },
+        ], parts: [
+          { mimeType: "text/plain", body: { data: Buffer.from("Project plan\nAPI_KEY=private-gmail-secret-1234567890\n", "utf8").toString("base64url") } },
+          { mimeType: "application/pdf", filename: "financial-statement.pdf", body: { attachmentId: "must-not-be-downloaded" } },
+        ] },
+      });
+    }
+    if (url.origin === "https://gmail.googleapis.com" && url.pathname === "/gmail/v1/users/me/messages/gmail-html-001" && (init.method || "GET") === "GET") {
+      return jsonResponse({
+        id: "gmail-html-001", threadId: "gmail-thread-001", payload: { mimeType: "text/html", headers: [
+          { name: "From", value: "sender@example.test" }, { name: "Subject", value: "HTML excerpt" },
+        ], body: { data: Buffer.from("<p>Hello&nbsp;<b>team</b></p><script>secret()</script>", "utf8").toString("base64url") } },
+      });
+    }
+    if (url.origin === "https://gmail.googleapis.com" && url.pathname === "/gmail/v1/users/me/drafts" && init.method === "POST") {
+      const body = JSON.parse(init.body);
+      assert.equal(typeof body.message?.raw, "string");
+      assert.ok(body.message.raw.length < 40_000);
+      if (failGmailDraft) return jsonResponse({ error: "draft denied" }, 403);
+      return jsonResponse({ id: "gmail-draft-001", message: { id: "gmail-message-001", threadId: "gmail-thread-001" } });
+    }
+    if (url.origin === "https://gmail.googleapis.com" && url.pathname === "/gmail/v1/users/me/messages/send" && init.method === "POST") {
+      const body = JSON.parse(init.body);
+      assert.equal(typeof body.raw, "string");
+      assert.ok(body.raw.length < 40_000);
+      if (unknownGmailSend) throw new TypeError("Simulated lost connection after submission");
+      if (failGmailSend) return jsonResponse({ error: "temporarily unavailable" }, 503);
+      return jsonResponse({ id: "gmail-sent-001", threadId: "gmail-thread-001" });
     }
     if (url.origin === "https://www.googleapis.com" && url.pathname === "/drive/v3/files") {
       assert.equal(init.headers.authorization, `Bearer ${currentAccessToken}`);
@@ -277,6 +323,9 @@ async function connect(mock) {
   assert.ok(scopes.includes("https://www.googleapis.com/auth/spreadsheets.readonly"));
   assert.ok(scopes.includes("https://www.googleapis.com/auth/presentations.readonly"));
   assert.ok(scopes.includes("https://www.googleapis.com/auth/drive.file"), "file creation uses the per-file Drive scope rather than broad Drive access");
+  assert.ok(scopes.includes("https://www.googleapis.com/auth/gmail.readonly"));
+  assert.ok(scopes.includes("https://www.googleapis.com/auth/gmail.compose"));
+  assert.ok(scopes.includes("https://www.googleapis.com/auth/gmail.send"));
   assert.ok(!scopes.some(scope => scope === "https://www.googleapis.com/auth/drive"), "the connector never requests broad Drive access");
   assert.ok(mock.service.forUser(USER_ID));
   return { state, hash };
@@ -284,10 +333,11 @@ async function connect(mock) {
 
 test("Google Workspace exposes bounded read tools and approval-proposed file creation tools", () => {
   const names = GOOGLE_WORKSPACE_TOOL_DEFINITIONS.map(item => item.function.name);
-  assert.deepEqual(names, ["google_drive_search_files", "google_drive_get_file", "google_docs_get_document", "google_sheets_get_values", "google_slides_get_presentation", "google_docs_create_document", "google_sheets_create_spreadsheet", "google_slides_create_presentation"]);
+  assert.deepEqual(names, ["google_drive_search_files", "google_drive_get_file", "google_docs_get_document", "google_sheets_get_values", "google_slides_get_presentation", "google_gmail_search_messages", "google_gmail_get_message", "google_docs_create_document", "google_sheets_create_spreadsheet", "google_slides_create_presentation", "google_gmail_create_draft", "google_gmail_send_message"]);
   assert.ok(GOOGLE_WORKSPACE_TOOL_DEFINITIONS.every(item => item.function.parameters.additionalProperties === false));
   assert.ok(GOOGLE_WORKSPACE_TOOL_DEFINITIONS.every(item => /\b(?:read|search)\b|approval/i.test(item.function.description)));
-  assert.ok(names.filter(name => /create/.test(name)).every(name => /approved|approval/i.test(GOOGLE_WORKSPACE_TOOL_DEFINITIONS.find(item => item.function.name === name).function.description)));
+  assert.ok(names.filter(name => /create|send/.test(name)).every(name => /approved|approval/i.test(GOOGLE_WORKSPACE_TOOL_DEFINITIONS.find(item => item.function.name === name).function.description)));
+  assert.ok(/one-time individual approval/.test(GOOGLE_WORKSPACE_TOOL_DEFINITIONS.find(item => item.function.name === "google_gmail_send_message").function.description));
   assert.ok(!names.some(name => /delete|share/.test(name)), "there are no Google delete or share tools");
 });
 
@@ -319,7 +369,10 @@ test("per-user OAuth state is single-use, account-bound, and encrypted tokens ne
   assert.equal(status.connected, true);
   assert.equal(status.canCreateFiles, true);
   assert.equal(status.scopeStatusKnown, true);
-  assert.equal(status.permissions.length, 5);
+  assert.equal(status.permissions.length, 8);
+  assert.equal(status.canReadGmail, true);
+  assert.equal(status.canCreateGmailDrafts, true);
+  assert.equal(status.canSendGmail, true);
   assert.deepEqual(status.missingPermissions, []);
   assert.equal(status.account.email, "workspace-user@example.test");
   assert.equal(JSON.stringify(status).includes(ACCESS_TOKEN), false);
@@ -346,7 +399,7 @@ test("Google Workspace status names every requested scope missing from the saved
   const mock = createMockGoogleApi({
     store,
     nowRef,
-    authorizationScopeResponse: "openid email profile https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/drive.file",
+    authorizationScopeResponse: "openid email profile https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send",
   });
   const { state } = await connect(mock);
   await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
@@ -407,6 +460,147 @@ test("Docs, Sheets, and Slides return bounded text while redacting credential-li
   assert.match(slides.presentation.slides[0].text, /PASSWORD: \[REDACTED\]/);
   assert.equal(slides.presentation.slides[0].text.includes("slide-secret-value"), false);
   assert.ok(mock.apiCalls.every(call => call.method === "GET"));
+});
+
+test("Gmail search and message reads require the separate Gmail read grant and return bounded sanitized text without attachments", async () => {
+  const store = new MemoryStore();
+  const nowRef = { value: NOW };
+  const mock = createMockGoogleApi({ store, nowRef });
+  const { state } = await connect(mock);
+  await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
+
+  const results = await mock.service.executeTool("google_gmail_search_messages", { query: "from:sender@example.test newer_than:14d", limit: 2 }, { userId: USER_ID });
+  assert.equal(results.resultSizeEstimate, 2);
+  assert.deepEqual(results.messages, [
+    { id: "gmail-message-001", threadId: "gmail-thread-001" },
+    { id: "gmail-html-001", threadId: "gmail-thread-001" },
+  ]);
+  const message = await mock.service.executeTool("google_gmail_get_message", { messageId: "gmail-message-001", maxCharacters: 4_000 }, { userId: USER_ID });
+  assert.deepEqual(message.account, { email: "workspace-user@example.test" });
+  assert.equal(message.message.subject, "Quarterly plans");
+  assert.equal(message.message.from, "sender@example.test");
+  assert.match(message.message.body, /Project plan/);
+  assert.match(message.message.body, /API_KEY=\[REDACTED\]/);
+  assert.equal(message.message.body.includes("private-gmail-secret-1234567890"), false);
+  assert.equal("attachments" in message.message, false);
+  assert.equal(mock.apiCalls.some(call => call.url.includes("must-not-be-downloaded")), false);
+  const htmlMessage = await mock.service.executeTool("google_gmail_get_message", { messageId: "gmail-html-001" }, { userId: USER_ID });
+  assert.match(htmlMessage.message.body, /Hello team/);
+  assert.doesNotMatch(htmlMessage.message.body, /secret\(\)/);
+  assert.ok(mock.apiCalls.every(call => call.method === "GET"), "Gmail reads use only read-only HTTP requests");
+
+  const connection = store.connections.get(USER_ID);
+  connection.grantedScopes = connection.grantedScopes.filter(scope => scope !== "https://www.googleapis.com/auth/gmail.readonly");
+  assert.equal((await mock.service.getStatus(USER_ID)).canReadGmail, false);
+  const callsBeforeDeniedRead = mock.apiCalls.length;
+  await assert.rejects(mock.service.executeTool("google_gmail_search_messages", { query: "from:sender@example.test" }, { userId: USER_ID }), error => error.code === "GOOGLE_GMAIL_SCOPE_REQUIRED");
+  assert.equal(mock.apiCalls.length, callsBeforeDeniedRead, "missing Gmail read permission is blocked before an API call");
+});
+
+test("Gmail draft creation is encrypted, account-bound, always individually approved, and idempotent", async () => {
+  const store = new MemoryStore();
+  const nowRef = { value: NOW };
+  const mock = createMockGoogleApi({ store, nowRef });
+  const { state } = await connect(mock);
+  await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
+  const callsAfterConnect = mock.apiCalls.length;
+  const exactEmail = {
+    to: ["friend@example.test"],
+    cc: ["copy@example.test"],
+    bcc: ["blind@example.test"],
+    subject: "A café update",
+    body: "Hello friend.\nThe next project review is Friday.",
+  };
+
+  const proposal = await mock.service.executeTool("google_gmail_create_draft", exactEmail, { userId: USER_ID });
+  assert.equal(proposal.pending, true);
+  assert.equal(proposal.approvalRequired, true);
+  assert.equal(proposal.uiProposal.action, "gmail_draft");
+  assert.equal(proposal.uiProposal.approvalAvailable, true);
+  assert.equal(proposal.uiProposal.preview.from, "workspace-user@example.test");
+  assert.deepEqual(proposal.uiProposal.preview.to, exactEmail.to);
+  assert.deepEqual(proposal.uiProposal.preview.cc, exactEmail.cc);
+  assert.deepEqual(proposal.uiProposal.preview.bcc, exactEmail.bcc);
+  assert.equal(proposal.uiProposal.preview.subject, exactEmail.subject);
+  assert.equal(proposal.uiProposal.preview.body, exactEmail.body);
+  assert.equal(mock.apiCalls.length, callsAfterConnect, "preparing a draft never calls the Gmail write API");
+  const storedProposal = store.writeProposals.get(proposal.uiProposal.id);
+  assert.equal(storedProposal.target, "Gmail draft creation");
+  assert.equal(JSON.stringify(storedProposal).includes("friend@example.test"), false, "recipient addresses are encrypted, not written to proposal metadata");
+  assert.equal(JSON.stringify(storedProposal).includes(exactEmail.subject), false);
+  assert.equal(JSON.stringify(storedProposal).includes("Hello friend"), false);
+
+  await assert.rejects(mock.service.decideProposal(USER_ID, proposal.uiProposal.id, "always_tool"), error => error.code === "GOOGLE_GMAIL_INDIVIDUAL_APPROVAL_REQUIRED");
+  assert.equal(storedProposal.status, "pending", "attempting to save an automatic Gmail rule leaves the card awaiting the owner's choice");
+  assert.equal(mock.apiCalls.length, callsAfterConnect);
+  const created = await mock.service.decideProposal(USER_ID, proposal.uiProposal.id, "approve");
+  assert.equal(created.status, "executed");
+  assert.match(created.summary, /Gmail confirmed creating one draft/);
+  assert.doesNotMatch(created.summary, /friend@example\.test|A café update|Hello friend/);
+  assert.equal(mock.apiCalls.length, callsAfterConnect + 1);
+  const gmailWrite = mock.apiCalls.at(-1);
+  assert.equal(gmailWrite.method, "POST");
+  assert.equal(new URL(gmailWrite.url).pathname, "/gmail/v1/users/me/drafts");
+  const rawMessage = Buffer.from(gmailWrite.body.message.raw, "base64url").toString("utf8");
+  const [headers, encodedBody] = rawMessage.split("\r\n\r\n");
+  assert.match(headers, /To: friend@example\.test/);
+  assert.match(headers, /Cc: copy@example\.test/);
+  assert.match(headers, /Bcc: blind@example\.test/);
+  assert.match(headers, /Subject: =\?UTF-8\?B\?/);
+  assert.equal(Buffer.from(encodedBody.replace(/\s/g, ""), "base64").toString("utf8"), exactEmail.body);
+  const repeated = await mock.service.decideProposal(USER_ID, proposal.uiProposal.id, "approve");
+  assert.equal(repeated.status, "executed");
+  assert.equal(repeated.idempotent, true);
+  assert.equal(mock.apiCalls.length, callsAfterConnect + 1, "reapproving the same draft card never creates another draft");
+});
+
+test("Gmail send needs its separate scope and an uncertain outcome is never retried for the same approval", async () => {
+  const store = new MemoryStore();
+  const nowRef = { value: NOW };
+  const mock = createMockGoogleApi({ store, nowRef, unknownGmailSend: true });
+  const { state } = await connect(mock);
+  await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
+  const proposal = await mock.service.executeTool("google_gmail_send_message", {
+    to: ["recipient@example.test"], subject: "Send only after review", body: "A short approved message.",
+  }, { userId: USER_ID });
+  assert.equal(proposal.pending, true);
+  assert.equal(proposal.uiProposal.action, "gmail_send");
+  assert.equal(proposal.uiProposal.preview.from, "workspace-user@example.test");
+  const writesBeforeApproval = mock.apiCalls.length;
+  const result = await mock.service.decideProposal(USER_ID, proposal.uiProposal.id, "approve");
+  assert.equal(result.status, "failed");
+  assert.equal(result.uncertain, true);
+  assert.match(result.summary, /outcome is uncertain/);
+  assert.match(result.summary, /Sent mail or Drafts/);
+  assert.equal(store.writeProposals.get(proposal.uiProposal.id).status, "failed");
+  assert.equal(store.writeProposals.get(proposal.uiProposal.id).payloadEnvelope, null);
+  assert.equal(mock.apiCalls.length, writesBeforeApproval + 1);
+  const sendCall = mock.apiCalls.at(-1);
+  assert.equal(sendCall.method, "POST");
+  assert.equal(new URL(sendCall.url).pathname, "/gmail/v1/users/me/messages/send");
+  const retry = await mock.service.decideProposal(USER_ID, proposal.uiProposal.id, "approve");
+  assert.equal(retry.status, "failed");
+  assert.equal(retry.uncertain, true);
+  assert.equal(retry.idempotent, true);
+  assert.equal(mock.apiCalls.length, writesBeforeApproval + 1, "a retry of the same possibly-sent approval makes no second send request");
+});
+
+test("Gmail draft and send require separate owner-granted scopes", async () => {
+  const store = new MemoryStore();
+  const nowRef = { value: NOW };
+  const grantedWithoutSend = ALL_GRANTED_SCOPES.replace(" https://www.googleapis.com/auth/gmail.send", "");
+  const mock = createMockGoogleApi({ store, nowRef, authorizationScopeResponse: grantedWithoutSend });
+  const { state } = await connect(mock);
+  await mock.service.completeConnection(USER_ID, { state, code: "oauth-code-test" });
+  const status = await mock.service.getStatus(USER_ID);
+  assert.equal(status.canCreateGmailDrafts, true);
+  assert.equal(status.canSendGmail, false);
+  assert.deepEqual(status.missingPermissions.map(permission => permission.key), ["gmail_send"]);
+  const pendingDraft = await mock.service.executeTool("google_gmail_create_draft", { to: ["friend@example.test"], subject: "Draft", body: "Body." }, { userId: USER_ID });
+  assert.equal(pendingDraft.pending, true);
+  await assert.rejects(mock.service.executeTool("google_gmail_send_message", { to: ["friend@example.test"], subject: "Send", body: "Body." }, { userId: USER_ID }), error => error.code === "GOOGLE_GMAIL_SCOPE_REQUIRED");
+  await mock.service.decideProposal(USER_ID, pendingDraft.uiProposal.id, "deny");
+  assert.equal(mock.apiCalls.some(call => call.method === "POST" && call.url.includes("gmail.googleapis.com")), false);
 });
 
 test("Google file creation stages encrypted owner-bound proposals and writes Docs, Sheets, and Slides only after one-time approval", async () => {

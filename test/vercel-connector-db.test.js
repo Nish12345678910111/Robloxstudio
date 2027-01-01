@@ -4,6 +4,7 @@ import { getPostgresPoolRegistry } from "../functions/_lib/postgres-pools.js";
 import { vercelConnectorStore } from "../functions/_lib/vercel-connector-db.js";
 
 const DATABASE_URL = "postgres://vercel-connector-regression.invalid/unit-tests";
+const PROJECT_DELETE_DATABASE_URL = "postgres://vercel-connector-regression.invalid/project-delete-unit-tests";
 const OWNER = "8e12c83c-51c1-4de1-9e90-d73422c61039";
 const OTHER_OWNER = "a12a8de7-5f4f-4a48-9c5a-cc6d9a451bcc";
 const PROPOSAL_ID = "f135bc1e-ec7c-4e24-8bbf-593254280e96";
@@ -261,6 +262,49 @@ test("first OAuth connection or reconnecting a different Vercel identity clears 
     assert.ok(fixture.calls.some(call => call.sql.trim() === "BEGIN"));
     assert.ok(fixture.calls.some(call => call.sql.trim() === "COMMIT"));
   } finally { registry.delete(DATABASE_URL); }
+});
+
+test("Vercel project-deletion proposals persist under the updated schema but can only be claimed once individually", async () => {
+  const fixture = createPgFixture();
+  const registry = getPostgresPoolRegistry("vercel");
+  registry.set(PROJECT_DELETE_DATABASE_URL, fixture.pool);
+  const env = { DATABASE_URL: PROJECT_DELETE_DATABASE_URL };
+  const now = 1_798_689_167_009;
+  const target = "3d-game-project (prj_TMfGas6NiYbChfocQbZHpqyc6EuW)";
+  try {
+    const proposal = await vercelConnectorStore.saveProposal({
+      id: PROPOSAL_ID, ownerUserId: OWNER, teamId: TEAM_ID,
+      projectId: "prj_TMfGas6NiYbChfocQbZHpqyc6EuW", projectName: "3d-game-project",
+      action: "project_delete", target,
+      payload: { projectId: "prj_TMfGas6NiYbChfocQbZHpqyc6EuW", projectName: "3d-game-project" },
+      preview: { project: "3d-game-project", projectId: "prj_TMfGas6NiYbChfocQbZHpqyc6EuW", teamName: "Workspace" },
+      createdAt: now, expiresAt: now + 900_000,
+    }, env);
+    assert.equal(proposal.action, "project_delete");
+    assert.equal(proposal.status, "pending");
+    const proposalConstraint = fixture.calls.find(call => /ALTER TABLE nish_vercel\.write_proposals ADD CONSTRAINT write_proposals_action_check/i.test(call.sql));
+    assert.ok(proposalConstraint, "existing installations receive the expanded write-proposal action constraint");
+    assert.match(proposalConstraint.sql, /'project_delete'/);
+    const policiesConstraint = fixture.calls.find(call => /CREATE TABLE IF NOT EXISTS nish_vercel\.write_policies/i.test(call.sql));
+    assert.ok(policiesConstraint);
+    assert.doesNotMatch(policiesConstraint.sql, /'project_delete'/, "automatic policy schema intentionally excludes destructive project deletion");
+
+    for (const decision of ["always_approve", "automatic"]) {
+      const blocked = await vercelConnectorStore.claimProposal(OWNER, PROPOSAL_ID, now + 1_000, env, { decision });
+      assert.equal(blocked.reason, "individual_approval_required");
+      assert.equal(blocked.proposal.status, "pending");
+    }
+    assert.equal(fixture.policies.size, 0);
+    assert.equal(fixture.audits.length, 0);
+
+    const approved = await vercelConnectorStore.claimProposal(OWNER, PROPOSAL_ID, now + 2_000, env, { decision: "allow_once" });
+    assert.equal(approved.reason, "claimed");
+    assert.equal(approved.proposal.status, "executing");
+    assert.equal(approved.proposal.decision, "allow_once");
+    assert.equal(fixture.policies.size, 0);
+    assert.equal(fixture.audits.length, 1);
+    assert.equal(fixture.audits[0].params[7], "allow_once");
+  } finally { registry.delete(PROJECT_DELETE_DATABASE_URL); }
 });
 
 test("Vercel proposal and always-approve persistence is account-bound to the exact team/project/action/target and revocable", async () => {

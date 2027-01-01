@@ -65,7 +65,7 @@ const DDL = [
     team_id TEXT NOT NULL DEFAULT '',
     project_id TEXT NOT NULL DEFAULT '',
     project_name TEXT NOT NULL DEFAULT '',
-    action TEXT NOT NULL CHECK (action IN ('project_create','git_link','git_disconnect','env_set','env_delete','deployment_create','deployment_delete','domain_add','domain_delete')),
+    action TEXT NOT NULL CHECK (action IN ('project_create','project_delete','git_link','git_disconnect','env_set','env_delete','deployment_create','deployment_delete','domain_add','domain_delete')),
     target TEXT NOT NULL CHECK (char_length(target) BETWEEN 1 AND 600),
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
     preview JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -78,6 +78,8 @@ const DDL = [
     decided_by_user_id UUID REFERENCES public.users_cloudphone(id) ON DELETE SET NULL,
     executed_at TIMESTAMPTZ
   )`,
+  "ALTER TABLE nish_vercel.write_proposals DROP CONSTRAINT IF EXISTS write_proposals_action_check",
+  "ALTER TABLE nish_vercel.write_proposals ADD CONSTRAINT write_proposals_action_check CHECK (action IN ('project_create','project_delete','git_link','git_disconnect','env_set','env_delete','deployment_create','deployment_delete','domain_add','domain_delete'))",
   "CREATE INDEX IF NOT EXISTS nish_vercel_write_proposals_owner_status_idx ON nish_vercel.write_proposals(owner_user_id,status,created_at DESC)",
   "CREATE INDEX IF NOT EXISTS nish_vercel_write_proposals_expiry_idx ON nish_vercel.write_proposals(expires_at) WHERE status='pending'",
   `CREATE TABLE IF NOT EXISTS nish_vercel.write_policies (
@@ -388,6 +390,10 @@ export const vercelConnectorStore = Object.freeze({
         await client.query("UPDATE nish_vercel.write_proposals SET status='expired',payload='{}'::jsonb,preview='{}'::jsonb WHERE owner_user_id=$1 AND id=$2", [ownerUserId, proposalId]);
         await client.query("COMMIT");
         return { proposal: { ...proposal, status: "expired" }, reason: "expired" };
+      }
+      if (proposal.action === "project_delete" && decision !== "allow_once") {
+        await client.query("COMMIT");
+        return { proposal, reason: "individual_approval_required" };
       }
       if (proposal.action === "env_set") {
         if (decision !== "allow_once") { await client.query("COMMIT"); return { proposal, reason: "individual_approval_required" }; }

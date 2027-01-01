@@ -13,6 +13,7 @@ import { createToolMarkupStreamParser, stripToolMarkupForDisplay } from "./nish-
 import { buildContinuationHistory, buildContinuationPrompt, buildConversationContext, buildConversationHistory, explicitResumeTaskRequest, findExplicitContinuationTask, findLatestInterruptedTask } from "./tempaichat-history.js";
 import { cleanChatTitle, createBrowserChatStore, createChatRecord, suggestedChatTitle } from "./nish-ai-chat-store.js";
 import { sanitizeAIWorkflowState } from "./nish-ai-workflow-state.js";
+import { createAIStreamHeadersTimeoutError, readAIEventStream } from "./ai-chat-stream.js";
 import { CHAT_MESSAGE_PAGE_SIZE, buildCurrentHistoryIndex, buildSavedChatsIndex, getNextVisibleMessageCount, getVisibleMessageWindow, restoreScrollTopAfterPrepend, shouldLoadOlderMessages } from "./nish-ai-chat-memory.js";
 import { createEditedTurnVersion, switchTurnVersion } from "./nish-ai-chat-versions.js";
 import { aiDatabaseFileDownloadUrl, formatAIDatabaseBytes, getSelectedAIDatabase, normalizeAIDatabaseDownloadCards } from "./nish-ai-database-client.js";
@@ -871,45 +872,6 @@ function safeSearchResults(results) {
       ...(publishedAt ? { publishedAt } : {}),
     }];
   });
-}
-
-async function readEvents(response, onEvent) {
-  if (!response.body) throw new Error("The AI stream was empty.");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let terminalEvent = false;
-  const dispatch = eventText => {
-    const data = eventText.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
-    if (!data) return false;
-    let event;
-    try { event = JSON.parse(data); } catch { return false; }
-    onEvent(event);
-    terminalEvent = event.type === "done" || event.type === "error" || event.type === "handoff";
-    return terminalEvent;
-  };
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-      let boundary;
-      let shouldStop = false;
-      while ((boundary = buffer.search(/\r?\n\r?\n/)) >= 0) {
-        const eventText = buffer.slice(0, boundary);
-        const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)[0];
-        buffer = buffer.slice(boundary + separator.length);
-        if (dispatch(eventText)) { shouldStop = true; break; }
-      }
-      if (shouldStop || terminalEvent) {
-        try { await reader.cancel(); } catch {}
-        return;
-      }
-      if (done) {
-        if (buffer.trim()) dispatch(buffer);
-        break;
-      }
-    }
-  } finally { try { reader.releaseLock(); } catch {} }
 }
 
 function artifactBlob(artifact) {
@@ -1915,7 +1877,15 @@ export default function TempAIChatPage() {
           handoffEvent = { continuation, calls: workflowCalls };
         } else {
           const modelWorkspaceFiles = modelWorkspaceContext(activeChatRef.current?.workspaceFiles || []);
-          const response = await fetch(TEMP_AI_CHAT_API_URL, {
+          const response = await (async () => {
+            const headersTimeoutMs = 30_000;
+            let headersTimeoutError = null;
+            const headersTimeoutId = setTimeout(() => {
+              headersTimeoutError = createAIStreamHeadersTimeoutError(headersTimeoutMs);
+              abort.abort(headersTimeoutError);
+            }, headersTimeoutMs);
+            try {
+              return await fetch(TEMP_AI_CHAT_API_URL, {
           method: "POST", cache: "no-store", signal: abort.signal,
           headers: { "content-type": "application/json", accept: "text/event-stream" },
           body: JSON.stringify({
@@ -1937,7 +1907,14 @@ export default function TempAIChatPage() {
             ...(continuation.length ? { continuation } : {}),
             ...(clientToolResults.length ? { clientToolResults } : {}),
           }),
-        });
+              });
+            } catch (reason) {
+              if (headersTimeoutError) throw headersTimeoutError;
+              throw reason;
+            } finally {
+              clearTimeout(headersTimeoutId);
+            }
+          })();
         if (response.status === 401) {
           handleSessionExpired();
           return false;
@@ -1949,7 +1926,7 @@ export default function TempAIChatPage() {
           throw new Error(error);
         }
         try {
-          await readEvents(response, event => {
+          await readAIEventStream(response, event => {
           if (!isRequestCurrent()) return;
           // Ignore legacy reasoning events defensively; private provider reasoning is never rendered or saved.
           if (event.type === "reasoning") return;
@@ -2077,6 +2054,9 @@ export default function TempAIChatPage() {
             completed = true;
           }
           });
+        } catch (reason) {
+          if (reason?.code === "AI_STREAM_IDLE_TIMEOUT" && !abort.signal.aborted) abort.abort(reason);
+          throw reason;
         } finally {
           finishDisplayMarkupParser();
         }
@@ -2253,7 +2233,13 @@ export default function TempAIChatPage() {
             ? aiStreamErrorMessage({ message: reason.message })
             : `${failureText} Please retry.`;
         const savedHandoffResults = Array.isArray(workflowState?.clientToolResults) && workflowState.clientToolResults.length > 0;
-        setError(`${failureMessage}${savedHandoffResults ? " Completed browser-tool results are saved; continue to resume the task without repeating them." : ""}`);
+        const completedClientCallIds = new Set(clientToolResults.map(result => String(result?.id || "")));
+        const unconfirmedClientCalls = startedClientToolCallIds.filter(callId => !completedClientCallIds.has(String(callId)));
+        const recoveryNotes = [
+          ...(savedHandoffResults ? ["Completed browser-tool results are saved; continue to resume the task without repeating them."] : []),
+          ...(unconfirmedClientCalls.length ? [`${unconfirmedClientCalls.length} browser-tool operation${unconfirmedClientCalls.length === 1 ? "" : "s"} started but its outcome was not received. Continuing will not rerun it; check the target before manually retrying.`] : []),
+        ];
+        setError(`${failureMessage}${recoveryNotes.length ? ` ${recoveryNotes.join(" ")}` : ""}`);
         await persistWorkflowState();
         settleRunningTools(assistantMessage.id, "Could not complete");
         const retryAssistant = messagesRef.current.find(message => message.id === assistantMessage.id) || assistantMessage;
