@@ -3,6 +3,7 @@ import { createUser, dbConfigured, ensureSchema, findUser, recordAuthRateLimitAt
 import { verifyPassword } from "../_lib/passwords.js";
 import { appendSessionCookie, clientIp, json, readLimitedBody, sameOrigin } from "../_lib/http.js";
 import { verifyTurnstileToken } from "../_lib/turnstile.js";
+import { verifyAuthProofOfWork } from "../_lib/auth-proof-of-work.js";
 
 const AUTH_BUSY = "Login is temporarily unavailable. Please try again shortly.";
 const SESSION_SETUP = "Secure sign-in is temporarily unavailable. Please try again later or contact support.";
@@ -43,24 +44,45 @@ export async function onRequestPost({ request, env, fetchImpl = globalThis.fetch
   }
   const mode = body.mode === "register" ? "register" : "login";
   const ip = clientIp(request, env).slice(0, 128);
-  const challenge = await verifyTurnstileToken({
-    token: body["cf-turnstile-response"],
-    action: mode === "register" ? "signup" : "login",
-    remoteIp: ip,
-    env,
-    fetchImpl,
-  });
-  if (challenge.unavailable) {
-    return json({ error: "Security verification is temporarily unavailable. Please try again shortly.", code: "TURNSTILE_UNAVAILABLE" }, 503);
-  }
-  if (!challenge.ok) {
-    return json({ error: "Please complete security verification and try again.", code: "TURNSTILE_INVALID" }, 403);
+  const verificationAction = mode === "register" ? "signup" : "login";
+  const hasProofOfWork = Object.hasOwn(body, "nish-auth-challenge") || Object.hasOwn(body, "nish-auth-proof");
+  if (hasProofOfWork) {
+    const proofIsValid = verifyAuthProofOfWork({
+      challenge: body["nish-auth-challenge"],
+      proof: body["nish-auth-proof"],
+      action: verificationAction,
+      remoteIp: ip,
+      env,
+    });
+    if (!proofIsValid) {
+      return json({ error: "Please complete security verification and try again.", code: "AUTH_PROOF_INVALID" }, 403);
+    }
+  } else {
+    const challenge = await verifyTurnstileToken({
+      token: body["cf-turnstile-response"],
+      action: verificationAction,
+      remoteIp: ip,
+      env,
+      fetchImpl,
+    });
+    if (challenge.unavailable) {
+      return json({ error: "Security verification is temporarily unavailable. Please try again shortly.", code: "TURNSTILE_UNAVAILABLE" }, 503);
+    }
+    if (!challenge.ok) {
+      return json({ error: "Please complete security verification and try again.", code: "TURNSTILE_INVALID" }, 403);
+    }
   }
   try { await ensureSchema(env); } catch {
     logAuthFailure();
     return json({ error: AUTH_BUSY }, 503);
   }
   try {
+    if (hasProofOfWork) {
+      const proofRate = await recordAuthRateLimitAttempt(JSON.stringify(["bot-proof", body["nish-auth-challenge"]]), 1, env);
+      if (!proofRate.allowed) {
+        return json({ error: "Please request a new security check and try again.", code: "AUTH_PROOF_REPLAYED" }, 403);
+      }
+    }
     if (mode === "register") {
       let rate;
       try { rate = await recordAuthRateLimitAttempt(JSON.stringify(["register", ip]), 3, env); }
