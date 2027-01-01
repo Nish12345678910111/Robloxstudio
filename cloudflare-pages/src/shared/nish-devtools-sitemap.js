@@ -8,6 +8,7 @@ import { FREE_AI_PAGE_PATH } from "./free-ai-seo.js";
 import { NISH_AI_CHAT_PATH, NISH_AI_PDF_STUDIO_PATH, NISH_VERCEL_CONNECTOR_DOCUMENT_PATH, NISH_GOOGLE_WORKSPACE_CONNECTOR_DOCUMENT_PATH } from "./nish-ai-seo.js";
 import { AUTO_PINGER_PAGE_PATH } from "./autopinger-routes.js";
 import { TEXT_SHARE_PAGE_PATH } from "./text-share-seo.js";
+import { FILE_SHARE_PAGE_PATH } from "./file-share-seo.js";
 import { HOME_PRODUCTIONS_PATH, PRODUCTION_ROUTE_PATHS } from "./productionsRegistry.ts";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "./liveTelemetryRoutes.js";
 import { PRODUCTIONS_MORE_HUB_PATH, PRODUCTIONS_MORE_ROUTE_PATHS } from "./productionsExpansionCatalog.js";
@@ -29,6 +30,7 @@ const STATIC_PAGES = Object.freeze([
   [FREE_AI_MODEL_DOCUMENT_PATH, "0.7"],
   [AUTO_PINGER_PAGE_PATH, "0.75"],
   [TEXT_SHARE_PAGE_PATH, "0.8"],
+  [FILE_SHARE_PAGE_PATH, "0.8"],
   ["/terms", "0.3"],
   ["/privacy", "0.3"],
 ]);

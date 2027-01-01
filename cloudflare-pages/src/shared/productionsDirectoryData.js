@@ -1,6 +1,7 @@
 import { NISH_DEVTOOLS_SITE_ORIGIN, NISH_DEVTOOLS_TOOL_COUNT } from "./nish-devtools-seo.js";
 import { NISH_DISCORD_TOOLS } from "./nish-discord-tools-seo.js";
 import { getProductionPath, HOME_PRODUCTIONS_PATH, PRODUCTION_SUITES } from "./productionsRegistry.ts";
+import { TRACKED_ACCOUNT_PRODUCTIONS } from "./trackedAccountProductions.js";
 
 export const PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS = Object.freeze([
   "free pdf merge and split tools online",
@@ -32,6 +33,7 @@ export const PRODUCTION_DIRECTORY_SEARCH_INTENT_KEYWORDS = Object.freeze([
 export const EXISTING_PRODUCTIONS = Object.freeze([
   { name: "Nish Auto Pinger", shortName: "Auto Pinger", description: "Monitor public HTTP and HTTPS endpoints with scheduled checks, pause controls, and recent status and latency.", category: "Developer & Security", href: "/nish1/autopinger/bot", icon: "⌁", count: "Uptime checks", badge: "Account", searchTerms: "uptime monitor website ping HTTP status endpoint monitor scheduled checks" },
   { name: "Nish Text Share", shortName: "Text Share", description: "Create a shareable text link with optional password protection, owner controls, and automatic deletion after 30 days.", category: "Developer & Security", href: "/nish1/text-share/", icon: "↗", count: "30-day text links", badge: "Share", searchTerms: "share text online text sharing link password protected paste temporary snippet share text link copy content expire now" },
+  ...TRACKED_ACCOUNT_PRODUCTIONS,
   { name: "Nish AI Chat", shortName: "AI Chat", description: "Chat, search, and create with AI in a connected workspace.", category: "AI & Creators", href: "/nishaichat", icon: "✧", count: "AI workspace", badge: "AI" },
   { name: "Nish PDF Studio", shortName: "PDF Studio", description: "Work with PDF files in a browser-first document workspace.", category: "Developer & Security", href: "/nishaichat/pdf-studio", icon: "▤", count: "PDF tools", badge: "PDF" },
   { name: "Nish Discord Tools", shortName: "Discord Tools", description: "Build and inspect Discord messages, server plans, IDs, and image assets.", category: "Developer & Security", href: "/nishdiscordtools", icon: "◈", count: `${NISH_DISCORD_TOOLS.length} tools`, badge: "Browser" },

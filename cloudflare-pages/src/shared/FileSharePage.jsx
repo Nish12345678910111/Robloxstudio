@@ -314,6 +314,7 @@ function OwnerWorkspace() {
         </section>
       </>}
       <aside className="file-share-privacy"><strong>Storage and privacy</strong><span>File bytes are sent to the selected provider through the signed-in server path. Aiven PostgreSQL stores ownership and sharing metadata only; it does not store file contents or plaintext share passwords.</span></aside>
+      <aside className="file-share-privacy"><strong>Live telemetry</strong><span>File Share page activity appears as aggregate active-session and visit counts in the Live Telemetry dashboard. It is separate from file processing and excludes file names, share links, passwords, and file bytes.</span></aside>
     </div>
     <footer className="file-share-footer"><a href="/home">Nish Productions</a><LegalPolicyLinks /></footer>
   </main>;
@@ -374,7 +375,7 @@ function PublicSharedFile({ shareId }) {
         {share.canDownload && <a className="file-share-primary file-share-download" href={`${API}/shares/${encodeURIComponent(shareId)}/download`}>Download file</a>}
         {error && <p className="file-share-error" role="alert">{error}</p>}
       </section>}
-      <aside className="file-share-privacy"><strong>Safe sharing</strong><span>Never enter a password unless you trust the person who sent this link. The owner can revoke the link at any time.</span></aside>
+      <aside className="file-share-privacy"><strong>Safe sharing</strong><span>Never enter a password unless you trust the person who sent this link. The owner can revoke the link at any time. File Share page activity contributes only aggregate session and visit counts to Live Telemetry; file names, links, passwords, and file bytes are excluded.</span></aside>
     </div>
     <footer className="file-share-footer"><a href="/home">Nish Productions</a><LegalPolicyLinks /></footer>
   </main>;

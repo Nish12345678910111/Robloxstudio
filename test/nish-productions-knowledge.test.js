@@ -31,8 +31,8 @@ const EXPECTED_TOOLS = [
 test("the generated Nish production snapshot stays synchronized with its catalog sources", () => {
   assert.deepEqual(NISH_PRODUCTION_CATALOG, buildNishProductionCatalog());
   assert.deepEqual(NISH_PRODUCTION_CATALOG.counts, {
-    directoryEntries: 41,
-    standaloneProductions: 8,
+    directoryEntries: 42,
+    standaloneProductions: 9,
     productionSuites: 33,
     suiteTools: 155,
     existingBrowserUtilities: 46,

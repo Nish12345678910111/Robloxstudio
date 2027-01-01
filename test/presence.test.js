@@ -24,6 +24,7 @@ import { fetchSharedPresenceSnapshot, presenceRouteForPath, presenceServiceForPa
 import { PRODUCTION_ROUTE_PATHS, PRODUCTION_SUITES } from "../cloudflare-pages/src/shared/productionsRegistry.ts";
 import { PRODUCTION_PRESENCE_SLUGS, getProductionPresenceIdentity } from "../cloudflare-pages/src/shared/production-presence-registry.js";
 import { LIVE_TELEMETRY_DASHBOARD_PATH } from "../cloudflare-pages/src/shared/liveTelemetryRoutes.js";
+import { TRACKED_ACCOUNT_PRODUCTIONS } from "../cloudflare-pages/src/shared/trackedAccountProductions.js";
 import { SPA_NAVIGATION_EVENT, pushSpaRoute } from "../cloudflare-pages/src/shared/spa-navigation.js";
 
 const ORIGIN = "https://nishproductions.pages.dev";
@@ -327,7 +328,7 @@ test("presence maps every production route and keeps the existing 25-second hear
   assert.equal(presenceServiceForPath("/nishdevtools/base64"), "devtools");
   assert.equal(presenceServiceForPath("/privacy"), null);
   assert.ok(PRESENCE_SERVICES.includes("nish1") && PRESENCE_SERVICES.includes("productions"));
-  assert.equal(PRODUCTION_PRESENCE_SLUGS.length, PRODUCTION_SUITES.length);
+  assert.equal(PRODUCTION_PRESENCE_SLUGS.length, PRODUCTION_SUITES.length + TRACKED_ACCOUNT_PRODUCTIONS.length);
   for (const route of PRODUCTION_ROUTE_PATHS) {
     const expectedService = route.startsWith("/nish1/") ? "nish1" : "productions";
     const routeIdentity = getProductionPresenceIdentity(route);
@@ -339,6 +340,11 @@ test("presence maps every production route and keeps the existing 25-second hear
     service: "nish1",
     productionSlug: "nish1/garden-studio",
   });
+  for (const production of TRACKED_ACCOUNT_PRODUCTIONS) {
+    const productionPath = new URL(production.href, ORIGIN).pathname;
+    assert.deepEqual(getProductionPresenceIdentity(productionPath), { service: "nish1", productionSlug: production.slug });
+    assert.equal(presenceServiceForPath(productionPath), "nish1");
+  }
   assert.equal(presenceServiceForPath("/nishshed/live_telementary"), "home");
   assert.equal(presenceRouteForPath(LIVE_TELEMETRY_DASHBOARD_PATH)?.service, "home");
   assert.equal(presenceServiceForPath("/nish1/not-a-registered-suite/tool"), null);
@@ -459,6 +465,21 @@ test("browser-only production heartbeats carry only a registered suite slug and 
   assert.equal(snapshot.services.nish1, 1);
   assert.doesNotMatch(JSON.stringify(snapshot), /sessionHash|ipHash|productionPath|203\.0\.113\.29/);
   assert.ok(client.queryLog.some(({ sql }) => sql.includes("production_slug")));
+});
+
+test("File Share activity is accepted and counted under its own aggregate production slug", async () => {
+  const identity = getProductionPresenceIdentity("/nish1/file-share/");
+  assert.deepEqual(identity, { service: "nish1", productionSlug: "nish1/file-share" });
+  const client = new MemoryPresenceClient();
+  const response = await handlePresenceRequest({
+    request: makePresenceRequest({ body: { ...identity, nonce: TEST_NONCE } }),
+    env: { DATABASE_URL: "postgres://presence-test.example/file-share-route", SESSION_SECRET: STRONG_TEST_SALT },
+  }, { withClient: async (_env, operation) => operation(client) });
+  const snapshot = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(snapshot.productionCounts["nish1/file-share"], 1);
+  assert.equal(snapshot.productionVisits["nish1/file-share"], 1);
+  assert.equal(snapshot.services.nish1, 1);
 });
 
 test("presence CORS allows only the exact production origin and local development hosts", () => {

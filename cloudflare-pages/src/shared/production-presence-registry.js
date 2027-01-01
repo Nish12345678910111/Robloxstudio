@@ -1,4 +1,5 @@
 import { NISH1_PRODUCTION_SUITES } from "./nish1-production-catalog.js";
+import { TRACKED_ACCOUNT_PRODUCTION_SLUGS } from "./trackedAccountProductions.js";
 
 const LEGACY_PRODUCTION_SLUGS = Object.freeze([
   "bloxforge",
@@ -13,6 +14,7 @@ const LEGACY_PRODUCTION_SLUGS = Object.freeze([
 export const PRODUCTION_PRESENCE_SLUGS = Object.freeze([
   ...LEGACY_PRODUCTION_SLUGS,
   ...NISH1_PRODUCTION_SUITES.map(suite => suite.slug),
+  ...TRACKED_ACCOUNT_PRODUCTION_SLUGS,
 ]);
 
 const PRODUCTION_PRESENCE_SLUG_SET = new Set(PRODUCTION_PRESENCE_SLUGS);

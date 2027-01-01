@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { PRODUCTION_SUITES, getProductionPath } from "./productionsRegistry.ts";
+import { TRACKED_ACCOUNT_PRODUCTIONS } from "./trackedAccountProductions.js";
 import { usePageMeta } from "./usePageMeta.js";
 import { LIVE_TELEMETRY_PAGE_META } from "./live-telemetry-seo.js";
 import { PRESENCE_DATA_FLOW_DISCLOSURE } from "./production-presence-disclosure.js";
@@ -26,19 +27,20 @@ function formatObservedAt(value) {
   return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }).format(new Date(value));
 }
 
-function ProductionMetricCard({ suite, liveCount, visitCount, available, index }) {
+function ProductionMetricCard({ production, liveCount, visitCount, available, index }) {
+  const subtitle = production.telemetryDescriptor || `${production.tools.length} browser tools`;
   return (
     <article className="telemetry-production-card" style={{ "--card-index": index }}>
       <div className="telemetry-production-card-heading">
-        <span className="telemetry-production-icon" aria-hidden="true">{suite.icon}</span>
+        <span className="telemetry-production-icon" aria-hidden="true">{production.icon}</span>
         <div className="telemetry-production-copy">
-          <small>{suite.category}</small>
-          <h3>{suite.shortTitle}</h3>
-          <span>{suite.tools.length} browser tools</span>
+          <small>{production.telemetryCategory || production.category}</small>
+          <h3>{production.shortTitle}</h3>
+          <span>{subtitle}</span>
         </div>
         <span className="telemetry-production-accent" aria-hidden="true" />
       </div>
-      <div className="telemetry-production-metrics" aria-label={`${suite.shortTitle} metrics`}>
+      <div className="telemetry-production-metrics" aria-label={`${production.shortTitle} metrics`}>
         <div className="telemetry-production-metric">
           <span>ALL-TIME VISITS</span>
           <b>{displayCount(visitCount, available)}</b>
@@ -48,7 +50,7 @@ function ProductionMetricCard({ suite, liveCount, visitCount, available, index }
           <b>{displayCount(liveCount, available)}</b>
         </div>
       </div>
-      <a className="telemetry-open-production" href={getProductionPath(suite.slug)}>
+      <a className="telemetry-open-production" href={production.href || getProductionPath(production.slug)}>
         Open production <span aria-hidden="true">↗</span>
       </a>
     </article>
@@ -58,7 +60,8 @@ function ProductionMetricCard({ suite, liveCount, visitCount, available, index }
 export default function LiveTelemetryDashboard({ presence = null }) {
   usePageMeta(LIVE_TELEMETRY_PAGE_META);
   const available = presence?.available === true;
-  const suites = useMemo(() => [...PRODUCTION_SUITES].sort((first, second) => first.shortTitle.localeCompare(second.shortTitle)), []);
+  const productions = useMemo(() => [...PRODUCTION_SUITES, ...TRACKED_ACCOUNT_PRODUCTIONS]
+    .sort((first, second) => first.shortTitle.localeCompare(second.shortTitle)), []);
   const nish1Count = safeCount(presence?.services?.nish1);
   const legacyCount = safeCount(presence?.services?.productions);
   const productionSessionCount = nish1Count === null || legacyCount === null ? null : nish1Count + legacyCount;
@@ -106,7 +109,7 @@ export default function LiveTelemetryDashboard({ presence = null }) {
           <article className="telemetry-stat-card">
             <span className="telemetry-stat-label">ACTIVE PRODUCTION SESSIONS</span>
             <b className="telemetry-stat-value">{displayCount(productionSessionCount, available)}</b>
-            <small>sessions across browser production suites</small>
+            <small>sessions across browser suites and account-backed productions</small>
           </article>
           <article className="telemetry-stat-card telemetry-updated-card">
             <span className="telemetry-stat-label">SNAPSHOT OBSERVED</span>
@@ -134,18 +137,18 @@ export default function LiveTelemetryDashboard({ presence = null }) {
 
         <section className="telemetry-production-section" aria-labelledby="telemetry-productions-title">
           <div className="telemetry-section-heading">
-            <div><p>02 <i /> BROWSER-ONLY SUITES</p><h2 id="telemetry-productions-title">Production pulse</h2></div>
-            <span>{suites.length} SUITES <i /></span>
+            <div><p>02 <i /> PRODUCTION PULSE</p><h2 id="telemetry-productions-title">Production pulse</h2></div>
+            <span>{productions.length} PRODUCTIONS <i /></span>
           </div>
-          <p className="telemetry-section-note">Cards separate all-time visits from active sessions. The same browser tab is deduplicated for 24 hours per suite; these are activity counts, not a people count.</p>
+          <p className="telemetry-section-note">Cards separate all-time visits from active sessions. The same browser tab is deduplicated for 24 hours per production; these are activity counts, not a people count.</p>
           <div className="telemetry-production-grid">
-            {suites.map((suite, index) => (
+            {productions.map((production, index) => (
               <ProductionMetricCard
-                key={suite.slug}
-                suite={suite}
+                key={production.slug}
+                production={production}
                 index={index}
-                liveCount={presence?.productionCounts?.[suite.slug]}
-                visitCount={presence?.productionVisits?.[suite.slug]}
+                liveCount={presence?.productionCounts?.[production.slug]}
+                visitCount={presence?.productionVisits?.[production.slug]}
                 available={available}
               />
             ))}

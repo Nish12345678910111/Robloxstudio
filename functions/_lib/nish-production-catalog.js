@@ -2,8 +2,8 @@
 export const NISH_PRODUCTION_CATALOG = Object.freeze({
   "generatedFrom": "cloudflare-pages/src/shared/productionsDirectoryData.js, productionsExpansionCatalog.js, productionsRegistry.ts",
   "counts": {
-    "directoryEntries": 41,
-    "standaloneProductions": 8,
+    "directoryEntries": 42,
+    "standaloneProductions": 9,
     "productionSuites": 33,
     "suiteTools": 155,
     "existingBrowserUtilities": 46,
@@ -34,6 +34,18 @@ export const NISH_PRODUCTION_CATALOG = Object.freeze({
       "locked": false,
       "suiteSlug": "",
       "searchTerms": "share text online text sharing link password protected paste temporary snippet share text link copy content expire now"
+    },
+    {
+      "name": "Nish File Share",
+      "shortName": "File Share",
+      "description": "Upload files to a configured BuzzHeavier or GoFile account and create optional-password links that expire after 30 days. Revoke shares or delete files from the owner workspace.",
+      "category": "Developer & Security",
+      "path": "/nish1/file-share/",
+      "count": "30-day file links",
+      "badge": "Account",
+      "locked": false,
+      "suiteSlug": "",
+      "searchTerms": "file share file sharing upload files private file transfer storage password protected expiring link GoFile BuzzHeavier revoke delete 30 days"
     },
     {
       "name": "Nish AI Chat",

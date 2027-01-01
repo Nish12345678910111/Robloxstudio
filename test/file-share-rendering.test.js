@@ -23,6 +23,7 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(page, /Delete file/);
   assert.match(page, /Password protected|optional-password/);
   assert.match(page, /Metadata only in Aiven/);
+  assert.match(page, /aggregate active-session and visit counts in the Live Telemetry dashboard/);
   assert.doesNotMatch(page, /BUZZHEAVIER_ACCOUNT_ID|GOFILE_TOKEN/);
   assert.ok(routes.includes("fileShareMatch = path.match("));
   assert.ok(routes.includes("[A-Za-z0-9_-]{24}"));
