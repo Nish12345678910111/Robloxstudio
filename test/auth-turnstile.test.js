@@ -33,19 +33,23 @@ function successfulSiteverify(action = "login", hostname = "nishproductions.page
   };
 }
 
-test("every shared sign-in and sign-up page provides a Turnstile token required by the auth endpoint", () => {
+test("shared account forms keep Turnstile and provide a first-party fallback when it is unavailable", () => {
   for (const pathname of [
     "/home/account", "/home/account/login", "/home/account/signup", "/home/account/register",
     "/cloudphone/login", "/cloudphone/signup", "/chat/login", "/chat/signup",
     "/nishaichat/login", "/nishaichat/signup",
   ]) assert.equal(isTurnstilePagePath(pathname), true, `${pathname} receives Turnstile CSP permissions`);
 
-  assert.match(sharedLoginSource, /useTurnstile\(mode === "register" \? "signup" : "login"\)/);
-  assert.match(sharedLoginSource, /const turnstileToken = await turnstile\.requestToken\(\)/);
-  assert.match(sharedLoginSource, /authBody\["cf-turnstile-response"\] = turnstileToken/);
-  assert.match(sharedLoginSource, /turnstile\.status !== "ready"/);
-  assert.match(sharedLoginSource, /turnstile\.reset\(\)/);
+  assert.match(sharedLoginSource, /useAccountBotVerification\(mode === "register" \? "signup" : "login"\)/);
+  assert.match(sharedLoginSource, /verification\.requestToken\(\)/);
+  assert.match(sharedLoginSource, /body\["cf-turnstile-response"\] = credential\.token/);
+  assert.match(sharedLoginSource, /body\["nish-auth-challenge"\] = credential\.challenge/);
+  assert.match(sharedLoginSource, /body\["nish-auth-proof"\] = credential\.proof/);
+  assert.match(sharedLoginSource, /data\.code === "TURNSTILE_UNAVAILABLE"/);
+  assert.match(sharedLoginSource, /verification\.requestFallbackToken\(\{ forceFresh: true \}\)/);
+  assert.match(sharedLoginSource, /verification\.reset\(\)/);
   assert.match(sharedLoginSource, /className="tiny turnstile-verification-note"/);
+  assert.match(sharedLoginSource, /without contacting another verification provider/);
 });
 
 test("missing and invalid challenges are rejected before sign-in or registration side effects", async () => {

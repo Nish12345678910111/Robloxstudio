@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { clearClientIssue, reportClientIssue } from "./client-issue-feed.js";
-import { useTurnstile } from "./useTurnstile.js";
+import { useAccountBotVerification } from "./useAccountBotVerification.js";
 import ClientIssuePanel from "./ClientIssuePanel.jsx";
 import "./account-portal.css";
 
@@ -12,7 +12,7 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const [agree, setAgree] = useState(false);
   const isAccountPortal = productTitle === "Nish Productions" && authBase === "/home/account";
-  const turnstile = useTurnstile(mode === "register" ? "signup" : "login");
+  const verification = useAccountBotVerification(mode === "register" ? "signup" : "login");
   const logo = isAccountPortal ? "n" : productTitle === "Nish AI Chat" ? "✧" : productTitle === "Nish Chat" ? "✦" : "☁️📱";
 
   useEffect(() => {
@@ -22,8 +22,8 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
   async function go(event) {
     event.preventDefault();
     if (!configured || busy) return;
-    if (turnstile.status !== "ready") {
-      setErr(turnstile.message || "Security verification is not ready. Refresh the page and try again.");
+    if (verification.status !== "ready") {
+      setErr(verification.message || "Security verification is not ready. Refresh the page and try again.");
       return;
     }
     setBusy(true);
@@ -33,18 +33,32 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
     clearClientIssue("account", pendingIssue);
     reportClientIssue("account", pendingIssue);
     try {
-      const turnstileToken = await turnstile.requestToken();
       const authBody = mode === "register"
         ? { mode, name, username, password: pw, agree }
         : { mode, username, password: pw };
-      authBody["cf-turnstile-response"] = turnstileToken;
-      const response = await fetch("/api/auth", {
-        method: "POST",
-        cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(authBody),
-      });
-      const data = await response.json().catch(() => ({}));
+      const sendAuth = async credential => {
+        const body = { ...authBody };
+        if (credential.provider === "turnstile") body["cf-turnstile-response"] = credential.token;
+        else {
+          body["nish-auth-challenge"] = credential.challenge;
+          body["nish-auth-proof"] = credential.proof;
+        }
+        const response = await fetch("/api/auth", {
+          method: "POST",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        return { response, data: await response.json().catch(() => ({})) };
+      };
+
+      let credential = await verification.requestToken();
+      let result = await sendAuth(credential);
+      if (!result.response.ok && result.data.code === "TURNSTILE_UNAVAILABLE" && credential.provider === "turnstile") {
+        credential = await verification.requestFallbackToken({ forceFresh: true });
+        result = await sendAuth(credential);
+      }
+      const { response, data } = result;
       if (response.ok) {
         clearClientIssue("account", pendingIssue);
         clearClientIssue("account", "session_unavailable");
@@ -64,7 +78,7 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
       const isVerificationError = caught instanceof Error && /security verification/i.test(caught.message);
       setErr(isVerificationError ? caught.message : "Could not reach the account service. Please try again.");
     } finally {
-      turnstile.reset();
+      verification.reset();
       setBusy(false);
     }
   }
@@ -77,8 +91,8 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
       <p>{mode === "register" ? "One shared Nish Productions account for the services your account is allowed to use." : "Sign in to continue to your requested Nish Productions page."}</p>
     </header>
     {!configured && <p className="warn" role="status">Service setup is in progress — please try again shortly.</p>}
-    <div ref={turnstile.containerRef} className="account-portal-turnstile-mount" />
-    {turnstile.status !== "ready" && <p className={turnstile.status === "error" ? "warn" : "turnstile-verification-status"} role={turnstile.status === "error" ? "alert" : "status"}>{turnstile.message}</p>}
+    <div ref={verification.containerRef} className="account-portal-turnstile-mount" />
+    {(verification.status !== "ready" || verification.provider === "proof-of-work") && <p className={verification.status === "error" ? "warn" : "turnstile-verification-status"} role={verification.status === "error" ? "alert" : "status"}>{verification.message}</p>}
     {mode === "register" && <label className="account-portal-field" htmlFor="account-display-name">Display name
       <input id="account-display-name" required minLength={2} maxLength={60} value={name} onChange={event => setName(event.target.value)} placeholder="Your name" autoComplete="name" />
     </label>}
@@ -92,14 +106,14 @@ export default function Login({ configured, adSlot = null, initialMode = "login"
       <span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a> and <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a></span></label>}
     {mode === "register" && <p className="account-portal-security-note">New accounts use the standard member role. Cloud Phone and Nish Chat are administrator-only; Nish AI Chat remains available to signed-in accounts.</p>}
     {err && <p className="err" role="alert">{err}</p>}
-    <button className="primary account-portal-submit" disabled={!configured || busy || turnstile.status !== "ready" || (mode === "register" && !agree)}>
+    <button className="primary account-portal-submit" disabled={!configured || busy || verification.status !== "ready" || (mode === "register" && !agree)}>
       {busy ? "Please wait…" : mode === "register" ? "Create account" : "Sign in"}
     </button>
     <p className="switch">{mode === "register"
       ? <>Already have an account? <a href={`${authBase}/login${nextQuery}`}>Sign in</a></>
       : <>New to Nish Productions? <a href={`${authBase}/signup${nextQuery}`}>Create account</a></>}</p>
     <p className="tiny">🔒 Sessions use HttpOnly cookies and protected services verify your role on the server. Use a unique, strong administrator password and never share it.</p>
-    <p className="tiny turnstile-verification-note">Invisible bot verification is provided by Cloudflare Turnstile. Cloudflare may process your IP address and browser or device signals to check for automated requests. See <a href="/terms">our Terms of Service</a> and <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noreferrer">Cloudflare’s Privacy Policy</a>.</p>
+    <p className="tiny turnstile-verification-note">Cloudflare Turnstile is used when available. If it cannot load or Cloudflare’s verification service is unavailable, a short proof-of-work check runs in your browser and is validated by this site without contacting another verification provider. When Turnstile is active, Cloudflare may process your IP address and browser or device signals. See <a href="/terms">our Terms of Service</a> and <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noreferrer">Cloudflare’s Privacy Policy</a>.</p>
     <p className="tiny"><a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Policy</a></p>
     <p className="tiny"><a href="/home">← Nish Productions home</a></p>
   </form>;

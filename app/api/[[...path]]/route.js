@@ -27,6 +27,7 @@ import { dispatchGoogleWorkspaceRequest } from "../../../functions/api/google.js
 import { dispatchAutoPingerRequest } from "../../../functions/api/autopinger.js";
 import { onRequestGet as serviceStatusGet } from "../../../functions/api/service-status.js";
 import { onRequestGet as turnstileSiteKeyGet } from "../../../functions/api/turnstile/site-key.js";
+import { onRequestGet as authChallengeGet } from "../../../functions/api/auth/challenge.js";
 import { after } from "next/server.js";
 import { accountLookupOutcome } from "../../../functions/_lib/auth.js";
 import { classifyBackendApiPath, reportServerIssue, resolveServerIssue } from "../../../functions/_lib/server-issue-feed.js";
@@ -83,6 +84,9 @@ async function dispatch(request, context, method) {
   }
   if (parts.length === 2 && parts[0] === "turnstile" && parts[1] === "site-key" && method === "GET") {
     return turnstileSiteKeyGet({ request, env });
+  }
+  if (parts.length === 2 && parts[0] === "auth" && parts[1] === "challenge" && method === "GET") {
+    return authChallengeGet({ request, env });
   }
   if (parts.length === 1 && parts[0] === "auth" && method === "POST") {
     return authPost({ request, env });

@@ -29,6 +29,15 @@ function secret(env) {
   return createHmac("sha256", connectionKey).update("nish-session-signing-v1", "utf8").digest("hex");
 }
 export const sessionSecretConfigured = env => Boolean(secret(env));
+
+/** Derive a purpose-specific signing key without exposing the session secret. */
+export function deriveSessionSubkey(env, purpose) {
+  const keyText = secret(env);
+  const label = String(purpose || "");
+  if (!keyText || !/^[a-z0-9-]{1,64}$/.test(label)) return null;
+  return createHmac("sha256", keyText).update(`nish-session-subkey-v1:${label}`, "utf8").digest();
+}
+
 async function hmacKey(value) {
   return crypto.subtle.importKey("raw", encoder.encode(value), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
