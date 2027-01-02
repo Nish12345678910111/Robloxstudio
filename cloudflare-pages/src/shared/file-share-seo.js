@@ -36,7 +36,7 @@ export const FILE_SHARE_PAGE_META = Object.freeze({
         mainEntity: [
           { "@type": "Question", name: "How do I upload a file?", acceptedAnswer: { "@type": "Answer", text: "Sign in, select one or more files up to 45 MiB each, then choose one of the configured storage accounts." } },
           { "@type": "Question", name: "Do share links require a password?", acceptedAnswer: { "@type": "Answer", text: "Passwords are optional. Every share expires after 30 days, and its owner can revoke the link sooner." } },
-          { "@type": "Question", name: "Are file contents stored in Aiven?", acceptedAnswer: { "@type": "Answer", text: "No. File contents are stored by the selected provider. Aiven PostgreSQL stores ownership and sharing metadata only." } },
+          { "@type": "Question", name: "How are my files stored?", acceptedAnswer: { "@type": "Answer", text: "Files are stored securely through Nish File Share and managed from your signed-in account. Optional share links expire after 30 days and can be revoked by the owner." } },
         ],
       },
     ],

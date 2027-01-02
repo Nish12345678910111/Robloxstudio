@@ -32,11 +32,7 @@ function formatDate(value) {
 function fileServerLabel(file, servers) {
   const key = String(file?.providerKey || "");
   const serverIndex = servers.findIndex(server => server.key === key);
-  if (serverIndex >= 0) return `Server ${serverIndex + 1} · ${servers[serverIndex].label}`;
-  const provider = String(file?.provider || "");
-  const providerName = provider === "buzzheavier" ? "BuzzHeavier" : "GoFile.io";
-  const defaultKey = provider === "buzzheavier" ? "buzzheavier" : "gofile.io";
-  return `${providerName}${key && key !== defaultKey ? ` · ${key}` : ""}`;
+  return serverIndex >= 0 ? `Server ${serverIndex + 1}` : "Storage server";
 }
 
 function shareHref(id) {
@@ -126,7 +122,7 @@ function UploadControls({ onUpload, busy, status, servers, serverStatus }) {
     </div>}
     <div className="file-share-servers" aria-label="Choose a storage destination">
       {servers.map((server, index) => <button key={server.key} className="file-share-server-button" type="button" disabled={busy || !files.length} onClick={() => onUpload(files, server)}>
-        <span className="file-share-server-number">Server {index + 1}</span><span>{server.label}</span>
+        <span className="file-share-server-number">{server.label || `Server ${index + 1}`}</span>
       </button>)}
       {!servers.length && serverStatus === "loading" && <p className="file-share-muted" role="status">Loading configured storage accounts…</p>}
       {!servers.length && serverStatus === "ready" && <p className="file-share-error" role="status">No storage keys are configured. Add provider entries to FILE_SHARE_API_KEYS in Vercel.</p>}
@@ -287,7 +283,7 @@ function OwnerWorkspace() {
       <p className="file-share-eyebrow">PRIVATE STORAGE · PUBLIC LINKS ON YOUR TERMS</p>
       <h1>File Share</h1>
       <p>Your files stay in the storage account you choose. Create optional-password links that expire after 30 days, revoke links any time, and delete files when you are done.</p>
-      <div className="file-share-proof"><span>Signed-in uploads</span><span>One server per upload</span><span>45 MiB per file</span><span>Metadata only in Aiven</span></div>
+      <div className="file-share-proof"><span>Signed-in uploads</span><span>One server per upload</span><span>45 MiB per file</span><span>Secure storage with Nish</span></div>
     </section>
     <div className="file-share-content">
       {loading && account.status === "checking" && <section className="file-share-panel" role="status"><span className="file-share-spinner" aria-hidden="true" /> Checking your account…</section>}
@@ -313,7 +309,7 @@ function OwnerWorkspace() {
           </div>}
         </section>
       </>}
-      <aside className="file-share-privacy"><strong>Storage and privacy</strong><span>File bytes are sent to the selected provider through the signed-in server path. Aiven PostgreSQL stores ownership and sharing metadata only; it does not store file contents or plaintext share passwords.</span></aside>
+      <aside className="file-share-privacy"><strong>Storage and privacy</strong><span>Your files are stored securely through Nish File Share and managed from your account. They stay private unless you create a share link; share passwords are never stored in plaintext.</span></aside>
       <aside className="file-share-privacy"><strong>Live telemetry</strong><span>File Share page activity appears as aggregate active-session and visit counts in the Live Telemetry dashboard. It is separate from file processing and excludes file names, share links, passwords, and file bytes.</span></aside>
     </div>
     <footer className="file-share-footer"><a href="/home">Nish Productions</a><LegalPolicyLinks /></footer>

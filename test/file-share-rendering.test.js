@@ -7,16 +7,17 @@ import { FILE_SHARE_PUBLIC_META } from "../cloudflare-pages/src/shared/file-shar
 const read = path => readFile(new URL(path, import.meta.url), "utf8");
 
 test("File Share UI exposes configured storage destinations, signed-in upload flow, and share controls", async () => {
-  const [page, routes, middleware, api, nextConfig, service] = await Promise.all([
+  const [page, routes, middleware, api, nextConfig, service, shareSeo] = await Promise.all([
     read("../cloudflare-pages/src/shared/FileSharePage.jsx"),
     read("../cloudflare-pages/src/main.jsx"),
     read("../functions/_middleware.js"),
     read("../app/api/[[...path]]/route.js"),
     read("../next.config.mjs"),
     read("../functions/_lib/file-share.js"),
+    read("../cloudflare-pages/src/shared/file-share-seo.js"),
   ]);
   assert.match(page, /servers\.map\(\(server, index\)/);
-  assert.match(page, /Server \{index \+ 1\}/);
+  assert.match(page, /server\.label \|\| `Server \$\{index \+ 1\}`/);
   assert.match(page, /\{server\.label\}/);
   assert.match(page, /providerKey: server\.key/);
   assert.match(page, /FILE_SHARE_API_KEYS/);
@@ -34,9 +35,11 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(nextConfig, /source: "\/api\/file-share\/files\/:fileId\/download"/);
   assert.match(nextConfig, /sandbox; default-src 'none'/);
   assert.match(page, /Password protected|optional-password/);
-  assert.match(page, /Metadata only in Aiven/);
+  assert.match(page, /Secure storage with Nish/);
+  assert.match(page, /Your files are stored securely through Nish File Share/);
   assert.match(page, /aggregate active-session and visit counts in the Live Telemetry dashboard/);
-  assert.doesNotMatch(page, /BUZZHEAVIER_ACCOUNT_ID|GOFILE_TOKEN/);
+  assert.doesNotMatch(page, /\bAiven\b|BuzzHeavier|GoFile\.io|BUZZHEAVIER_ACCOUNT_ID|GOFILE_TOKEN/);
+  assert.doesNotMatch(shareSeo, /\bAiven\b/);
   assert.ok(routes.includes("fileShareMatch = path.match("));
   assert.ok(routes.includes("[A-Za-z0-9_-]{24}"));
   assert.ok(routes.includes("/nish1"));

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   createFileShareHandlers,
   createFileShareStorage,
+  encryptFileShareProviderUrl,
   FILE_SHARE_MAX_FILE_BYTES,
   FILE_SHARE_SHARE_TTL_MS,
   FILE_SHARE_UPLOAD_CHUNK_BYTES,
@@ -301,8 +302,8 @@ test("FILE_SHARE_API_KEYS accepts repeatable named aliases without exposing secr
   assert.equal(parsed[1].token, "bh-token-0002");
   const servers = getFileShareConfiguredServers({ FILE_SHARE_API_KEYS: raw });
   assert.deepEqual(servers.map(({ key, provider }) => ({ key, provider })), parsed.map(({ key, provider }) => ({ key, provider })));
-  assert.match(servers[2].label, /GoFile\.io/);
-  assert.doesNotMatch(JSON.stringify(servers), /bh-token|gofile-token/);
+  assert.deepEqual(servers.map(server => server.label), ["Server 1", "Server 2", "Server 3", "Server 4"]);
+  assert.doesNotMatch(JSON.stringify(servers.map(server => server.label)), /buzzheavier|gofile\.io|bh-token|gofile-token/i);
   assert.equal(parseFileShareApiKeys("buzzheavier=short").length, 0);
   const named = parseFileShareApiKeys("buzzheavier-work=bh-work-token-01,gofile.io-backup=gofile-backup-token-01");
   assert.deepEqual(named.map(({ key, provider }) => ({ key, provider })), [
@@ -407,6 +408,21 @@ test("uploads complete as logical files, list their selected key, and public lin
   assert.equal(download.status, 200);
   assert.match(download.headers.get("content-disposition"), /filename="report.txt"/);
   assert.deepEqual(new Uint8Array(await download.arrayBuffer()), bytes);
+});
+
+test("public downloads report a sanitized provider failure before opening a broken response stream", async () => {
+  const state = createTestHandlers();
+  const { file } = await createCompletedFile(state);
+  const created = await jsonResult(await state.handlers.dispatch(requestFor(`/files/${file.id}/shares`, {
+    method: "POST", body: {},
+  }), TEST_ENV, ["files", file.id, "shares"], "POST"));
+  state.storage.downloadChunk = async () => { throw new Error("provider response included a secret URL"); };
+
+  const result = await jsonResult(await state.handlers.dispatch(requestFor(`/shares/${created.data.share.id}/download`),
+    TEST_ENV, ["shares", created.data.share.id, "download"], "GET"));
+  assert.equal(result.response.status, 502);
+  assert.equal(result.data.code, "FILE_SHARE_PROVIDER_UNAVAILABLE");
+  assert.doesNotMatch(JSON.stringify(result.data), /secret URL|buzzheavier|gofile/i);
 });
 
 test("owner file downloads authenticate ownership and stream verified bytes through the provider adapter", async () => {
@@ -575,6 +591,37 @@ test("GoFile uses the documented account token, private folders, official upload
   const accountRequests = calls.filter(call => ["api.gofile.io", "upload.gofile.io"].includes(new URL(call.url).hostname));
   assert.ok(accountRequests.length >= 6);
   assert.ok(accountRequests.every(call => call.headers.get("authorization") === `Bearer ${selectedToken}`));
+});
+
+test("GoFile downloads replace expired private direct links through the authenticated provider API", async () => {
+  const bytes = new TextEncoder().encode("refreshed GoFile bytes");
+  const calls = [];
+  const token = "gofile-refresh-account-token";
+  const env = { FILE_SHARE_API_KEYS: `gofile.io=${token}`, DATABASE_CONNECTION_KEY: DB_KEY };
+  const freshDirectUrl = "https://store.gofile.io/download/refreshed-object?secret=fresh";
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers || {});
+    calls.push({ url: url.href, method: init.method || "GET", headers });
+    if (url.hostname === "store.gofile.io" && url.pathname === "/download/stale-object") {
+      return new Response(null, { status: 403 });
+    }
+    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/stored-object-01/directlinks") {
+      assert.equal(init.method, "POST");
+      assert.equal(headers.get("authorization"), `Bearer ${token}`);
+      return Response.json({ status: "ok", data: { directLink: { id: "fresh-direct-link", url: freshDirectUrl } } });
+    }
+    if (url.hostname === "store.gofile.io" && url.pathname === "/download/refreshed-object") return new Response(bytes);
+    throw new Error(`Unexpected mock request: ${url.href}`);
+  };
+  const storage = createFileShareStorage({ fetchImpl });
+  const directUrlCipher = encryptFileShareProviderUrl("https://store.gofile.io/download/stale-object?secret=expired", env);
+  const downloaded = await storage.downloadChunk("gofile", "gofile.io", {
+    providerId: "stored-object-01", byteSize: bytes.byteLength, directUrlCipher,
+  }, env);
+  assert.deepEqual(downloaded, bytes);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.some(call => call.url.startsWith("https://api.gofile.io/contents/stored-object-01/directlinks")));
 });
 
 test("GoFile error-notPremium envelopes are recognized as a direct-link capability requirement", async () => {
