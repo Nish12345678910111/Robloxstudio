@@ -634,6 +634,132 @@ test("GoFile uses the documented account token, private folders, official upload
   assert.ok(accountRequests.every(call => call.headers.get("authorization") === `Bearer ${selectedToken}`));
 });
 
+test("Server 2 GoFile upload survives provider rate limits, completes one private file, and downloads its verified bytes", async () => {
+  const bytes = new TextEncoder().encode("%PDF-1.7\nprivate Server 2 PDF fixture\n");
+  const calls = [];
+  const waits = [];
+  const token = "gofile-second-account-token";
+  const env = {
+    FILE_SHARE_API_KEYS: `buzzheavier=buzz-primary-account-token,gofile.io2=${token}`,
+    DATABASE_CONNECTION_KEY: DB_KEY,
+  };
+  let uploadAttempts = 0;
+  let directLinkAttempts = 0;
+  const directUrl = "https://store.gofile.io/download/direct/direct-link-02/part.pdf";
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers || {});
+    calls.push({ url: url.href, method: init.method || "GET", headers, body: init.body });
+    if (url.pathname === "/accounts/getid") return Response.json({ status: "ok", data: { id: "account-id-02" } });
+    if (url.pathname === "/accounts/account-id-02") return Response.json({ status: "ok", data: { rootFolder: "root-folder-02" } });
+    if (url.pathname === "/contents/createFolder") {
+      assert.equal(headers.get("authorization"), `Bearer ${token}`);
+      return Response.json({ status: "ok", data: { id: "private-folder-02" } });
+    }
+    if (url.hostname === "upload.gofile.io" && url.pathname === "/uploadfile") {
+      uploadAttempts++;
+      assert.equal(headers.get("authorization"), `Bearer ${token}`);
+      assert.equal(init.body.get("folderId"), "private-folder-02");
+      assert.match(init.body.get("file").name, /^nish-[0-9a-f-]{36}-chunk-00\.bin$/i);
+      if (uploadAttempts === 1) {
+        return Response.json({ status: "error-rateLimit" }, { status: 200 });
+      }
+      return Response.json({ status: "ok", data: { id: "stored-server2-file-02" } });
+    }
+    if (url.pathname === "/contents/stored-server2-file-02/directlinks") {
+      directLinkAttempts++;
+      assert.equal(headers.get("authorization"), `Bearer ${token}`);
+      if (directLinkAttempts === 1) {
+        return Response.json({ status: "error-rateLimit" }, { status: 429, headers: { "retry-after": "0" } });
+      }
+      return Response.json({ status: "ok", data: { id: "direct-link-id-02", directLink: directUrl } });
+    }
+    if (url.hostname === "store.gofile.io" && url.pathname === "/download/direct/direct-link-02/part.pdf") return new Response(bytes);
+    throw new Error(`Unexpected mock request: ${url.href} ${init.method || "GET"}`);
+  };
+
+  const repository = memoryRepository();
+  const storage = createFileShareStorage({
+    repository,
+    fetchImpl,
+    sleepImpl: async milliseconds => waits.push(milliseconds),
+  });
+  const state = createTestHandlers({ repository, storage });
+  const started = await jsonResult(await state.handlers.dispatch(requestFor("/uploads", {
+    method: "POST",
+    body: {
+      provider: "gofile",
+      providerKey: "gofile.io2",
+      filename: "Scan documents20261231_173836.pdf",
+      size: bytes.byteLength,
+      contentType: "application/pdf",
+    },
+  }), env, ["uploads"], "POST"));
+  assert.equal(started.response.status, 201);
+  const uploadId = started.data.upload.id;
+  assert.equal(repository.uploads.get(uploadId).provider_key, "gofile.io2");
+
+  const chunk = await jsonResult(await state.handlers.dispatch(requestFor(`/uploads/${uploadId}/chunks/0`, {
+    method: "PUT",
+    body: bytes,
+    contentType: "application/octet-stream",
+  }), env, ["uploads", uploadId, "chunks", "0"], "PUT"));
+  assert.equal(chunk.response.status, 200);
+  assert.deepEqual(chunk.data, { ok: true, index: 0, alreadyStored: false });
+
+  const completed = await jsonResult(await state.handlers.dispatch(requestFor(`/uploads/${uploadId}/complete`, {
+    method: "POST",
+    body: {},
+  }), env, ["uploads", uploadId, "complete"], "POST"));
+  assert.equal(completed.response.status, 201);
+  assert.equal(completed.data.file.provider, "gofile");
+  assert.equal(completed.data.file.providerKey, "gofile.io2");
+  assert.equal(repository.uploads.size, 0);
+  assert.equal(repository.files.size, 1);
+  assert.equal(uploadAttempts, 2);
+  assert.equal(directLinkAttempts, 2);
+  assert.deepEqual(waits, [250, 100]);
+
+  const privateDownload = await state.handlers.dispatch(requestFor(`/files/${completed.data.file.id}/download`), env, ["files", completed.data.file.id, "download"], "GET");
+  assert.equal(privateDownload.status, 200);
+  assert.equal(privateDownload.headers.get("content-type"), "application/pdf");
+  assert.deepEqual(new Uint8Array(await privateDownload.arrayBuffer()), bytes);
+  assert.equal(calls.some(call => new URL(call.url).hostname.includes("buzzheavier.com")), false);
+  assert.ok(calls.filter(call => ["api.gofile.io", "upload.gofile.io"].includes(new URL(call.url).hostname))
+    .every(call => call.headers.get("authorization") === `Bearer ${token}`));
+});
+
+test("GoFile provider quota errors are explicit and do not become generic part-upload failures", async () => {
+  const env = { FILE_SHARE_API_KEYS: "gofile.io=gofile-account-token-example", DATABASE_CONNECTION_KEY: DB_KEY };
+  let uploaded = false;
+  const fetchImpl = async input => {
+    const url = new URL(input);
+    if (url.pathname === "/accounts/getid") return Response.json({ status: "ok", data: { id: "account-id-quota" } });
+    if (url.pathname === "/accounts/account-id-quota") return Response.json({ status: "ok", data: { rootFolder: "root-folder-quota" } });
+    if (url.pathname === "/contents/createFolder") return Response.json({ status: "ok", data: { id: "private-folder-quota" } });
+    if (url.hostname === "upload.gofile.io" && url.pathname === "/uploadfile") {
+      uploaded = true;
+      return Response.json({ status: "error-limits" }, { status: 403 });
+    }
+    throw new Error(`Unexpected mock request: ${url.href}`);
+  };
+  const repository = memoryRepository();
+  const storage = createFileShareStorage({ repository, fetchImpl });
+  const state = createTestHandlers({ repository, storage });
+  const started = await jsonResult(await state.handlers.dispatch(requestFor("/uploads", {
+    method: "POST", body: { provider: "gofile", providerKey: "gofile.io", filename: "quota.txt", size: 13 },
+  }), env, ["uploads"], "POST"));
+  assert.equal(started.response.status, 201);
+  const uploadId = started.data.upload.id;
+  const result = await jsonResult(await state.handlers.dispatch(requestFor(`/uploads/${uploadId}/chunks/0`, {
+    method: "PUT", body: new TextEncoder().encode("quota reached"), contentType: "application/octet-stream",
+  }), env, ["uploads", uploadId, "chunks", "0"], "PUT"));
+  assert.equal(result.response.status, 502);
+  assert.equal(result.data.code, "FILE_SHARE_PROVIDER_QUOTA");
+  assert.match(result.data.error, /provider storage or file-count limit/i);
+  assert.equal(uploaded, true);
+});
+
 test("GoFile downloads replace expired private direct links through the authenticated provider API", async () => {
   const bytes = new TextEncoder().encode("refreshed GoFile bytes");
   const calls = [];

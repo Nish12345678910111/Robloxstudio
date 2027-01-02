@@ -3,6 +3,7 @@ import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import { usePageMeta } from "./usePageMeta.js";
 import { FILE_SHARE_PAGE_META, FILE_SHARE_PUBLIC_META } from "./file-share-seo.js";
 import { downloadAndSaveFile } from "./file-share-download.js";
+import { uploadFileShareChunk } from "./file-share-upload.js";
 import "./file-share.css";
 
 const API = "/api/file-share";
@@ -208,12 +209,8 @@ function OwnerWorkspace() {
             const start = index * CHUNK_BYTES;
             const chunk = file.slice(start, Math.min(file.size, start + CHUNK_BYTES));
             setProgress(`Uploading ${file.name} · part ${index + 1} of ${totalChunks}`);
-            const response = await fetch(`${API}/uploads/${uploadId}/chunks/${index}`, {
-              method: "PUT",
-              headers: { "content-type": "application/octet-stream" },
-              body: chunk,
-              cache: "no-store",
-              credentials: "same-origin",
+            const response = await uploadFileShareChunk(`${API}/uploads/${uploadId}/chunks/${index}`, chunk, {
+              onRetry: retry => setProgress(`Retrying ${file.name} · part ${index + 1} of ${totalChunks} (attempt ${retry + 1} of 3)`),
             });
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(errorMessage(response, data, `Could not upload part ${index + 1} of ${file.name}.`));
