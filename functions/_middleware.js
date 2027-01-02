@@ -34,6 +34,16 @@ const FILE_SHARE_DOWNLOAD_CHUNK_HEADERS = Object.freeze({
   totalSize: "x-nish-file-share-total-size",
 });
 const FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE = "This file is temporarily unavailable. Please try again shortly.";
+const FILE_SHARE_DOWNLOAD_SAFE_ERROR_COPY = new Map([
+  ["FILE_SHARE_PROVIDER_UNAVAILABLE", "The storage server could not retrieve this file. Please try again shortly, or contact the site owner if it continues."],
+  ["FILE_SHARE_PROVIDER_CAPABILITY", "The storage server cannot provide a direct download for this file. Please contact the site owner."],
+  ["FILE_SHARE_PROVIDER_NOT_CONFIGURED", "The storage account for this file is not configured. Please contact the site owner."],
+  ["FILE_SHARE_FILE_UNAVAILABLE", "This file is not ready for download. Refresh File Share or contact the site owner."],
+  ["FILE_SHARE_ACCOUNT_UNAVAILABLE", "Account verification is temporarily unavailable. Please try again shortly."],
+  ["FILE_SHARE_UNAVAILABLE", "File Share is temporarily unavailable. Please try again shortly."],
+  ["FILE_SHARE_SIGNING_NOT_CONFIGURED", "File Share could not verify this request. Please try again shortly."],
+  ["ACCOUNT_CHECK_UNAVAILABLE", "Account verification is temporarily unavailable. Please try again shortly."],
+]);
 const PRESENCE_MAX_REQUEST_BYTES = 2_048;
 const DEFAULT_API_BODY_MAX_REQUEST_BYTES = 16 * 1024;
 const VERCEL_APPROVAL_MAX_REQUEST_BYTES = 96 * 1024;
@@ -348,7 +358,7 @@ function safeFileShareErrorMessage(value) {
 }
 
 async function fileShareDownloadErrorResponse(response) {
-  if (!response || response.status < 400 || response.status >= 500) {
+  if (!response || response.status < 400 || response.status > 599) {
     try { await response?.body?.cancel(); } catch {}
     return fileShareDownloadFailure();
   }
@@ -362,8 +372,11 @@ async function fileShareDownloadErrorResponse(response) {
     try { await response.body?.cancel(); } catch {}
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fileShareDownloadFailure();
-  const error = safeFileShareErrorMessage(payload.error);
-  const code = /^[A-Z0-9_]{1,96}$/.test(String(payload.code || "")) ? String(payload.code) : "FILE_SHARE_DOWNLOAD_FAILED";
+  const suppliedCode = String(payload.code || "");
+  const code = /^[A-Z0-9_]{1,96}$/.test(suppliedCode) ? suppliedCode : "FILE_SHARE_DOWNLOAD_FAILED";
+  const safeServerCopy = response.status >= 500 ? FILE_SHARE_DOWNLOAD_SAFE_ERROR_COPY.get(code) : "";
+  if (response.status >= 500 && !safeServerCopy) return fileShareDownloadFailure();
+  const error = safeServerCopy || safeFileShareErrorMessage(payload.error);
   return json({ ok: false, error, code }, response.status, { "cache-control": "private, no-store, max-age=0" });
 }
 

@@ -171,6 +171,42 @@ test("public download upstream failures are sanitized and never expose a Vercel 
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("owner Open file and Download paths preserve a safe provider failure reason", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const path of [
+      `/api/file-share/files/${UPLOAD_ID}/download?inline=1`,
+      `/api/file-share/files/${UPLOAD_ID}/download`,
+    ]) {
+      globalThis.fetch = async request => {
+        const url = new URL(request.url);
+        assert.equal(url.pathname, `/api/file-share/files/${UPLOAD_ID}/download`);
+        assert.equal(url.searchParams.get("inline"), path.includes("inline=1") ? "1" : null);
+        assert.equal(url.searchParams.get("chunk"), "0");
+        assert.equal(request.headers.get("cookie"), "ncp_session=owner-session");
+        return Response.json({
+          ok: false,
+          error: "The selected storage server could not complete that action. Visit https://gofile.io to retry.",
+          code: "FILE_SHARE_PROVIDER_UNAVAILABLE",
+        }, { status: 502 });
+      };
+      const response = await onRequest({
+        request: fileDownloadRequest(path, { cookie: "ncp_session=owner-session" }),
+        env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+        next: async () => new Response("unexpected Pages handler"),
+      });
+      assert.equal(response.status, 502);
+      assert.equal(response.headers.get("location"), null);
+      assert.equal(response.headers.get("server"), null);
+      assert.deepEqual(await response.json(), {
+        ok: false,
+        error: "The storage server could not retrieve this file. Please try again shortly, or contact the site owner if it continues.",
+        code: "FILE_SHARE_PROVIDER_UNAVAILABLE",
+      });
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("non-production Pages builds fail closed and never execute File Share handlers", async () => {
   let nextCalled = false;
   const response = await onRequest({

@@ -427,13 +427,9 @@ function allowedProviderHost(hostname, base) {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-async function safeProviderFetch(fetchImpl, initialUrl, baseDomain, options = {}) {
-  let url;
-  try { url = new URL(initialUrl); } catch { throw new ProviderFault("unknown"); }
-  for (let attempt = 0; attempt <= 5; attempt++) {
-    if (url.protocol !== "https:" || url.username || url.password || url.port || !allowedProviderHost(url.hostname, baseDomain)) {
-      throw new ProviderFault("unknown");
-    }
+async function fetchProviderDownloadResponse(fetchImpl, url, options = {}) {
+  let retries = 0;
+  while (true) {
     let response;
     try {
       response = await fetchImpl(url, {
@@ -441,11 +437,38 @@ async function safeProviderFetch(fetchImpl, initialUrl, baseDomain, options = {}
         redirect: "manual",
         signal: AbortSignal.timeout(FILE_SHARE_PROVIDER_TIMEOUT_MS),
       });
-    } catch { throw new ProviderFault("unknown"); }
+    } catch (error) {
+      if (retries >= 1) throw error;
+      retries++;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      continue;
+    }
+    if ([429, 500, 502, 503, 504].includes(response.status) && retries < 1) {
+      try { await response.body?.cancel(); } catch {}
+      retries++;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      continue;
+    }
+    return response;
+  }
+}
+
+async function safeProviderFetch(fetchImpl, initialUrl, baseDomain, options = {}) {
+  let url;
+  try { url = new URL(initialUrl); } catch { throw new ProviderFault("unknown"); }
+  let redirects = 0;
+  while (redirects <= 5) {
+    if (url.protocol !== "https:" || url.username || url.password || url.port || !allowedProviderHost(url.hostname, baseDomain)) {
+      throw new ProviderFault("unknown");
+    }
+    let response;
+    try { response = await fetchProviderDownloadResponse(fetchImpl, url, options); }
+    catch { throw new ProviderFault("unknown"); }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
-      if (!location || attempt === 5) throw new ProviderFault("unknown");
+      if (!location || redirects >= 5) throw new ProviderFault("unknown");
       try { url = new URL(location, url); } catch { throw new ProviderFault("unknown"); }
+      redirects++;
       continue;
     }
     return response;
@@ -604,7 +627,7 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
     const pageUrl = `${BUZZHEAVIER_DOWNLOAD_BASE}/${encodeURIComponent(id)}`;
     let head;
     try {
-      head = await fetchImpl(`${pageUrl}/download`, {
+      head = await fetchProviderDownloadResponse(fetchImpl, `${pageUrl}/download`, {
         method: "HEAD",
         headers: {
           "hx-current-url": pageUrl,
@@ -612,8 +635,6 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
           referer: pageUrl,
           "user-agent": "Mozilla/5.0 (compatible; NishFileShare/1.0)",
         },
-        redirect: "manual",
-        signal: AbortSignal.timeout(FILE_SHARE_PROVIDER_TIMEOUT_MS),
       });
     } catch { throw new ProviderFault("buzzheavier"); }
     if (!head.ok) throw new ProviderFault("buzzheavier");
@@ -628,16 +649,28 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
   }
 
   async function goFileDownload(chunk, providerKey, env) {
+    const readVerifiedDirectLink = async url => {
+      const response = await safeProviderFetch(fetchImpl, url, "gofile.io", { method: "GET" });
+      const bytes = await readLimitedProviderBytes(response, Number(chunk.byteSize));
+      const expectedHash = String(chunk.sha256 || "").toLowerCase();
+      if (bytes.byteLength !== Number(chunk.byteSize)
+        || (expectedHash && (!/^[a-f0-9]{64}$/.test(expectedHash)
+          || createHash("sha256").update(bytes).digest("hex") !== expectedHash))) {
+        throw new ProviderFault("gofile");
+      }
+      return bytes;
+    };
+
     try {
       const direct = decryptFileShareProviderUrl(chunk.directUrlCipher, env);
-      const response = await safeProviderFetch(fetchImpl, direct.href, "gofile.io", { method: "GET" });
-      return await readLimitedProviderBytes(response, Number(chunk.byteSize));
+      return await readVerifiedDirectLink(direct.href);
     } catch (error) {
       if (error instanceof FileShareFault) throw error;
     }
 
-    // Provider direct links can expire while a Nish share is still valid. Refresh
-    // through the authenticated provider API; never send the refreshed URL to the browser.
+    // A stale GoFile direct link can return a 200 HTML/empty response instead
+    // of an HTTP error. Verify the exact chunk before accepting it so those
+    // responses also trigger a fresh authenticated provider link.
     const providerId = safeProviderId(chunk.providerId);
     const token = providerCredential("gofile", providerKey, env);
     const refreshedLinks = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/contents/${encodeURIComponent(providerId)}/directlinks`, {
@@ -647,8 +680,7 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
     });
     const refreshed = goFileDirectLinkDetails(refreshedLinks);
     if (!refreshed.url) throw new ProviderFault("gofile", true);
-    const response = await safeProviderFetch(fetchImpl, refreshed.url, "gofile.io", { method: "GET" });
-    return readLimitedProviderBytes(response, Number(chunk.byteSize));
+    return readVerifiedDirectLink(refreshed.url);
   }
 
   async function downloadChunk(provider, providerKey, chunk, env) {
