@@ -280,7 +280,7 @@ function OwnerWorkspace() {
     setDownloadBusyId(file.id);
     setError("");
     try {
-      await downloadAndSaveFile(`${API}/files/${encodeURIComponent(file.id)}/download`, file.filename);
+      await downloadAndSaveFile(`${API}/files/${encodeURIComponent(file.id)}/download`, file.filename, { expectedSize: file.size });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "This file could not be downloaded right now. Please try again shortly.");
     } finally {
@@ -370,7 +370,7 @@ function PublicSharedFile({ shareId }) {
     setDownloading(true);
     setError("");
     try {
-      await downloadAndSaveFile(`${API}/shares/${encodeURIComponent(shareId)}/download`, share.filename);
+      await downloadAndSaveFile(`${API}/shares/${encodeURIComponent(shareId)}/download`, share.filename, { expectedSize: share.size });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "This file could not be downloaded right now. Please try again shortly.");
     } finally {

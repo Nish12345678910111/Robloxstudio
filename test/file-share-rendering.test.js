@@ -34,6 +34,9 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(page, /"Download"/);
   assert.match(page, /"Download file"/);
   assert.match(page, /downloadAndSaveFile/);
+  assert.match(page, /expectedSize: file\.size/);
+  assert.match(page, /expectedSize: share\.size/);
+  assert.match(middleware, /proxyFileShareSingleDownloadChunk/);
   assert.ok(page.includes('finally {\n      setDownloadBusyId("");'));
   assert.ok(page.includes('finally {\n      setDownloading(false);'));
   assert.match(page, /Preparing your download/);
