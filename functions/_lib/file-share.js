@@ -67,12 +67,10 @@ export function parseFileShareApiKeys(value) {
 }
 
 export function getFileShareConfiguredServers(env) {
-  return parseFileShareApiKeys(env).map(({ key, provider }) => ({
+  return parseFileShareApiKeys(env).map(({ key, provider }, index) => ({
     key,
     provider,
-    label: key === (provider === "buzzheavier" ? "buzzheavier" : "gofile.io")
-      ? (provider === "buzzheavier" ? "BuzzHeavier" : "GoFile.io")
-      : `${provider === "buzzheavier" ? "BuzzHeavier" : "GoFile.io"} · ${key}`,
+    label: `Server ${index + 1}`,
   }));
 }
 
@@ -103,8 +101,8 @@ function apiErrorResponse(error) {
   if (error instanceof FileShareFault) return json({ ok: false, error: error.message, code: error.code }, error.status);
   if (error instanceof ProviderFault) {
     const message = error.capability
-      ? "GoFile direct links require a Premium account. Use a Premium GoFile key or choose a BuzzHeavier server."
-      : "The selected storage account could not complete that action. Check FILE_SHARE_API_KEYS or choose another configured server.";
+      ? "This storage server is not configured for direct downloads. Choose another server or ask the site owner to review its storage settings."
+      : "The selected storage server could not complete that action. Choose another server or ask the site owner to review its storage settings.";
     return json({ ok: false, error: message, code: error.capability ? "FILE_SHARE_PROVIDER_CAPABILITY" : "FILE_SHARE_PROVIDER_UNAVAILABLE" }, 502);
   }
   return json({ ok: false, error: "File Share is temporarily unavailable. Please try again shortly.", code: "FILE_SHARE_UNAVAILABLE" }, 503);
@@ -630,8 +628,26 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
   }
 
   async function goFileDownload(chunk, providerKey, env) {
-    const direct = decryptFileShareProviderUrl(chunk.directUrlCipher, env);
-    const response = await safeProviderFetch(fetchImpl, direct.href, "gofile.io", { method: "GET" });
+    try {
+      const direct = decryptFileShareProviderUrl(chunk.directUrlCipher, env);
+      const response = await safeProviderFetch(fetchImpl, direct.href, "gofile.io", { method: "GET" });
+      return await readLimitedProviderBytes(response, Number(chunk.byteSize));
+    } catch (error) {
+      if (error instanceof FileShareFault) throw error;
+    }
+
+    // Provider direct links can expire while a Nish share is still valid. Refresh
+    // through the authenticated provider API; never send the refreshed URL to the browser.
+    const providerId = safeProviderId(chunk.providerId);
+    const token = providerCredential("gofile", providerKey, env);
+    const refreshedLinks = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/contents/${encodeURIComponent(providerId)}/directlinks`, {
+      method: "POST",
+      token,
+      body: {},
+    });
+    const refreshed = goFileDirectLinkDetails(refreshedLinks);
+    if (!refreshed.url) throw new ProviderFault("gofile", true);
+    const response = await safeProviderFetch(fetchImpl, refreshed.url, "gofile.io", { method: "GET" });
     return readLimitedProviderBytes(response, Number(chunk.byteSize));
   }
 
@@ -699,21 +715,37 @@ export function createFileShareHandlers({
       || manifest.reduce((sum, chunk) => sum + Number(chunk.byteSize), 0) !== totalSize) {
       throw fault("This file is temporarily unavailable.", 503, "FILE_SHARE_FILE_UNAVAILABLE");
     }
-    let index = 0;
+    const downloadVerifiedChunk = async chunk => {
+      let bytes;
+      try {
+        bytes = await storageImpl.downloadChunk(String(record.provider), String(record.provider_key), chunk, env);
+      } catch (error) {
+        if (error instanceof FileShareFault || error instanceof ProviderFault) throw error;
+        throw new ProviderFault(String(record.provider));
+      }
+      if (!(bytes instanceof Uint8Array)) throw new ProviderFault(String(record.provider));
+      const actualHash = createHash("sha256").update(bytes).digest("hex");
+      if (bytes.byteLength !== Number(chunk.byteSize) || actualHash !== String(chunk.sha256)) {
+        throw new ProviderFault(String(record.provider));
+      }
+      return bytes;
+    };
+    // Fetch the first provider chunk before sending response headers. A provider
+    // failure can then return a safe API error instead of a broken partial download.
+    let firstBytes = await downloadVerifiedChunk(manifest[0]);
+    let index = 1;
     const stream = new ReadableStream({
       async pull(controller) {
+        if (firstBytes) {
+          const bytes = firstBytes;
+          firstBytes = null;
+          controller.enqueue(bytes);
+          return;
+        }
         if (index >= manifest.length) { controller.close(); return; }
         const chunk = manifest[index++];
-        try {
-          const bytes = await storageImpl.downloadChunk(String(record.provider), String(record.provider_key), chunk, env);
-          const actualHash = createHash("sha256").update(bytes).digest("hex");
-          if (bytes.byteLength !== Number(chunk.byteSize) || actualHash !== String(chunk.sha256)) {
-            throw new ProviderFault(String(record.provider));
-          }
-          controller.enqueue(bytes);
-        } catch {
-          controller.error(new Error("The provider object could not be read."));
-        }
+        try { controller.enqueue(await downloadVerifiedChunk(chunk)); }
+        catch { controller.error(new Error("The provider object could not be read.")); }
       },
     });
     const headers = {
