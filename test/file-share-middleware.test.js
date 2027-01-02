@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { onRequest } from "../functions/_middleware.js";
-import { FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES } from "../functions/_lib/file-limits.js";
+import { FILE_SHARE_UPLOAD_CHUNK_BYTES, FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES } from "../functions/_lib/file-limits.js";
 
 const UPLOAD_ID = "f9ca6b40-a761-4cce-9a94-0d4b2e7c6fc4";
 const RELAY_KEY = "middleware-file-share-key-that-is-more-than-32-bytes";
@@ -14,6 +14,30 @@ function uploadRequest(bytes) {
       "content-type": "application/octet-stream",
     },
     body: new Uint8Array(bytes),
+  });
+}
+
+function fileDownloadRequest(path, headers = {}) {
+  return new Request(`https://nish.example${path}`, {
+    method: "GET",
+    headers: { origin: "https://nish.example", ...headers },
+  });
+}
+
+function backendDownloadChunk(index, bytes, totalSize, chunkCount, {
+  disposition = 'attachment; filename="report.bin"',
+  contentType = "application/octet-stream",
+} = {}) {
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      "content-type": contentType,
+      "content-disposition": disposition,
+      "content-length": String(bytes.byteLength),
+      "x-nish-file-share-chunk-index": String(index),
+      "x-nish-file-share-chunk-count": String(chunkCount),
+      "x-nish-file-share-total-size": String(totalSize),
+    },
   });
 }
 
@@ -56,6 +80,94 @@ test("production Pages proxy rejects File Share chunks above the 3 MiB Vercel-sa
     assert.equal(called, false);
     const body = await response.json();
     assert.match(body.error, /3 MiB/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("production Pages assembles owner downloads from Vercel-safe chunks and returns only a Cloudflare-origin response", async () => {
+  const originalFetch = globalThis.fetch;
+  const firstBytes = new Uint8Array(FILE_SHARE_UPLOAD_CHUNK_BYTES).fill(0x31);
+  const lastBytes = new TextEncoder().encode("done");
+  const totalSize = firstBytes.byteLength + lastBytes.byteLength;
+  const forwarded = [];
+  try {
+    globalThis.fetch = async request => {
+      const url = new URL(request.url);
+      const chunkIndex = Number(url.searchParams.get("chunk"));
+      forwarded.push(request);
+      assert.equal(url.origin, "https://nishcloudphone.vercel.app");
+      assert.equal(url.pathname, `/api/file-share/files/${UPLOAD_ID}/download`);
+      assert.equal(url.searchParams.get("inline"), "1");
+      assert.equal(request.headers.get("cookie"), "ncp_session=owner-session");
+      assert.equal(request.headers.get("x-ncp-api-proxy"), "cloudflare-pages");
+      assert.equal(request.headers.get("x-database-connection-key"), RELAY_KEY);
+      assert.equal(request.headers.get("origin"), "https://nishcloudphone.vercel.app");
+      assert.equal(request.headers.get("range"), null);
+      assert.equal(request.redirect, "manual");
+      return backendDownloadChunk(chunkIndex, chunkIndex === 0 ? firstBytes : lastBytes, totalSize, 2, {
+        disposition: 'inline; filename="report.bin"',
+      });
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download?inline=1`, {
+        cookie: "ncp_session=owner-session",
+        range: "bytes=0-4",
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-length"), String(totalSize));
+    assert.match(response.headers.get("content-disposition"), /^inline;/);
+    assert.match(response.headers.get("content-security-policy"), /sandbox/);
+    assert.equal(response.headers.get("location"), null);
+    assert.equal(response.headers.get("x-nish-file-share-chunk-count"), null);
+    assert.equal(response.headers.get("x-vercel-id"), null);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assert.equal(bytes.byteLength, totalSize);
+    assert.deepEqual(bytes.slice(0, 4), firstBytes.slice(0, 4));
+    assert.deepEqual(bytes.slice(-lastBytes.byteLength), lastBytes);
+    assert.equal(forwarded.length, 2);
+    assert.deepEqual(forwarded.map(request => new URL(request.url).searchParams.get("chunk")), ["0", "1"]);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("public download upstream failures are sanitized and never expose a Vercel URL or partial file", async () => {
+  const originalFetch = globalThis.fetch;
+  const shareId = "s".repeat(24);
+  const forwarded = [];
+  try {
+    globalThis.fetch = async request => {
+      const url = new URL(request.url);
+      const chunkIndex = Number(url.searchParams.get("chunk"));
+      forwarded.push(request);
+      assert.equal(url.origin, "https://nishcloudphone.vercel.app");
+      assert.equal(url.pathname, `/api/file-share/shares/${shareId}/download`);
+      assert.equal(request.headers.get("cookie"), "__Secure-ncp_file_share_access=valid-share-cookie");
+      if (chunkIndex === 0) return backendDownloadChunk(0, new Uint8Array(FILE_SHARE_UPLOAD_CHUNK_BYTES), FILE_SHARE_UPLOAD_CHUNK_BYTES + 1, 2);
+      return new Response("upstream error at https://nishcloudphone.vercel.app", {
+        status: 502,
+        headers: {
+          location: "https://nishcloudphone.vercel.app/api/error",
+          server: "Vercel",
+          "content-type": "text/html; charset=utf-8",
+        },
+      });
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/shares/${shareId}/download`, {
+        cookie: "__Secure-ncp_file_share_access=valid-share-cookie",
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("location"), null);
+    assert.equal(response.headers.get("server"), null);
+    assert.equal(response.headers.get("x-vercel-id"), null);
+    const body = await response.text();
+    assert.match(body, /temporarily unavailable/i);
+    assert.doesNotMatch(body, /nishcloudphone\.vercel\.app|Vercel|upstream error/i);
+    assert.equal(forwarded.length, 2);
   } finally { globalThis.fetch = originalFetch; }
 });
 

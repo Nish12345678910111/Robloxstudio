@@ -7,7 +7,7 @@ import { FILE_SHARE_PUBLIC_META } from "../cloudflare-pages/src/shared/file-shar
 const read = path => readFile(new URL(path, import.meta.url), "utf8");
 
 test("File Share UI exposes configured storage destinations, signed-in upload flow, and share controls", async () => {
-  const [page, routes, middleware, api, nextConfig, service, shareSeo] = await Promise.all([
+  const [page, routes, middleware, api, nextConfig, service, shareSeo, downloadHelper] = await Promise.all([
     read("../cloudflare-pages/src/shared/FileSharePage.jsx"),
     read("../cloudflare-pages/src/main.jsx"),
     read("../functions/_middleware.js"),
@@ -15,6 +15,7 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
     read("../next.config.mjs"),
     read("../functions/_lib/file-share.js"),
     read("../cloudflare-pages/src/shared/file-share-seo.js"),
+    read("../cloudflare-pages/src/shared/file-share-download.js"),
   ]);
   assert.match(page, /servers\.map\(\(server, index\)/);
   assert.match(page, /server\.label \|\| `Server \$\{index \+ 1\}`/);
@@ -28,7 +29,15 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(page, /Delete file/);
   assert.match(page, /download\?inline=1/);
   assert.match(page, />Open file</);
-  assert.match(page, />Download</);
+  assert.match(page, /"Download"/);
+  assert.match(page, /"Download file"/);
+  assert.match(page, /downloadAndSaveFile/);
+  assert.ok(page.includes('finally {\n      setDownloadBusyId("");'));
+  assert.ok(page.includes('finally {\n      setDownloading(false);'));
+  assert.match(page, /Preparing your download/);
+  assert.match(downloadHelper, /credentials: "same-origin"/);
+  assert.match(downloadHelper, /startsWith\("\/api\/file-share\/"\)/);
+  assert.doesNotMatch(page, /href=\{`\$\{API\}\/shares\/[^`]+\/download`\}/);
   assert.match(service, /getOwnerFile\(fileId, String\(user\.id\), env\)/);
   assert.match(service, /path\[0\] === "files" && path\[2\] === "download" && method === "GET"/);
   assert.match(middleware, /FILE_SHARE_INLINE_DOWNLOAD_CSP/);

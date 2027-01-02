@@ -460,6 +460,47 @@ test("owner open links use sandboxed inline responses without bypassing authenti
   assert.equal(anonymous.status, 401);
 });
 
+test("download chunk responses preserve owner and password-share authorization with fixed-size metadata", async () => {
+  const state = createTestHandlers();
+  const { file, bytes } = await createCompletedFile(state, { content: "verified chunk bytes" });
+  const ownerPath = `/files/${file.id}/download?inline=1&chunk=0`;
+  const ownerParts = ["files", file.id, "download"];
+  const ownerChunk = await state.handlers.dispatch(requestFor(ownerPath), TEST_ENV, ownerParts, "GET");
+  assert.equal(ownerChunk.status, 200);
+  assert.equal(ownerChunk.headers.get("x-nish-file-share-chunk-index"), "0");
+  assert.equal(ownerChunk.headers.get("x-nish-file-share-chunk-count"), "1");
+  assert.equal(ownerChunk.headers.get("x-nish-file-share-total-size"), String(bytes.byteLength));
+  assert.equal(ownerChunk.headers.get("content-length"), String(bytes.byteLength));
+  assert.match(ownerChunk.headers.get("content-disposition"), /^inline;/);
+  assert.deepEqual(new Uint8Array(await ownerChunk.arrayBuffer()), bytes);
+
+  const anonymous = await state.handlers.dispatch(requestFor(ownerPath, { user: null }), TEST_ENV, ownerParts, "GET");
+  assert.equal(anonymous.status, 401);
+  const anotherOwner = await state.handlers.dispatch(requestFor(ownerPath, { user: OTHER }), TEST_ENV, ownerParts, "GET");
+  assert.equal(anotherOwner.status, 404);
+  const invalidChunk = await state.handlers.dispatch(requestFor(`/files/${file.id}/download?chunk=20`), TEST_ENV, ownerParts, "GET");
+  assert.equal(invalidChunk.status, 404);
+
+  const created = await jsonResult(await state.handlers.dispatch(requestFor(`/files/${file.id}/shares`, {
+    method: "POST", body: { password: "correct-horse" },
+  }), TEST_ENV, ["files", file.id, "shares"], "POST"));
+  const shareId = created.data.share.id;
+  const sharePath = `/shares/${shareId}/download?chunk=0`;
+  const shareParts = ["shares", shareId, "download"];
+  const lockedChunk = await jsonResult(await state.handlers.dispatch(requestFor(sharePath), TEST_ENV, shareParts, "GET"));
+  assert.equal(lockedChunk.response.status, 401);
+  assert.equal(lockedChunk.data.code, "FILE_SHARE_PASSWORD_REQUIRED");
+
+  const unlocked = await state.handlers.dispatch(requestFor(`/shares/${shareId}/unlock`, {
+    method: "POST", body: { password: "correct-horse" },
+  }), TEST_ENV, ["shares", shareId, "unlock"], "POST");
+  const cookiePair = unlocked.headers.get("set-cookie").split(";", 1)[0];
+  const publicChunk = await state.handlers.dispatch(requestFor(sharePath, { headers: { cookie: cookiePair } }), TEST_ENV, shareParts, "GET");
+  assert.equal(publicChunk.status, 200);
+  assert.equal(publicChunk.headers.get("x-nish-file-share-chunk-count"), "1");
+  assert.deepEqual(new Uint8Array(await publicChunk.arrayBuffer()), bytes);
+});
+
 test("passwords are hashed, rate-limited, and unlock a scoped HttpOnly download cookie", async () => {
   const state = createTestHandlers();
   const { file, bytes } = await createCompletedFile(state, { content: "locked content" });
