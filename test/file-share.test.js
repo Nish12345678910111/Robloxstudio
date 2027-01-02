@@ -606,7 +606,7 @@ test("mutating routes require same-origin requests", async () => {
   assert.equal(state.repository.uploads.size, 0);
 });
 
-test("GoFile uses the documented account token, private folders, official upload endpoint, and encrypted direct-link metadata", async () => {
+test("GoFile uses authenticated content links so uploads do not require Premium direct-link creation", async () => {
   const bytes = new TextEncoder().encode("GoFile chunk bytes");
   const calls = [];
   const selectedToken = "gofile-account-token-example";
@@ -625,14 +625,22 @@ test("GoFile uses the documented account token, private folders, official upload
       assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${selectedToken}`);
       return Response.json({ status: "ok", data: { id: "stored-object-01" } });
     }
-    if (url.pathname === "/contents/stored-object-01/directlinks") {
-      return Response.json({ status: "ok", data: { directLink: { id: "direct-link-id", url: "https://store.gofile.io/download/stored-object-01?secret=hidden" } } });
+    if (url.pathname === "/contents/stored-object-01") {
+      assert.equal(init.method || "GET", "GET");
+      assert.match(url.search, /page=1/);
+      assert.match(url.search, /pageSize=1/);
+      return Response.json({ status: "ok", data: { id: "stored-object-01", link: "https://store.gofile.io/download/stored-object-01?secret=hidden" } });
     }
     if (url.pathname === "/contents" && init.method === "DELETE") {
       assert.deepEqual(JSON.parse(init.body), { contentsId: "stored-object-01" });
       return Response.json({ status: "ok", data: {} });
     }
-    if (url.hostname === "store.gofile.io" && url.pathname === "/download/stored-object-01") return new Response(bytes);
+    if (url.hostname === "store.gofile.io" && url.pathname === "/download/stored-object-01") {
+      const downloadHeaders = new Headers(init.headers);
+      assert.equal(downloadHeaders.get("authorization"), `Bearer ${selectedToken}`);
+      assert.equal(downloadHeaders.get("cookie"), `accountToken=${selectedToken}`);
+      return new Response(bytes);
+    }
     throw new Error(`Unexpected mock request: ${url.href}`);
   };
   const storage = createFileShareStorage({
@@ -648,8 +656,8 @@ test("GoFile uses the documented account token, private folders, official upload
 
   const uploaded = await storage.uploadChunk({ provider: "gofile", providerKey: "gofile.io2", folderId, uploadId: "test-upload", index: 0, bytes, env });
   assert.equal(uploaded.providerId, "stored-object-01");
-  assert.equal(uploaded.directLinkId, "direct-link-id");
   assert.ok(uploaded.directUrlCipher.startsWith("v1."));
+  assert.equal(calls.some(call => call.url.includes("/directlinks")), false);
   assert.doesNotMatch(uploaded.directUrlCipher, /gofile\.io|secret=hidden|gofile-account-token-example/);
   const downloaded = await storage.downloadChunk("gofile", "gofile.io2", { ...uploaded, byteSize: bytes.byteLength }, env);
   assert.deepEqual(downloaded, bytes);
@@ -669,8 +677,8 @@ test("Server 2 GoFile upload survives provider rate limits, completes one privat
     DATABASE_CONNECTION_KEY: DB_KEY,
   };
   let uploadAttempts = 0;
-  let directLinkAttempts = 0;
-  const directUrl = "https://store.gofile.io/download/direct/direct-link-02/part.pdf";
+  let contentMetadataAttempts = 0;
+  const contentUrl = "https://store.gofile.io/download/direct/direct-link-02/part.pdf";
   const fetchImpl = async (input, init = {}) => {
     const url = new URL(input);
     const headers = new Headers(init.headers || {});
@@ -691,13 +699,16 @@ test("Server 2 GoFile upload survives provider rate limits, completes one privat
       }
       return Response.json({ status: "ok", data: { id: "stored-server2-file-02" } });
     }
-    if (url.pathname === "/contents/stored-server2-file-02/directlinks") {
-      directLinkAttempts++;
+    if (url.pathname === "/contents/stored-server2-file-02") {
+      contentMetadataAttempts++;
       assert.equal(headers.get("authorization"), `Bearer ${token}`);
-      if (directLinkAttempts === 1) {
+      if (contentMetadataAttempts === 1) {
         return Response.json({ status: "error-rateLimit" }, { status: 429, headers: { "retry-after": "0" } });
       }
-      return Response.json({ status: "ok", data: { id: "direct-link-id-02", directLink: directUrl } });
+      return Response.json({ status: "ok", data: { id: "stored-server2-file-02", link: contentUrl } });
+    }
+    if (url.pathname === "/contents/stored-server2-file-02/directlinks") {
+      assert.fail("The ordinary authenticated content link should avoid Premium direct-link creation.");
     }
     if (url.hostname === "store.gofile.io" && url.pathname === "/download/direct/direct-link-02/part.pdf") return new Response(bytes);
     throw new Error(`Unexpected mock request: ${url.href} ${init.method || "GET"}`);
@@ -742,7 +753,7 @@ test("Server 2 GoFile upload survives provider rate limits, completes one privat
   assert.equal(repository.uploads.size, 0);
   assert.equal(repository.files.size, 1);
   assert.equal(uploadAttempts, 2);
-  assert.equal(directLinkAttempts, 2);
+  assert.equal(contentMetadataAttempts, 2);
   assert.deepEqual(waits, [250, 100]);
 
   const privateDownload = await state.handlers.dispatch(requestFor(`/files/${completed.data.file.id}/download`), env, ["files", completed.data.file.id, "download"], "GET");
@@ -785,7 +796,7 @@ test("GoFile provider quota errors are explicit and do not become generic part-u
   assert.equal(uploaded, true);
 });
 
-test("GoFile downloads replace expired private direct links through the authenticated provider API", async () => {
+test("GoFile downloads replace expired links through authenticated content metadata", async () => {
   const bytes = new TextEncoder().encode("refreshed GoFile bytes");
   const calls = [];
   const token = "gofile-refresh-account-token";
@@ -798,10 +809,10 @@ test("GoFile downloads replace expired private direct links through the authenti
     if (url.hostname === "store.gofile.io" && url.pathname === "/download/stale-object") {
       return new Response(null, { status: 403 });
     }
-    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/stored-object-01/directlinks") {
-      assert.equal(init.method, "POST");
+    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/stored-object-01") {
+      assert.equal(init.method || "GET", "GET");
       assert.equal(headers.get("authorization"), `Bearer ${token}`);
-      return Response.json({ status: "ok", data: { directLink: { id: "fresh-direct-link", url: freshDirectUrl } } });
+      return Response.json({ status: "ok", data: { id: "stored-object-01", link: freshDirectUrl } });
     }
     if (url.hostname === "store.gofile.io" && url.pathname === "/download/refreshed-object") return new Response(bytes);
     throw new Error(`Unexpected mock request: ${url.href}`);
@@ -813,10 +824,10 @@ test("GoFile downloads replace expired private direct links through the authenti
   }, env);
   assert.deepEqual(downloaded, bytes);
   assert.equal(calls.length, 3);
-  assert.ok(calls.some(call => call.url.startsWith("https://api.gofile.io/contents/stored-object-01/directlinks")));
+  assert.ok(calls.some(call => call.url.startsWith("https://api.gofile.io/contents/stored-object-01?")));
 });
 
-test("GoFile refreshes a stale direct link that returns a 200 body with the wrong chunk checksum", async () => {
+test("GoFile refreshes a stale content link that returns the wrong chunk checksum", async () => {
   const bytes = new TextEncoder().encode("verified GoFile chunk bytes");
   const wrongBytes = new Uint8Array(bytes.byteLength).fill(0x3c);
   const calls = [];
@@ -829,10 +840,10 @@ test("GoFile refreshes a stale direct link that returns a 200 body with the wron
     if (url.hostname === "store.gofile.io" && url.pathname === "/download/stale-object") {
       return new Response(wrongBytes, { status: 200, headers: { "content-type": "text/html" } });
     }
-    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/stored-object-01/directlinks") {
-      assert.equal(init.method, "POST");
+    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/stored-object-01") {
+      assert.equal(init.method || "GET", "GET");
       assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${token}`);
-      return Response.json({ status: "ok", data: { directLink: { id: "fresh-direct-link", url: freshDirectUrl } } });
+      return Response.json({ status: "ok", data: { id: "stored-object-01", link: freshDirectUrl } });
     }
     if (url.hostname === "store.gofile.io" && url.pathname === "/download/refreshed-object") return new Response(bytes);
     throw new Error(`Unexpected mock request: ${url.href}`);
@@ -850,23 +861,116 @@ test("GoFile refreshes a stale direct link that returns a 200 body with the wron
   assert.deepEqual(calls.map(call => new URL(call.url).hostname), ["store.gofile.io", "api.gofile.io", "store.gofile.io"]);
 });
 
-test("GoFile error-notPremium envelopes are recognized as a direct-link capability requirement", async () => {
+test("GoFile upload succeeds without Premium direct links; only downloads need that capability when content metadata has no URL", async () => {
   const env = { FILE_SHARE_API_KEYS: "gofile.io=gofile-account-token-example", DATABASE_CONNECTION_KEY: DB_KEY };
+  let directLinkAttempts = 0;
+  let contentMetadataAttempts = 0;
   const fetchImpl = async (input, init = {}) => {
     const url = new URL(input);
     if (url.hostname === "upload.gofile.io" && url.pathname === "/uploadfile") {
       return Response.json({ status: "ok", data: { id: "stored-object-02" } });
     }
+    if (url.pathname === "/contents/stored-object-02") {
+      contentMetadataAttempts++;
+      return Response.json({ status: "ok", data: { id: "stored-object-02", type: "file" } });
+    }
     if (url.pathname === "/contents/stored-object-02/directlinks") {
+      directLinkAttempts++;
       return Response.json({ status: "error-notPremium" }, { status: 401 });
     }
     throw new Error(`Unexpected mock request: ${url.href} ${init.method || "GET"}`);
   };
   const storage = createFileShareStorage({ fetchImpl });
-  await assert.rejects(storage.uploadChunk({
+  const uploaded = await storage.uploadChunk({
     provider: "gofile", providerKey: "gofile.io", folderId: "folder-01", uploadId: "upload-02", index: 0,
-    bytes: new TextEncoder().encode("premium needed"), env,
-  }), error => error?.capability === true);
+    bytes: new TextEncoder().encode("stored without a Premium direct link"), env,
+  });
+  assert.equal(uploaded.providerId, "stored-object-02");
+  assert.equal(uploaded.directUrlCipher, undefined);
+  assert.equal(directLinkAttempts, 0, "upload must not require the Premium direct-link endpoint");
+
+  await assert.rejects(storage.downloadChunk("gofile", "gofile.io", {
+    ...uploaded,
+    byteSize: Buffer.byteLength("stored without a Premium direct link"),
+  }, env), error => error?.capability === true);
+  assert.equal(contentMetadataAttempts, 2);
+  assert.equal(directLinkAttempts, 1);
+});
+
+test("GoFile retains the Premium direct-link API as a download fallback when content metadata has no link", async () => {
+  const bytes = new TextEncoder().encode("Premium direct-link fallback bytes");
+  const token = "gofile-premium-fallback-token";
+  const env = { FILE_SHARE_API_KEYS: `gofile.io=${token}`, DATABASE_CONNECTION_KEY: DB_KEY };
+  const directUrl = "https://store.gofile.io/download/fallback-object?ticket=fallback";
+  const calls = [];
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers || {});
+    calls.push({ url, method: init.method || "GET", headers });
+    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/fallback-object") {
+      return Response.json({ status: "ok", data: { id: "fallback-object", type: "file" } });
+    }
+    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/fallback-object/directlinks") {
+      assert.equal(init.method, "POST");
+      assert.equal(headers.get("authorization"), `Bearer ${token}`);
+      return Response.json({ status: "ok", data: { id: "fallback-link-id", directLink: directUrl } });
+    }
+    if (url.hostname === "store.gofile.io" && url.pathname === "/download/fallback-object") return new Response(bytes);
+    throw new Error(`Unexpected mock request: ${url.href}`);
+  };
+  const storage = createFileShareStorage({ fetchImpl });
+  const downloaded = await storage.downloadChunk("gofile", "gofile.io", {
+    providerId: "fallback-object",
+    byteSize: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }, env);
+
+  assert.deepEqual(downloaded, bytes);
+  assert.deepEqual(calls.map(call => call.url.pathname), [
+    "/contents/fallback-object",
+    "/contents/fallback-object/directlinks",
+    "/download/fallback-object",
+  ]);
+});
+
+test("GoFile upload reports stored-object success if link lookup is temporarily unavailable, then resolves the link on download", async () => {
+  const bytes = new TextEncoder().encode("stored GoFile bytes");
+  const token = "gofile-metadata-retry-token";
+  const env = { FILE_SHARE_API_KEYS: `gofile.io=${token}`, DATABASE_CONNECTION_KEY: DB_KEY };
+  const calls = [];
+  let metadataAttempts = 0;
+  const downloadUrl = "https://store.gofile.io/download/late-link-object/file.bin";
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ url, method: init.method || "GET", headers: new Headers(init.headers || {}) });
+    if (url.hostname === "upload.gofile.io" && url.pathname === "/uploadfile") {
+      return Response.json({ status: "ok", data: { id: "late-link-object" } });
+    }
+    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/late-link-object") {
+      metadataAttempts++;
+      assert.equal(calls.at(-1).headers.get("authorization"), `Bearer ${token}`);
+      if (metadataAttempts === 1) return Response.json({ status: "error-temporary" }, { status: 502 });
+      return Response.json({ status: "ok", data: { id: "late-link-object", link: downloadUrl } });
+    }
+    if (url.hostname === "store.gofile.io" && url.pathname === "/download/late-link-object/file.bin") return new Response(bytes);
+    throw new Error(`Unexpected mock request: ${url.href}`);
+  };
+  const storage = createFileShareStorage({ fetchImpl });
+  const uploaded = await storage.uploadChunk({
+    provider: "gofile", providerKey: "gofile.io", folderId: "folder-01", uploadId: "upload-03", index: 0,
+    bytes, env,
+  });
+  assert.equal(uploaded.providerId, "late-link-object");
+  assert.equal(uploaded.directUrlCipher, undefined);
+
+  const downloaded = await storage.downloadChunk("gofile", "gofile.io", {
+    ...uploaded,
+    byteSize: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }, env);
+  assert.deepEqual(downloaded, bytes);
+  assert.equal(metadataAttempts, 2);
+  assert.equal(calls.some(call => call.url.pathname.includes("/directlinks")), false);
 });
 
 test("provider downloads cap their deadline at 40 seconds to leave Vercel route headroom", async () => {
@@ -975,8 +1079,9 @@ test("BuzzHeavier retries transient download lookup and byte-fetch failures once
   const fetchImpl = async (input, init = {}) => {
     const url = new URL(input);
     calls.push({ url, method: init.method || "GET" });
-    if (url.pathname === "/buzz-object-01/download" && init.method === "HEAD") {
-      const attempts = calls.filter(call => call.method === "HEAD").length;
+    if (url.pathname === "/buzz-object-01/download" && init.method === "GET") {
+      const attempts = calls.filter(call => call.url.pathname === "/buzz-object-01/download" && call.method === "GET").length;
+      assert.equal(new Headers(init.headers).get("hx-request"), "true");
       if (attempts === 1) return new Response("temporary provider failure", { status: 502 });
       return new Response(null, { status: 200, headers: { "hx-redirect": "/d/buzz-object-01?ticket=short" } });
     }
@@ -994,8 +1099,38 @@ test("BuzzHeavier retries transient download lookup and byte-fetch failures once
   }, env);
 
   assert.deepEqual(downloaded, bytes);
-  assert.equal(calls.filter(call => call.method === "HEAD").length, 2);
+  assert.equal(calls.filter(call => call.url.pathname === "/buzz-object-01/download" && call.method === "GET").length, 2);
   assert.equal(calls.filter(call => call.url.pathname === "/d/buzz-object-01").length, 2);
+});
+
+test("BuzzHeavier Server 2 falls back to its HEAD HX redirect when the GET handshake is unavailable", async () => {
+  const bytes = new TextEncoder().encode("verified BuzzHeavier Server 2 bytes");
+  const calls = [];
+  const env = { FILE_SHARE_API_KEYS: "buzzheavier=buzz-primary-account-token,buzzheavier2=buzz-secondary-account-token" };
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ url, method: init.method || "GET", headers: new Headers(init.headers || {}) });
+    if (url.pathname === "/buzz-object-02/download" && init.method === "GET") return new Response("method unavailable", { status: 405 });
+    if (url.pathname === "/buzz-object-02/download" && init.method === "HEAD") {
+      return new Response(null, { status: 200, headers: { "hx-redirect": "/d/buzz-object-02?ticket=server-2" } });
+    }
+    if (url.pathname === "/d/buzz-object-02" && init.method === "GET") return new Response(bytes);
+    throw new Error(`Unexpected mock request: ${url.href} ${init.method || "GET"}`);
+  };
+  const storage = createFileShareStorage({ fetchImpl });
+  const downloaded = await storage.downloadChunk("buzzheavier", "buzzheavier2", {
+    providerId: "buzz-object-02",
+    byteSize: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }, env);
+
+  assert.deepEqual(downloaded, bytes);
+  assert.deepEqual(calls.map(call => [call.method, call.url.pathname]), [
+    ["GET", "/buzz-object-02/download"],
+    ["HEAD", "/buzz-object-02/download"],
+    ["GET", "/d/buzz-object-02"],
+  ]);
+  assert.ok(calls.slice(0, 2).every(call => call.headers.get("hx-request") === "true"));
 });
 
 test("BuzzHeavier keys are used for account folders, uploads, downloads, and deletion", async () => {
@@ -1018,7 +1153,7 @@ test("BuzzHeavier keys are used for account folders, uploads, downloads, and del
       assert.deepEqual(new Uint8Array(init.body), bytes);
       return Response.json({ code: 200, data: { id: "buzz-object-01" } });
     }
-    if (url.pathname === "/buzz-object-01/download" && init.method === "HEAD") {
+    if (url.pathname === "/buzz-object-01/download" && init.method === "GET") {
       assert.equal(headers.get("hx-request"), "true");
       return new Response(null, { status: 200, headers: { "hx-redirect": "/d/buzz-object-01?ticket=short" } });
     }
