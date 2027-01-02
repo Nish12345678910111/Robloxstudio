@@ -89,11 +89,15 @@ export async function downloadAndSaveFile(path, filename, {
     const diagnostic = String(payload?.diagnostic || "");
     const upstreamStatus = Number(payload?.upstreamStatus);
     const upstreamType = String(payload?.upstreamType || "");
+    const vercelErrorCode = String(payload?.vercelErrorCode || "");
     const upstreamContext = Number.isInteger(upstreamStatus) && upstreamStatus >= 300 && upstreamStatus <= 599
       && SAFE_UPSTREAM_TYPES.has(upstreamType)
       ? ` / ${upstreamStatus} ${upstreamType}`
       : "";
-    const reference = DOWNLOAD_DIAGNOSTIC_RE.test(diagnostic) ? ` (Reference: ${diagnostic}${upstreamContext})` : "";
+    const vercelContext = /^[A-Z][A-Z0-9_.:-]{0,95}$/.test(vercelErrorCode) ? ` / ${vercelErrorCode}` : "";
+    const reference = DOWNLOAD_DIAGNOSTIC_RE.test(diagnostic)
+      ? ` (Reference: ${diagnostic}${upstreamContext}${vercelContext})`
+      : "";
     throw new Error(`${message}${reference}`);
   }
 

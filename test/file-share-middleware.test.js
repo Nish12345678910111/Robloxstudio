@@ -549,3 +549,100 @@ test("non-production Pages builds fail closed and never execute File Share handl
   assert.equal(nextCalled, false);
   assert.match((await response.json()).error, /production backend/);
 });
+
+test("Vercel HTML failures are logged server-side and expose only the sanitized platform error code", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  const logs = [];
+  try {
+    console.error = (...args) => logs.push(args);
+    globalThis.fetch = async () => new Response(
+      `<!doctype html><html><title>FUNCTION_INVOCATION_TIMEOUT</title><body>Internal platform detail authorization: Bearer verysecret-token-123 ?token=hidden</body></html>${"x".repeat(1_000)}`,
+      {
+        status: 502,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "x-vercel-id": "sfo1::diagnostic-request-123",
+          "x-vercel-error": "FUNCTION_INVOCATION_TIMEOUT",
+        },
+      },
+    );
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    const payload = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(payload.diagnostic, "SMALL_FALLBACK_UPSTREAM_INVALID");
+    assert.equal(payload.upstreamStatus, 502);
+    assert.equal(payload.upstreamType, "HTML");
+    assert.equal(payload.vercelErrorCode, "FUNCTION_INVOCATION_TIMEOUT");
+    assert.doesNotMatch(JSON.stringify(payload), /Internal platform detail|diagnostic-request-123/);
+
+    const records = logs
+      .filter(([message]) => message === "[file-share] Vercel upstream returned non-200")
+      .map(([, serialized]) => JSON.parse(serialized));
+    assert.ok(records.length >= 1);
+    assert.ok(records.every(record => record.status === 502 && record.upstreamType === "HTML"));
+    assert.ok(records.every(record => record.xVercelId === "sfo1::diagnostic-request-123"));
+    assert.ok(records.every(record => record.xVercelError === "FUNCTION_INVOCATION_TIMEOUT"));
+    assert.ok(records.every(record => record.vercelErrorCode === "FUNCTION_INVOCATION_TIMEOUT"));
+    assert.ok(records.every(record => record.bodySnippet.includes("FUNCTION_INVOCATION_TIMEOUT")));
+    assert.ok(records.every(record => record.bodySnippet.includes("Internal platform detail")));
+    assert.ok(records.every(record => record.bodySnippet.length <= 500));
+    assert.ok(records.every(record => !/verysecret-token-123|token=hidden/.test(record.bodySnippet)));
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
+  }
+});
+
+test("Vercel error codes are extracted from bounded HTML when the platform header is absent", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(
+      "<!doctype html><html><body>FUNCTION_INVOCATION_FAILED while starting the serverless function</body></html>",
+      { status: 502, headers: { "content-type": "text/html; charset=utf-8" } },
+    );
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    const payload = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(payload.diagnostic, "SMALL_FALLBACK_UPSTREAM_INVALID");
+    assert.equal(payload.vercelErrorCode, "FUNCTION_INVOCATION_FAILED");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("Vercel download fetch exceptions log their name and message without exposing them to the user", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  const logs = [];
+  try {
+    console.error = (...args) => logs.push(args);
+    globalThis.fetch = async () => { throw new TypeError("simulated Vercel fetch network failure"); };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    const payload = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(payload.diagnostic, "SMALL_FALLBACK_REQUEST_FAILED");
+    assert.doesNotMatch(JSON.stringify(payload), /simulated Vercel fetch network failure|TypeError/);
+
+    const records = logs
+      .filter(([message]) => message === "[file-share] Vercel upstream fetch failed")
+      .map(([, serialized]) => JSON.parse(serialized));
+    assert.ok(records.length >= 1);
+    assert.ok(records.every(record => record.errorName === "TypeError"));
+    assert.ok(records.every(record => record.errorMessage === "simulated Vercel fetch network failure"));
+    assert.ok(records.every(record => record.route === "owner-file"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
+  }
+});

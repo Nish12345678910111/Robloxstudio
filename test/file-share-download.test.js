@@ -174,16 +174,36 @@ test("File Share download helper displays only the safe relay diagnostic code af
         diagnostic: "INVALID_CHUNK_METADATA",
         upstreamStatus: 502,
         upstreamType: "HTML",
+        vercelErrorCode: "FUNCTION_INVOCATION_TIMEOUT",
         privateDetail: "https://nishcloudphone.vercel.app/private",
       }, { status: 503 });
     },
     waitImpl: async () => {},
   }), error => {
-    assert.equal(error.message, "This file is temporarily unavailable. Please try again shortly. (Reference: INVALID_CHUNK_METADATA / 502 HTML)");
+    assert.equal(error.message, "This file is temporarily unavailable. Please try again shortly. (Reference: INVALID_CHUNK_METADATA / 502 HTML / FUNCTION_INVOCATION_TIMEOUT)");
     assert.doesNotMatch(error.message, /private|vercel/i);
     return true;
   });
   assert.equal(calls, 3);
+});
+
+test("File Share download helper ignores malformed Vercel error codes in client-visible references", async () => {
+  await assert.rejects(downloadAndSaveFile(FILE_PATH, "report.jpg", {
+    fetchImpl: async () => Response.json({
+      ok: false,
+      error: "This file is temporarily unavailable. Please try again shortly.",
+      code: "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
+      diagnostic: "SMALL_FALLBACK_UPSTREAM_INVALID",
+      upstreamStatus: 502,
+      upstreamType: "HTML",
+      vercelErrorCode: "private https://nishcloudphone.vercel.app/internal",
+    }, { status: 503 }),
+    waitImpl: async () => {},
+  }), error => {
+    assert.equal(error.message, "This file is temporarily unavailable. Please try again shortly. (Reference: SMALL_FALLBACK_UPSTREAM_INVALID / 502 HTML)");
+    assert.doesNotMatch(error.message, /private|vercel|internal/i);
+    return true;
+  });
 });
 
 test("File Share download helper refuses absolute external destinations", async () => {
