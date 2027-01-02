@@ -57,21 +57,80 @@ test("File Share download helper saves bytes with a sanitized filename and relea
   assert.deepEqual(browser.revoked, ["blob:https://nish.example/download-1"]);
 });
 
-test("File Share download helper rejects upstream-host errors without navigating away or exposing host names", async () => {
+test("File Share download helper retries transient relay failures without exposing upstream hosts", async () => {
   const browser = browserStubs();
-  await assert.rejects(downloadAndSaveFile(FILE_PATH, "report.txt", {
-    fetchImpl: async () => Response.json({
-      ok: false,
-      error: "The upstream nishcloudphone.vercel.app response failed.",
-    }, { status: 503 }),
+  const calls = [];
+  const waits = [];
+  await downloadAndSaveFile(FILE_PATH, "report.txt", {
+    fetchImpl: async (path, init) => {
+      calls.push({ path, init });
+      if (calls.length === 1) return Response.json({ ok: false, code: "FILE_SHARE_DOWNLOAD_UNAVAILABLE" }, { status: 503 });
+      return new Response(new Blob(["recovered file bytes"], { type: "application/pdf" }), { status: 200 });
+    },
     documentImpl: browser.documentImpl,
     urlImpl: browser.urlImpl,
     setTimeoutImpl: browser.setTimeoutImpl,
+    waitImpl: async milliseconds => waits.push(milliseconds),
+  });
+
+  assert.equal(calls.length, 2);
+  assert.deepEqual(waits, [200]);
+  assert.equal(calls[0].path, FILE_PATH);
+  assert.equal(calls[1].path, FILE_PATH);
+  assert.equal(calls[1].init.credentials, "same-origin");
+  assert.equal(browser.createdFrom.size, "recovered file bytes".length);
+  assert.equal(browser.appended[0].clicked, true);
+});
+
+test("File Share download helper retries a lost same-origin response, but never retries permanent provider errors", async () => {
+  const browser = browserStubs();
+  const waits = [];
+  let attempts = 0;
+  await downloadAndSaveFile(FILE_PATH, "report.txt", {
+    fetchImpl: async () => {
+      attempts++;
+      if (attempts === 1) throw new TypeError("temporary connection failure");
+      return new Response(new Blob(["downloaded after retry"]), { status: 200 });
+    },
+    documentImpl: browser.documentImpl,
+    urlImpl: browser.urlImpl,
+    setTimeoutImpl: browser.setTimeoutImpl,
+    waitImpl: async milliseconds => waits.push(milliseconds),
+  });
+  assert.equal(attempts, 2);
+  assert.deepEqual(waits, [200]);
+
+  let permanentAttempts = 0;
+  await assert.rejects(downloadAndSaveFile(FILE_PATH, "report.txt", {
+    fetchImpl: async () => {
+      permanentAttempts++;
+      return Response.json({ ok: false, code: "FILE_SHARE_PROVIDER_CAPABILITY", error: "Direct links are unavailable." }, { status: 502 });
+    },
+    waitImpl: async () => assert.fail("A permanent provider capability error must not be retried."),
+  }), /Direct links are unavailable/);
+  assert.equal(permanentAttempts, 1);
+});
+
+test("File Share download helper sanitizes a persistent transient relay error without navigating away", async () => {
+  const browser = browserStubs();
+  let calls = 0;
+  await assert.rejects(downloadAndSaveFile(FILE_PATH, "report.txt", {
+    fetchImpl: async () => {
+      calls++;
+      return Response.json({
+        ok: false,
+        error: "The upstream nishcloudphone.vercel.app response failed.",
+      }, { status: 503 });
+    },
+    documentImpl: browser.documentImpl,
+    urlImpl: browser.urlImpl,
+    waitImpl: async () => {},
   }), error => {
     assert.equal(error.message, "This file could not be downloaded right now. Please try again shortly.");
     assert.doesNotMatch(error.message, /vercel\.app|gofile\.io|buzzheavier/i);
     return true;
   });
+  assert.equal(calls, 3);
   assert.deepEqual(browser.appended, []);
   assert.deepEqual(browser.revoked, []);
 });

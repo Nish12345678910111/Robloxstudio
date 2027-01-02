@@ -85,11 +85,12 @@ class FileShareFault extends Error {
 }
 
 class ProviderFault extends Error {
-  constructor(provider, capability = false) {
+  constructor(provider, capability = false, category = "") {
     super("Provider request failed.");
     this.name = "ProviderFault";
     this.provider = provider;
     this.capability = capability;
+    this.category = category;
   }
 }
 
@@ -100,6 +101,12 @@ function fault(message, status, code) {
 function apiErrorResponse(error) {
   if (error instanceof FileShareFault) return json({ ok: false, error: error.message, code: error.code }, error.status);
   if (error instanceof ProviderFault) {
+    if (error.category === "quota") {
+      return json({ ok: false, error: "The selected storage account has reached its provider storage or file-count limit. Choose another configured server or free space in that account.", code: "FILE_SHARE_PROVIDER_QUOTA" }, 502);
+    }
+    if (error.category === "rate-limit") {
+      return json({ ok: false, error: "The selected storage server is temporarily rate-limiting requests. Wait a moment, then retry.", code: "FILE_SHARE_PROVIDER_RATE_LIMITED" }, 503);
+    }
     const message = error.capability
       ? "This storage server is not configured for direct downloads. Choose another server or ask the site owner to review its storage settings."
       : "The selected storage server could not complete that action. Choose another server or ask the site owner to review its storage settings.";
@@ -158,6 +165,30 @@ function providerErrorCode(payload) {
     .join(" ");
 }
 
+function isProviderRateLimited(payload, response) {
+  return response?.status === 429 || /error-rate.?limit|rate.?limit/i.test(providerErrorCode(payload));
+}
+
+function providerFaultForResponse(provider, payload, response) {
+  const errorCode = providerErrorCode(payload);
+  if (provider === "gofile" && /not.?premium|premium|direct.?link/i.test(errorCode)) return new ProviderFault(provider, true);
+  if (provider === "gofile" && /error-limits|quota|storage.?limit|content.?count/i.test(errorCode)) return new ProviderFault(provider, false, "quota");
+  if (provider === "gofile" && isProviderRateLimited(payload, response)) return new ProviderFault(provider, false, "rate-limit");
+  return new ProviderFault(provider);
+}
+
+function providerRetryDelay(response, attempt) {
+  const retryAfter = String(response?.headers?.get("retry-after") || "").trim();
+  let requestedDelay = Number.NaN;
+  if (/^\d+(?:\.\d+)?$/.test(retryAfter)) requestedDelay = Number(retryAfter) * 1_000;
+  else if (retryAfter) {
+    const retryAt = Date.parse(retryAfter);
+    if (Number.isFinite(retryAt)) requestedDelay = retryAt - Date.now();
+  }
+  if (Number.isFinite(requestedDelay)) return Math.max(100, Math.min(1_500, requestedDelay));
+  return [250, 500][Math.min(attempt, 1)];
+}
+
 function isProviderEnvelopeError(payload, response) {
   if (!response.ok) return true;
   if (payload?.status && String(payload.status).toLowerCase() !== "ok") return true;
@@ -172,34 +203,43 @@ async function readResponseJson(response) {
   return parseJson(text) || {};
 }
 
-async function providerJson(fetchImpl, provider, url, { method = "GET", token, body, headers = {}, allowNotFound = false } = {}) {
-  let response;
-  try {
-    const requestHeaders = new Headers({ accept: "application/json", ...headers });
-    if (token) requestHeaders.set("authorization", `Bearer ${token}`);
-    let requestBody = body;
-    if (body && typeof body === "object" && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body)
-      && !(typeof FormData !== "undefined" && body instanceof FormData)) {
-      requestHeaders.set("content-type", "application/json");
-      requestBody = JSON.stringify(body);
+async function providerJson(fetchImpl, provider, url, {
+  method = "GET", token, body, headers = {}, allowNotFound = false, retryRateLimit = false, sleepImpl = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+} = {}) {
+  let attempt = 0;
+  while (true) {
+    let response;
+    try {
+      const requestHeaders = new Headers({ accept: "application/json", ...headers });
+      if (token) requestHeaders.set("authorization", `Bearer ${token}`);
+      let requestBody = body;
+      if (body && typeof body === "object" && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body)
+        && !(typeof FormData !== "undefined" && body instanceof FormData)) {
+        requestHeaders.set("content-type", "application/json");
+        requestBody = JSON.stringify(body);
+      }
+      response = await fetchImpl(url, {
+        method,
+        headers: requestHeaders,
+        ...(requestBody !== undefined ? { body: requestBody } : {}),
+        redirect: "manual",
+        signal: AbortSignal.timeout(FILE_SHARE_PROVIDER_TIMEOUT_MS),
+      });
+    } catch {
+      throw new ProviderFault(provider);
     }
-    response = await fetchImpl(url, {
-      method,
-      headers: requestHeaders,
-      ...(requestBody !== undefined ? { body: requestBody } : {}),
-      redirect: "manual",
-      signal: AbortSignal.timeout(FILE_SHARE_PROVIDER_TIMEOUT_MS),
-    });
-  } catch {
-    throw new ProviderFault(provider);
-  }
-  const payload = await readResponseJson(response);
-  if (isProviderEnvelopeError(payload, response)) {
+    const payload = await readResponseJson(response);
+    if (!isProviderEnvelopeError(payload, response)) return payload?.data ?? payload?.result ?? payload;
+
     const errorCode = providerErrorCode(payload);
     if (allowNotFound && (response.status === 404 || /not.?found|does.?not.?exist/i.test(errorCode))) return { notFound: true };
-    throw new ProviderFault(provider, provider === "gofile" && /not.?premium|premium|direct.?link/i.test(errorCode));
+    if (retryRateLimit && attempt < 1 && isProviderRateLimited(payload, response)) {
+      await sleepImpl(providerRetryDelay(response, attempt));
+      attempt++;
+      continue;
+    }
+    throw providerFaultForResponse(provider, payload, response);
   }
-  return payload?.data ?? payload?.result ?? payload;
 }
 
 function idFromProviderData(data, { folder = false } = {}) {
@@ -480,7 +520,11 @@ function providerChunkName(uploadId, index) {
   return `nish-${uploadId}-chunk-${String(index).padStart(2, "0")}.bin`;
 }
 
-export function createFileShareStorage({ repository = fileShareRepository, fetchImpl = globalThis.fetch } = {}) {
+export function createFileShareStorage({
+  repository = fileShareRepository,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+} = {}) {
   async function createBuzzHeavierFolder(username, providerKey, env) {
     const token = providerCredential("buzzheavier", providerKey, env);
     const root = await providerJson(fetchImpl, "buzzheavier", `${BUZZHEAVIER_API_BASE}/fs`, { token });
@@ -495,14 +539,16 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
 
   async function createGoFileFolder(username, providerKey, env) {
     const token = providerCredential("gofile", providerKey, env);
-    const account = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/accounts/getid`, { token });
+    const account = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/accounts/getid`, { token, retryRateLimit: true, sleepImpl });
     const accountId = safeProviderId(account?.id || account?.accountId);
-    const details = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/accounts/${encodeURIComponent(accountId)}`, { token });
+    const details = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/accounts/${encodeURIComponent(accountId)}`, { token, retryRateLimit: true, sleepImpl });
     const rootFolder = safeProviderId(details?.rootFolder || details?.rootFolderId || account?.rootFolder || accountId);
     const folder = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/contents/createFolder`, {
       method: "POST",
       token,
       body: { parentFolderId: rootFolder, folderName: username, public: false },
+      retryRateLimit: true,
+      sleepImpl,
     });
     return safeProviderId(folder?.id || folder?.folderId || folder?.contentId);
   }
@@ -543,16 +589,25 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
       form.append("file", new Blob([bytes], { type: "application/octet-stream" }), objectName);
       form.append("folderId", folder);
     } catch { throw new ProviderFault("gofile"); }
-    const response = await fetchImpl(`${base.replace(/\/+$/, "")}/uploadfile`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-      body: form,
-      redirect: "manual",
-      signal: AbortSignal.timeout(FILE_SHARE_PROVIDER_TIMEOUT_MS),
-    }).catch(() => { throw new ProviderFault("gofile"); });
-    const payload = await readResponseJson(response);
-    if (isProviderEnvelopeError(payload, response)) {
-      throw new ProviderFault("gofile", /not.?premium|premium|direct.?link/i.test(providerErrorCode(payload)));
+    let response;
+    let payload;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await fetchImpl(`${base.replace(/\/+$/, "")}/uploadfile`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+          body: form,
+          redirect: "manual",
+          signal: AbortSignal.timeout(FILE_SHARE_PROVIDER_TIMEOUT_MS),
+        });
+      } catch { throw new ProviderFault("gofile"); }
+      payload = await readResponseJson(response);
+      if (!isProviderEnvelopeError(payload, response)) break;
+      if (attempt === 0 && isProviderRateLimited(payload, response)) {
+        await sleepImpl(providerRetryDelay(response, attempt));
+        continue;
+      }
+      throw providerFaultForResponse("gofile", payload, response);
     }
     const data = payload?.data ?? payload?.result ?? payload;
     const providerId = safeProviderId(idFromProviderData(data) || data?.fileId || data?.id);
@@ -560,6 +615,8 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
       method: "POST",
       token,
       body: {},
+      retryRateLimit: true,
+      sleepImpl,
     });
     const direct = goFileDirectLinkDetails(linkResponse);
     if (!direct.url) throw new ProviderFault("gofile", true);
@@ -677,6 +734,8 @@ export function createFileShareStorage({ repository = fileShareRepository, fetch
       method: "POST",
       token,
       body: {},
+      retryRateLimit: true,
+      sleepImpl,
     });
     const refreshed = goFileDirectLinkDetails(refreshedLinks);
     if (!refreshed.url) throw new ProviderFault("gofile", true);

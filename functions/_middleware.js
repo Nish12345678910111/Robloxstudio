@@ -34,10 +34,22 @@ const FILE_SHARE_DOWNLOAD_CHUNK_HEADERS = Object.freeze({
   totalSize: "x-nish-file-share-total-size",
 });
 const FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE = "This file is temporarily unavailable. Please try again shortly.";
+const FILE_SHARE_DOWNLOAD_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const FILE_SHARE_DOWNLOAD_RETRY_CODES = new Set([
+  "ACCOUNT_CHECK_UNAVAILABLE",
+  "FILE_SHARE_ACCOUNT_UNAVAILABLE",
+  "FILE_SHARE_DOWNLOAD_FAILED",
+  "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
+  "FILE_SHARE_PROVIDER_RATE_LIMITED",
+  "FILE_SHARE_PROVIDER_UNAVAILABLE",
+  "FILE_SHARE_UNAVAILABLE",
+]);
 const FILE_SHARE_DOWNLOAD_SAFE_ERROR_COPY = new Map([
   ["FILE_SHARE_PROVIDER_UNAVAILABLE", "The storage server could not retrieve this file. Please try again shortly, or contact the site owner if it continues."],
   ["FILE_SHARE_PROVIDER_CAPABILITY", "The storage server cannot provide a direct download for this file. Please contact the site owner."],
   ["FILE_SHARE_PROVIDER_NOT_CONFIGURED", "The storage account for this file is not configured. Please contact the site owner."],
+  ["FILE_SHARE_PROVIDER_QUOTA", "The storage account for this file has reached its provider quota. Please contact the site owner."],
+  ["FILE_SHARE_PROVIDER_RATE_LIMITED", "The storage server is temporarily rate-limiting requests. Please try again shortly."],
   ["FILE_SHARE_FILE_UNAVAILABLE", "This file is not ready for download. Refresh File Share or contact the site owner."],
   ["FILE_SHARE_ACCOUNT_UNAVAILABLE", "Account verification is temporarily unavailable. Please try again shortly."],
   ["FILE_SHARE_UNAVAILABLE", "File Share is temporarily unavailable. Please try again shortly."],
@@ -391,6 +403,34 @@ function fileShareDownloadChunkRequest(request, chunkIndex) {
   return new Request(url, { method: "GET", headers });
 }
 
+async function retryableFileShareDownloadResponse(response) {
+  if (!response || !FILE_SHARE_DOWNLOAD_RETRY_STATUSES.has(response.status)) return false;
+  if (!/^application\/(?:[a-z0-9.+-]*\+)?json(?:;|$)/i.test(String(response.headers.get("content-type") || ""))) return true;
+  try {
+    const bytes = await readLimitedArrayBuffer(response.clone(), 16 * 1024);
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    const code = String(payload?.code || "");
+    return !code || FILE_SHARE_DOWNLOAD_RETRY_CODES.has(code);
+  } catch { return true; }
+}
+
+async function proxyFileShareDownloadChunk(request, env) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response;
+    try {
+      response = await proxyApiRequest(request, env, { internalFileShareDownloadChunk: true });
+    } catch (error) {
+      if (attempt === 1) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      continue;
+    }
+    if (attempt === 1 || !(await retryableFileShareDownloadResponse(response))) return response;
+    try { await response.body?.cancel(); } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error("File Share download relay failed.");
+}
+
 // Keep each Vercel response under the 3 MiB relay limit, then send the browser
 // one complete Cloudflare-origin response so a later chunk failure cannot truncate it.
 async function proxyFileShareDownload(request, env) {
@@ -404,7 +444,7 @@ async function proxyFileShareDownload(request, env) {
   try {
     for (let index = 0; index < 15; index++) {
       const chunkRequest = fileShareDownloadChunkRequest(request, index);
-      const upstream = await proxyApiRequest(chunkRequest, env, { internalFileShareDownloadChunk: true });
+      const upstream = await proxyFileShareDownloadChunk(chunkRequest, env);
       if (upstream.status !== 200) return await fileShareDownloadErrorResponse(upstream);
 
       const responseIndex = Number(upstream.headers.get(FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.index));

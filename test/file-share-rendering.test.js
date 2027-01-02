@@ -7,7 +7,7 @@ import { FILE_SHARE_PUBLIC_META } from "../cloudflare-pages/src/shared/file-shar
 const read = path => readFile(new URL(path, import.meta.url), "utf8");
 
 test("File Share UI exposes configured storage destinations, signed-in upload flow, and share controls", async () => {
-  const [page, routes, middleware, api, nextConfig, service, shareSeo, downloadHelper] = await Promise.all([
+  const [page, routes, middleware, api, nextConfig, service, shareSeo, downloadHelper, uploadHelper] = await Promise.all([
     read("../cloudflare-pages/src/shared/FileSharePage.jsx"),
     read("../cloudflare-pages/src/main.jsx"),
     read("../functions/_middleware.js"),
@@ -16,11 +16,13 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
     read("../functions/_lib/file-share.js"),
     read("../cloudflare-pages/src/shared/file-share-seo.js"),
     read("../cloudflare-pages/src/shared/file-share-download.js"),
+    read("../cloudflare-pages/src/shared/file-share-upload.js"),
   ]);
   assert.match(page, /servers\.map\(\(server, index\)/);
   assert.match(page, /server\.label \|\| `Server \$\{index \+ 1\}`/);
   assert.match(page, /\{server\.label\}/);
   assert.match(page, /providerKey: server\.key/);
+  assert.match(page, /uploadFileShareChunk/);
   assert.match(page, /FILE_SHARE_API_KEYS/);
   assert.match(page, /multiple onChange/);
   assert.match(page, /45 MiB per file/);
@@ -37,6 +39,8 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(page, /Preparing your download/);
   assert.match(downloadHelper, /credentials: "same-origin"/);
   assert.match(downloadHelper, /startsWith\("\/api\/file-share\/"\)/);
+  assert.match(uploadHelper, /credentials: "same-origin"/);
+  assert.match(uploadHelper, /FILE_SHARE_CHUNK_IN_PROGRESS/);
   assert.doesNotMatch(page, /href=\{`\$\{API\}\/shares\/[^`]+\/download`\}/);
   assert.match(service, /getOwnerFile\(fileId, String\(user\.id\), env\)/);
   assert.match(service, /path\[0\] === "files" && path\[2\] === "download" && method === "GET"/);
@@ -88,13 +92,14 @@ test("public shared-file metadata satisfies the SEO effect without crashing", ()
 });
 
 test("File Share upload uses 3 MiB raw chunks and provider secrets stay server-side", async () => {
-  const [page, service, limits, db] = await Promise.all([
+  const [page, service, limits, db, uploadHelper] = await Promise.all([
     read("../cloudflare-pages/src/shared/FileSharePage.jsx"),
     read("../functions/_lib/file-share.js"),
     read("../functions/_lib/file-limits.js"),
     read("../functions/_lib/file-share-db.js"),
+    read("../cloudflare-pages/src/shared/file-share-upload.js"),
   ]);
-  assert.match(page, /method: "PUT"[\s\S]*?application\/octet-stream/);
+  assert.match(uploadHelper, /method: "PUT"[\s\S]*?application\/octet-stream/);
   assert.match(limits, /FILE_SHARE_UPLOAD_CHUNK_BYTES = 3 \* MIB/);
   assert.match(limits, /FILE_SHARE_MAX_FILE_BYTES = 45 \* MIB/);
   assert.match(service, /FILE_SHARE_API_KEYS/);

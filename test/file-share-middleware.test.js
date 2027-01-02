@@ -167,7 +167,91 @@ test("public download upstream failures are sanitized and never expose a Vercel 
     const body = await response.text();
     assert.match(body, /temporarily unavailable/i);
     assert.doesNotMatch(body, /nishcloudphone\.vercel\.app|Vercel|upstream error/i);
-    assert.equal(forwarded.length, 2);
+    assert.equal(forwarded.length, 3);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("owner Open file and Download recover from one transient backend failure without dropping owner cookies", async () => {
+  const originalFetch = globalThis.fetch;
+  const bytes = new TextEncoder().encode("recovered private PDF bytes");
+  try {
+    for (const path of [
+      `/api/file-share/files/${UPLOAD_ID}/download?inline=1`,
+      `/api/file-share/files/${UPLOAD_ID}/download`,
+    ]) {
+      let calls = 0;
+      globalThis.fetch = async request => {
+        calls++;
+        const url = new URL(request.url);
+        assert.equal(url.pathname, `/api/file-share/files/${UPLOAD_ID}/download`);
+        assert.equal(url.searchParams.get("chunk"), "0");
+        assert.equal(url.searchParams.get("inline"), path.includes("inline=1") ? "1" : null);
+        assert.equal(request.headers.get("cookie"), "ncp_session=owner-session");
+        if (calls === 1 && path.includes("inline=1")) throw new TypeError("temporary relay interruption");
+        if (calls === 1) return Response.json({ ok: false, code: "FILE_SHARE_PROVIDER_UNAVAILABLE" }, { status: 502 });
+        return backendDownloadChunk(0, bytes, bytes.byteLength, 1, {
+          disposition: path.includes("inline=1") ? 'inline; filename="report.pdf"' : 'attachment; filename="report.pdf"',
+          contentType: "application/pdf",
+        });
+      };
+
+      const response = await onRequest({
+        request: fileDownloadRequest(path, { cookie: "ncp_session=owner-session" }),
+        env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+        next: async () => new Response("unexpected Pages handler"),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-length"), String(bytes.byteLength));
+      assert.equal(response.headers.get("content-disposition").startsWith(path.includes("inline=1") ? "inline;" : "attachment;"), true);
+      assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+      assert.equal(calls, 2);
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("owner download authorization failures are returned immediately and are not retried", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async () => {
+      calls++;
+      return Response.json({ ok: false, error: "Sign in to use File Share.", code: "FILE_SHARE_SIGN_IN_REQUIRED" }, { status: 401 });
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=invalid-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 401);
+    assert.equal(calls, 1);
+    assert.deepEqual(await response.json(), {
+      ok: false,
+      error: "Sign in to use File Share.",
+      code: "FILE_SHARE_SIGN_IN_REQUIRED",
+    });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("permanent File Share provider capability and quota failures are not retried", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const code of ["FILE_SHARE_PROVIDER_CAPABILITY", "FILE_SHARE_PROVIDER_QUOTA"]) {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        return Response.json({ ok: false, code, error: "provider details stay private" }, { status: 502 });
+      };
+      const response = await onRequest({
+        request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=owner-session" }),
+        env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+        next: async () => new Response("unexpected Pages handler"),
+      });
+      assert.equal(response.status, 502);
+      assert.equal(calls, 1);
+      const payload = await response.json();
+      assert.equal(payload.code, code);
+      assert.doesNotMatch(payload.error, /provider details stay private/);
+    }
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -178,7 +262,9 @@ test("owner Open file and Download paths preserve a safe provider failure reason
       `/api/file-share/files/${UPLOAD_ID}/download?inline=1`,
       `/api/file-share/files/${UPLOAD_ID}/download`,
     ]) {
+      let calls = 0;
       globalThis.fetch = async request => {
+        calls++;
         const url = new URL(request.url);
         assert.equal(url.pathname, `/api/file-share/files/${UPLOAD_ID}/download`);
         assert.equal(url.searchParams.get("inline"), path.includes("inline=1") ? "1" : null);
@@ -203,6 +289,7 @@ test("owner Open file and Download paths preserve a safe provider failure reason
         error: "The storage server could not retrieve this file. Please try again shortly, or contact the site owner if it continues.",
         code: "FILE_SHARE_PROVIDER_UNAVAILABLE",
       });
+      assert.equal(calls, 2);
     }
   } finally { globalThis.fetch = originalFetch; }
 });
