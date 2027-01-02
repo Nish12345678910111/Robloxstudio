@@ -135,6 +135,28 @@ test("File Share download helper sanitizes a persistent transient relay error wi
   assert.deepEqual(browser.revoked, []);
 });
 
+test("File Share download helper displays only the safe relay diagnostic code after a persistent failure", async () => {
+  let calls = 0;
+  await assert.rejects(downloadAndSaveFile(FILE_PATH, "report.jpg", {
+    fetchImpl: async () => {
+      calls++;
+      return Response.json({
+        ok: false,
+        error: "This file is temporarily unavailable. Please try again shortly.",
+        code: "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
+        diagnostic: "INVALID_CHUNK_METADATA",
+        privateDetail: "https://nishcloudphone.vercel.app/private",
+      }, { status: 503 });
+    },
+    waitImpl: async () => {},
+  }), error => {
+    assert.equal(error.message, "This file is temporarily unavailable. Please try again shortly. (Reference: INVALID_CHUNK_METADATA)");
+    assert.doesNotMatch(error.message, /private|vercel/i);
+    return true;
+  });
+  assert.equal(calls, 3);
+});
+
 test("File Share download helper refuses absolute external destinations", async () => {
   let called = false;
   await assert.rejects(downloadAndSaveFile("https://nishcloudphone.vercel.app/api/file-share/download", "report.txt", {

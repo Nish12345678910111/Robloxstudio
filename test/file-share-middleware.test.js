@@ -131,6 +131,109 @@ test("production Pages assembles owner downloads from Vercel-safe chunks and ret
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("production Pages gives malformed download metadata a safe diagnostic reference", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async request => {
+      calls++;
+      if (!new URL(request.url).searchParams.has("chunk")) return Response.json({ ok: false, code: "FILE_SHARE_UNAVAILABLE" }, { status: 503 });
+      return backendDownloadChunk(1, new Uint8Array([0x31]), 1, 1);
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 503);
+    const payload = await response.json();
+    assert.equal(payload.code, "FILE_SHARE_DOWNLOAD_UNAVAILABLE");
+    assert.equal(payload.diagnostic, "INVALID_CHUNK_METADATA");
+    assert.doesNotMatch(JSON.stringify(payload), /owner-session|nishcloudphone|provider/i);
+    assert.equal(calls, 2, "the relay attempts one bounded whole-file fallback after malformed chunk metadata");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("small owner downloads fall back to a bounded whole-file response if chunk metadata is rejected", async () => {
+  const originalFetch = globalThis.fetch;
+  const bytes = new TextEncoder().encode("small image bytes");
+  const requests = [];
+  try {
+    globalThis.fetch = async request => {
+      const url = new URL(request.url);
+      requests.push(request);
+      assert.equal(url.origin, "https://nishcloudphone.vercel.app");
+      assert.equal(url.pathname, `/api/file-share/files/${UPLOAD_ID}/download`);
+      assert.equal(request.headers.get("cookie"), "ncp_session=owner-session");
+      assert.equal(request.headers.get("range"), null);
+      if (url.searchParams.has("chunk")) {
+        assert.equal(url.searchParams.get("chunk"), "0");
+        return backendDownloadChunk(1, bytes, bytes.byteLength, 1, {
+          disposition: 'inline; filename="image.jpg"',
+          contentType: "image/jpeg",
+        });
+      }
+      assert.equal(url.searchParams.get("inline"), "1");
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          "content-type": "image/jpeg",
+          "content-disposition": 'inline; filename="image.jpg"',
+          "content-length": String(bytes.byteLength),
+          "x-vercel-id": "must-not-leak",
+        },
+      });
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download?inline=1`, {
+        cookie: "ncp_session=owner-session",
+        range: "bytes=0-4",
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-length"), String(bytes.byteLength));
+    assert.equal(response.headers.get("content-type"), "image/jpeg");
+    assert.match(response.headers.get("content-disposition"), /^inline;/);
+    assert.match(response.headers.get("content-security-policy"), /sandbox/);
+    assert.equal(response.headers.get("x-vercel-id"), null);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("small-file download fallback refuses a full Vercel response above the 3 MiB relay bound", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  let canceled = false;
+  try {
+    globalThis.fetch = async request => {
+      calls++;
+      const url = new URL(request.url);
+      if (url.searchParams.has("chunk")) return backendDownloadChunk(1, new Uint8Array([0x31]), 1, 1);
+      return new Response(new ReadableStream({ cancel() { canceled = true; } }), {
+        status: 200,
+        headers: {
+          "content-length": String(FILE_SHARE_UPLOAD_CHUNK_BYTES + 1),
+          "content-type": "application/octet-stream",
+          "content-disposition": 'attachment; filename="large.bin"',
+        },
+      });
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 503);
+    const payload = await response.json();
+    assert.equal(payload.diagnostic, "INVALID_CHUNK_METADATA");
+    assert.equal(calls, 2);
+    assert.equal(canceled, true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("public download upstream failures are sanitized and never expose a Vercel URL or partial file", async () => {
   const originalFetch = globalThis.fetch;
   const shareId = "s".repeat(24);
@@ -138,7 +241,7 @@ test("public download upstream failures are sanitized and never expose a Vercel 
   try {
     globalThis.fetch = async request => {
       const url = new URL(request.url);
-      const chunkIndex = Number(url.searchParams.get("chunk"));
+      const chunkIndex = url.searchParams.has("chunk") ? Number(url.searchParams.get("chunk")) : null;
       forwarded.push(request);
       assert.equal(url.origin, "https://nishcloudphone.vercel.app");
       assert.equal(url.pathname, `/api/file-share/shares/${shareId}/download`);
@@ -164,10 +267,12 @@ test("public download upstream failures are sanitized and never expose a Vercel 
     assert.equal(response.headers.get("location"), null);
     assert.equal(response.headers.get("server"), null);
     assert.equal(response.headers.get("x-vercel-id"), null);
-    const body = await response.text();
-    assert.match(body, /temporarily unavailable/i);
-    assert.doesNotMatch(body, /nishcloudphone\.vercel\.app|Vercel|upstream error/i);
-    assert.equal(forwarded.length, 3);
+    const body = await response.json();
+    assert.match(body.error, /temporarily unavailable/i);
+    assert.equal(body.code, "FILE_SHARE_DOWNLOAD_UNAVAILABLE");
+    assert.equal(body.diagnostic, "UPSTREAM_ERROR_INVALID");
+    assert.doesNotMatch(JSON.stringify(body), /nishcloudphone\.vercel\.app|Vercel|upstream error/i);
+    assert.equal(forwarded.length, 4, "the relay tried a bounded whole-file fallback after the chunked response failed");
   } finally { globalThis.fetch = originalFetch; }
 });
 

@@ -11,6 +11,7 @@ const RETRYABLE_DOWNLOAD_CODES = new Set([
   "FILE_SHARE_UNAVAILABLE",
 ]);
 const DOWNLOAD_RETRY_DELAYS_MS = Object.freeze([200, 600]);
+const DOWNLOAD_DIAGNOSTIC_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 function wait(milliseconds) {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -82,7 +83,10 @@ export async function downloadAndSaveFile(path, filename, {
   if (!response.ok) {
     let payload = null;
     try { payload = await response.json(); } catch {}
-    throw new Error(safeResponseError(payload?.error));
+    const message = safeResponseError(payload?.error);
+    const diagnostic = String(payload?.diagnostic || "");
+    const reference = DOWNLOAD_DIAGNOSTIC_RE.test(diagnostic) ? ` (Reference: ${diagnostic})` : "";
+    throw new Error(`${message}${reference}`);
   }
 
   const blob = await response.blob();

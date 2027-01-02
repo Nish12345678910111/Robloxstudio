@@ -34,6 +34,18 @@ const FILE_SHARE_DOWNLOAD_CHUNK_HEADERS = Object.freeze({
   totalSize: "x-nish-file-share-total-size",
 });
 const FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE = "This file is temporarily unavailable. Please try again shortly.";
+const FILE_SHARE_DOWNLOAD_FAILURE_DIAGNOSTICS = new Set([
+  "UPSTREAM_STATUS_INVALID",
+  "UPSTREAM_ERROR_INVALID",
+  "UPSTREAM_ERROR_UNCLASSIFIED",
+  "INVALID_CHUNK_METADATA",
+  "INVALID_FILE_HEADERS",
+  "CHUNK_METADATA_CHANGED",
+  "CHUNK_BODY_INVALID",
+  "CHUNK_SIZE_MISMATCH",
+  "RELAY_REQUEST_FAILED",
+  "ASSEMBLED_FILE_INCOMPLETE",
+]);
 const FILE_SHARE_DOWNLOAD_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const FILE_SHARE_DOWNLOAD_RETRY_CODES = new Set([
   "ACCOUNT_CHECK_UNAVAILABLE",
@@ -353,11 +365,13 @@ async function proxyGitHubWebhookRequest(request, env, sourceUrl) {
   return fetch(new Request(upstreamUrl, { method: "POST", headers, body, redirect: "manual" }));
 }
 
-function fileShareDownloadFailure() {
+function fileShareDownloadFailure(diagnostic) {
+  const safeDiagnostic = FILE_SHARE_DOWNLOAD_FAILURE_DIAGNOSTICS.has(diagnostic) ? diagnostic : "RELAY_REQUEST_FAILED";
   return json({
     ok: false,
     error: FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE,
     code: "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
+    diagnostic: safeDiagnostic,
   }, 503, { "cache-control": "private, no-store, max-age=0" });
 }
 
@@ -372,7 +386,7 @@ function safeFileShareErrorMessage(value) {
 async function fileShareDownloadErrorResponse(response) {
   if (!response || response.status < 400 || response.status > 599) {
     try { await response?.body?.cancel(); } catch {}
-    return fileShareDownloadFailure();
+    return fileShareDownloadFailure("UPSTREAM_STATUS_INVALID");
   }
   let payload = null;
   if (/^application\/(?:[a-z0-9.+-]*\+)?json(?:;|$)/i.test(String(response.headers.get("content-type") || ""))) {
@@ -383,11 +397,11 @@ async function fileShareDownloadErrorResponse(response) {
   } else {
     try { await response.body?.cancel(); } catch {}
   }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fileShareDownloadFailure();
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fileShareDownloadFailure("UPSTREAM_ERROR_INVALID");
   const suppliedCode = String(payload.code || "");
   const code = /^[A-Z0-9_]{1,96}$/.test(suppliedCode) ? suppliedCode : "FILE_SHARE_DOWNLOAD_FAILED";
   const safeServerCopy = response.status >= 500 ? FILE_SHARE_DOWNLOAD_SAFE_ERROR_COPY.get(code) : "";
-  if (response.status >= 500 && !safeServerCopy) return fileShareDownloadFailure();
+  if (response.status >= 500 && !safeServerCopy) return fileShareDownloadFailure("UPSTREAM_ERROR_UNCLASSIFIED");
   const error = safeServerCopy || safeFileShareErrorMessage(payload.error);
   return json({ ok: false, error, code }, response.status, { "cache-control": "private, no-store, max-age=0" });
 }
@@ -431,9 +445,86 @@ async function proxyFileShareDownloadChunk(request, env) {
   throw new Error("File Share download relay failed.");
 }
 
+// If the chunk envelope itself is broken, try the backend's normal stream for
+// small files only. The declared and actual bytes must remain within 3 MiB;
+// larger files stay on the bounded chunk relay.
+function fileShareDownloadFullRequest(request) {
+  const url = new URL(request.url);
+  url.searchParams.delete("chunk");
+  const headers = new Headers(request.headers);
+  headers.delete("range");
+  headers.delete("if-range");
+  headers.set("accept", "application/octet-stream");
+  return new Request(url, { method: "GET", headers });
+}
+
+async function proxyFileShareSmallDownloadFallback(request, env) {
+  let upstream;
+  try {
+    upstream = await proxyApiRequest(fileShareDownloadFullRequest(request), env, { internalFileShareDownloadChunk: true });
+  } catch { return null; }
+  if (!upstream || upstream.status !== 200) {
+    try { await upstream?.body?.cancel(); } catch {}
+    return null;
+  }
+
+  const declaredSize = Number(upstream.headers.get("content-length") || 0);
+  if (!Number.isSafeInteger(declaredSize) || declaredSize < 1 || declaredSize > FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES) {
+    try { await upstream.body?.cancel(); } catch {}
+    return null;
+  }
+  const contentType = String(upstream.headers.get("content-type") || "application/octet-stream");
+  const contentDisposition = String(upstream.headers.get("content-disposition") || "");
+  if (contentType.length > 160 || /[\r\n]/.test(contentType) || !contentDisposition || contentDisposition.length > 1_024
+    || /[\r\n]/.test(contentDisposition) || /vercel\.app/i.test(contentDisposition)) {
+    try { await upstream.body?.cancel(); } catch {}
+    return null;
+  }
+
+  let body;
+  try { body = await readLimitedResponseChunks(upstream, FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES); }
+  catch { return null; }
+  if (body.byteLength !== declaredSize || !body.chunks.length) return null;
+
+  let index = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (index >= body.chunks.length) { controller.close(); return; }
+      const bytes = body.chunks[index];
+      body.chunks[index++] = null;
+      controller.enqueue(bytes);
+    },
+    cancel() {
+      for (let partIndex = index; partIndex < body.chunks.length; partIndex++) body.chunks[partIndex] = null;
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "content-type": contentType,
+      "content-disposition": contentDisposition,
+      "content-length": String(declaredSize),
+      "cache-control": "private, no-store, max-age=0",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "accept-ranges": "none",
+    },
+  });
+}
+
+async function proxyFileShareDownload(request, env) {
+  const response = await proxyFileShareDownloadChunked(request, env);
+  if (response.status !== 503) return response;
+  let payload = null;
+  try { payload = await response.clone().json(); } catch {}
+  if (payload?.code !== "FILE_SHARE_DOWNLOAD_UNAVAILABLE"
+    || !FILE_SHARE_DOWNLOAD_FAILURE_DIAGNOSTICS.has(payload?.diagnostic)) return response;
+  return await proxyFileShareSmallDownloadFallback(request, env) || response;
+}
+
 // Keep each Vercel response under the 3 MiB relay limit, then send the browser
 // one complete Cloudflare-origin response so a later chunk failure cannot truncate it.
-async function proxyFileShareDownload(request, env) {
+async function proxyFileShareDownloadChunked(request, env) {
   const parts = [];
   let totalSize = 0;
   let chunkCount = 0;
@@ -454,7 +545,7 @@ async function proxyFileShareDownload(request, env) {
         || !Number.isSafeInteger(responseTotalSize) || responseTotalSize < 1 || responseTotalSize > FILE_SHARE_MAX_FILE_BYTES
         || responseChunkCount !== Math.ceil(responseTotalSize / FILE_SHARE_UPLOAD_CHUNK_BYTES)) {
         try { await upstream.body?.cancel(); } catch {}
-        return fileShareDownloadFailure();
+        return fileShareDownloadFailure("INVALID_CHUNK_METADATA");
       }
       if (index === 0) {
         totalSize = responseTotalSize;
@@ -464,13 +555,13 @@ async function proxyFileShareDownload(request, env) {
         if (contentType.length > 160 || /[\r\n]/.test(contentType) || !contentDisposition || contentDisposition.length > 1_024
           || /[\r\n]/.test(contentDisposition) || /vercel\.app/i.test(contentDisposition)) {
           try { await upstream.body?.cancel(); } catch {}
-          return fileShareDownloadFailure();
+          return fileShareDownloadFailure("INVALID_FILE_HEADERS");
         }
       } else if (responseTotalSize !== totalSize || responseChunkCount !== chunkCount
         || upstream.headers.get("content-type") !== contentType
         || upstream.headers.get("content-disposition") !== contentDisposition) {
         try { await upstream.body?.cancel(); } catch {}
-        return fileShareDownloadFailure();
+        return fileShareDownloadFailure("CHUNK_METADATA_CHANGED");
       }
 
       const expectedChunkSize = Math.min(FILE_SHARE_UPLOAD_CHUNK_BYTES, totalSize - index * FILE_SHARE_UPLOAD_CHUNK_BYTES);
@@ -478,19 +569,19 @@ async function proxyFileShareDownload(request, env) {
       try { bodyChunks = await readLimitedResponseChunks(upstream, FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES); }
       catch {
         try { await upstream.body?.cancel(); } catch {}
-        return fileShareDownloadFailure();
+        return fileShareDownloadFailure("CHUNK_BODY_INVALID");
       }
-      if (bodyChunks.byteLength !== expectedChunkSize) return fileShareDownloadFailure();
+      if (bodyChunks.byteLength !== expectedChunkSize) return fileShareDownloadFailure("CHUNK_SIZE_MISMATCH");
       for (const bytes of bodyChunks.chunks) parts.push(bytes);
       receivedBytes += bodyChunks.byteLength;
       receivedChunks++;
       if (index + 1 === chunkCount) break;
     }
   } catch {
-    return fileShareDownloadFailure();
+    return fileShareDownloadFailure("RELAY_REQUEST_FAILED");
   }
   if (!chunkCount || receivedChunks !== chunkCount || receivedBytes !== totalSize || !parts.length) {
-    return fileShareDownloadFailure();
+    return fileShareDownloadFailure("ASSEMBLED_FILE_INCOMPLETE");
   }
 
   let index = 0;
