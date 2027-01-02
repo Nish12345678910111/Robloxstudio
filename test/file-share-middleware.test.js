@@ -131,6 +131,56 @@ test("production Pages assembles owner downloads from Vercel-safe chunks and ret
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("production Pages serves one validated File Share chunk per browser request", async () => {
+  const originalFetch = globalThis.fetch;
+  const lastBytes = new TextEncoder().encode("last chunk");
+  const totalSize = FILE_SHARE_UPLOAD_CHUNK_BYTES + lastBytes.byteLength;
+  let calls = 0;
+  try {
+    globalThis.fetch = async request => {
+      calls++;
+      const url = new URL(request.url);
+      assert.equal(url.origin, "https://nishcloudphone.vercel.app");
+      assert.equal(url.searchParams.get("chunk"), "1");
+      assert.equal(url.searchParams.get("inline"), "1");
+      assert.equal(url.searchParams.has("smallFallback"), false);
+      assert.equal(request.headers.get("cookie"), "ncp_session=owner-session");
+      return backendDownloadChunk(1, lastBytes, totalSize, 2, { disposition: 'inline; filename="clip.mp4"', contentType: "video/mp4" });
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download?inline=1&chunk=1`, {
+        cookie: "ncp_session=owner-session",
+      }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-length"), String(lastBytes.byteLength));
+    assert.equal(response.headers.get("x-nish-file-share-chunk-index"), "1");
+    assert.equal(response.headers.get("x-nish-file-share-chunk-count"), "2");
+    assert.equal(response.headers.get("x-nish-file-share-total-size"), String(totalSize));
+    assert.equal(response.headers.get("content-type"), "video/mp4");
+    assert.equal(calls, 1, "a browser chunk request performs exactly one bounded Vercel chunk relay");
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), lastBytes);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("production Pages rejects malformed browser chunk indexes before contacting Vercel", async () => {
+  const originalFetch = globalThis.fetch;
+  let called = false;
+  try {
+    globalThis.fetch = async () => { called = true; return new Response("unexpected"); };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download?chunk=0&chunk=1`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, "FILE_SHARE_CHUNK_INVALID");
+    assert.equal(called, false);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("production Pages reports a safe fallback-stage reference when both download paths fail", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
@@ -158,7 +208,7 @@ test("production Pages reports a safe fallback-stage reference when both downloa
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("large-file fallback is rejected by Vercel's pre-stream size guard and returns a safe retryable relay error", async () => {
+test("oversized whole-file fallback does not mask the original chunk failure", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
   try {
@@ -167,7 +217,13 @@ test("large-file fallback is rejected by Vercel's pre-stream size guard and retu
       requests.push(url);
       if (url.searchParams.has("chunk")) {
         assert.equal(url.searchParams.get("smallFallback"), null);
-        return backendDownloadChunk(1, new Uint8Array([0x31]), 1, 1);
+        return new Response("FUNCTION_INVOCATION_TIMEOUT", {
+          status: 502,
+          headers: {
+            "content-type": "text/html",
+            "x-vercel-error": "FUNCTION_INVOCATION_TIMEOUT",
+          },
+        });
       }
       assert.equal(url.searchParams.get("smallFallback"), "1");
       return Response.json({
@@ -184,9 +240,10 @@ test("large-file fallback is rejected by Vercel's pre-stream size guard and retu
     assert.equal(response.status, 503);
     const payload = await response.json();
     assert.equal(payload.code, "FILE_SHARE_DOWNLOAD_UNAVAILABLE");
-    assert.equal(payload.diagnostic, "SMALL_FALLBACK_SIZE_EXCEEDED");
+    assert.equal(payload.diagnostic, "UPSTREAM_ERROR_INVALID");
+    assert.equal(payload.vercelErrorCode, "FUNCTION_INVOCATION_TIMEOUT");
     assert.doesNotMatch(JSON.stringify(payload), /3 MiB|owner-session|nishcloudphone/i);
-    assert.equal(requests.length, 2, "large whole-file streams are rejected before provider reads or retries");
+    assert.equal(requests.length, 3, "large whole-file streams are rejected while the original chunk error is preserved");
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -275,7 +332,7 @@ test("small-file fallback accepts a streamed response without Content-Length but
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("small-file download fallback refuses a full Vercel response above the 3 MiB relay bound", async () => {
+test("an oversized small-file fallback preserves the earlier chunk failure", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   let canceled = false;
@@ -300,7 +357,7 @@ test("small-file download fallback refuses a full Vercel response above the 3 Mi
     });
     assert.equal(response.status, 503);
     const payload = await response.json();
-    assert.equal(payload.diagnostic, "SMALL_FALLBACK_SIZE_EXCEEDED");
+    assert.equal(payload.diagnostic, "INVALID_CHUNK_METADATA");
     assert.equal(calls, 2);
     assert.equal(canceled, true);
   } finally { globalThis.fetch = originalFetch; }
@@ -333,7 +390,7 @@ test("small-file fallback enforces the 3 MiB cap on actual bytes when Content-Le
       next: async () => new Response("unexpected Pages handler"),
     });
     assert.equal(response.status, 503);
-    assert.equal((await response.json()).diagnostic, "SMALL_FALLBACK_SIZE_EXCEEDED");
+    assert.equal((await response.json()).diagnostic, "INVALID_CHUNK_METADATA");
     assert.equal(calls, 2);
     assert.equal(canceled, true);
   } finally { globalThis.fetch = originalFetch; }
@@ -548,6 +605,38 @@ test("non-production Pages builds fail closed and never execute File Share handl
   assert.equal(response.status, 503);
   assert.equal(nextCalled, false);
   assert.match((await response.json()).error, /production backend/);
+});
+
+test("single browser-chunk failures return the Vercel diagnostic without invoking whole-file fallback", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async request => {
+      calls++;
+      const url = new URL(request.url);
+      assert.equal(url.searchParams.get("chunk"), "0");
+      assert.equal(url.searchParams.has("smallFallback"), false);
+      return new Response("FUNCTION_INVOCATION_TIMEOUT while starting the function", {
+        status: 502,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "x-vercel-error": "FUNCTION_INVOCATION_TIMEOUT",
+          "x-vercel-id": "iad1::diagnostic-test",
+        },
+      });
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download?chunk=0`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 503);
+    const payload = await response.json();
+    assert.equal(payload.diagnostic, "UPSTREAM_ERROR_INVALID");
+    assert.equal(payload.upstreamStatus, 502);
+    assert.equal(payload.vercelErrorCode, "FUNCTION_INVOCATION_TIMEOUT");
+    assert.equal(calls, 2, "one bounded Vercel chunk is retried once; a whole-file request is never attempted");
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test("Vercel HTML failures are logged server-side and expose only the sanitized platform error code", async () => {

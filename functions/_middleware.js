@@ -578,6 +578,77 @@ async function proxyFileShareDownloadChunk(request, env) {
   throw new Error("File Share download relay failed.");
 }
 
+function requestedFileShareDownloadChunk(request) {
+  const values = new URL(request.url).searchParams.getAll("chunk");
+  if (!values.length) return { present: false, index: null };
+  if (values.length !== 1 || !/^\d{1,2}$/.test(values[0])) return { present: true, index: null };
+  const index = Number(values[0]);
+  return { present: true, index: Number.isSafeInteger(index) && index >= 0 && index < 15 ? index : null };
+}
+
+async function proxyFileShareSingleDownloadChunk(request, env, chunkIndex) {
+  let upstream;
+  try { upstream = await proxyFileShareDownloadChunk(fileShareDownloadChunkRequest(request, chunkIndex), env); }
+  catch { return fileShareDownloadFailure("RELAY_REQUEST_FAILED"); }
+  if (upstream.status !== 200) return fileShareDownloadErrorResponse(upstream);
+
+  const responseIndex = Number(upstream.headers.get(FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.index));
+  const responseChunkCount = Number(upstream.headers.get(FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.count));
+  const responseTotalSize = Number(upstream.headers.get(FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.totalSize));
+  if (responseIndex !== chunkIndex || !Number.isSafeInteger(responseChunkCount) || responseChunkCount < 1 || responseChunkCount > 15
+    || !Number.isSafeInteger(responseTotalSize) || responseTotalSize < 1 || responseTotalSize > FILE_SHARE_MAX_FILE_BYTES
+    || responseChunkCount !== Math.ceil(responseTotalSize / FILE_SHARE_UPLOAD_CHUNK_BYTES)
+    || chunkIndex >= responseChunkCount) {
+    try { await upstream.body?.cancel(); } catch {}
+    return fileShareDownloadFailure("INVALID_CHUNK_METADATA");
+  }
+
+  const contentType = String(upstream.headers.get("content-type") || "application/octet-stream");
+  const contentDisposition = String(upstream.headers.get("content-disposition") || "");
+  if (contentType.length > 160 || /[\r\n]/.test(contentType) || !contentDisposition || contentDisposition.length > 1_024
+    || /[\r\n]/.test(contentDisposition) || /vercel\.app/i.test(contentDisposition)) {
+    try { await upstream.body?.cancel(); } catch {}
+    return fileShareDownloadFailure("INVALID_FILE_HEADERS");
+  }
+
+  const expectedChunkSize = Math.min(FILE_SHARE_UPLOAD_CHUNK_BYTES, responseTotalSize - chunkIndex * FILE_SHARE_UPLOAD_CHUNK_BYTES);
+  let body;
+  try { body = await readLimitedResponseChunks(upstream, FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES); }
+  catch {
+    try { await upstream.body?.cancel(); } catch {}
+    return fileShareDownloadFailure("CHUNK_BODY_INVALID");
+  }
+  if (body.byteLength !== expectedChunkSize || !body.chunks.length) return fileShareDownloadFailure("CHUNK_SIZE_MISMATCH");
+
+  let bodyIndex = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (bodyIndex >= body.chunks.length) { controller.close(); return; }
+      const bytes = body.chunks[bodyIndex];
+      body.chunks[bodyIndex++] = null;
+      controller.enqueue(bytes);
+    },
+    cancel() {
+      for (let index = bodyIndex; index < body.chunks.length; index++) body.chunks[index] = null;
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "content-type": contentType,
+      "content-disposition": contentDisposition,
+      "content-length": String(body.byteLength),
+      [FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.index]: String(responseIndex),
+      [FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.count]: String(responseChunkCount),
+      [FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.totalSize]: String(responseTotalSize),
+      "cache-control": "private, no-store, max-age=0",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "accept-ranges": "none",
+    },
+  });
+}
+
 // If the chunk envelope itself is broken, try the backend's normal stream only
 // when the Vercel handler confirms the file is at most 3 MiB. The relay still
 // enforces the same actual-byte cap if Vercel omits Content-Length.
@@ -683,6 +754,14 @@ async function proxyFileShareSmallDownloadFallback(request, env) {
 }
 
 async function proxyFileShareDownload(request, env) {
+  const requestedChunk = requestedFileShareDownloadChunk(request);
+  if (requestedChunk.present) {
+    if (requestedChunk.index === null) {
+      return json({ ok: false, error: FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE, code: "FILE_SHARE_CHUNK_INVALID" }, 400, { "cache-control": "private, no-store, max-age=0" });
+    }
+    return proxyFileShareSingleDownloadChunk(request, env, requestedChunk.index);
+  }
+
   const response = await proxyFileShareDownloadChunked(request, env);
   if (response.status !== 503) return response;
   let payload = null;
@@ -690,7 +769,12 @@ async function proxyFileShareDownload(request, env) {
   if (payload?.code !== "FILE_SHARE_DOWNLOAD_UNAVAILABLE"
     || !FILE_SHARE_DOWNLOAD_FAILURE_DIAGNOSTICS.has(payload?.diagnostic)) return response;
   const fallback = await proxyFileShareSmallDownloadFallback(request, env);
-  return fallback?.response || fileShareDownloadFailure(fallback?.diagnostic || "SMALL_FALLBACK_REQUEST_FAILED");
+  if (fallback?.response) return fallback.response;
+  // A large file cannot use the bounded whole-file fallback. Preserve the
+  // original chunk failure so its Vercel diagnostic is not replaced by the
+  // fallback's expected size rejection.
+  if (fallback?.diagnostic === "SMALL_FALLBACK_SIZE_EXCEEDED") return response;
+  return fileShareDownloadFailure(fallback?.diagnostic || "SMALL_FALLBACK_REQUEST_FAILED");
 }
 
 // Keep each Vercel response under the 3 MiB relay limit, then send the browser
