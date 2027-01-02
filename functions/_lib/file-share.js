@@ -307,7 +307,7 @@ function goFileDirectLinkDetails(value, depth = 0) {
   let url = "", id = "";
   for (const [key, item] of Object.entries(value)) {
     const normalized = key.toLowerCase().replace(/[^a-z]/g, "");
-    if (typeof item === "string" && ["directlink", "directurl", "downloadlink", "downloadurl", "url"].includes(normalized)) {
+    if (typeof item === "string" && ["directlink", "directurl", "downloadlink", "downloadurl", "link", "url"].includes(normalized)) {
       try {
         const parsed = new URL(item);
         if (parsed.protocol === "https:" && /(^|\.)gofile\.io$/i.test(parsed.hostname) && !parsed.username && !parsed.password) url = item;
@@ -609,6 +609,17 @@ export function createFileShareStorage({
     return { providerId: safeProviderId(idFromProviderData(data) || data?.id), objectName };
   }
 
+  async function goFileContentDownloadUrl(providerId, providerKey, env, signal) {
+    const token = providerCredential("gofile", providerKey, env);
+    const metadata = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/contents/${encodeURIComponent(safeProviderId(providerId))}?page=1&pageSize=1`, {
+      token,
+      retryRateLimit: true,
+      sleepImpl,
+      signal,
+    });
+    return goFileDirectLinkDetails(metadata).url;
+  }
+
   async function goFileUpload(folderId, objectName, bytes, providerKey, env) {
     const token = providerCredential("gofile", providerKey, env);
     const folder = safeProviderId(folderId);
@@ -641,20 +652,18 @@ export function createFileShareStorage({
     }
     const data = payload?.data ?? payload?.result ?? payload;
     const providerId = safeProviderId(idFromProviderData(data) || data?.fileId || data?.id);
-    const linkResponse = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/contents/${encodeURIComponent(providerId)}/directlinks`, {
-      method: "POST",
-      token,
-      body: {},
-      retryRateLimit: true,
-      sleepImpl,
-    });
-    const direct = goFileDirectLinkDetails(linkResponse);
-    if (!direct.url) throw new ProviderFault("gofile", true);
+    // A GoFile object can be stored successfully even when its optional Premium
+    // direct-link API is unavailable. Prefer an authenticated content link and
+    // treat link lookup as metadata, never as a condition for upload success.
+    let directUrlCipher = "";
+    try {
+      const contentUrl = await goFileContentDownloadUrl(providerId, providerKey, env);
+      if (contentUrl) directUrlCipher = encryptFileShareProviderUrl(contentUrl, env);
+    } catch {}
     return {
       providerId,
       objectName,
-      directUrlCipher: encryptFileShareProviderUrl(direct.url, env),
-      ...(direct.id ? { directLinkId: direct.id } : {}),
+      ...(directUrlCipher ? { directUrlCipher } : {}),
     };
   }
 
@@ -709,28 +718,59 @@ export function createFileShareStorage({
     throw new ProviderFault("unknown");
   }
 
-  async function buzzDownload(providerId, expectedSize, signal) {
-    const id = safeProviderId(providerId);
+  async function buzzDownload(chunk, signal) {
+    const id = safeProviderId(chunk.providerId);
+    const expectedSize = Number(chunk.byteSize);
+    const expectedHash = String(chunk.sha256 || "").toLowerCase();
     const pageUrl = `${BUZZHEAVIER_DOWNLOAD_BASE}/${encodeURIComponent(id)}`;
-    let head;
-    try {
-      head = await fetchProviderDownloadResponse(fetchImpl, `${pageUrl}/download`, {
-        method: "HEAD",
-        headers: {
-          "hx-current-url": pageUrl,
-          "hx-request": "true",
-          referer: pageUrl,
-          "user-agent": "Mozilla/5.0 (compatible; NishFileShare/1.0)",
-        },
-        signal,
-      });
-    } catch { throw signal?.aborted ? new ProviderFault("buzzheavier", false, "timeout") : new ProviderFault("buzzheavier"); }
-    if (!head.ok) throw new ProviderFault("buzzheavier");
-    const redirect = head.headers.get("hx-redirect") || head.headers.get("location");
-    if (!redirect) throw new ProviderFault("buzzheavier");
-    let downloadUrl;
-    try { downloadUrl = new URL(redirect, pageUrl); } catch { throw new ProviderFault("buzzheavier"); }
-    if (downloadUrl.protocol !== "https:" || !allowedProviderHost(downloadUrl.hostname, "buzzheavier.com")
+    const requestUrl = `${pageUrl}/download`;
+    const headers = {
+      "hx-current-url": pageUrl,
+      "hx-request": "true",
+      referer: pageUrl,
+      "user-agent": "Mozilla/5.0 (compatible; NishFileShare/1.0)",
+    };
+    let downloadUrl = null;
+
+    // BuzzHeavier's HX redirect is normally returned to GET requests. Some
+    // edge versions answer HEAD, so try both without following unsafe redirects.
+    for (const method of ["GET", "HEAD"]) {
+      let response;
+      try {
+        response = await fetchProviderDownloadResponse(fetchImpl, requestUrl, { method, headers, signal });
+      } catch (error) {
+        if (signal?.aborted) throw new ProviderFault("buzzheavier", false, "timeout");
+        continue;
+      }
+
+      const redirect = response.headers.get("hx-redirect") || response.headers.get("location");
+      if (redirect) {
+        try { downloadUrl = new URL(redirect, pageUrl); } catch {}
+        try { await response.body?.cancel(); } catch {}
+        if (downloadUrl) break;
+      } else if (method === "GET" && response.ok && response.body) {
+        const declaredSize = Number(response.headers.get("content-length"));
+        const disposition = response.headers.get("content-disposition") || "";
+        if (declaredSize === expectedSize || /attachment/i.test(disposition)) {
+          try {
+            const bytes = await readLimitedProviderBytes(response, expectedSize);
+            if (bytes.byteLength === expectedSize
+              && (!expectedHash || (/^[a-f0-9]{64}$/.test(expectedHash)
+                && createHash("sha256").update(bytes).digest("hex") === expectedHash))) return bytes;
+          } catch (error) {
+            if (signal?.aborted || providerRequestTimedOut(error, signal)) {
+              throw new ProviderFault("buzzheavier", false, "timeout");
+            }
+          }
+        } else {
+          try { await response.body.cancel(); } catch {}
+        }
+      } else {
+        try { await response.body?.cancel(); } catch {}
+      }
+    }
+
+    if (!downloadUrl || downloadUrl.protocol !== "https:" || !allowedProviderHost(downloadUrl.hostname, "buzzheavier.com")
       || downloadUrl.username || downloadUrl.password || downloadUrl.port) throw new ProviderFault("buzzheavier");
     const response = await safeProviderFetch(fetchImpl, downloadUrl.href, "buzzheavier.com", { method: "GET", signal });
     try { return await readLimitedProviderBytes(response, expectedSize); }
@@ -741,9 +781,19 @@ export function createFileShareStorage({
   }
 
   async function goFileDownload(chunk, providerKey, env, signal) {
+    const token = providerCredential("gofile", providerKey, env);
+    const isTimedOut = error => signal?.aborted || error?.category === "timeout" || providerRequestTimedOut(error, signal);
     const readVerifiedDirectLink = async url => {
       try {
-        const response = await safeProviderFetch(fetchImpl, url, "gofile.io", { method: "GET", signal });
+        const response = await safeProviderFetch(fetchImpl, url, "gofile.io", {
+          method: "GET",
+          headers: {
+            accept: "application/octet-stream,*/*",
+            authorization: `Bearer ${token}`,
+            cookie: `accountToken=${token}`,
+          },
+          signal,
+        });
         const bytes = await readLimitedProviderBytes(response, Number(chunk.byteSize));
         const expectedHash = String(chunk.sha256 || "").toLowerCase();
         if (bytes.byteLength !== Number(chunk.byteSize)
@@ -753,24 +803,35 @@ export function createFileShareStorage({
         }
         return bytes;
       } catch (error) {
-        if (providerRequestTimedOut(error, signal)) throw new ProviderFault("gofile", false, "timeout");
+        if (isTimedOut(error)) throw new ProviderFault("gofile", false, "timeout");
         throw error;
       }
     };
 
-    try {
-      const direct = decryptFileShareProviderUrl(chunk.directUrlCipher, env);
-      return await readVerifiedDirectLink(direct.href);
-    } catch (error) {
-      if (error instanceof FileShareFault) throw error;
-      if (signal?.aborted) throw new ProviderFault("gofile", false, "timeout");
+    if (chunk.directUrlCipher) {
+      try {
+        const direct = decryptFileShareProviderUrl(chunk.directUrlCipher, env);
+        return await readVerifiedDirectLink(direct.href);
+      } catch (error) {
+        if (error instanceof FileShareFault) throw error;
+        if (isTimedOut(error)) throw new ProviderFault("gofile", false, "timeout");
+      }
     }
 
-    // A stale GoFile direct link can return a 200 HTML/empty response instead
-    // of an HTTP error. Verify the exact chunk before accepting it so those
-    // responses also trigger a fresh authenticated provider link.
+    // GoFile's normal content metadata includes an authenticated file link and
+    // is available without Premium direct-link creation. Resolve it again if a
+    // stored link is missing, expired, or returns an invalid chunk.
     const providerId = safeProviderId(chunk.providerId);
-    const token = providerCredential("gofile", providerKey, env);
+    try {
+      const contentUrl = await goFileContentDownloadUrl(providerId, providerKey, env, signal);
+      if (contentUrl) return await readVerifiedDirectLink(contentUrl);
+    } catch (error) {
+      if (isTimedOut(error)) throw new ProviderFault("gofile", false, "timeout");
+    }
+
+    // Keep directlinks as a compatibility fallback for older GoFile accounts
+    // and existing manifests, but never make their availability a prerequisite
+    // for storing a successfully uploaded chunk.
     const refreshedLinks = await providerJson(fetchImpl, "gofile", `${GOFILE_API_BASE}/contents/${encodeURIComponent(providerId)}/directlinks`, {
       method: "POST",
       token,
@@ -791,7 +852,7 @@ export function createFileShareStorage({
       ? Math.min(configuredBudget, FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS)
       : FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS;
     const signal = downloadBudgetSignalImpl(budgetMs);
-    if (provider === "buzzheavier") return buzzDownload(chunk.providerId, Number(chunk.byteSize), signal);
+    if (provider === "buzzheavier") return buzzDownload(chunk, signal);
     if (provider === "gofile") return goFileDownload(chunk, providerKey, env, signal);
     throw new ProviderFault("unknown");
   }

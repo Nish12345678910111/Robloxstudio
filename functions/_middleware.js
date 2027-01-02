@@ -407,6 +407,11 @@ function safeVercelErrorCode(value) {
   return /^[A-Za-z][A-Za-z0-9_.:-]{0,95}$/.test(candidate) ? candidate.toUpperCase() : "";
 }
 
+function safeVercelRequestId(value) {
+  const candidate = safeFileShareLogValue(value, 160);
+  return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(candidate) ? candidate : "";
+}
+
 function extractVercelErrorCode(headerValue, bodySnippet) {
   const headerCode = safeVercelErrorCode(headerValue);
   if (headerCode) return headerCode;
@@ -464,15 +469,15 @@ function logFileShareVercelFetchError(pathname, error) {
 
 async function logFileShareVercelResponseError(response, pathname) {
   const bodySnippet = await readFileShareVercelBodySnippet(response);
-  const vercelId = safeFileShareLogValue(response.headers.get("x-vercel-id"), 160);
+  const vercelRequestId = safeVercelRequestId(response.headers.get("x-vercel-id"));
   const vercelErrorHeader = safeFileShareLogValue(response.headers.get("x-vercel-error"), 128);
   const vercelErrorCode = extractVercelErrorCode(vercelErrorHeader, bodySnippet);
-  FILE_SHARE_VERCEL_UPSTREAM_DIAGNOSTICS.set(response, { vercelErrorCode });
+  FILE_SHARE_VERCEL_UPSTREAM_DIAGNOSTICS.set(response, { vercelRequestId, vercelErrorCode });
   console.error("[file-share] Vercel upstream returned non-200", JSON.stringify({
     route: fileShareVercelRouteKind(pathname),
     status: response.status,
     upstreamType: safeFileShareUpstreamType(response),
-    xVercelId: vercelId || null,
+    xVercelId: vercelRequestId || null,
     xVercelError: vercelErrorHeader || null,
     vercelErrorCode: vercelErrorCode || null,
     bodySnippet,
@@ -485,14 +490,15 @@ function fileShareDownloadFailure(diagnostic, upstreamResponse = null) {
   const upstreamDetails = Number.isInteger(upstreamStatus) && upstreamStatus >= 100 && upstreamStatus <= 599
     ? { upstreamStatus, upstreamType: safeFileShareUpstreamType(upstreamResponse) }
     : {};
-  const vercelErrorCode = FILE_SHARE_VERCEL_UPSTREAM_DIAGNOSTICS.get(upstreamResponse)?.vercelErrorCode;
+  const vercelDiagnostics = FILE_SHARE_VERCEL_UPSTREAM_DIAGNOSTICS.get(upstreamResponse) || {};
   return json({
     ok: false,
     error: FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE,
     code: "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
     diagnostic: safeDiagnostic,
     ...upstreamDetails,
-    ...(vercelErrorCode ? { vercelErrorCode } : {}),
+    ...(vercelDiagnostics.vercelErrorCode ? { vercelErrorCode: vercelDiagnostics.vercelErrorCode } : {}),
+    ...(vercelDiagnostics.vercelRequestId ? { vercelRequestId: vercelDiagnostics.vercelRequestId } : {}),
   }, 503, { "cache-control": "private, no-store, max-age=0" });
 }
 
@@ -524,8 +530,14 @@ async function fileShareDownloadErrorResponse(response, invalidDiagnostic = "UPS
   const safeServerCopy = response.status >= 500 ? FILE_SHARE_DOWNLOAD_SAFE_ERROR_COPY.get(code) : "";
   if (response.status >= 500 && !safeServerCopy) return fileShareDownloadFailure("UPSTREAM_ERROR_UNCLASSIFIED", response);
   const error = safeServerCopy || safeFileShareErrorMessage(payload.error);
-  const vercelErrorCode = FILE_SHARE_VERCEL_UPSTREAM_DIAGNOSTICS.get(response)?.vercelErrorCode;
-  return json({ ok: false, error, code, ...(vercelErrorCode ? { vercelErrorCode } : {}) }, response.status, { "cache-control": "private, no-store, max-age=0" });
+  const vercelDiagnostics = FILE_SHARE_VERCEL_UPSTREAM_DIAGNOSTICS.get(response) || {};
+  return json({
+    ok: false,
+    error,
+    code,
+    ...(vercelDiagnostics.vercelErrorCode ? { vercelErrorCode: vercelDiagnostics.vercelErrorCode } : {}),
+    ...(vercelDiagnostics.vercelRequestId ? { vercelRequestId: vercelDiagnostics.vercelRequestId } : {}),
+  }, response.status, { "cache-control": "private, no-store, max-age=0" });
 }
 
 function fileShareDownloadChunkRequest(request, chunkIndex) {
