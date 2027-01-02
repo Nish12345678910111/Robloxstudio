@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import { usePageMeta } from "./usePageMeta.js";
 import { FILE_SHARE_PAGE_META, FILE_SHARE_PUBLIC_META } from "./file-share-seo.js";
 import { downloadAndSaveFile } from "./file-share-download.js";
+import { fileShareDownloadWindowPath, openFileShareDownloadWindow, watchFileShareDownloadWindow } from "./file-share-download-window.js";
 import { uploadFileShareChunk } from "./file-share-upload.js";
 import "./file-share.css";
 
 const API = "/api/file-share";
+const FILE_SHARE_DOWNLOAD_META = Object.freeze({
+  title: "Secure download · Nish File Share",
+  description: "Downloading a file through Nish File Share.",
+});
 const MAX_FILE_BYTES = 45 * 1024 * 1024;
 const CHUNK_BYTES = 3 * 1024 * 1024;
 
@@ -57,6 +62,13 @@ function errorMessage(response, data, fallback) {
   if (data?.error && typeof data.error === "string") return data.error;
   if (response?.status === 401) return "Sign in to manage your files.";
   return fallback;
+}
+
+function safeDownloadWindowError(value, fallback = "This file could not be downloaded right now. Please try again shortly.") {
+  const message = String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return message && message.length <= 300 && !/https?:\/\/|\b(?:[a-z0-9-]+\.)*vercel\.app\b|\b(?:[a-z0-9-]+\.)*(?:gofile\.io|buzzheavier\.com)\b/i.test(message)
+    ? message
+    : fallback;
 }
 
 async function copyText(text) {
@@ -148,6 +160,7 @@ function OwnerWorkspace() {
   const [passwords, setPasswords] = useState({});
   const [copyState, setCopyState] = useState("");
   const [downloadBusyId, setDownloadBusyId] = useState("");
+  const downloadWindowWatchRef = useRef(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -179,6 +192,7 @@ function OwnerWorkspace() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => () => downloadWindowWatchRef.current?.(), []);
 
   const uploadFiles = useCallback(async (selectedFiles, server) => {
     const validFiles = selectedFiles.filter(file => file.size > 0 && file.size <= MAX_FILE_BYTES);
@@ -277,16 +291,33 @@ function OwnerWorkspace() {
   }, []);
 
   const downloadOwnerFile = useCallback(async file => {
-    setDownloadBusyId(file.id);
+    if (downloadBusyId) return;
     setError("");
+    setNotice("");
+    const popup = openFileShareDownloadWindow("owner", file.id);
+    if (popup) {
+      setDownloadBusyId(file.id);
+      setNotice("Opening a secure download window on this site…");
+      downloadWindowWatchRef.current?.();
+      downloadWindowWatchRef.current = watchFileShareDownloadWindow(popup, () => {
+        downloadWindowWatchRef.current = null;
+        setDownloadBusyId(current => current === file.id ? "" : current);
+        setNotice("");
+      });
+      return;
+    }
+
+    setDownloadBusyId(file.id);
+    setNotice("Pop-up blocked; downloading securely in this tab instead.");
     try {
       await downloadAndSaveFile(`${API}/files/${encodeURIComponent(file.id)}/download`, file.filename, { expectedSize: file.size });
+      setNotice("Download started securely through Nish File Share.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "This file could not be downloaded right now. Please try again shortly.");
     } finally {
       setDownloadBusyId("");
     }
-  }, []);
+  }, [downloadBusyId]);
 
   return <main className="file-share-shell">
     <BrandHeader />
@@ -328,6 +359,80 @@ function OwnerWorkspace() {
   </main>;
 }
 
+function FileShareDownloadWindow({ downloadType, downloadId }) {
+  usePageMeta(FILE_SHARE_DOWNLOAD_META);
+  const [status, setStatus] = useState("Checking file access…");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    let closeTimer = null;
+    try { if (window.opener) window.opener = null; } catch {}
+
+    const startDownload = async () => {
+      try {
+        if (!fileShareDownloadWindowPath(downloadType, downloadId)) throw new Error("This download link is invalid.");
+        let file = null;
+        let downloadPath = "";
+        if (downloadType === "owner") {
+          const { response, data } = await apiRequest(API);
+          if (!response.ok || !Array.isArray(data.files)) {
+            throw new Error(safeDownloadWindowError(errorMessage(response, data, "Your files could not be checked right now."), "Your files could not be checked right now."));
+          }
+          file = data.files.find(item => item?.id === downloadId) || null;
+          if (!file || file.status !== "ready") throw new Error("This file is no longer available in your account.");
+          downloadPath = `${API}/files/${encodeURIComponent(downloadId)}/download`;
+        } else if (downloadType === "share") {
+          const { response, data } = await apiRequest(`${API}/shares/${encodeURIComponent(downloadId)}`);
+          if (!response.ok || !data.share) {
+            throw new Error(safeDownloadWindowError(errorMessage(response, data, "This share is unavailable."), "This share is unavailable."));
+          }
+          file = data.share;
+          if (!file.canDownload) throw new Error("Unlock this share on its File Share page before downloading.");
+          downloadPath = `${API}/shares/${encodeURIComponent(downloadId)}/download`;
+        } else {
+          throw new Error("This download link is invalid.");
+        }
+
+        if (!active) return;
+        setStatus("Downloading through the Cloudflare File Share link…");
+        await downloadAndSaveFile(downloadPath, file.filename, { expectedSize: file.size });
+        if (!active) return;
+        setStatus("Download started. Closing this Cloudflare tab…");
+        closeTimer = window.setTimeout(() => {
+          try { window.close(); } catch {}
+          if (!window.closed && active) setStatus("Your download has started. You can close this tab now.");
+        }, 1_200);
+      } catch (caught) {
+        if (active) setError(safeDownloadWindowError(caught instanceof Error ? caught.message : "This file could not be downloaded right now."));
+      }
+    };
+
+    void startDownload();
+    return () => {
+      active = false;
+      if (closeTimer !== null) window.clearTimeout(closeTimer);
+    };
+  }, [downloadId, downloadType]);
+
+  const returnPath = downloadType === "share" && /^[A-Za-z0-9_-]{24}$/.test(String(downloadId || ""))
+    ? `/nish1/file-share/s/${encodeURIComponent(downloadId)}`
+    : "/nish1/file-share";
+  return <main className="file-share-shell file-share-public-shell">
+    <BrandHeader publicPage />
+    <section className="file-share-hero file-share-public-hero"><p className="file-share-eyebrow">SECURE DOWNLOAD</p><h1>{error ? "Download unavailable" : "Preparing your file"}</h1><p>This window uses the Cloudflare File Share link. Storage-provider links stay server-side and are not opened in your browser.</p></section>
+    <div className="file-share-content file-share-public-content">
+      <section className="file-share-panel file-share-public-card" aria-live={error ? "off" : "polite"}>
+        <div className="file-share-file-mark" aria-hidden="true">▤</div>
+        {error
+          ? <><p className="file-share-error" role="alert">{error}</p><a className="file-share-secondary" href={returnPath}>Return to File Share</a></>
+          : <><p className="file-share-progress" role="status"><span className="file-share-spinner" aria-hidden="true" />{status}</p>{status.startsWith("Download started") && <button className="file-share-secondary" type="button" onClick={() => { try { window.close(); } catch {} }}>Close this tab</button>}</>}
+      </section>
+    </div>
+    <footer className="file-share-footer"><a href="/home">Nish Productions</a><LegalPolicyLinks /></footer>
+  </main>;
+}
+
 function PublicSharedFile({ shareId }) {
   usePageMeta(FILE_SHARE_PUBLIC_META);
   const [share, setShare] = useState(null);
@@ -337,6 +442,7 @@ function PublicSharedFile({ shareId }) {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
+  const downloadWindowWatchRef = useRef(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -351,6 +457,7 @@ function PublicSharedFile({ shareId }) {
   }, [shareId]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => () => downloadWindowWatchRef.current?.(), []);
 
   const unlock = useCallback(async event => {
     event.preventDefault();
@@ -369,6 +476,16 @@ function PublicSharedFile({ shareId }) {
     if (!share?.canDownload || downloading) return;
     setDownloading(true);
     setError("");
+    const popup = openFileShareDownloadWindow("share", shareId);
+    if (popup) {
+      downloadWindowWatchRef.current?.();
+      downloadWindowWatchRef.current = watchFileShareDownloadWindow(popup, () => {
+        downloadWindowWatchRef.current = null;
+        setDownloading(false);
+      });
+      return;
+    }
+
     try {
       await downloadAndSaveFile(`${API}/shares/${encodeURIComponent(shareId)}/download`, share.filename, { expectedSize: share.size });
     } catch (caught) {
@@ -404,6 +521,7 @@ function PublicSharedFile({ shareId }) {
   </main>;
 }
 
-export default function FileSharePage({ shareId = "" }) {
+export default function FileSharePage({ shareId = "", downloadType = "", downloadId = "" }) {
+  if (downloadType) return <FileShareDownloadWindow downloadType={downloadType} downloadId={downloadId} />;
   return shareId ? <PublicSharedFile shareId={shareId} /> : <OwnerWorkspace />;
 }

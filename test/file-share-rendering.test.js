@@ -7,7 +7,7 @@ import { FILE_SHARE_PUBLIC_META } from "../cloudflare-pages/src/shared/file-shar
 const read = path => readFile(new URL(path, import.meta.url), "utf8");
 
 test("File Share UI exposes configured storage destinations, signed-in upload flow, and share controls", async () => {
-  const [page, routes, middleware, api, nextConfig, service, shareSeo, downloadHelper, uploadHelper] = await Promise.all([
+  const [page, routes, middleware, api, nextConfig, service, shareSeo, downloadHelper, uploadHelper, downloadWindow] = await Promise.all([
     read("../cloudflare-pages/src/shared/FileSharePage.jsx"),
     read("../cloudflare-pages/src/main.jsx"),
     read("../functions/_middleware.js"),
@@ -17,6 +17,7 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
     read("../cloudflare-pages/src/shared/file-share-seo.js"),
     read("../cloudflare-pages/src/shared/file-share-download.js"),
     read("../cloudflare-pages/src/shared/file-share-upload.js"),
+    read("../cloudflare-pages/src/shared/file-share-download-window.js"),
   ]);
   assert.match(page, /servers\.map\(\(server, index\)/);
   assert.match(page, /server\.label \|\| `Server \$\{index \+ 1\}`/);
@@ -36,6 +37,13 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(page, /downloadAndSaveFile/);
   assert.match(page, /expectedSize: file\.size/);
   assert.match(page, /expectedSize: share\.size/);
+  assert.match(page, /openFileShareDownloadWindow\("owner", file\.id\)/);
+  assert.match(page, /openFileShareDownloadWindow\("share", shareId\)/);
+  assert.match(page, /watchFileShareDownloadWindow/);
+  assert.match(page, /window\.close\(\)/);
+  assert.match(page, /Cloudflare File Share link/);
+  assert.match(downloadWindow, /\/nish1\/file-share\/download/);
+  assert.doesNotMatch(downloadWindow, /https?:\/\/|gofile\.io|buzzheavier/i);
   assert.match(middleware, /proxyFileShareSingleDownloadChunk/);
   assert.ok(page.includes('finally {\n      setDownloadBusyId("");'));
   assert.ok(page.includes('finally {\n      setDownloading(false);'));
@@ -56,6 +64,10 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(page, /aggregate active-session and visit counts in the Live Telemetry dashboard/);
   assert.doesNotMatch(page, /\bAiven\b|BuzzHeavier|GoFile\.io|BUZZHEAVIER_ACCOUNT_ID|GOFILE_TOKEN/);
   assert.doesNotMatch(shareSeo, /\bAiven\b/);
+  assert.ok(routes.includes("ownerFileShareDownloadMatch = path.match("));
+  assert.ok(routes.includes("sharedFileDownloadMatch = path.match("));
+  assert.ok(routes.includes('downloadType="owner"'));
+  assert.ok(routes.includes('downloadType="share"'));
   assert.ok(routes.includes("fileShareMatch = path.match("));
   assert.ok(routes.includes("[A-Za-z0-9_-]{24}"));
   assert.ok(routes.includes("/nish1"));
