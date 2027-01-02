@@ -172,6 +172,10 @@ function RouteContent() {
   if (autoPingerRedirect) return <RouteRedirect to={autoPingerRedirect} text="Opening the canonical Auto Pinger dashboard…" />;
   if (lowerPath === AUTO_PINGER_PAGE_PATH) return <Suspense fallback={<Loading text="Loading Auto Pinger…" />}><AutoPingerPage /></Suspense>;
   if (path === "/nish1/file-share") return <BrowserToolErrorBoundary key={path} title="File Share"><Suspense fallback={<Loading text="Loading File Share…" />}><FileSharePage /></Suspense></BrowserToolErrorBoundary>;
+  const ownerFileShareDownloadMatch = path.match(/^\/nish1\/file-share\/download\/owner\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i);
+  if (ownerFileShareDownloadMatch) return <BrowserToolErrorBoundary key={path} title="Secure file download"><Suspense fallback={<Loading text="Preparing secure download…" />}><FileSharePage downloadType="owner" downloadId={ownerFileShareDownloadMatch[1]} /></Suspense></BrowserToolErrorBoundary>;
+  const sharedFileDownloadMatch = path.match(/^\/nish1\/file-share\/download\/share\/([A-Za-z0-9_-]{24})$/);
+  if (sharedFileDownloadMatch) return <BrowserToolErrorBoundary key={path} title="Secure file download"><Suspense fallback={<Loading text="Preparing secure download…" />}><FileSharePage downloadType="share" downloadId={sharedFileDownloadMatch[1]} /></Suspense></BrowserToolErrorBoundary>;
   const fileShareMatch = path.match(/^\/nish1\/file-share\/s\/([A-Za-z0-9_-]{24})$/);
   if (fileShareMatch) return <BrowserToolErrorBoundary key={path} title="Shared file"><Suspense fallback={<Loading text="Loading shared file…" />}><FileSharePage shareId={fileShareMatch[1]} /></Suspense></BrowserToolErrorBoundary>;
   if (path === "/nish1/text-share") return <BrowserToolErrorBoundary key={path} title="Text Share"><Suspense fallback={<Loading text="Loading Text Share…" />}><TextSharePage /></Suspense></BrowserToolErrorBoundary>;

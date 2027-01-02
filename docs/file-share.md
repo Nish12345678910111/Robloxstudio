@@ -32,7 +32,7 @@ GoFile uploads default to its documented `https://upload.gofile.io/uploadfile` e
 
 Use a real GoFile upload host under `gofile.io`. Do not add a trailing `/uploadfile` unless using the base URL form; the app appends that endpoint itself.
 
-The user-facing maximum is 45 MiB per file, sent as 3 MiB provider objects (up to 15 per logical file). Downloads verify each chunk and stream the reassembled file. Aiven stores owner/share metadata, provider account aliases and IDs, chunk manifests and hashes, and encrypted GoFile direct-link metadata—not bytes or plaintext passwords. There is no app-level file-count cap; provider quotas still apply.
+The user-facing maximum is 45 MiB per file, sent as 3 MiB provider objects (up to 15 per logical file). Downloads verify each chunk and stream the reassembled file. Owner downloads and generated public-share links use a short-lived, same-origin Cloudflare download window; it fetches through `/api/file-share/*`, starts the browser download, and then attempts to close. If the browser blocks the window, File Share falls back to the in-page download flow. Provider pages are never opened in the browser, so GoFile/BuzzHeavier URLs stay server-side and users continue to see the Cloudflare site. Aiven stores owner/share metadata, provider account aliases and IDs, chunk manifests and hashes, and encrypted GoFile direct-link metadata—not bytes or plaintext passwords. There is no app-level file-count cap; provider quotas still apply.
 
 ## Provider capability notes
 
