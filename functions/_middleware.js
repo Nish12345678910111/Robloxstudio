@@ -407,6 +407,27 @@ function safeVercelErrorCode(value) {
   return /^[A-Za-z][A-Za-z0-9_.:-]{0,95}$/.test(candidate) ? candidate.toUpperCase() : "";
 }
 
+function safeFileShareServerHeader(value) {
+  const candidate = safeFileShareLogValue(value, 80);
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/.test(candidate) ? candidate : "";
+}
+
+function safeFileShareEdgeRay(value) {
+  const candidate = safeFileShareLogValue(value, 128);
+  return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(candidate) ? candidate : "";
+}
+
+function safeFileShareLocationHost(value) {
+  try {
+    const parsed = new URL(String(value || ""));
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return "";
+    if (host === "nishproductions.pages.dev" || host.endsWith(".pages.dev")
+      || host === "nishcloudphone.vercel.app" || host.endsWith(".vercel.app")) return host;
+  } catch {}
+  return "";
+}
+
 function safeVercelRequestId(value) {
   const candidate = safeFileShareLogValue(value, 160);
   return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(candidate) ? candidate : "";
@@ -472,6 +493,9 @@ async function logFileShareVercelResponseError(response, pathname) {
   const vercelRequestId = safeVercelRequestId(response.headers.get("x-vercel-id"));
   const vercelErrorHeader = safeFileShareLogValue(response.headers.get("x-vercel-error"), 128);
   const vercelErrorCode = extractVercelErrorCode(vercelErrorHeader, bodySnippet);
+  const upstreamServer = safeFileShareServerHeader(response.headers.get("server"));
+  const upstreamCfRay = safeFileShareEdgeRay(response.headers.get("cf-ray"));
+  const upstreamLocationHost = safeFileShareLocationHost(response.headers.get("location"));
   FILE_SHARE_VERCEL_UPSTREAM_DIAGNOSTICS.set(response, { vercelRequestId, vercelErrorCode });
   console.error("[file-share] Vercel upstream returned non-200", JSON.stringify({
     route: fileShareVercelRouteKind(pathname),
@@ -480,6 +504,9 @@ async function logFileShareVercelResponseError(response, pathname) {
     xVercelId: vercelRequestId || null,
     xVercelError: vercelErrorHeader || null,
     vercelErrorCode: vercelErrorCode || null,
+    upstreamServer: upstreamServer || null,
+    upstreamCfRay: upstreamCfRay || null,
+    upstreamLocationHost: upstreamLocationHost || null,
     bodySnippet,
   }));
 }

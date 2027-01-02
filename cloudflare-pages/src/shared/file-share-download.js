@@ -188,7 +188,20 @@ export async function downloadAndSaveFile(path, filename, {
 
   let blob;
   if (expectedSize !== null && expectedSize !== undefined) {
-    blob = await fileShareChunkedBlob(requestPath, expectedSize, fetchImpl, waitImpl);
+    const size = Number(expectedSize);
+    if (!Number.isSafeInteger(size) || size < 1 || size > FILE_SHARE_MAX_FILE_BYTES) throw new Error(DEFAULT_DOWNLOAD_ERROR);
+    if (size <= FILE_SHARE_UPLOAD_CHUNK_BYTES) {
+      // Let the Pages relay use its bounded same-origin recovery path for small
+      // files instead of forcing a browser-level ?chunk=0 request first.
+      const response = await fetchDownloadResponse(requestPath, fetchImpl, waitImpl);
+      if (!response.ok) throw await downloadResponseError(response);
+      const disposition = String(response.headers.get("content-disposition") || "");
+      if (!/^attachment\s*;/i.test(disposition) || /[\r\n]/.test(disposition)) throw new Error(DEFAULT_DOWNLOAD_ERROR);
+      blob = await response.blob();
+      if (blob.size !== size) throw new Error(DEFAULT_DOWNLOAD_ERROR);
+    } else {
+      blob = await fileShareChunkedBlob(requestPath, size, fetchImpl, waitImpl);
+    }
   } else {
     const response = await fetchDownloadResponse(requestPath, fetchImpl, waitImpl);
     if (!response.ok) throw await downloadResponseError(response);

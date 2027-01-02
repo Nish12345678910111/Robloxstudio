@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  FILE_SHARE_DOWNLOAD_FRAME_MESSAGE_TYPE,
   fileShareDownloadWindowPath,
-  openFileShareDownloadWindow,
-  watchFileShareDownloadWindow,
+  startFileShareDownloadFrame,
 } from "../cloudflare-pages/src/shared/file-share-download-window.js";
 
 const OWNER_FILE_ID = "f9ca6b40-a761-4cce-9a94-0d4b2e7c6fc4";
 const PUBLIC_SHARE_ID = "A234567890abcdefghijklmn";
 
-test("File Share download window paths are same-origin routes with strict owner and random-share IDs", () => {
+test("File Share hidden-frame paths are same-origin routes with strict owner and random-share IDs", () => {
   assert.equal(fileShareDownloadWindowPath("owner", OWNER_FILE_ID), `/nish1/file-share/download/owner/${OWNER_FILE_ID}`);
   assert.equal(fileShareDownloadWindowPath("share", PUBLIC_SHARE_ID), `/nish1/file-share/download/share/${PUBLIC_SHARE_ID}`);
   assert.equal(fileShareDownloadWindowPath("owner", "https://gofile.io/download/private"), "");
@@ -18,64 +18,110 @@ test("File Share download window paths are same-origin routes with strict owner 
   assert.equal(fileShareDownloadWindowPath("provider", OWNER_FILE_ID), "");
 });
 
-test("File Share opens only the validated Cloudflare-origin route and focuses the new window", () => {
-  const calls = [];
-  const popup = { focus() { this.focused = true; } };
-  const windowImpl = { open: (...args) => { calls.push(args); return popup; } };
-  assert.equal(openFileShareDownloadWindow("owner", OWNER_FILE_ID, windowImpl), popup);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], `/nish1/file-share/download/owner/${OWNER_FILE_ID}`);
-  assert.equal(calls[0][1], "_blank");
-  assert.equal(calls[0][2].includes("popup"), true);
-  assert.equal(popup.focused, true);
-
-  assert.equal(openFileShareDownloadWindow("share", "https://buzzheavier.com/private", windowImpl), null);
-  assert.equal(calls.length, 1);
-});
-
-test("a blocked or unavailable popup returns null so the caller can use its in-page fallback", () => {
-  assert.equal(openFileShareDownloadWindow("share", PUBLIC_SHARE_ID, { open: () => null }), null);
-  assert.equal(openFileShareDownloadWindow("share", PUBLIC_SHARE_ID, {}), null);
-  assert.equal(openFileShareDownloadWindow("share", PUBLIC_SHARE_ID, null), null);
-});
-
-test("File Share popup watcher settles when the download window closes", () => {
-  const scheduled = new Map();
-  const cleared = [];
+test("File Share downloads stay in an invisible same-origin iframe and report only its own messages", () => {
+  const listeners = new Map();
+  const timers = new Map();
+  const messages = [];
+  const attributes = {};
+  const removed = [];
   let nextId = 0;
-  let settled = 0;
-  const windowImpl = {
-    setInterval(callback, delay) { const id = ++nextId; scheduled.set(id, { callback, delay, type: "interval" }); return id; },
-    setTimeout(callback, delay) { const id = ++nextId; scheduled.set(id, { callback, delay, type: "timeout" }); return id; },
-    clearInterval(id) { cleared.push(id); scheduled.delete(id); },
-    clearTimeout(id) { cleared.push(id); scheduled.delete(id); },
+  let cleaned = 0;
+  const frame = {
+    style: {},
+    contentWindow: {},
+    setAttribute(name, value) { attributes[name] = value; },
+    remove() { removed.push(true); },
   };
-  const popup = { closed: false };
-  watchFileShareDownloadWindow(popup, () => settled++, { windowImpl });
-  const interval = [...scheduled.values()].find(timer => timer.type === "interval");
-  assert.equal(interval.delay, 200);
-  popup.closed = true;
-  interval.callback();
-  assert.equal(settled, 1);
-  assert.equal(scheduled.size, 0);
-  assert.equal(cleared.length, 2);
+  const documentImpl = {
+    body: { append(element) { assert.equal(element, frame); } },
+    createElement(tagName) { assert.equal(tagName, "iframe"); return frame; },
+  };
+  const windowImpl = {
+    location: { origin: "https://nish.example" },
+    addEventListener(type, callback) { listeners.set(type, callback); },
+    removeEventListener(type, callback) { if (listeners.get(type) === callback) listeners.delete(type); },
+    setTimeout(callback, delay) { const id = ++nextId; timers.set(id, { callback, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  const cleanup = startFileShareDownloadFrame("share", PUBLIC_SHARE_ID, message => messages.push(message), {
+    documentImpl,
+    windowImpl,
+    timeoutMs: 90_000,
+    cleanupDelayMs: 4_000,
+    onCleanup: () => cleaned++,
+  });
+  assert.equal(typeof cleanup, "function");
+  assert.equal(frame.src, `/nish1/file-share/download/share/${PUBLIC_SHARE_ID}`);
+  assert.equal(frame.title, "Secure File Share download");
+  assert.equal(frame.tabIndex, -1);
+  assert.equal(frame.referrerPolicy, "no-referrer");
+  assert.equal(attributes["aria-hidden"], "true");
+  assert.equal(frame.style.opacity, "0");
+  assert.equal(frame.style.pointerEvents, "none");
+
+  const handler = listeners.get("message");
+  handler({
+    origin: "https://attacker.example",
+    source: frame.contentWindow,
+    data: { type: FILE_SHARE_DOWNLOAD_FRAME_MESSAGE_TYPE, status: "started" },
+  });
+  handler({
+    origin: "https://nish.example",
+    source: {},
+    data: { type: FILE_SHARE_DOWNLOAD_FRAME_MESSAGE_TYPE, status: "started" },
+  });
+  assert.deepEqual(messages, [], "cross-origin and unrelated frames cannot report download status");
+
+  handler({
+    origin: "https://nish.example",
+    source: frame.contentWindow,
+    data: { type: FILE_SHARE_DOWNLOAD_FRAME_MESSAGE_TYPE, status: "preparing" },
+  });
+  handler({
+    origin: "https://nish.example",
+    source: frame.contentWindow,
+    data: { type: FILE_SHARE_DOWNLOAD_FRAME_MESSAGE_TYPE, status: "started" },
+  });
+  assert.deepEqual(messages, [{ status: "preparing" }, { status: "started" }]);
+  assert.deepEqual([...timers.values()].map(timer => timer.delay), [4_000], "the frame remains alive briefly after starting the Blob download");
+  [...timers.values()][0].callback();
+  assert.equal(removed.length, 1);
+  assert.equal(cleaned, 1);
+  assert.equal(listeners.has("message"), false);
 });
 
-test("File Share popup watcher clears stale busy UI after its timeout", () => {
-  const scheduled = new Map();
+test("File Share hidden download frames clean up and report a safe timeout", () => {
+  const listeners = new Map();
+  const timers = new Map();
+  const messages = [];
   let nextId = 0;
-  let settled = 0;
-  const windowImpl = {
-    setInterval(callback, delay) { const id = ++nextId; scheduled.set(id, { callback, delay, type: "interval" }); return id; },
-    setTimeout(callback, delay) { const id = ++nextId; scheduled.set(id, { callback, delay, type: "timeout" }); return id; },
-    clearInterval(id) { scheduled.delete(id); },
-    clearTimeout(id) { scheduled.delete(id); },
+  let removed = false;
+  const frame = {
+    style: {},
+    contentWindow: {},
+    setAttribute() {},
+    remove() { removed = true; },
   };
-  const popup = { closed: false };
-  watchFileShareDownloadWindow(popup, () => settled++, { windowImpl, timeoutMs: 60_000 });
-  const timeout = [...scheduled.values()].find(timer => timer.type === "timeout");
-  assert.equal(timeout.delay, 60_000);
+  const documentImpl = {
+    body: { append() {} },
+    createElement: () => frame,
+  };
+  const windowImpl = {
+    location: { origin: "https://nish.example" },
+    addEventListener: (type, callback) => listeners.set(type, callback),
+    removeEventListener: type => listeners.delete(type),
+    setTimeout(callback, delay) { const id = ++nextId; timers.set(id, { callback, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  startFileShareDownloadFrame("owner", OWNER_FILE_ID, message => messages.push(message), {
+    documentImpl,
+    windowImpl,
+    timeoutMs: 12_000,
+  });
+  const timeout = [...timers.values()][0];
+  assert.equal(timeout.delay, 12_000);
   timeout.callback();
-  assert.equal(settled, 1);
-  assert.equal(scheduled.size, 0);
+  assert.deepEqual(messages, [{ status: "timeout" }]);
+  assert.equal(removed, true);
+  assert.equal(listeners.has("message"), false);
 });

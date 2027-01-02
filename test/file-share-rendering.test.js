@@ -37,9 +37,10 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(page, /downloadAndSaveFile/);
   assert.match(page, /expectedSize: file\.size/);
   assert.match(page, /expectedSize: share\.size/);
-  assert.match(page, /openFileShareDownloadWindow\("owner", file\.id\)/);
-  assert.match(page, /openFileShareDownloadWindow\("share", shareId\)/);
-  assert.match(page, /watchFileShareDownloadWindow/);
+  assert.match(page, /startFileShareDownloadFrame\("owner", file\.id/);
+  assert.match(page, /startFileShareDownloadFrame\("share", shareId/);
+  assert.match(page, /FILE_SHARE_DOWNLOAD_FRAME_MESSAGE_TYPE/);
+  assert.doesNotMatch(page, /openFileShareDownloadWindow\(/);
   assert.match(page, /window\.close\(\)/);
   assert.match(page, /Cloudflare File Share link/);
   assert.match(downloadWindow, /\/nish1\/file-share\/download/);
