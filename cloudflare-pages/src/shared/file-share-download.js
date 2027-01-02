@@ -106,14 +106,14 @@ async function downloadResponseError(response) {
   const upstreamStatus = Number(payload?.upstreamStatus);
   const upstreamType = String(payload?.upstreamType || "");
   const vercelErrorCode = String(payload?.vercelErrorCode || "");
-  const upstreamContext = Number.isInteger(upstreamStatus) && upstreamStatus >= 300 && upstreamStatus <= 599
-    && SAFE_UPSTREAM_TYPES.has(upstreamType)
-    ? ` / ${upstreamStatus} ${upstreamType}`
-    : "";
-  const vercelContext = /^[A-Z][A-Z0-9_.:-]{0,95}$/.test(vercelErrorCode) ? ` / ${vercelErrorCode}` : "";
-  const reference = DOWNLOAD_DIAGNOSTIC_RE.test(diagnostic)
-    ? ` (Reference: ${diagnostic}${upstreamContext}${vercelContext})`
-    : "";
+  const vercelRequestId = String(payload?.vercelRequestId || "");
+  const referenceParts = [];
+  if (DOWNLOAD_DIAGNOSTIC_RE.test(diagnostic)) referenceParts.push(diagnostic);
+  if (Number.isInteger(upstreamStatus) && upstreamStatus >= 300 && upstreamStatus <= 599
+    && SAFE_UPSTREAM_TYPES.has(upstreamType)) referenceParts.push(`${upstreamStatus} ${upstreamType}`);
+  if (/^[A-Z][A-Z0-9_.:-]{0,95}$/.test(vercelErrorCode)) referenceParts.push(vercelErrorCode);
+  if (/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(vercelRequestId)) referenceParts.push(`Vercel ID ${vercelRequestId}`);
+  const reference = referenceParts.length ? ` (Reference: ${referenceParts.join(" / ")})` : "";
   return new Error(`${message}${reference}`);
 }
 

@@ -639,7 +639,7 @@ test("single browser-chunk failures return the Vercel diagnostic without invokin
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("Vercel HTML failures are logged server-side and expose only the sanitized platform error code", async () => {
+test("Vercel HTML failures log and expose only the sanitized error code and request ID", async () => {
   const originalFetch = globalThis.fetch;
   const originalConsoleError = console.error;
   const logs = [];
@@ -667,7 +667,8 @@ test("Vercel HTML failures are logged server-side and expose only the sanitized 
     assert.equal(payload.upstreamStatus, 502);
     assert.equal(payload.upstreamType, "HTML");
     assert.equal(payload.vercelErrorCode, "FUNCTION_INVOCATION_TIMEOUT");
-    assert.doesNotMatch(JSON.stringify(payload), /Internal platform detail|diagnostic-request-123/);
+    assert.equal(payload.vercelRequestId, "sfo1::diagnostic-request-123");
+    assert.doesNotMatch(JSON.stringify(payload), /Internal platform detail/);
 
     const records = logs
       .filter(([message]) => message === "[file-share] Vercel upstream returned non-200")
@@ -681,6 +682,33 @@ test("Vercel HTML failures are logged server-side and expose only the sanitized 
     assert.ok(records.every(record => record.bodySnippet.includes("Internal platform detail")));
     assert.ok(records.every(record => record.bodySnippet.length <= 500));
     assert.ok(records.every(record => !/verysecret-token-123|token=hidden/.test(record.bodySnippet)));
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
+  }
+});
+
+test("unsafe Vercel request identifiers are not passed through to browser error payloads", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  try {
+    console.error = () => {};
+    globalThis.fetch = async () => new Response("<title>Bad gateway</title>", {
+      status: 502,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "x-vercel-id": "https://nishcloudphone.vercel.app/error?token=hidden",
+      },
+    });
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download?chunk=0`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    const payload = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(payload.vercelRequestId, undefined);
+    assert.doesNotMatch(JSON.stringify(payload), /nishcloudphone|token=hidden/i);
   } finally {
     globalThis.fetch = originalFetch;
     console.error = originalConsoleError;
