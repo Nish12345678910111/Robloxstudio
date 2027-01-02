@@ -33,9 +33,9 @@ const FILE_SHARE_DOWNLOAD_COOKIE = "__Secure-ncp_file_share_access";
 const FILE_SHARE_DOWNLOAD_COOKIE_TTL_SECONDS = 15 * 60;
 const FILE_SHARE_FOLDER_WAIT_MS = 20_000;
 const FILE_SHARE_PROVIDER_TIMEOUT_MS = 25_000;
-// A download is one Vercel API invocation per provider chunk. Keep its entire
-// provider/redirect/retry chain below the API route's 60-second execution cap.
-const FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS = 50_000;
+// A download is one Vercel API invocation per provider chunk. Leave enough
+// room for auth, database, and response work under the route's 60-second cap.
+const FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS = 40_000;
 const BUZZHEAVIER_API_BASE = "https://buzzheavier.com/api";
 const BUZZHEAVIER_UPLOAD_BASE = "https://w.buzzheavier.com";
 const BUZZHEAVIER_DOWNLOAD_BASE = "https://buzzheavier.com";
@@ -553,6 +553,7 @@ export function createFileShareStorage({
   fetchImpl = globalThis.fetch,
   sleepImpl = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
   providerDownloadBudgetMs = FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS,
+  downloadBudgetSignalImpl = milliseconds => AbortSignal.timeout(milliseconds),
 } = {}) {
   async function createBuzzHeavierFolder(username, providerKey, env) {
     const token = providerCredential("buzzheavier", providerKey, env);
@@ -789,7 +790,7 @@ export function createFileShareStorage({
     const budgetMs = Number.isSafeInteger(configuredBudget) && configuredBudget > 0
       ? Math.min(configuredBudget, FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS)
       : FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS;
-    const signal = AbortSignal.timeout(budgetMs);
+    const signal = downloadBudgetSignalImpl(budgetMs);
     if (provider === "buzzheavier") return buzzDownload(chunk.providerId, Number(chunk.byteSize), signal);
     if (provider === "gofile") return goFileDownload(chunk, providerKey, env, signal);
     throw new ProviderFault("unknown");
@@ -934,6 +935,15 @@ export function createFileShareHandlers({
     return Number(values[0]);
   }
 
+  function assertSmallFallbackSize(request, record) {
+    const url = new URL(request.url);
+    if (!url.searchParams.getAll("smallFallback").includes("1")) return;
+    const byteSize = Number(record.byte_size);
+    if (!Number.isSafeInteger(byteSize) || byteSize < 1 || byteSize > FILE_SHARE_UPLOAD_CHUNK_BYTES) {
+      throw fault("The whole-file recovery path is limited to 3 MiB.", 413, "FILE_SHARE_SMALL_FALLBACK_SIZE_EXCEEDED");
+    }
+  }
+
   async function downloadOwnerFile(request, env, fileId) {
     const user = await requireUser(request, env);
     if (!FILE_SHARE_UUID_RE.test(String(fileId || ""))) throw fault("File not found.", 404, "FILE_SHARE_FILE_NOT_FOUND");
@@ -942,9 +952,11 @@ export function createFileShareHandlers({
     const url = new URL(request.url);
     const inline = url.searchParams.get("inline") === "1";
     const chunkIndex = requestedDownloadChunk(request);
-    return chunkIndex === null
-      ? fileDownloadResponse(record, env, { inline })
-      : fileDownloadChunkResponse(record, env, chunkIndex, { inline });
+    if (chunkIndex === null) {
+      assertSmallFallbackSize(request, record);
+      return fileDownloadResponse(record, env, { inline });
+    }
+    return fileDownloadChunkResponse(record, env, chunkIndex, { inline });
   }
 
   async function createUpload(request, env) {
@@ -1160,9 +1172,11 @@ export function createFileShareHandlers({
       throw fault("Unlock this share before downloading the file.", 401, "FILE_SHARE_PASSWORD_REQUIRED");
     }
     const chunkIndex = requestedDownloadChunk(request);
-    return chunkIndex === null
-      ? fileDownloadResponse(share, env)
-      : fileDownloadChunkResponse(share, env, chunkIndex);
+    if (chunkIndex === null) {
+      assertSmallFallbackSize(request, share);
+      return fileDownloadResponse(share, env);
+    }
+    return fileDownloadChunkResponse(share, env, chunkIndex);
   }
 
   async function revokeShare(request, env, shareId) {

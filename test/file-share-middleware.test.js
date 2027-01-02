@@ -158,6 +158,38 @@ test("production Pages reports a safe fallback-stage reference when both downloa
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("large-file fallback is rejected by Vercel's pre-stream size guard and returns a safe retryable relay error", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  try {
+    globalThis.fetch = async request => {
+      const url = new URL(request.url);
+      requests.push(url);
+      if (url.searchParams.has("chunk")) {
+        assert.equal(url.searchParams.get("smallFallback"), null);
+        return backendDownloadChunk(1, new Uint8Array([0x31]), 1, 1);
+      }
+      assert.equal(url.searchParams.get("smallFallback"), "1");
+      return Response.json({
+        ok: false,
+        error: "The whole-file recovery path is limited to 3 MiB.",
+        code: "FILE_SHARE_SMALL_FALLBACK_SIZE_EXCEEDED",
+      }, { status: 413 });
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 503);
+    const payload = await response.json();
+    assert.equal(payload.code, "FILE_SHARE_DOWNLOAD_UNAVAILABLE");
+    assert.equal(payload.diagnostic, "SMALL_FALLBACK_SIZE_EXCEEDED");
+    assert.doesNotMatch(JSON.stringify(payload), /3 MiB|owner-session|nishcloudphone/i);
+    assert.equal(requests.length, 2, "large whole-file streams are rejected before provider reads or retries");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("small owner downloads fall back to a bounded whole-file response if chunk metadata is rejected", async () => {
   const originalFetch = globalThis.fetch;
   const bytes = new TextEncoder().encode("small image bytes");
@@ -170,6 +202,7 @@ test("small owner downloads fall back to a bounded whole-file response if chunk 
       assert.equal(url.pathname, `/api/file-share/files/${UPLOAD_ID}/download`);
       assert.equal(request.headers.get("cookie"), "ncp_session=owner-session");
       assert.equal(request.headers.get("range"), null);
+      assert.equal(url.searchParams.get("smallFallback"), url.searchParams.has("chunk") ? null : "1");
       if (url.searchParams.has("chunk")) {
         assert.equal(url.searchParams.get("chunk"), "0");
         return backendDownloadChunk(1, bytes, bytes.byteLength, 1, {

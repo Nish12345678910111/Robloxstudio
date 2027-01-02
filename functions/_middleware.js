@@ -432,6 +432,7 @@ async function fileShareDownloadErrorResponse(response, invalidDiagnostic = "UPS
 function fileShareDownloadChunkRequest(request, chunkIndex) {
   const url = new URL(request.url);
   url.searchParams.delete("chunk");
+  url.searchParams.delete("smallFallback");
   url.searchParams.set("chunk", String(chunkIndex));
   const headers = new Headers(request.headers);
   headers.delete("range");
@@ -451,6 +452,16 @@ async function retryableFileShareDownloadResponse(response) {
   } catch { return true; }
 }
 
+async function isSmallFallbackSizeExceeded(response) {
+  if (response?.status !== 413
+    || !/^application\/(?:[a-z0-9.+-]*\+)?json(?:;|$)/i.test(String(response.headers.get("content-type") || ""))) return false;
+  try {
+    const bytes = await readLimitedArrayBuffer(response.clone(), 16 * 1024);
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    return payload?.code === "FILE_SHARE_SMALL_FALLBACK_SIZE_EXCEEDED";
+  } catch { return false; }
+}
+
 async function proxyFileShareDownloadChunk(request, env) {
   for (let attempt = 0; attempt < 2; attempt++) {
     let response;
@@ -468,12 +479,14 @@ async function proxyFileShareDownloadChunk(request, env) {
   throw new Error("File Share download relay failed.");
 }
 
-// If the chunk envelope itself is broken, try the backend's normal stream for
-// small files only. Actual bytes are bounded at 3 MiB even when Vercel omits
-// Content-Length; larger files stay on the bounded chunk relay.
+// If the chunk envelope itself is broken, try the backend's normal stream only
+// when the Vercel handler confirms the file is at most 3 MiB. The relay still
+// enforces the same actual-byte cap if Vercel omits Content-Length.
 function fileShareDownloadFullRequest(request) {
   const url = new URL(request.url);
   url.searchParams.delete("chunk");
+  url.searchParams.delete("smallFallback");
+  url.searchParams.set("smallFallback", "1");
   const headers = new Headers(request.headers);
   headers.delete("range");
   headers.delete("if-range");
@@ -494,6 +507,10 @@ async function proxyFileShareSmallDownloadFallback(request, env) {
     if (attempt === 1 || !(await retryableFileShareDownloadResponse(upstream))) break;
     try { await upstream.body?.cancel(); } catch {}
     await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if (await isSmallFallbackSizeExceeded(upstream)) {
+    try { await upstream.body?.cancel(); } catch {}
+    return { diagnostic: "SMALL_FALLBACK_SIZE_EXCEEDED" };
   }
   if (!upstream || upstream.status !== 200) {
     return {

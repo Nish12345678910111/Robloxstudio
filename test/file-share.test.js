@@ -425,6 +425,31 @@ test("public downloads report a sanitized provider failure before opening a brok
   assert.doesNotMatch(JSON.stringify(result.data), /secret URL|buzzheavier|gofile/i);
 });
 
+test("small-file recovery rejects files above 3 MiB before reading provider chunks for owners and shares", async () => {
+  const state = createTestHandlers();
+  const { file } = await createCompletedFile(state);
+  const created = await jsonResult(await state.handlers.dispatch(requestFor(`/files/${file.id}/shares`, {
+    method: "POST", body: {},
+  }), TEST_ENV, ["files", file.id, "shares"], "POST"));
+  state.repository.files.get(file.id).byte_size = FILE_SHARE_UPLOAD_CHUNK_BYTES + 1;
+  let providerReads = 0;
+  state.storage.downloadChunk = async () => {
+    providerReads++;
+    return new Uint8Array([0x31]);
+  };
+
+  for (const [path, parts] of [
+    [`/files/${file.id}/download?smallFallback=1`, ["files", file.id, "download"]],
+    [`/shares/${created.data.share.id}/download?smallFallback=1`, ["shares", created.data.share.id, "download"]],
+  ]) {
+    const result = await jsonResult(await state.handlers.dispatch(requestFor(path), TEST_ENV, parts, "GET"));
+    assert.equal(result.response.status, 413);
+    assert.equal(result.data.code, "FILE_SHARE_SMALL_FALLBACK_SIZE_EXCEEDED");
+    assert.match(result.data.error, /3 MiB/);
+  }
+  assert.equal(providerReads, 0);
+});
+
 test("owner file downloads authenticate ownership and stream verified bytes through the provider adapter", async () => {
   const state = createTestHandlers();
   const { file, bytes } = await createCompletedFile(state, { content: "private owner bytes" });
@@ -842,6 +867,32 @@ test("GoFile error-notPremium envelopes are recognized as a direct-link capabili
     provider: "gofile", providerKey: "gofile.io", folderId: "folder-01", uploadId: "upload-02", index: 0,
     bytes: new TextEncoder().encode("premium needed"), env,
   }), error => error?.capability === true);
+});
+
+test("provider downloads cap their deadline at 40 seconds to leave Vercel route headroom", async () => {
+  const bytes = new Uint8Array([0x31]);
+  const deadlines = [];
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    if (init.method === "HEAD") {
+      return new Response(null, { status: 200, headers: { "hx-redirect": "https://buzzheavier.com/download/verified-object" } });
+    }
+    assert.equal(url.pathname, "/download/verified-object");
+    return new Response(bytes);
+  };
+  const storage = createFileShareStorage({
+    fetchImpl,
+    providerDownloadBudgetMs: 50_000,
+    downloadBudgetSignalImpl: milliseconds => {
+      deadlines.push(milliseconds);
+      return new AbortController().signal;
+    },
+  });
+  const downloaded = await storage.downloadChunk("buzzheavier", "buzzheavier", {
+    providerId: "buzz-object-01", byteSize: bytes.byteLength,
+  }, TEST_ENV);
+  assert.deepEqual(downloaded, bytes);
+  assert.deepEqual(deadlines, [40_000]);
 });
 
 test("provider download deadline stops both GoFile and BuzzHeavier chains before they outlive a Vercel request", async () => {
