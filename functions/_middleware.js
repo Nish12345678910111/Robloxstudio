@@ -45,6 +45,13 @@ const FILE_SHARE_DOWNLOAD_FAILURE_DIAGNOSTICS = new Set([
   "CHUNK_SIZE_MISMATCH",
   "RELAY_REQUEST_FAILED",
   "ASSEMBLED_FILE_INCOMPLETE",
+  "SMALL_FALLBACK_UPSTREAM_INVALID",
+  "SMALL_FALLBACK_REQUEST_FAILED",
+  "SMALL_FALLBACK_SIZE_INVALID",
+  "SMALL_FALLBACK_SIZE_EXCEEDED",
+  "SMALL_FALLBACK_HEADERS_INVALID",
+  "SMALL_FALLBACK_BODY_INVALID",
+  "SMALL_FALLBACK_SIZE_MISMATCH",
 ]);
 const FILE_SHARE_DOWNLOAD_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const FILE_SHARE_DOWNLOAD_RETRY_CODES = new Set([
@@ -383,7 +390,7 @@ function safeFileShareErrorMessage(value) {
   return message.slice(0, 300);
 }
 
-async function fileShareDownloadErrorResponse(response) {
+async function fileShareDownloadErrorResponse(response, invalidDiagnostic = "UPSTREAM_ERROR_INVALID") {
   if (!response || response.status < 400 || response.status > 599) {
     try { await response?.body?.cancel(); } catch {}
     return fileShareDownloadFailure("UPSTREAM_STATUS_INVALID");
@@ -397,7 +404,7 @@ async function fileShareDownloadErrorResponse(response) {
   } else {
     try { await response.body?.cancel(); } catch {}
   }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fileShareDownloadFailure("UPSTREAM_ERROR_INVALID");
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fileShareDownloadFailure(invalidDiagnostic);
   const suppliedCode = String(payload.code || "");
   const code = /^[A-Z0-9_]{1,96}$/.test(suppliedCode) ? suppliedCode : "FILE_SHARE_DOWNLOAD_FAILED";
   const safeServerCopy = response.status >= 500 ? FILE_SHARE_DOWNLOAD_SAFE_ERROR_COPY.get(code) : "";
@@ -446,8 +453,8 @@ async function proxyFileShareDownloadChunk(request, env) {
 }
 
 // If the chunk envelope itself is broken, try the backend's normal stream for
-// small files only. The declared and actual bytes must remain within 3 MiB;
-// larger files stay on the bounded chunk relay.
+// small files only. Actual bytes are bounded at 3 MiB even when Vercel omits
+// Content-Length; larger files stay on the bounded chunk relay.
 function fileShareDownloadFullRequest(request) {
   const url = new URL(request.url);
   url.searchParams.delete("chunk");
@@ -462,29 +469,49 @@ async function proxyFileShareSmallDownloadFallback(request, env) {
   let upstream;
   try {
     upstream = await proxyApiRequest(fileShareDownloadFullRequest(request), env, { internalFileShareDownloadChunk: true });
-  } catch { return null; }
+  } catch { return { diagnostic: "SMALL_FALLBACK_REQUEST_FAILED" }; }
   if (!upstream || upstream.status !== 200) {
-    try { await upstream?.body?.cancel(); } catch {}
-    return null;
+    return {
+      response: upstream ? await fileShareDownloadErrorResponse(upstream, "SMALL_FALLBACK_UPSTREAM_INVALID") : null,
+      diagnostic: "SMALL_FALLBACK_REQUEST_FAILED",
+    };
   }
 
-  const declaredSize = Number(upstream.headers.get("content-length") || 0);
-  if (!Number.isSafeInteger(declaredSize) || declaredSize < 1 || declaredSize > FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES) {
-    try { await upstream.body?.cancel(); } catch {}
-    return null;
+  const contentLength = upstream.headers.get("content-length");
+  let declaredSize = null;
+  if (contentLength !== null) {
+    const normalizedLength = contentLength.trim();
+    if (!/^\d+$/.test(normalizedLength)) {
+      try { await upstream.body?.cancel(); } catch {}
+      return { diagnostic: "SMALL_FALLBACK_SIZE_INVALID" };
+    }
+    declaredSize = Number(normalizedLength);
+    if (!Number.isSafeInteger(declaredSize) || declaredSize < 1) {
+      try { await upstream.body?.cancel(); } catch {}
+      return { diagnostic: "SMALL_FALLBACK_SIZE_INVALID" };
+    }
+    if (declaredSize > FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES) {
+      try { await upstream.body?.cancel(); } catch {}
+      return { diagnostic: "SMALL_FALLBACK_SIZE_EXCEEDED" };
+    }
   }
+
   const contentType = String(upstream.headers.get("content-type") || "application/octet-stream");
   const contentDisposition = String(upstream.headers.get("content-disposition") || "");
   if (contentType.length > 160 || /[\r\n]/.test(contentType) || !contentDisposition || contentDisposition.length > 1_024
     || /[\r\n]/.test(contentDisposition) || /vercel\.app/i.test(contentDisposition)) {
     try { await upstream.body?.cancel(); } catch {}
-    return null;
+    return { diagnostic: "SMALL_FALLBACK_HEADERS_INVALID" };
   }
 
   let body;
   try { body = await readLimitedResponseChunks(upstream, FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES); }
-  catch { return null; }
-  if (body.byteLength !== declaredSize || !body.chunks.length) return null;
+  catch (error) {
+    try { await upstream.body?.cancel(); } catch {}
+    return { diagnostic: error instanceof RangeError ? "SMALL_FALLBACK_SIZE_EXCEEDED" : "SMALL_FALLBACK_BODY_INVALID" };
+  }
+  if (!body.byteLength || !body.chunks.length) return { diagnostic: "SMALL_FALLBACK_BODY_INVALID" };
+  if (declaredSize !== null && body.byteLength !== declaredSize) return { diagnostic: "SMALL_FALLBACK_SIZE_MISMATCH" };
 
   let index = 0;
   const stream = new ReadableStream({
@@ -498,18 +525,20 @@ async function proxyFileShareSmallDownloadFallback(request, env) {
       for (let partIndex = index; partIndex < body.chunks.length; partIndex++) body.chunks[partIndex] = null;
     },
   });
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      "content-type": contentType,
-      "content-disposition": contentDisposition,
-      "content-length": String(declaredSize),
-      "cache-control": "private, no-store, max-age=0",
-      "x-content-type-options": "nosniff",
-      "referrer-policy": "no-referrer",
-      "accept-ranges": "none",
-    },
-  });
+  return {
+    response: new Response(stream, {
+      status: 200,
+      headers: {
+        "content-type": contentType,
+        "content-disposition": contentDisposition,
+        "content-length": String(body.byteLength),
+        "cache-control": "private, no-store, max-age=0",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "accept-ranges": "none",
+      },
+    }),
+  };
 }
 
 async function proxyFileShareDownload(request, env) {
@@ -519,7 +548,8 @@ async function proxyFileShareDownload(request, env) {
   try { payload = await response.clone().json(); } catch {}
   if (payload?.code !== "FILE_SHARE_DOWNLOAD_UNAVAILABLE"
     || !FILE_SHARE_DOWNLOAD_FAILURE_DIAGNOSTICS.has(payload?.diagnostic)) return response;
-  return await proxyFileShareSmallDownloadFallback(request, env) || response;
+  const fallback = await proxyFileShareSmallDownloadFallback(request, env);
+  return fallback?.response || fileShareDownloadFailure(fallback?.diagnostic || "SMALL_FALLBACK_REQUEST_FAILED");
 }
 
 // Keep each Vercel response under the 3 MiB relay limit, then send the browser
