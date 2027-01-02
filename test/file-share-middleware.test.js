@@ -653,6 +653,9 @@ test("Vercel HTML failures log and expose only the sanitized error code and requ
           "content-type": "text/html; charset=utf-8",
           "x-vercel-id": "sfo1::diagnostic-request-123",
           "x-vercel-error": "FUNCTION_INVOCATION_TIMEOUT",
+          server: "cloudflare",
+          "cf-ray": "a739391aa99ba834-DEL",
+          location: "https://nishproductions.pages.dev/api/error?token=private",
         },
       },
     );
@@ -678,6 +681,10 @@ test("Vercel HTML failures log and expose only the sanitized error code and requ
     assert.ok(records.every(record => record.xVercelId === "sfo1::diagnostic-request-123"));
     assert.ok(records.every(record => record.xVercelError === "FUNCTION_INVOCATION_TIMEOUT"));
     assert.ok(records.every(record => record.vercelErrorCode === "FUNCTION_INVOCATION_TIMEOUT"));
+    assert.ok(records.every(record => record.upstreamServer === "cloudflare"));
+    assert.ok(records.every(record => record.upstreamCfRay === "a739391aa99ba834-DEL"));
+    assert.ok(records.every(record => record.upstreamLocationHost === "nishproductions.pages.dev"));
+    assert.ok(records.every(record => !JSON.stringify(record).includes("token=private")));
     assert.ok(records.every(record => record.bodySnippet.includes("FUNCTION_INVOCATION_TIMEOUT")));
     assert.ok(records.every(record => record.bodySnippet.includes("Internal platform detail")));
     assert.ok(records.every(record => record.bodySnippet.length <= 500));

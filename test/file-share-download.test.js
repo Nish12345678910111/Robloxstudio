@@ -75,6 +75,33 @@ test("File Share download helper saves bytes with a sanitized filename and relea
   assert.deepEqual(browser.revoked, ["blob:https://nish.example/download-1"]);
 });
 
+test("small File Share downloads use one same-origin response so the relay can run its bounded recovery", async () => {
+  const browser = browserStubs();
+  const bytes = new TextEncoder().encode("small secure file");
+  let request;
+  await downloadAndSaveFile(FILE_PATH, "small.txt", {
+    expectedSize: bytes.byteLength,
+    fetchImpl: async (path, init) => {
+      request = { path, init };
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          "content-type": "text/plain",
+          "content-disposition": 'attachment; filename="small.txt"',
+        },
+      });
+    },
+    documentImpl: browser.documentImpl,
+    urlImpl: browser.urlImpl,
+    setTimeoutImpl: browser.setTimeoutImpl,
+  });
+  assert.equal(request.path, FILE_PATH, "small files skip the browser-level ?chunk=0 request");
+  assert.equal(request.init.credentials, "same-origin");
+  assert.equal(browser.createdFrom.size, bytes.byteLength);
+  assert.equal(browser.appended[0].download, "small.txt");
+  assert.equal(browser.appended[0].clicked, true);
+});
+
 test("File Share download helper retrieves and verifies chunks separately before saving the complete bytes", async () => {
   const browser = browserStubs();
   const first = new Uint8Array(FILE_SHARE_UPLOAD_CHUNK_BYTES).fill(0x31);
