@@ -394,6 +394,16 @@ export function createFileShareRepository({
     });
   }
 
+  async function getOwnerFile(fileId, ownerId, env) {
+    return withDb(env, async client => {
+      const result = await client.query(`SELECT id,owner_user_id,provider,provider_key,provider_folder_id,
+          filename,byte_size,content_type,chunk_manifest,status,created_at
+        FROM nish_file_share_files
+        WHERE id=$1 AND owner_user_id=$2 AND status='ready'`, [fileId, ownerId]);
+      return result.rows?.[0] || null;
+    });
+  }
+
   async function listFiles(ownerId, env) {
     return withDb(env, async client => {
       const result = await client.query(`SELECT f.id,f.owner_user_id,f.username,f.provider,f.provider_key,f.provider_folder_id,
@@ -474,6 +484,7 @@ export function createFileShareRepository({
     releaseChunk,
     completeUpload,
     deleteUpload,
+    getOwnerFile,
     listFiles,
     createShare,
     getPublicShare,

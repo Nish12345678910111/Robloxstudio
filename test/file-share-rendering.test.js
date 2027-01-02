@@ -1,15 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { applyDocumentSeo } from "../cloudflare-pages/src/shared/document-seo.js";
+import { FILE_SHARE_PUBLIC_META } from "../cloudflare-pages/src/shared/file-share-seo.js";
 
 const read = path => readFile(new URL(path, import.meta.url), "utf8");
 
 test("File Share UI exposes configured storage destinations, signed-in upload flow, and share controls", async () => {
-  const [page, routes, middleware, api] = await Promise.all([
+  const [page, routes, middleware, api, nextConfig, service] = await Promise.all([
     read("../cloudflare-pages/src/shared/FileSharePage.jsx"),
     read("../cloudflare-pages/src/main.jsx"),
     read("../functions/_middleware.js"),
     read("../app/api/[[...path]]/route.js"),
+    read("../next.config.mjs"),
+    read("../functions/_lib/file-share.js"),
   ]);
   assert.match(page, /servers\.map\(\(server, index\)/);
   assert.match(page, /Server \{index \+ 1\}/);
@@ -21,6 +25,14 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.match(page, /Create 30-day link/);
   assert.match(page, /Revoke/);
   assert.match(page, /Delete file/);
+  assert.match(page, /download\?inline=1/);
+  assert.match(page, />Open file</);
+  assert.match(page, />Download</);
+  assert.match(service, /getOwnerFile\(fileId, String\(user\.id\), env\)/);
+  assert.match(service, /path\[0\] === "files" && path\[2\] === "download" && method === "GET"/);
+  assert.match(middleware, /FILE_SHARE_INLINE_DOWNLOAD_CSP/);
+  assert.match(nextConfig, /source: "\/api\/file-share\/files\/:fileId\/download"/);
+  assert.match(nextConfig, /sandbox; default-src 'none'/);
   assert.match(page, /Password protected|optional-password/);
   assert.match(page, /Metadata only in Aiven/);
   assert.match(page, /aggregate active-session and visit counts in the Live Telemetry dashboard/);
@@ -30,6 +42,37 @@ test("File Share UI exposes configured storage destinations, signed-in upload fl
   assert.ok(routes.includes("/nish1"));
   assert.match(api, /dispatchFileShareRequest\(request, env, parts\.slice\(1\), method\)/);
   assert.match(middleware, /File Share provider credentials and provider traffic are Vercel-only/);
+});
+
+test("public shared-file metadata satisfies the SEO effect without crashing", () => {
+  assert.ok(Array.isArray(FILE_SHARE_PUBLIC_META.keywords));
+  const appended = [];
+  const documentStub = {
+    title: "Original title",
+    head: {
+      querySelector: () => null,
+      append: element => appended.push(element),
+    },
+    createElement: tagName => ({
+      tagName,
+      attributes: {},
+      setAttribute(name, value) { this.attributes[name] = value; },
+      remove() { this.removed = true; },
+    }),
+  };
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  try {
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: documentStub });
+    const restore = applyDocumentSeo(FILE_SHARE_PUBLIC_META);
+    assert.equal(documentStub.title, FILE_SHARE_PUBLIC_META.title);
+    const keywords = appended.find(element => element.attributes?.name === "keywords");
+    assert.equal(keywords?.content, FILE_SHARE_PUBLIC_META.keywords.join(", "));
+    restore();
+    assert.equal(documentStub.title, "Original title");
+  } finally {
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else delete globalThis.document;
+  }
 });
 
 test("File Share upload uses 3 MiB raw chunks and provider secrets stay server-side", async () => {
