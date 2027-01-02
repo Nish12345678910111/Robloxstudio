@@ -665,6 +665,40 @@ test("GoFile downloads replace expired private direct links through the authenti
   assert.ok(calls.some(call => call.url.startsWith("https://api.gofile.io/contents/stored-object-01/directlinks")));
 });
 
+test("GoFile refreshes a stale direct link that returns a 200 body with the wrong chunk checksum", async () => {
+  const bytes = new TextEncoder().encode("verified GoFile chunk bytes");
+  const wrongBytes = new Uint8Array(bytes.byteLength).fill(0x3c);
+  const calls = [];
+  const token = "gofile-refresh-account-token";
+  const env = { FILE_SHARE_API_KEYS: `gofile.io=${token}`, DATABASE_CONNECTION_KEY: DB_KEY };
+  const freshDirectUrl = "https://store.gofile.io/download/refreshed-object?secret=fresh";
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ url: url.href, method: init.method || "GET" });
+    if (url.hostname === "store.gofile.io" && url.pathname === "/download/stale-object") {
+      return new Response(wrongBytes, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (url.hostname === "api.gofile.io" && url.pathname === "/contents/stored-object-01/directlinks") {
+      assert.equal(init.method, "POST");
+      assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${token}`);
+      return Response.json({ status: "ok", data: { directLink: { id: "fresh-direct-link", url: freshDirectUrl } } });
+    }
+    if (url.hostname === "store.gofile.io" && url.pathname === "/download/refreshed-object") return new Response(bytes);
+    throw new Error(`Unexpected mock request: ${url.href}`);
+  };
+  const storage = createFileShareStorage({ fetchImpl });
+  const directUrlCipher = encryptFileShareProviderUrl("https://store.gofile.io/download/stale-object?secret=expired", env);
+  const downloaded = await storage.downloadChunk("gofile", "gofile.io", {
+    providerId: "stored-object-01",
+    byteSize: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    directUrlCipher,
+  }, env);
+
+  assert.deepEqual(downloaded, bytes);
+  assert.deepEqual(calls.map(call => new URL(call.url).hostname), ["store.gofile.io", "api.gofile.io", "store.gofile.io"]);
+});
+
 test("GoFile error-notPremium envelopes are recognized as a direct-link capability requirement", async () => {
   const env = { FILE_SHARE_API_KEYS: "gofile.io=gofile-account-token-example", DATABASE_CONNECTION_KEY: DB_KEY };
   const fetchImpl = async (input, init = {}) => {
@@ -682,6 +716,36 @@ test("GoFile error-notPremium envelopes are recognized as a direct-link capabili
     provider: "gofile", providerKey: "gofile.io", folderId: "folder-01", uploadId: "upload-02", index: 0,
     bytes: new TextEncoder().encode("premium needed"), env,
   }), error => error?.capability === true);
+});
+
+test("BuzzHeavier retries transient download lookup and byte-fetch failures once", async () => {
+  const bytes = new TextEncoder().encode("retried Buzz chunk bytes");
+  const calls = [];
+  const env = { FILE_SHARE_API_KEYS: "buzzheavier=buzz-primary-account-token" };
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    calls.push({ url, method: init.method || "GET" });
+    if (url.pathname === "/buzz-object-01/download" && init.method === "HEAD") {
+      const attempts = calls.filter(call => call.method === "HEAD").length;
+      if (attempts === 1) return new Response("temporary provider failure", { status: 502 });
+      return new Response(null, { status: 200, headers: { "hx-redirect": "/d/buzz-object-01?ticket=short" } });
+    }
+    if (url.pathname === "/d/buzz-object-01" && init.method === "GET") {
+      const attempts = calls.filter(call => call.url.pathname === "/d/buzz-object-01").length;
+      if (attempts === 1) return new Response("temporary provider failure", { status: 502 });
+      return new Response(bytes);
+    }
+    throw new Error(`Unexpected mock request: ${url.href}`);
+  };
+  const storage = createFileShareStorage({ fetchImpl });
+  const downloaded = await storage.downloadChunk("buzzheavier", "buzzheavier", {
+    providerId: "buzz-object-01",
+    byteSize: bytes.byteLength,
+  }, env);
+
+  assert.deepEqual(downloaded, bytes);
+  assert.equal(calls.filter(call => call.method === "HEAD").length, 2);
+  assert.equal(calls.filter(call => call.url.pathname === "/d/buzz-object-01").length, 2);
 });
 
 test("BuzzHeavier keys are used for account folders, uploads, downloads, and deletion", async () => {
