@@ -33,6 +33,9 @@ const FILE_SHARE_DOWNLOAD_COOKIE = "__Secure-ncp_file_share_access";
 const FILE_SHARE_DOWNLOAD_COOKIE_TTL_SECONDS = 15 * 60;
 const FILE_SHARE_FOLDER_WAIT_MS = 20_000;
 const FILE_SHARE_PROVIDER_TIMEOUT_MS = 25_000;
+// A download is one Vercel API invocation per provider chunk. Keep its entire
+// provider/redirect/retry chain below the API route's 60-second execution cap.
+const FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS = 50_000;
 const BUZZHEAVIER_API_BASE = "https://buzzheavier.com/api";
 const BUZZHEAVIER_UPLOAD_BASE = "https://w.buzzheavier.com";
 const BUZZHEAVIER_DOWNLOAD_BASE = "https://buzzheavier.com";
@@ -101,6 +104,9 @@ function fault(message, status, code) {
 function apiErrorResponse(error) {
   if (error instanceof FileShareFault) return json({ ok: false, error: error.message, code: error.code }, error.status);
   if (error instanceof ProviderFault) {
+    if (error.category === "timeout") {
+      return json({ ok: false, error: "The selected storage server did not respond in time. Please try again shortly.", code: "FILE_SHARE_PROVIDER_TIMEOUT" }, 504);
+    }
     if (error.category === "quota") {
       return json({ ok: false, error: "The selected storage account has reached its provider storage or file-count limit. Choose another configured server or free space in that account.", code: "FILE_SHARE_PROVIDER_QUOTA" }, 502);
     }
@@ -203,12 +209,24 @@ async function readResponseJson(response) {
   return parseJson(text) || {};
 }
 
+function providerRequestSignal(timeoutMs, parentSignal = null) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal;
+}
+
+function providerRequestTimedOut(error, signal) {
+  return Boolean(signal?.aborted || error?.name === "TimeoutError" || error?.name === "AbortError");
+}
+
 async function providerJson(fetchImpl, provider, url, {
-  method = "GET", token, body, headers = {}, allowNotFound = false, retryRateLimit = false, sleepImpl = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+  method = "GET", token, body, headers = {}, allowNotFound = false, retryRateLimit = false,
+  sleepImpl = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+  timeoutMs = FILE_SHARE_PROVIDER_TIMEOUT_MS, signal: parentSignal,
 } = {}) {
   let attempt = 0;
   while (true) {
     let response;
+    const requestSignal = providerRequestSignal(timeoutMs, parentSignal);
     try {
       const requestHeaders = new Headers({ accept: "application/json", ...headers });
       if (token) requestHeaders.set("authorization", `Bearer ${token}`);
@@ -223,12 +241,13 @@ async function providerJson(fetchImpl, provider, url, {
         headers: requestHeaders,
         ...(requestBody !== undefined ? { body: requestBody } : {}),
         redirect: "manual",
-        signal: AbortSignal.timeout(FILE_SHARE_PROVIDER_TIMEOUT_MS),
+        signal: requestSignal,
       });
     } catch {
-      throw new ProviderFault(provider);
+      throw requestSignal.aborted ? new ProviderFault(provider, false, "timeout") : new ProviderFault(provider);
     }
     const payload = await readResponseJson(response);
+    if (requestSignal.aborted) throw new ProviderFault(provider, false, "timeout");
     if (!isProviderEnvelopeError(payload, response)) return payload?.data ?? payload?.result ?? payload;
 
     const errorCode = providerErrorCode(payload);
@@ -467,23 +486,25 @@ function allowedProviderHost(hostname, base) {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-async function fetchProviderDownloadResponse(fetchImpl, url, options = {}) {
+async function fetchProviderDownloadResponse(fetchImpl, url, options = {}, timeoutMs = FILE_SHARE_PROVIDER_TIMEOUT_MS) {
+  const parentSignal = options.signal;
   let retries = 0;
   while (true) {
+    if (parentSignal?.aborted) throw parentSignal.reason || new Error("Provider download deadline exceeded.");
     let response;
     try {
       response = await fetchImpl(url, {
         ...options,
         redirect: "manual",
-        signal: AbortSignal.timeout(FILE_SHARE_PROVIDER_TIMEOUT_MS),
+        signal: providerRequestSignal(timeoutMs, parentSignal),
       });
     } catch (error) {
-      if (retries >= 1) throw error;
+      if (parentSignal?.aborted || retries >= 1) throw error;
       retries++;
       await new Promise(resolve => setTimeout(resolve, 100));
       continue;
     }
-    if ([429, 500, 502, 503, 504].includes(response.status) && retries < 1) {
+    if ([429, 500, 502, 503, 504].includes(response.status) && retries < 1 && !parentSignal?.aborted) {
       try { await response.body?.cancel(); } catch {}
       retries++;
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -494,6 +515,7 @@ async function fetchProviderDownloadResponse(fetchImpl, url, options = {}) {
 }
 
 async function safeProviderFetch(fetchImpl, initialUrl, baseDomain, options = {}) {
+  const { timeoutMs = FILE_SHARE_PROVIDER_TIMEOUT_MS, ...requestOptions } = options;
   let url;
   try { url = new URL(initialUrl); } catch { throw new ProviderFault("unknown"); }
   let redirects = 0;
@@ -502,8 +524,14 @@ async function safeProviderFetch(fetchImpl, initialUrl, baseDomain, options = {}
       throw new ProviderFault("unknown");
     }
     let response;
-    try { response = await fetchProviderDownloadResponse(fetchImpl, url, options); }
-    catch { throw new ProviderFault("unknown"); }
+    try { response = await fetchProviderDownloadResponse(fetchImpl, url, requestOptions, timeoutMs); }
+    catch {
+      if (requestOptions.signal?.aborted) {
+        const provider = baseDomain === "gofile.io" ? "gofile" : baseDomain === "buzzheavier.com" ? "buzzheavier" : "unknown";
+        throw new ProviderFault(provider, false, "timeout");
+      }
+      throw new ProviderFault("unknown");
+    }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
       if (!location || redirects >= 5) throw new ProviderFault("unknown");
@@ -524,6 +552,7 @@ export function createFileShareStorage({
   repository = fileShareRepository,
   fetchImpl = globalThis.fetch,
   sleepImpl = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+  providerDownloadBudgetMs = FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS,
 } = {}) {
   async function createBuzzHeavierFolder(username, providerKey, env) {
     const token = providerCredential("buzzheavier", providerKey, env);
@@ -679,7 +708,7 @@ export function createFileShareStorage({
     throw new ProviderFault("unknown");
   }
 
-  async function buzzDownload(providerId, expectedSize) {
+  async function buzzDownload(providerId, expectedSize, signal) {
     const id = safeProviderId(providerId);
     const pageUrl = `${BUZZHEAVIER_DOWNLOAD_BASE}/${encodeURIComponent(id)}`;
     let head;
@@ -692,8 +721,9 @@ export function createFileShareStorage({
           referer: pageUrl,
           "user-agent": "Mozilla/5.0 (compatible; NishFileShare/1.0)",
         },
+        signal,
       });
-    } catch { throw new ProviderFault("buzzheavier"); }
+    } catch { throw signal?.aborted ? new ProviderFault("buzzheavier", false, "timeout") : new ProviderFault("buzzheavier"); }
     if (!head.ok) throw new ProviderFault("buzzheavier");
     const redirect = head.headers.get("hx-redirect") || head.headers.get("location");
     if (!redirect) throw new ProviderFault("buzzheavier");
@@ -701,21 +731,30 @@ export function createFileShareStorage({
     try { downloadUrl = new URL(redirect, pageUrl); } catch { throw new ProviderFault("buzzheavier"); }
     if (downloadUrl.protocol !== "https:" || !allowedProviderHost(downloadUrl.hostname, "buzzheavier.com")
       || downloadUrl.username || downloadUrl.password || downloadUrl.port) throw new ProviderFault("buzzheavier");
-    const response = await safeProviderFetch(fetchImpl, downloadUrl.href, "buzzheavier.com", { method: "GET" });
-    return readLimitedProviderBytes(response, expectedSize);
+    const response = await safeProviderFetch(fetchImpl, downloadUrl.href, "buzzheavier.com", { method: "GET", signal });
+    try { return await readLimitedProviderBytes(response, expectedSize); }
+    catch (error) {
+      if (providerRequestTimedOut(error, signal)) throw new ProviderFault("buzzheavier", false, "timeout");
+      throw error;
+    }
   }
 
-  async function goFileDownload(chunk, providerKey, env) {
+  async function goFileDownload(chunk, providerKey, env, signal) {
     const readVerifiedDirectLink = async url => {
-      const response = await safeProviderFetch(fetchImpl, url, "gofile.io", { method: "GET" });
-      const bytes = await readLimitedProviderBytes(response, Number(chunk.byteSize));
-      const expectedHash = String(chunk.sha256 || "").toLowerCase();
-      if (bytes.byteLength !== Number(chunk.byteSize)
-        || (expectedHash && (!/^[a-f0-9]{64}$/.test(expectedHash)
-          || createHash("sha256").update(bytes).digest("hex") !== expectedHash))) {
-        throw new ProviderFault("gofile");
+      try {
+        const response = await safeProviderFetch(fetchImpl, url, "gofile.io", { method: "GET", signal });
+        const bytes = await readLimitedProviderBytes(response, Number(chunk.byteSize));
+        const expectedHash = String(chunk.sha256 || "").toLowerCase();
+        if (bytes.byteLength !== Number(chunk.byteSize)
+          || (expectedHash && (!/^[a-f0-9]{64}$/.test(expectedHash)
+            || createHash("sha256").update(bytes).digest("hex") !== expectedHash))) {
+          throw new ProviderFault("gofile");
+        }
+        return bytes;
+      } catch (error) {
+        if (providerRequestTimedOut(error, signal)) throw new ProviderFault("gofile", false, "timeout");
+        throw error;
       }
-      return bytes;
     };
 
     try {
@@ -723,6 +762,7 @@ export function createFileShareStorage({
       return await readVerifiedDirectLink(direct.href);
     } catch (error) {
       if (error instanceof FileShareFault) throw error;
+      if (signal?.aborted) throw new ProviderFault("gofile", false, "timeout");
     }
 
     // A stale GoFile direct link can return a 200 HTML/empty response instead
@@ -736,6 +776,7 @@ export function createFileShareStorage({
       body: {},
       retryRateLimit: true,
       sleepImpl,
+      signal,
     });
     const refreshed = goFileDirectLinkDetails(refreshedLinks);
     if (!refreshed.url) throw new ProviderFault("gofile", true);
@@ -744,8 +785,13 @@ export function createFileShareStorage({
 
   async function downloadChunk(provider, providerKey, chunk, env) {
     providerCredential(provider, providerKey, env);
-    if (provider === "buzzheavier") return buzzDownload(chunk.providerId, Number(chunk.byteSize));
-    if (provider === "gofile") return goFileDownload(chunk, providerKey, env);
+    const configuredBudget = Number(providerDownloadBudgetMs);
+    const budgetMs = Number.isSafeInteger(configuredBudget) && configuredBudget > 0
+      ? Math.min(configuredBudget, FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS)
+      : FILE_SHARE_PROVIDER_DOWNLOAD_BUDGET_MS;
+    const signal = AbortSignal.timeout(budgetMs);
+    if (provider === "buzzheavier") return buzzDownload(chunk.providerId, Number(chunk.byteSize), signal);
+    if (provider === "gofile") return goFileDownload(chunk, providerKey, env, signal);
     throw new ProviderFault("unknown");
   }
 

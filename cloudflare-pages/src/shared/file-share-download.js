@@ -6,12 +6,14 @@ const RETRYABLE_DOWNLOAD_CODES = new Set([
   "FILE_SHARE_ACCOUNT_UNAVAILABLE",
   "FILE_SHARE_DOWNLOAD_FAILED",
   "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
+  "FILE_SHARE_PROVIDER_TIMEOUT",
   "FILE_SHARE_PROVIDER_RATE_LIMITED",
   "FILE_SHARE_PROVIDER_UNAVAILABLE",
   "FILE_SHARE_UNAVAILABLE",
 ]);
 const DOWNLOAD_RETRY_DELAYS_MS = Object.freeze([200, 600]);
 const DOWNLOAD_DIAGNOSTIC_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const SAFE_UPSTREAM_TYPES = new Set(["HTML", "JSON", "TEXT", "OTHER", "NONE"]);
 
 function wait(milliseconds) {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -85,7 +87,13 @@ export async function downloadAndSaveFile(path, filename, {
     try { payload = await response.json(); } catch {}
     const message = safeResponseError(payload?.error);
     const diagnostic = String(payload?.diagnostic || "");
-    const reference = DOWNLOAD_DIAGNOSTIC_RE.test(diagnostic) ? ` (Reference: ${diagnostic})` : "";
+    const upstreamStatus = Number(payload?.upstreamStatus);
+    const upstreamType = String(payload?.upstreamType || "");
+    const upstreamContext = Number.isInteger(upstreamStatus) && upstreamStatus >= 300 && upstreamStatus <= 599
+      && SAFE_UPSTREAM_TYPES.has(upstreamType)
+      ? ` / ${upstreamStatus} ${upstreamType}`
+      : "";
+    const reference = DOWNLOAD_DIAGNOSTIC_RE.test(diagnostic) ? ` (Reference: ${diagnostic}${upstreamContext})` : "";
     throw new Error(`${message}${reference}`);
   }
 

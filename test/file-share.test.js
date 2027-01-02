@@ -844,6 +844,79 @@ test("GoFile error-notPremium envelopes are recognized as a direct-link capabili
   }), error => error?.capability === true);
 });
 
+test("provider download deadline stops both GoFile and BuzzHeavier chains before they outlive a Vercel request", async () => {
+  const requests = [];
+  const fetchImpl = async (input, init = {}) => {
+    const signal = init.signal;
+    requests.push({ url: new URL(input), signal });
+    return new Promise((_, reject) => {
+      const keepAlive = setTimeout(() => {}, 250);
+      const fail = () => {
+        clearTimeout(keepAlive);
+        reject(signal?.reason || new Error("provider request aborted"));
+      };
+      if (!signal) return fail();
+      if (signal.aborted) fail();
+      else signal.addEventListener("abort", fail, { once: true });
+    });
+  };
+  const storage = createFileShareStorage({ fetchImpl, providerDownloadBudgetMs: 15 });
+  const staleDirectUrl = encryptFileShareProviderUrl("https://store.gofile.io/download/stale-object?secret=hidden", TEST_ENV);
+
+  const firstBuzzRequest = requests.length;
+  await assert.rejects(
+    storage.downloadChunk("buzzheavier", "buzzheavier", { providerId: "buzz-object-01", byteSize: 1 }, TEST_ENV),
+    error => error?.name === "ProviderFault" && error.category === "timeout",
+  );
+  assert.equal(requests.length - firstBuzzRequest, 1, "an expired budget must prevent another BuzzHeavier retry");
+  assert.equal(requests[firstBuzzRequest].url.pathname, "/buzz-object-01/download");
+  assert.ok(requests[firstBuzzRequest].signal instanceof AbortSignal);
+
+  const firstGoFileRequest = requests.length;
+  await assert.rejects(
+    storage.downloadChunk("gofile", "gofile.io", {
+      providerId: "stored-object-01", byteSize: 1, directUrlCipher: staleDirectUrl,
+    }, TEST_ENV),
+    error => error?.name === "ProviderFault" && error.category === "timeout",
+  );
+  assert.equal(requests.length - firstGoFileRequest, 1, "an expired budget must prevent GoFile link refresh and another fetch");
+  assert.equal(requests[firstGoFileRequest].url.hostname, "store.gofile.io");
+  assert.ok(requests[firstGoFileRequest].signal instanceof AbortSignal);
+});
+
+test("an expired provider download budget returns a safe timeout code from the File Share API", async () => {
+  const initial = createTestHandlers();
+  const { file } = await createCompletedFile(initial);
+  const fetchImpl = async (_input, init = {}) => new Promise((_, reject) => {
+    const keepAlive = setTimeout(() => {}, 250);
+    const fail = () => {
+      clearTimeout(keepAlive);
+      reject(init.signal?.reason || new Error("provider request aborted"));
+    };
+    if (!init.signal) return fail();
+    if (init.signal.aborted) fail();
+    else init.signal.addEventListener("abort", fail, { once: true });
+  });
+  const storage = createFileShareStorage({ fetchImpl, providerDownloadBudgetMs: 15 });
+  const handlers = createFileShareHandlers({
+    repository: initial.repository,
+    storage,
+    getUserImpl: async () => OWNER,
+  });
+  const response = await handlers.dispatch(
+    requestFor(`/files/${file.id}/download?chunk=0`),
+    TEST_ENV,
+    ["files", file.id, "download"],
+    "GET",
+  );
+  assert.equal(response.status, 504);
+  assert.deepEqual(await response.json(), {
+    ok: false,
+    error: "The selected storage server did not respond in time. Please try again shortly.",
+    code: "FILE_SHARE_PROVIDER_TIMEOUT",
+  });
+});
+
 test("BuzzHeavier retries transient download lookup and byte-fetch failures once", async () => {
   const bytes = new TextEncoder().encode("retried Buzz chunk bytes");
   const calls = [];

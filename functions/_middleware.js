@@ -59,6 +59,7 @@ const FILE_SHARE_DOWNLOAD_RETRY_CODES = new Set([
   "FILE_SHARE_ACCOUNT_UNAVAILABLE",
   "FILE_SHARE_DOWNLOAD_FAILED",
   "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
+  "FILE_SHARE_PROVIDER_TIMEOUT",
   "FILE_SHARE_PROVIDER_RATE_LIMITED",
   "FILE_SHARE_PROVIDER_UNAVAILABLE",
   "FILE_SHARE_UNAVAILABLE",
@@ -69,6 +70,7 @@ const FILE_SHARE_DOWNLOAD_SAFE_ERROR_COPY = new Map([
   ["FILE_SHARE_PROVIDER_NOT_CONFIGURED", "The storage account for this file is not configured. Please contact the site owner."],
   ["FILE_SHARE_PROVIDER_QUOTA", "The storage account for this file has reached its provider quota. Please contact the site owner."],
   ["FILE_SHARE_PROVIDER_RATE_LIMITED", "The storage server is temporarily rate-limiting requests. Please try again shortly."],
+  ["FILE_SHARE_PROVIDER_TIMEOUT", "The storage server did not respond in time. Please try again shortly."],
   ["FILE_SHARE_FILE_UNAVAILABLE", "This file is not ready for download. Refresh File Share or contact the site owner."],
   ["FILE_SHARE_ACCOUNT_UNAVAILABLE", "Account verification is temporarily unavailable. Please try again shortly."],
   ["FILE_SHARE_UNAVAILABLE", "File Share is temporarily unavailable. Please try again shortly."],
@@ -372,13 +374,27 @@ async function proxyGitHubWebhookRequest(request, env, sourceUrl) {
   return fetch(new Request(upstreamUrl, { method: "POST", headers, body, redirect: "manual" }));
 }
 
-function fileShareDownloadFailure(diagnostic) {
+function safeFileShareUpstreamType(response) {
+  const contentType = String(response?.headers?.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+  if (!contentType) return "NONE";
+  if (/^application\/(?:[a-z0-9.+-]*\+)?json$/i.test(contentType)) return "JSON";
+  if (contentType === "text/html" || contentType === "application/xhtml+xml") return "HTML";
+  if (contentType === "text/plain") return "TEXT";
+  return "OTHER";
+}
+
+function fileShareDownloadFailure(diagnostic, upstreamResponse = null) {
   const safeDiagnostic = FILE_SHARE_DOWNLOAD_FAILURE_DIAGNOSTICS.has(diagnostic) ? diagnostic : "RELAY_REQUEST_FAILED";
+  const upstreamStatus = Number(upstreamResponse?.status);
+  const upstreamDetails = Number.isInteger(upstreamStatus) && upstreamStatus >= 100 && upstreamStatus <= 599
+    ? { upstreamStatus, upstreamType: safeFileShareUpstreamType(upstreamResponse) }
+    : {};
   return json({
     ok: false,
     error: FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE,
     code: "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
     diagnostic: safeDiagnostic,
+    ...upstreamDetails,
   }, 503, { "cache-control": "private, no-store, max-age=0" });
 }
 
@@ -393,7 +409,7 @@ function safeFileShareErrorMessage(value) {
 async function fileShareDownloadErrorResponse(response, invalidDiagnostic = "UPSTREAM_ERROR_INVALID") {
   if (!response || response.status < 400 || response.status > 599) {
     try { await response?.body?.cancel(); } catch {}
-    return fileShareDownloadFailure("UPSTREAM_STATUS_INVALID");
+    return fileShareDownloadFailure("UPSTREAM_STATUS_INVALID", response);
   }
   let payload = null;
   if (/^application\/(?:[a-z0-9.+-]*\+)?json(?:;|$)/i.test(String(response.headers.get("content-type") || ""))) {
@@ -404,7 +420,7 @@ async function fileShareDownloadErrorResponse(response, invalidDiagnostic = "UPS
   } else {
     try { await response.body?.cancel(); } catch {}
   }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fileShareDownloadFailure(invalidDiagnostic);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fileShareDownloadFailure(invalidDiagnostic, response);
   const suppliedCode = String(payload.code || "");
   const code = /^[A-Z0-9_]{1,96}$/.test(suppliedCode) ? suppliedCode : "FILE_SHARE_DOWNLOAD_FAILED";
   const safeServerCopy = response.status >= 500 ? FILE_SHARE_DOWNLOAD_SAFE_ERROR_COPY.get(code) : "";
@@ -466,10 +482,19 @@ function fileShareDownloadFullRequest(request) {
 }
 
 async function proxyFileShareSmallDownloadFallback(request, env) {
-  let upstream;
-  try {
-    upstream = await proxyApiRequest(fileShareDownloadFullRequest(request), env, { internalFileShareDownloadChunk: true });
-  } catch { return { diagnostic: "SMALL_FALLBACK_REQUEST_FAILED" }; }
+  let upstream = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      upstream = await proxyApiRequest(fileShareDownloadFullRequest(request), env, { internalFileShareDownloadChunk: true });
+    } catch {
+      if (attempt === 1) return { diagnostic: "SMALL_FALLBACK_REQUEST_FAILED" };
+      await new Promise(resolve => setTimeout(resolve, 100));
+      continue;
+    }
+    if (attempt === 1 || !(await retryableFileShareDownloadResponse(upstream))) break;
+    try { await upstream.body?.cancel(); } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   if (!upstream || upstream.status !== 200) {
     return {
       response: upstream ? await fileShareDownloadErrorResponse(upstream, "SMALL_FALLBACK_UPSTREAM_INVALID") : null,

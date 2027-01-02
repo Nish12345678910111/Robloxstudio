@@ -82,6 +82,33 @@ test("File Share download helper retries transient relay failures without exposi
   assert.equal(browser.appended[0].clicked, true);
 });
 
+test("File Share download helper retries a provider timeout without exposing provider details", async () => {
+  const browser = browserStubs();
+  const waits = [];
+  let attempts = 0;
+  await downloadAndSaveFile(FILE_PATH, "report.jpg", {
+    fetchImpl: async () => {
+      attempts++;
+      if (attempts === 1) {
+        return Response.json({
+          ok: false,
+          error: "The selected storage server did not respond in time. Please try again shortly.",
+          code: "FILE_SHARE_PROVIDER_TIMEOUT",
+        }, { status: 504 });
+      }
+      return new Response(new Blob(["recovered image bytes"], { type: "image/jpeg" }), { status: 200 });
+    },
+    documentImpl: browser.documentImpl,
+    urlImpl: browser.urlImpl,
+    setTimeoutImpl: browser.setTimeoutImpl,
+    waitImpl: async milliseconds => waits.push(milliseconds),
+  });
+  assert.equal(attempts, 2);
+  assert.deepEqual(waits, [200]);
+  assert.equal(browser.createdFrom.size, "recovered image bytes".length);
+  assert.equal(browser.appended[0].clicked, true);
+});
+
 test("File Share download helper retries a lost same-origin response, but never retries permanent provider errors", async () => {
   const browser = browserStubs();
   const waits = [];
@@ -145,12 +172,14 @@ test("File Share download helper displays only the safe relay diagnostic code af
         error: "This file is temporarily unavailable. Please try again shortly.",
         code: "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
         diagnostic: "INVALID_CHUNK_METADATA",
+        upstreamStatus: 502,
+        upstreamType: "HTML",
         privateDetail: "https://nishcloudphone.vercel.app/private",
       }, { status: 503 });
     },
     waitImpl: async () => {},
   }), error => {
-    assert.equal(error.message, "This file is temporarily unavailable. Please try again shortly. (Reference: INVALID_CHUNK_METADATA)");
+    assert.equal(error.message, "This file is temporarily unavailable. Please try again shortly. (Reference: INVALID_CHUNK_METADATA / 502 HTML)");
     assert.doesNotMatch(error.message, /private|vercel/i);
     return true;
   });
