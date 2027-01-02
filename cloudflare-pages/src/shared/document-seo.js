@@ -30,9 +30,12 @@ export function applyDocumentSeo(metadata) {
   canonical.href = metadata.canonical;
 
   const changedMeta = [];
+  const keywords = Array.isArray(metadata.keywords)
+    ? metadata.keywords.filter(keyword => typeof keyword === "string").join(", ")
+    : "";
   const tags = [
     ["name", "description", metadata.description],
-    ["name", "keywords", metadata.keywords.join(", ")],
+    ["name", "keywords", keywords],
     ["property", "og:title", metadata.title],
     ["property", "og:description", metadata.description],
     ["property", "og:type", "website"],

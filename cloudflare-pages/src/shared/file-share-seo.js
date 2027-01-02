@@ -46,6 +46,7 @@ export const FILE_SHARE_PAGE_META = Object.freeze({
 export const FILE_SHARE_PUBLIC_META = Object.freeze({
   title: "Shared file | Nish Productions",
   description: "Open a file shared with a private, expiring link.",
+  keywords: Object.freeze(["shared file", "private file link", "Nish File Share"]),
   canonical,
   siteName: "Nish Productions",
 });

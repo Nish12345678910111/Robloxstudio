@@ -24,6 +24,7 @@ import {
 } from "./_lib/file-limits.js";
 
 const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
+const FILE_SHARE_INLINE_DOWNLOAD_CSP = "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:";
 const PRESENCE_MAX_REQUEST_BYTES = 2_048;
 const DEFAULT_API_BODY_MAX_REQUEST_BYTES = 16 * 1024;
 const VERCEL_APPROVAL_MAX_REQUEST_BYTES = 96 * 1024;
@@ -142,9 +143,12 @@ function isPublicIndexablePage(pathname) {
 function withSecurityHeaders(response, pathname, sandboxMode = "") {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
-  headers.set("Content-Security-Policy", pathname === "/api" || pathname.startsWith("/api/")
-    ? "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
-    : buildCloudflarePageContentSecurityPolicy(pathname));
+  const ownerFileDownload = /^\/api\/file-share\/files\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/download$/i.test(pathname);
+  headers.set("Content-Security-Policy", ownerFileDownload
+    ? FILE_SHARE_INLINE_DOWNLOAD_CSP
+    : pathname === "/api" || pathname.startsWith("/api/")
+      ? "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+      : buildCloudflarePageContentSecurityPolicy(pathname));
   if (pathname === ISOLATED_SANDBOX_PATH) {
     // The dedicated iframe endpoint has its own restrictive response CSP. Its
     // sandboxed origin may run user-preview code without weakening the site CSP.

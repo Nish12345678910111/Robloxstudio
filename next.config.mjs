@@ -24,6 +24,12 @@ export default {
     return [
       { source: "/:path*", headers: securityHeaders },
       { source: "/api/:path*", headers: apiSecurityHeaders },
+      {
+        source: "/api/file-share/files/:fileId/download",
+        headers: [
+          { key: "Content-Security-Policy", value: "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:" },
+        ],
+      },
     ];
   },
 };

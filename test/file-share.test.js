@@ -122,6 +122,10 @@ function memoryRepository() {
     async listFiles(ownerId) {
       return [...files.values()].filter(file => file.owner_user_id === ownerId).sort((a, b) => b.created_at - a.created_at);
     },
+    async getOwnerFile(id, ownerId) {
+      const file = files.get(id);
+      return file?.owner_user_id === ownerId && file.status === "ready" ? file : null;
+    },
     async createShare(record) {
       const file = files.get(record.fileId);
       if (!file || file.owner_user_id !== record.ownerId || file.status !== "ready") return null;
@@ -243,11 +247,16 @@ async function jsonResult(response) {
   return { response, data: await response.json().catch(() => ({})) };
 }
 
-async function createCompletedFile({ handlers }, { content = "stored file bytes", provider = "buzzheavier", providerKey = provider === "gofile" ? "gofile.io" : "buzzheavier" } = {}) {
+async function createCompletedFile({ handlers }, {
+  content = "stored file bytes",
+  contentType = "text/plain",
+  provider = "buzzheavier",
+  providerKey = provider === "gofile" ? "gofile.io" : "buzzheavier",
+} = {}) {
   const bytes = new TextEncoder().encode(content);
   const started = await jsonResult(await handlers.dispatch(requestFor("/uploads", {
     method: "POST",
-    body: { provider, providerKey, filename: "report.txt", size: bytes.byteLength, contentType: "text/plain" },
+    body: { provider, providerKey, filename: "report.txt", size: bytes.byteLength, contentType },
   }), TEST_ENV, ["uploads"], "POST"));
   assert.equal(started.response.status, 201);
   const uploadId = started.data.upload.id;
@@ -398,6 +407,41 @@ test("uploads complete as logical files, list their selected key, and public lin
   assert.equal(download.status, 200);
   assert.match(download.headers.get("content-disposition"), /filename="report.txt"/);
   assert.deepEqual(new Uint8Array(await download.arrayBuffer()), bytes);
+});
+
+test("owner file downloads authenticate ownership and stream verified bytes through the provider adapter", async () => {
+  const state = createTestHandlers();
+  const { file, bytes } = await createCompletedFile(state, { content: "private owner bytes" });
+  const path = `/files/${file.id}/download`;
+  const parts = ["files", file.id, "download"];
+
+  const anonymous = await state.handlers.dispatch(requestFor(path, { user: null }), TEST_ENV, parts, "GET");
+  assert.equal(anonymous.status, 401);
+  const anotherOwner = await state.handlers.dispatch(requestFor(path, { user: OTHER }), TEST_ENV, parts, "GET");
+  assert.equal(anotherOwner.status, 404);
+
+  const download = await state.handlers.dispatch(requestFor(path), TEST_ENV, parts, "GET");
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get("content-disposition"), /^attachment; filename="report\.txt"/);
+  assert.equal(download.headers.get("content-length"), String(bytes.byteLength));
+  assert.match(download.headers.get("cache-control"), /private, no-store/);
+  assert.doesNotMatch(download.headers.get("content-disposition"), /buzzheavier|gofile|provider/i);
+  assert.deepEqual(new Uint8Array(await download.arrayBuffer()), bytes);
+});
+
+test("owner open links use sandboxed inline responses without bypassing authentication", async () => {
+  const state = createTestHandlers();
+  const { file, bytes } = await createCompletedFile(state, { content: "<script>alert(1)</script>", contentType: "text/html" });
+  const path = `/files/${file.id}/download?inline=1`;
+  const response = await state.handlers.dispatch(requestFor(path), TEST_ENV, ["files", file.id, "download"], "GET");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-disposition"), /^inline; filename="report\.txt"/);
+  assert.match(response.headers.get("content-security-policy"), /sandbox/);
+  assert.match(response.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+
+  const anonymous = await state.handlers.dispatch(requestFor(path, { user: null }), TEST_ENV, ["files", file.id, "download"], "GET");
+  assert.equal(anonymous.status, 401);
 });
 
 test("passwords are hashed, rate-limited, and unlock a scoped HttpOnly download cookie", async () => {
