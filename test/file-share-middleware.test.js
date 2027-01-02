@@ -151,8 +151,10 @@ test("production Pages reports a safe fallback-stage reference when both downloa
     const payload = await response.json();
     assert.equal(payload.code, "FILE_SHARE_DOWNLOAD_UNAVAILABLE");
     assert.equal(payload.diagnostic, "SMALL_FALLBACK_UPSTREAM_INVALID");
+    assert.equal(payload.upstreamStatus, 502);
+    assert.equal(payload.upstreamType, "HTML");
     assert.doesNotMatch(JSON.stringify(payload), /owner-session|nishcloudphone|provider|gateway details/i);
-    assert.equal(calls, 2, "the relay attempts one bounded whole-file fallback after malformed chunk metadata");
+    assert.equal(calls, 3, "the relay makes one bounded whole-file fallback and retries its transient upstream failure once");
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -176,6 +178,9 @@ test("small owner downloads fall back to a bounded whole-file response if chunk 
         });
       }
       assert.equal(url.searchParams.get("inline"), "1");
+      if (requests.filter(item => !new URL(item.url).searchParams.has("chunk")).length === 1) {
+        return new Response("transient gateway response", { status: 502, headers: { "content-type": "text/html" } });
+      }
       return new Response(bytes, {
         status: 200,
         headers: {
@@ -200,7 +205,7 @@ test("small owner downloads fall back to a bounded whole-file response if chunk 
     assert.match(response.headers.get("content-disposition"), /^inline;/);
     assert.match(response.headers.get("content-security-policy"), /sandbox/);
     assert.equal(response.headers.get("x-vercel-id"), null);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3, "the bounded whole-file fallback retries one transient 502 response");
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
   } finally { globalThis.fetch = originalFetch; }
 });
@@ -339,7 +344,7 @@ test("public download upstream failures are sanitized and never expose a Vercel 
     assert.equal(body.code, "FILE_SHARE_DOWNLOAD_UNAVAILABLE");
     assert.equal(body.diagnostic, "SMALL_FALLBACK_UPSTREAM_INVALID");
     assert.doesNotMatch(JSON.stringify(body), /nishcloudphone\.vercel\.app|Vercel|upstream error/i);
-    assert.equal(forwarded.length, 4, "the relay tried a bounded whole-file fallback after the chunked response failed");
+    assert.equal(forwarded.length, 5, "the relay retried the failed chunk and the bounded whole-file fallback once each");
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -378,6 +383,36 @@ test("owner Open file and Download recover from one transient backend failure wi
       assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
       assert.equal(calls, 2);
     }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("owner downloads retry a transient bounded provider timeout before returning bytes", async () => {
+  const originalFetch = globalThis.fetch;
+  const bytes = new TextEncoder().encode("recovered after provider timeout");
+  let calls = 0;
+  try {
+    globalThis.fetch = async request => {
+      calls++;
+      const url = new URL(request.url);
+      assert.equal(url.searchParams.get("chunk"), "0");
+      assert.equal(request.headers.get("cookie"), "ncp_session=owner-session");
+      if (calls === 1) {
+        return Response.json({
+          ok: false,
+          error: "The selected storage server did not respond in time. Please try again shortly.",
+          code: "FILE_SHARE_PROVIDER_TIMEOUT",
+        }, { status: 504 });
+      }
+      return backendDownloadChunk(0, bytes, bytes.byteLength, 1);
+    };
+    const response = await onRequest({
+      request: fileDownloadRequest(`/api/file-share/files/${UPLOAD_ID}/download`, { cookie: "ncp_session=owner-session" }),
+      env: { CF_PAGES_BRANCH: "main", DATABASE_CONNECTION_KEY: RELAY_KEY },
+      next: async () => new Response("unexpected Pages handler"),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+    assert.equal(calls, 2);
   } finally { globalThis.fetch = originalFetch; }
 });
 
