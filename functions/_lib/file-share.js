@@ -704,15 +704,18 @@ export function createFileShareHandlers({
     return json({ ok: true, files: rows.map(providerFileShareData), servers: getFileShareConfiguredServers(env) });
   }
 
-  async function fileDownloadResponse(record, env, { inline = false } = {}) {
+  function fileDownloadPlan(record, env) {
     const manifest = parseManifest(record.chunk_manifest)
       .filter(chunk => chunk?.status === "ready")
       .sort((a, b) => Number(a.index) - Number(b.index));
     const totalSize = Number(record.byte_size);
+    const expectedChunkCount = Math.ceil(totalSize / FILE_SHARE_UPLOAD_CHUNK_BYTES);
     if (!Number.isSafeInteger(totalSize) || totalSize < 1 || totalSize > FILE_SHARE_MAX_FILE_BYTES
-      || manifest.length < 1
-      || manifest.some((chunk, index) => Number(chunk.index) !== index || !Number.isSafeInteger(Number(chunk.byteSize)) || Number(chunk.byteSize) < 1)
-      || manifest.reduce((sum, chunk) => sum + Number(chunk.byteSize), 0) !== totalSize) {
+      || manifest.length !== expectedChunkCount
+      || manifest.some((chunk, index) => Number(chunk.index) !== index
+        || !Number.isSafeInteger(Number(chunk.byteSize))
+        || Number(chunk.byteSize) !== Math.min(FILE_SHARE_UPLOAD_CHUNK_BYTES, totalSize - index * FILE_SHARE_UPLOAD_CHUNK_BYTES)
+        || !/^[a-f0-9]{64}$/i.test(String(chunk.sha256 || "")))) {
       throw fault("This file is temporarily unavailable.", 503, "FILE_SHARE_FILE_UNAVAILABLE");
     }
     const downloadVerifiedChunk = async chunk => {
@@ -730,6 +733,25 @@ export function createFileShareHandlers({
       }
       return bytes;
     };
+    return { manifest, totalSize, downloadVerifiedChunk };
+  }
+
+  function fileDownloadHeaders(record, inline, contentLength) {
+    const headers = {
+      "content-type": validContentType(record.content_type) || "application/octet-stream",
+      "content-disposition": safeFilenameHeader(record.filename, inline ? "inline" : "attachment"),
+      "content-length": String(contentLength),
+      "cache-control": "private, no-store, max-age=0",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "accept-ranges": "none",
+    };
+    if (inline) headers["content-security-policy"] = "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:";
+    return headers;
+  }
+
+  async function fileDownloadResponse(record, env, { inline = false } = {}) {
+    const { manifest, totalSize, downloadVerifiedChunk } = fileDownloadPlan(record, env);
     // Fetch the first provider chunk before sending response headers. A provider
     // failure can then return a safe API error instead of a broken partial download.
     let firstBytes = await downloadVerifiedChunk(manifest[0]);
@@ -748,17 +770,31 @@ export function createFileShareHandlers({
         catch { controller.error(new Error("The provider object could not be read.")); }
       },
     });
+    return new Response(stream, { status: 200, headers: fileDownloadHeaders(record, inline, totalSize) });
+  }
+
+  async function fileDownloadChunkResponse(record, env, chunkIndex, { inline = false } = {}) {
+    const { manifest, totalSize, downloadVerifiedChunk } = fileDownloadPlan(record, env);
+    if (!Number.isSafeInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= manifest.length) {
+      throw fault("This file is temporarily unavailable.", 404, "FILE_SHARE_CHUNK_NOT_FOUND");
+    }
+    const bytes = await downloadVerifiedChunk(manifest[chunkIndex]);
     const headers = {
-      "content-type": validContentType(record.content_type) || "application/octet-stream",
-      "content-disposition": safeFilenameHeader(record.filename, inline ? "inline" : "attachment"),
-      "content-length": String(totalSize),
-      "cache-control": "private, no-store, max-age=0",
-      "x-content-type-options": "nosniff",
-      "referrer-policy": "no-referrer",
-      "accept-ranges": "none",
+      ...fileDownloadHeaders(record, inline, bytes.byteLength),
+      "x-nish-file-share-chunk-index": String(chunkIndex),
+      "x-nish-file-share-chunk-count": String(manifest.length),
+      "x-nish-file-share-total-size": String(totalSize),
     };
-    if (inline) headers["content-security-policy"] = "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:";
-    return new Response(stream, { status: 200, headers });
+    return new Response(bytes, { status: 200, headers });
+  }
+
+  function requestedDownloadChunk(request) {
+    const values = new URL(request.url).searchParams.getAll("chunk");
+    if (!values.length) return null;
+    if (values.length !== 1 || !/^\d{1,2}$/.test(values[0])) {
+      throw fault("This file is temporarily unavailable.", 400, "FILE_SHARE_CHUNK_INVALID");
+    }
+    return Number(values[0]);
   }
 
   async function downloadOwnerFile(request, env, fileId) {
@@ -766,8 +802,12 @@ export function createFileShareHandlers({
     if (!FILE_SHARE_UUID_RE.test(String(fileId || ""))) throw fault("File not found.", 404, "FILE_SHARE_FILE_NOT_FOUND");
     const record = await repository.getOwnerFile(fileId, String(user.id), env);
     if (!record) throw fault("File not found.", 404, "FILE_SHARE_FILE_NOT_FOUND");
-    const inline = new URL(request.url).searchParams.get("inline") === "1";
-    return fileDownloadResponse(record, env, { inline });
+    const url = new URL(request.url);
+    const inline = url.searchParams.get("inline") === "1";
+    const chunkIndex = requestedDownloadChunk(request);
+    return chunkIndex === null
+      ? fileDownloadResponse(record, env, { inline })
+      : fileDownloadChunkResponse(record, env, chunkIndex, { inline });
   }
 
   async function createUpload(request, env) {
@@ -982,7 +1022,10 @@ export function createFileShareHandlers({
     if (share.password_hash && !shareAccessCookieValid(request, shareId, env, Number(nowImpl()))) {
       throw fault("Unlock this share before downloading the file.", 401, "FILE_SHARE_PASSWORD_REQUIRED");
     }
-    return fileDownloadResponse(share, env);
+    const chunkIndex = requestedDownloadChunk(request);
+    return chunkIndex === null
+      ? fileDownloadResponse(share, env)
+      : fileDownloadChunkResponse(share, env, chunkIndex);
   }
 
   async function revokeShare(request, env, shareId) {

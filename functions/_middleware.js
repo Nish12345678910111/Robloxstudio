@@ -13,6 +13,8 @@ import {
   AI_DATABASE_DIRECT_UPLOAD_MAX_REQUEST_BYTES,
   AI_DATABASE_UPLOAD_CHUNK_BYTES,
   AI_DATABASE_UPLOAD_CONTROL_MAX_REQUEST_BYTES,
+  FILE_SHARE_MAX_FILE_BYTES,
+  FILE_SHARE_UPLOAD_CHUNK_BYTES,
   FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES,
   AI_FILE_MAX_BYTES,
   AI_FILE_MAX_REQUEST_BYTES,
@@ -25,6 +27,13 @@ import {
 
 const VERCEL_API_ORIGIN = "https://nishcloudphone.vercel.app";
 const FILE_SHARE_INLINE_DOWNLOAD_CSP = "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:";
+const FILE_SHARE_DOWNLOAD_PATH_RE = /^\/api\/file-share\/(?:files\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/download|shares\/[A-Za-z0-9_-]{24}\/download)$/i;
+const FILE_SHARE_DOWNLOAD_CHUNK_HEADERS = Object.freeze({
+  index: "x-nish-file-share-chunk-index",
+  count: "x-nish-file-share-chunk-count",
+  totalSize: "x-nish-file-share-total-size",
+});
+const FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE = "This file is temporarily unavailable. Please try again shortly.";
 const PRESENCE_MAX_REQUEST_BYTES = 2_048;
 const DEFAULT_API_BODY_MAX_REQUEST_BYTES = 16 * 1024;
 const VERCEL_APPROVAL_MAX_REQUEST_BYTES = 96 * 1024;
@@ -251,6 +260,32 @@ async function readLimitedArrayBuffer(request, maximumBytes) {
   return output;
 }
 
+async function readLimitedResponseChunks(response, maximumBytes) {
+  const declaredBytes = Number(response.headers.get("content-length") || 0);
+  if (declaredBytes > maximumBytes) {
+    try { await response.body?.cancel(); } catch {}
+    throw new RangeError("Download chunk too large.");
+  }
+  if (!response.body) return { chunks: [], byteLength: 0 };
+  const reader = response.body.getReader();
+  const chunks = [];
+  let byteLength = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      byteLength += value.byteLength;
+      if (byteLength > maximumBytes) {
+        await reader.cancel();
+        throw new RangeError("Download chunk too large.");
+      }
+      chunks.push(value);
+    }
+  } finally { try { reader.releaseLock(); } catch {} }
+  return { chunks, byteLength };
+}
+
 async function isolatedSandboxResponse(request) {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD") {
@@ -296,11 +331,150 @@ async function proxyGitHubWebhookRequest(request, env, sourceUrl) {
   return fetch(new Request(upstreamUrl, { method: "POST", headers, body, redirect: "manual" }));
 }
 
-async function proxyApiRequest(request, env) {
+function fileShareDownloadFailure() {
+  return json({
+    ok: false,
+    error: FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE,
+    code: "FILE_SHARE_DOWNLOAD_UNAVAILABLE",
+  }, 503, { "cache-control": "private, no-store, max-age=0" });
+}
+
+function safeFileShareErrorMessage(value) {
+  const message = String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!message || /https?:\/\/|\b(?:[a-z0-9-]+\.)*vercel\.app\b|\b(?:[a-z0-9-]+\.)*(?:gofile\.io|buzzheavier\.com)\b/i.test(message)) {
+    return FILE_SHARE_DOWNLOAD_FAILURE_MESSAGE;
+  }
+  return message.slice(0, 300);
+}
+
+async function fileShareDownloadErrorResponse(response) {
+  if (!response || response.status < 400 || response.status >= 500) {
+    try { await response?.body?.cancel(); } catch {}
+    return fileShareDownloadFailure();
+  }
+  let payload = null;
+  if (/^application\/(?:[a-z0-9.+-]*\+)?json(?:;|$)/i.test(String(response.headers.get("content-type") || ""))) {
+    try {
+      const bytes = await readLimitedArrayBuffer(response, 16 * 1024);
+      payload = JSON.parse(new TextDecoder().decode(bytes));
+    } catch { try { await response.body?.cancel(); } catch {} }
+  } else {
+    try { await response.body?.cancel(); } catch {}
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return fileShareDownloadFailure();
+  const error = safeFileShareErrorMessage(payload.error);
+  const code = /^[A-Z0-9_]{1,96}$/.test(String(payload.code || "")) ? String(payload.code) : "FILE_SHARE_DOWNLOAD_FAILED";
+  return json({ ok: false, error, code }, response.status, { "cache-control": "private, no-store, max-age=0" });
+}
+
+function fileShareDownloadChunkRequest(request, chunkIndex) {
+  const url = new URL(request.url);
+  url.searchParams.delete("chunk");
+  url.searchParams.set("chunk", String(chunkIndex));
+  const headers = new Headers(request.headers);
+  headers.delete("range");
+  headers.delete("if-range");
+  headers.set("accept", "application/octet-stream");
+  return new Request(url, { method: "GET", headers });
+}
+
+// Keep each Vercel response under the 3 MiB relay limit, then send the browser
+// one complete Cloudflare-origin response so a later chunk failure cannot truncate it.
+async function proxyFileShareDownload(request, env) {
+  const parts = [];
+  let totalSize = 0;
+  let chunkCount = 0;
+  let receivedBytes = 0;
+  let receivedChunks = 0;
+  let contentType = "";
+  let contentDisposition = "";
+  try {
+    for (let index = 0; index < 15; index++) {
+      const chunkRequest = fileShareDownloadChunkRequest(request, index);
+      const upstream = await proxyApiRequest(chunkRequest, env, { internalFileShareDownloadChunk: true });
+      if (upstream.status !== 200) return await fileShareDownloadErrorResponse(upstream);
+
+      const responseIndex = Number(upstream.headers.get(FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.index));
+      const responseChunkCount = Number(upstream.headers.get(FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.count));
+      const responseTotalSize = Number(upstream.headers.get(FILE_SHARE_DOWNLOAD_CHUNK_HEADERS.totalSize));
+      if (responseIndex !== index || !Number.isSafeInteger(responseChunkCount) || responseChunkCount < 1 || responseChunkCount > 15
+        || !Number.isSafeInteger(responseTotalSize) || responseTotalSize < 1 || responseTotalSize > FILE_SHARE_MAX_FILE_BYTES
+        || responseChunkCount !== Math.ceil(responseTotalSize / FILE_SHARE_UPLOAD_CHUNK_BYTES)) {
+        try { await upstream.body?.cancel(); } catch {}
+        return fileShareDownloadFailure();
+      }
+      if (index === 0) {
+        totalSize = responseTotalSize;
+        chunkCount = responseChunkCount;
+        contentType = String(upstream.headers.get("content-type") || "application/octet-stream");
+        contentDisposition = String(upstream.headers.get("content-disposition") || "");
+        if (contentType.length > 160 || /[\r\n]/.test(contentType) || !contentDisposition || contentDisposition.length > 1_024
+          || /[\r\n]/.test(contentDisposition) || /vercel\.app/i.test(contentDisposition)) {
+          try { await upstream.body?.cancel(); } catch {}
+          return fileShareDownloadFailure();
+        }
+      } else if (responseTotalSize !== totalSize || responseChunkCount !== chunkCount
+        || upstream.headers.get("content-type") !== contentType
+        || upstream.headers.get("content-disposition") !== contentDisposition) {
+        try { await upstream.body?.cancel(); } catch {}
+        return fileShareDownloadFailure();
+      }
+
+      const expectedChunkSize = Math.min(FILE_SHARE_UPLOAD_CHUNK_BYTES, totalSize - index * FILE_SHARE_UPLOAD_CHUNK_BYTES);
+      let bodyChunks;
+      try { bodyChunks = await readLimitedResponseChunks(upstream, FILE_SHARE_UPLOAD_CHUNK_MAX_REQUEST_BYTES); }
+      catch {
+        try { await upstream.body?.cancel(); } catch {}
+        return fileShareDownloadFailure();
+      }
+      if (bodyChunks.byteLength !== expectedChunkSize) return fileShareDownloadFailure();
+      for (const bytes of bodyChunks.chunks) parts.push(bytes);
+      receivedBytes += bodyChunks.byteLength;
+      receivedChunks++;
+      if (index + 1 === chunkCount) break;
+    }
+  } catch {
+    return fileShareDownloadFailure();
+  }
+  if (!chunkCount || receivedChunks !== chunkCount || receivedBytes !== totalSize || !parts.length) {
+    return fileShareDownloadFailure();
+  }
+
+  let index = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (index >= parts.length) { controller.close(); return; }
+      const bytes = parts[index];
+      parts[index++] = null;
+      controller.enqueue(bytes);
+    },
+    cancel() {
+      for (let partIndex = index; partIndex < parts.length; partIndex++) parts[partIndex] = null;
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "content-type": contentType,
+      "content-disposition": contentDisposition,
+      "content-length": String(totalSize),
+      "cache-control": "private, no-store, max-age=0",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "accept-ranges": "none",
+    },
+  });
+}
+
+async function proxyApiRequest(request, env, { internalFileShareDownloadChunk = false } = {}) {
   const sourceUrl = new URL(request.url);
+  const method = request.method.toUpperCase();
   if (sourceUrl.pathname === "/api/github/webhook") return proxyGitHubWebhookRequest(request, env, sourceUrl);
-  const isOAuthCallback = ["/api/vercel/callback", "/api/google/callback"].includes(sourceUrl.pathname) && request.method.toUpperCase() === "GET";
+  const isOAuthCallback = ["/api/vercel/callback", "/api/google/callback"].includes(sourceUrl.pathname) && method === "GET";
   if (!isOAuthCallback && !sameOrigin(request)) return json({ error: "Request blocked." }, 403);
+  if (!internalFileShareDownloadChunk && method === "GET" && FILE_SHARE_DOWNLOAD_PATH_RE.test(sourceUrl.pathname)) {
+    return proxyFileShareDownload(request, env);
+  }
   if (/^\/api\/files(?:\/|$)/.test(sourceUrl.pathname)) {
     return json({ error: "Not found." }, 404, { "cache-control": "no-store" });
   }
@@ -311,7 +485,6 @@ async function proxyApiRequest(request, env) {
   }
 
   const upstreamUrl = new URL(`${sourceUrl.pathname}${sourceUrl.search}`, VERCEL_API_ORIGIN);
-  const method = request.method.toUpperCase();
   const isReadOnlyAggregateRead = ["/api/presence/snapshot", "/api/public-presence-snapshot", "/api/service-status", "/api/public-service-status"].includes(sourceUrl.pathname) && method === "GET";
   const headers = await cleanProxyHeaders(request, connectionKey, { includeClientIp: !isReadOnlyAggregateRead });
   if (isReadOnlyAggregateRead) headers.delete("cookie");

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import LegalPolicyLinks from "./LegalPolicyLinks.jsx";
 import { usePageMeta } from "./usePageMeta.js";
 import { FILE_SHARE_PAGE_META, FILE_SHARE_PUBLIC_META } from "./file-share-seo.js";
+import { downloadAndSaveFile } from "./file-share-download.js";
 import "./file-share.css";
 
 const API = "/api/file-share";
@@ -145,6 +146,7 @@ function OwnerWorkspace() {
   const [notice, setNotice] = useState("");
   const [passwords, setPasswords] = useState({});
   const [copyState, setCopyState] = useState("");
+  const [downloadBusyId, setDownloadBusyId] = useState("");
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -277,6 +279,18 @@ function OwnerWorkspace() {
     setTimeout(() => setCopyState(current => current === share.id ? "" : current), 1_800);
   }, []);
 
+  const downloadOwnerFile = useCallback(async file => {
+    setDownloadBusyId(file.id);
+    setError("");
+    try {
+      await downloadAndSaveFile(`${API}/files/${encodeURIComponent(file.id)}/download`, file.filename);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "This file could not be downloaded right now. Please try again shortly.");
+    } finally {
+      setDownloadBusyId("");
+    }
+  }, []);
+
   return <main className="file-share-shell">
     <BrandHeader />
     <section className="file-share-hero">
@@ -298,7 +312,8 @@ function OwnerWorkspace() {
           {loading ? <p className="file-share-muted">Loading file metadata…</p> : files.length === 0 ? <div className="file-share-empty"><span aria-hidden="true">📁</span><p>No files yet. Upload a file to get started.</p></div> : <div className="file-share-file-list">
             {files.map(file => <article className="file-share-file-card" key={file.id}>
               <div className="file-share-file-heading"><div className="file-share-file-mark" aria-hidden="true">▤</div><div className="file-share-file-title"><h3>{file.filename}</h3><p>{formatBytes(file.size)} · {file.contentType || "application/octet-stream"} · {fileServerLabel(file, servers)}</p></div><span className={`file-share-badge ${file.status === "deleting" ? "file-share-badge-error" : ""}`}>{file.status === "deleting" ? "Deletion pending" : "Private"}</span></div>
-              <div className="file-share-file-actions"><label className="file-share-password-field"><span>Optional link password</span><input type="password" autoComplete="new-password" maxLength={256} value={passwords[file.id] || ""} onChange={event => setPasswords(current => ({ ...current, [file.id]: event.target.value }))} placeholder="Leave blank for no password" disabled={file.status !== "ready" || busy} /></label><button type="button" className="file-share-primary" onClick={() => void createShare(file)} disabled={file.status !== "ready" || busy}>Create 30-day link</button>{file.status === "ready" && <><a className="file-share-secondary" href={`${API}/files/${encodeURIComponent(file.id)}/download?inline=1`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${file.filename} in a new tab`}>Open file</a><a className="file-share-secondary" href={`${API}/files/${encodeURIComponent(file.id)}/download`} aria-label={`Download ${file.filename}`}>Download</a></>}<button type="button" className="file-share-danger" onClick={() => void deleteFile(file)} disabled={busy}>{file.status === "deleting" ? "Retry delete" : "Delete file"}</button></div>
+              <div className="file-share-file-actions"><label className="file-share-password-field"><span>Optional link password</span><input type="password" autoComplete="new-password" maxLength={256} value={passwords[file.id] || ""} onChange={event => setPasswords(current => ({ ...current, [file.id]: event.target.value }))} placeholder="Leave blank for no password" disabled={file.status !== "ready" || busy} /></label><button type="button" className="file-share-primary" onClick={() => void createShare(file)} disabled={file.status !== "ready" || busy}>Create 30-day link</button>{file.status === "ready" && <><a className="file-share-secondary" href={`${API}/files/${encodeURIComponent(file.id)}/download?inline=1`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${file.filename} in a new tab`}>Open file</a><button type="button" className="file-share-secondary" onClick={() => void downloadOwnerFile(file)} disabled={busy || Boolean(downloadBusyId)} aria-label={`Download ${file.filename}`}>{downloadBusyId === file.id ? "Preparing…" : "Download"}</button></>}<button type="button" className="file-share-danger" onClick={() => void deleteFile(file)} disabled={busy}>{file.status === "deleting" ? "Retry delete" : "Delete file"}</button></div>
+              {downloadBusyId === file.id && <p className="file-share-progress" role="status"><span className="file-share-spinner" aria-hidden="true" />Preparing {file.filename} for download…</p>}
               {Array.isArray(file.shares) && file.shares.length > 0 && <div className="file-share-links"><h4>Share links</h4>{file.shares.map(share => {
                 const expiresAt = Date.parse(share.expiresAt || "");
                 const expired = !Number.isFinite(expiresAt) || expiresAt <= Date.now();
@@ -322,6 +337,7 @@ function PublicSharedFile({ shareId }) {
   const [loading, setLoading] = useState(true);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
 
@@ -352,6 +368,19 @@ function PublicSharedFile({ shareId }) {
     finally { setBusy(false); }
   }, [password, refresh, shareId]);
 
+  const downloadSharedFile = useCallback(async () => {
+    if (!share?.canDownload || downloading) return;
+    setDownloading(true);
+    setError("");
+    try {
+      await downloadAndSaveFile(`${API}/shares/${encodeURIComponent(shareId)}/download`, share.filename);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "This file could not be downloaded right now. Please try again shortly.");
+    } finally {
+      setDownloading(false);
+    }
+  }, [downloading, share, shareId]);
+
   return <main className="file-share-shell file-share-public-shell">
     <BrandHeader publicPage />
     <section className="file-share-hero file-share-public-hero"><p className="file-share-eyebrow">PRIVATE FILE LINK</p><h1>Shared file</h1><p>This link is managed by Nish File Share. The file is available until its expiry or until its owner revokes the link.</p></section>
@@ -368,7 +397,8 @@ function PublicSharedFile({ shareId }) {
           <label><span>Share password</span><input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" maxLength={256} required disabled={busy} /></label>
           <button className="file-share-primary" type="submit" disabled={busy || !password}>{busy ? "Checking…" : "Unlock file"}</button>
         </form>}
-        {share.canDownload && <a className="file-share-primary file-share-download" href={`${API}/shares/${encodeURIComponent(shareId)}/download`}>Download file</a>}
+        {share.canDownload && <button type="button" className="file-share-primary file-share-download" onClick={() => void downloadSharedFile()} disabled={downloading}>{downloading ? "Preparing download…" : "Download file"}</button>}
+        {downloading && <p className="file-share-progress" role="status"><span className="file-share-spinner" aria-hidden="true" />Preparing your download. This may take a moment…</p>}
         {error && <p className="file-share-error" role="alert">{error}</p>}
       </section>}
       <aside className="file-share-privacy"><strong>Safe sharing</strong><span>Never enter a password unless you trust the person who sent this link. The owner can revoke the link at any time. File Share page activity contributes only aggregate session and visit counts to Live Telemetry; file names, links, passwords, and file bytes are excluded.</span></aside>
